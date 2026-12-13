@@ -1,0 +1,217 @@
+"""loads: conformance, API behaviour, error reporting."""
+
+import json
+
+import pytest
+
+import needs
+from test_loads_common import (ERR, FIXTURE_NAMES, FIXTURES, ORJSON_DATA, check_same, exact, outcome,
+                               std_loads, variants)
+
+import braced
+
+
+# ---- conformance -----------------------------------------------------------
+
+def _suite(prefix):
+    d = ORJSON_DATA / "parsing"
+    return sorted(p.name for p in d.glob(prefix + "*")) if d.is_dir() else []
+
+
+@pytest.mark.parametrize("name", _suite("y_"))
+def test_jsontestsuite_accept(name):
+    raw = (ORJSON_DATA / "parsing" / name).read_bytes()
+    want = exact(std_loads(raw))
+    for kind, v in variants(raw):
+        assert exact(braced.loads(v)) == want, kind
+
+
+@pytest.mark.parametrize("name", _suite("n_"))
+def test_jsontestsuite_reject(name):
+    raw = (ORJSON_DATA / "parsing" / name).read_bytes()
+    for _, v in variants(raw):
+        with pytest.raises(braced.JSONDecodeError):
+            braced.loads(v)
+
+
+@pytest.mark.parametrize("name", _suite("i_"))
+def test_jsontestsuite_implementation_defined(name):
+    orjson = needs.module("orjson")
+    check_same(orjson, (ORJSON_DATA / "parsing" / name).read_bytes())
+
+
+def test_suites_are_complete():
+    needs.data()
+    assert len(_suite("y_")) >= 90 and len(_suite("n_")) >= 180 and len(_suite("i_")) >= 30
+
+
+@pytest.mark.parametrize("sub", ["jsonchecker", "roundtrip", "transform"])
+def test_other_upstream_data(sub):
+    needs.data()
+    orjson = needs.module("orjson")
+    files = [p for p in sorted((ORJSON_DATA / sub).iterdir()) if p.is_file()]
+    assert files
+    for p in files:
+        check_same(orjson, p.read_bytes())
+
+
+@pytest.mark.parametrize("name", FIXTURE_NAMES)
+def test_fixtures(name):
+    needs.data()
+    raw = (FIXTURES / f"{name}.json").read_bytes()
+    want = exact(std_loads(raw))
+    for kind, v in variants(raw):
+        assert exact(braced.loads(v)) == want, kind
+    for indent in (None, 1, 2, 4, "\t", 17, 33):
+        again = json.dumps(json.loads(raw), indent=indent).encode()
+        assert exact(braced.loads(again)) == want
+
+
+# ---- values ----------------------------------------------------------------
+
+@pytest.mark.parametrize("doc,want", [
+    ("null", None), ("true", True), ("false", False), ("0", 0), ('""', ""), ("[]", []), ("{}", {}),
+    (" \t\r\n[ ] \n", []), ("[ [ ] , { } ]", [[], {}]), ('{"a":1,"a":2}', {"a": 2}),
+    ('{"":{"":[""]}}', {"": {"": [""]}}), ("[1,2]", [1, 2]), ("[1 , 2]", [1, 2]), ("[1, 2,3]", [1, 2, 3]),
+    ("[1.5,-2]", [1.5, -2]), ("[1,[2,3]]", [1, [2, 3]]), ("[1]", [1]), ('[1,"a"]', [1, "a"]),
+    (r'"\"\\\/\b\f\n\r\t\u00e9\ud83d' + r'\ude80"', "\"\\/\b\f\n\r\té🚀"), (r'"\u0000"', "\0"),
+])
+def test_values(doc, want):
+    for _, v in variants(doc.encode()):
+        assert exact(braced.loads(v)) == exact(want)
+
+
+def test_duplicate_keys_last_wins_first_position():
+    assert list(braced.loads('{"a":1,"b":2,"a":3,"c":4,"b":5}').items()) == [("a", 3), ("b", 5), ("c", 4)]
+    many = "{" + ",".join('"k%d":%d' % (i % 7, i) for i in range(1000)) + "}"
+    assert braced.loads(many) == json.loads(many)
+
+
+def test_containers_of_every_size():
+    """Covers stack growth, dict presizing classes and early-created parents."""
+    for n in list(range(0, 100)) + [511, 512, 513, 1023, 1025, 5000]:
+        for child in (1, "s", [], {}, [1], {"k": 1}):
+            a = [child] * n
+            d = {"k%d" % i: child for i in range(n)}
+            mixed = [1] * n + [child] + [2]
+            for obj in (a, d, mixed, {"x": d, "y": a}, [a, d]):
+                got = braced.loads(json.dumps(obj))
+                assert exact(got) == exact(obj)
+
+
+def test_results_are_fresh_and_mutable():
+    doc = b'{"a":[],"b":{},"c":[[]]}'
+    x, y = braced.loads(doc), braced.loads(doc)
+    x["a"].append(1)
+    x["b"]["z"] = 1
+    x["c"][0].append(1)
+    x["new"] = 1
+    assert y == braced.loads(doc) == {"a": [], "b": {}, "c": [[]]}
+
+
+def test_dicts_stay_usable_after_parsing():
+    d = braced.loads(json.dumps({"k%d" % i: {"v": [i]} for i in range(50)}))
+    for i in range(50, 500):
+        d["k%d" % i] = i
+    for i in range(0, 500, 2):
+        del d["k%d" % i]
+    assert sorted(d) == sorted("k%d" % i for i in range(1, 500, 2))
+
+
+# ---- input types -----------------------------------------------------------
+
+def test_wrong_types():
+    class S(str):
+        pass
+
+    for v in (None, 1, 1.5, [], {}, (), object(), S("[1]"), type):
+        with pytest.raises(braced.JSONDecodeError, match="Input must be bytes, bytearray, memoryview, or str"):
+            braced.loads(v)
+
+
+def test_signature():
+    with pytest.raises(TypeError):
+        braced.loads()
+    with pytest.raises(TypeError):
+        braced.loads("1", "2")
+    with pytest.raises(TypeError):
+        braced.loads(obj="1")
+
+
+def test_surrogates_in_str_are_rejected():
+    for s in ('"\ud800"', '"\ud83d' + '\ude80"', '"\udcff"', "\udcff", '["a", "\ud800"]'):
+        with pytest.raises(braced.JSONDecodeError) as e:
+            braced.loads(s)
+        assert e.value.__cause__ is None and e.value.__context__ is None
+
+
+# ---- errors ----------------------------------------------------------------
+
+ERRORS = [
+    ("", "Input is a zero-length, empty document", 0),
+    (" \n ", "input data is empty", 0),
+    ("[", "unexpected end of data", 1),
+    ("[1,]", "trailing comma is not allowed", 2),
+    ("[1 ,\n ]", "trailing comma is not allowed", 3),
+    ('{"a":1,}', "trailing comma is not allowed", 6),
+    ("[,]", "unexpected character, expected a JSON value", 1),
+    ("{,}", "unexpected character, expected a string key", 1),
+    ("[1 2]", "unexpected character, expected ',' or ']'", 3),
+    ('{"a" 1}', "unexpected character, expected ':' after key", 5),
+    ('{"a":1]', "unexpected character, expected ',' or '}'", 6),
+    ("[]]", "unexpected content after document", 2),
+    ("tru", "unexpected end of data", 3),
+    ("trux", "invalid literal, expected 'true'", 0),
+    ("[01]", "number with leading zero is not allowed", 1),
+    ("[-]", "no digit after sign", 2),
+    ("[1.]", "no digit after decimal point", 3),
+    ("[1e]", "no digit after exponent sign", 3),
+    ("[1e999]", "number is infinity when parsed as double", 1),
+    ('"\t"', "unexpected control character in string", 1),
+    (r'"é\x"', "invalid escaped sequence in string", 2),
+    (r'"\ud800"', "no low surrogate in string", 1),
+    (r'"\ud800' + r'\u0041"', "invalid low surrogate in string", 1),
+    (r'"\udc00"', "invalid high surrogate in string", 1),
+    (chr(0xfeff) + "[]", "UTF-8 byte order mark (BOM) is not supported", 0),
+    ('["日本","🚀", x]', "unexpected character, expected a JSON value", 11),
+]
+
+
+@pytest.mark.parametrize("doc,msg,pos", ERRORS)
+def test_error_message_and_position(doc, msg, pos):
+    for _, v in variants(doc.encode()):
+        with pytest.raises(braced.JSONDecodeError) as e:
+            braced.loads(v)
+        assert (e.value.msg, e.value.pos) == (msg, pos)
+        assert isinstance(e.value, json.JSONDecodeError) and isinstance(e.value, ValueError)
+        assert e.value.doc == (doc if doc else "")
+    # The same error deep inside a long document, i.e. not in the tail buffer.
+    if doc.strip() and pos and not doc.startswith('"') and doc != "[]]":
+        long = '["%s",' % ("é" * 300) + doc
+        with pytest.raises(braced.JSONDecodeError) as e:
+            braced.loads(long + " " * 300 if msg != "unexpected end of data" else long)
+        assert (e.value.msg, e.value.pos) == (msg, pos + 304)
+
+
+def test_errors_match_orjson():
+    orjson = needs.module("orjson")
+    for doc, _, _ in ERRORS:
+        check_same(orjson, doc.encode())
+
+
+def test_line_and_column():
+    with pytest.raises(braced.JSONDecodeError) as e:
+        braced.loads('{\n  "a": "é",\n  "b": x\n}')
+    assert (e.value.lineno, e.value.colno, e.value.pos) == (3, 8, 21)
+
+
+def test_outcome_helper_distinguishes_types():
+    assert exact(1) != exact(1.0) != exact(True) and exact(0.0) != exact(-0.0)
+    assert outcome(braced.loads, "x")[0] is ERR
+
+
+def test_repeated_import_is_harmless():
+    import importlib
+    import braced._braced as core
+    importlib.reload(core)
+    assert braced.loads('{"a":[1,"xy"]}') == {"a": [1, "xy"]}

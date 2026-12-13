@@ -1,0 +1,14 @@
+# Changelog
+
+Notable changes to braced. Versions follow [Semantic Versioning](https://semver.org); before 1.0, a minor version may change
+behaviour.
+
+## 0.1.0 (not released yet)
+
+First version.
+
+- `loads`, written in C, and `dumps`, written in Rust, with orjson's interface: the `OPT_*` flags, `default`, `Fragment`,
+  `JSONEncodeError` and `JSONDecodeError`. The differences are listed in [docs/compatibility.md](docs/compatibility.md).
+- `OPT_CACHE_UTF8`, which orjson does not have: keeps the UTF-8 form of non-ASCII strings for later calls.
+- CPython 3.10 to 3.15 on Linux (glibc and musl) and macOS, on x86-64 and arm64.
+- Not supported: NumPy arrays, Windows, free-threaded Python and subinterpreters.

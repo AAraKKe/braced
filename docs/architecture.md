@@ -1,0 +1,249 @@
+# Architecture
+
+How braced is built and why. For the security view of the same design see [security.md](security.md);
+for the build itself see [building.md](building.md).
+
+## Overview
+
+braced is one Python package with two extension modules:
+
+| Module | Language | Contains |
+|---|---|---|
+| `braced._braced` | C ([`csrc/common`](../csrc/common), [`csrc/loads`](../csrc/loads)) | `loads`, `Fragment`, the two exception classes, the `OPT_*` constants |
+| `braced._dumps_rs` | Rust ([`rust/`](../rust)) | `dumps` |
+
+```mermaid
+flowchart LR
+    P["braced/__init__.py"] --> C["_braced (C)<br/>loads, Fragment,<br/>exceptions, options"]
+    P --> R["_dumps_rs (Rust)<br/>dumps"]
+    R -- "takes Fragment and<br/>JSONEncodeError from" --> C
+```
+
+Both are required. If either module cannot be imported, `import braced` fails; there is no pure-Python
+version and no fallback from one implementation to another. A missing or broken module is therefore an
+error at import, never a silent change of behaviour or speed.
+
+The two halves use different languages because they do different work:
+
+- `loads` runs no Python code of its own accord and produces only exact built-in types. Most of its
+  time goes into creating objects through CPython's own C interface.
+- `dumps` walks objects that belong to the caller and may call Python code at many points. Object
+  lifetimes are the difficult part, and Rust's borrow checker can check them.
+
+There is also a C `dumps` in [`csrc/dumps`](../csrc/dumps). It is a test oracle: it is not compiled into
+the default build or the wheels, supports fewer types, and is selected only by `BRACED_DUMPS=c` in a
+development build.
+
+## Module life cycle
+
+Both modules work in the main interpreter only and refuse to load in a subinterpreter. The caches, the
+exception classes and the tables of type pointers are shared by the whole process and are protected by the
+global interpreter lock (GIL). Free-threaded builds of CPython are not supported for the same reason.
+
+State is released when the interpreter ends, so a program that embeds Python can finalize it and start it
+again ([`tests/test_loads_reinit.py`](../tests/test_loads_reinit.py),
+[`tests/test_dumps_rs_interpreters.py`](../tests/test_dumps_rs_interpreters.py)).
+
+## `loads`
+
+```mermaid
+flowchart TD
+    I["input"] --> T{"type"}
+    T -- "exact bytes or str" --> IP["parsed in place"]
+    T -- "bytearray, memoryview,<br/>other buffers" --> CP["private copy"]
+    IP --> PA["parser: one pass,<br/>no intermediate tree"]
+    CP --> PA
+    PA --> S["strings: UTF-8 check,<br/>escapes"]
+    PA --> N["numbers"]
+    S --> K["key and string caches"]
+    PA --> O["container filled at its<br/>closing bracket"]
+    N --> O
+    K --> O
+    O --> F{"fast objects on?"}
+    F -- yes --> D["filled directly"]
+    F -- no --> E["exported C functions"]
+```
+
+### Input
+
+`bytes` and `str` cannot change, so they are parsed where they are. Anything else is read through the
+buffer protocol and copied first, because its contents could change during the parse. See
+[`loads.c`](../csrc/loads/loads.c).
+
+### Bounded reading
+
+The parser reads blocks of fixed size, for example 16 bytes, without checking each byte. This is sound only
+if the bytes exist, so [`reader.h`](../csrc/loads/reader.h) sets a rule: at the start of every key and element at
+least 128 bytes are readable, and anything of unbounded length checks the limit at each step. When fewer remain, the rest of the input is copied into a
+zero-filled buffer on the stack and parsing goes on there. Nothing relies on the bytes behind the caller's
+object. Sanitizer builds check the rule with assertions.
+
+SIMD code exists for little-endian AArch64 (NEON). All other machines, x86-64 included, use portable C.
+
+### Parser
+
+[`parser.c`](../csrc/loads/parser.c) goes from bytes to Python objects in one pass. It is iterative: open
+containers are in a fixed array with room for 1024 levels, so nesting in the input does not consume native
+stack. Finished values wait on a value stack of owned references, and a list or dict is filled at its closing
+bracket, when its size is known. (A container that holds others is created empty before them, because the garbage
+collector handles that order faster.) On an error all references are released in one place.
+
+### Numbers and strings
+
+Floats use the Eisel-Lemire algorithm, with code derived from fast_float; the cases it cannot decide go to CPython's own conversion. Integers
+outside the range of 64 bits become the nearest float. Strings must be valid UTF-8, and lone surrogate
+escapes are rejected.
+
+### Caches
+
+Objects in JSON documents repeat the same keys, and creating a `str` is expensive compared with finding one.
+
+| Cache | Holds |
+|---|---|
+| Keys | up to 2048 keys of at most 64 bytes |
+| Strings | up to 1024 ASCII values of 1 to 15 bytes, stored when seen a second time |
+| Integers | recently seen small integers |
+| Shapes | sequences of keys, see below |
+
+A hash selects the cache slot and nothing else. A hit requires equal length and equal bytes, so a hash
+collision costs time and cannot change the result. See [`cache.h`](../csrc/loads/cache.h).
+
+A *shape* is a known sequence of keys. After a key, the parser compares the input with the key that followed
+last time, including its closing quote, and skips the general path if the bytes are equal. If a whole object
+has a known sequence, its dict can be built from a prepared key table. Documents without repeated structure
+switch this off for themselves. See [`shape.h`](../csrc/loads/shape.h).
+
+The caches live as long as the interpreter, and so do the keys and short strings in them.
+
+### Fast objects
+
+Building a list or dict through the public C functions repeats checks that are not needed for an object nobody
+else can see yet. On CPython releases that were tested, `loads` fills these objects directly. Everything that
+depends on CPython's private structures is in [`fastobj.c`](../csrc/loads/fastobj.c), in three features:
+
+| Feature | What it does | CPython |
+|---|---|---|
+| `list` | fills the item array of a new list | 3.10 and later |
+| `dict` | builds a dict from a prepared key table | 3.11 and later |
+| `gc` | hands new containers to the garbage collector's next generation when a collection is due anyway | 3.12, 3.13, 3.14.5 and later, 3.15 |
+
+A feature is active only if all of these hold:
+
+1. It was compiled in: a listed minor version, 64-bit, not a debug or free-threaded build.
+2. Both the release braced was built with and the release it runs on are in `BR_TESTED_RELEASES` in
+   [`fastobj.h`](../csrc/loads/fastobj.h). Pre-releases never are.
+3. A self-test at import passes. It first only reads objects that CPython made and compares them with the
+   expected layout; after that it builds some and compares those.
+
+```mermaid
+flowchart LR
+    A["compiled in?"] -- yes --> B["both releases<br/>tested?"] -- yes --> C["self-test<br/>passes?"] -- yes --> ON["fast objects"]
+    A -- no --> OFF["exported functions:<br/>same results, slower"]
+    B -- no --> OFF
+    C -- no --> OFF
+```
+
+On a release that braced has not seen, `loads` therefore works and returns the same objects, only more
+slowly. To see what is active:
+
+```python
+import braced
+braced._braced.fast_objects       # names of the active features
+braced._braced.fast_objects_off   # the others, with the reason
+```
+
+Two environment variables, read at import, change the decision:
+
+- `BRACED_SAFE_OBJECTS=1` turns all three features off. It wins over the other one.
+- `BRACED_UNTESTED_OBJECTS=1` drops condition 2 for final releases of a listed minor version. It is meant for
+  testing a new release ([procedure](building.md#listing-a-new-cpython-release-as-tested)).
+
+Apart from this file, the parser uses two private functions that CPython exports
+(`_PyDict_NewPresized`, `_PyDict_SetItem_Take2`), each only on the minor versions it was checked against.
+
+## `dumps`
+
+Four crates separate the logic from the code that touches Python:
+
+| Crate | Task | `unsafe` |
+|---|---|---|
+| [`braced-core`](../rust/braced-core) | traversal, options, strings, numbers, dates, output buffer | `#![forbid(unsafe_code)]` |
+| [`braced-tables`](../rust/braced-tables) | constant tables | denied, except for the attribute that places two tables in a section |
+| [`braced-simd`](../rust/braced-simd) | a 16-byte vector type with a safe interface: NEON or portable | the NEON code, and one block in `lib.rs` |
+| [`braced-py`](../rust/braced-py) | the extension module: everything that touches CPython | in four files |
+
+```mermaid
+flowchart TD
+    Core["braced-core<br/>(no unsafe code)"] -- "Host trait" --> Py["braced-py"]
+    Core --> Simd["braced-simd"]
+    Core --> Tab["braced-tables"]
+    Py --> CP["CPython"]
+```
+
+### The `Host` trait
+
+`braced-core` does not know Python. It sees the object graph through the `Host` trait
+([`host.rs`](../rust/braced-core/src/host.rs)), which hands out two kinds of handle:
+
+- `Ref<'q, K>` is a borrowed reference. It is cheap, and it exists only while the host is borrowed shared.
+- `Held<K>` owns a reference and can be kept.
+
+### The rule for references
+
+A Python callback can change or free any object. So every operation that may run Python code (calling
+`default`, reading an attribute, asking for a UTC offset, giving up a reference) takes the host by `&mut`. In
+Rust that ends all shared borrows, which means that every `Ref` obtained before such a call is unusable after
+it:
+
+```rust
+let item = host.list_item(&list, 0);   // a Ref: borrows `host`
+let result = host.call_default(&arg)?; // needs `&mut host`
+use_it(item);                          // does not compile: `item` is still borrowed
+```
+
+The code must take a `Held` before the call or look the object up
+again after it. Documentation tests with `compile_fail` keep this rule from being lost.
+
+The traversal also re-reads the length of a list after each callback. A list that shrank ends early, and one that grew
+is written up to its original length. A dict whose size changed raises `RuntimeError`, as iteration in Python does.
+
+### Output buffer
+
+`braced-core` writes through safe slices ([`out.rs`](../rust/braced-core/src/out.rs)). Each token, for example
+a number with the comma before it, asks for a fixed-size array at the start of the free part of the buffer. If
+there is not enough room, the buffer grows first. No code relies on space that was reserved earlier for
+several elements, and there is no unchecked store. Short results are collected in a buffer that the thread
+keeps; longer ones go into growing `bytes` blocks.
+
+### Owed references
+
+Holding a reference to each open container would mean writing to the header of every container in the
+document. `braced-py` notes such references instead, and takes them only before something that can run Python
+code. Most documents never need them. The step that takes them, `Gil::settle`, is in
+[`object.rs`](../rust/braced-py/src/object.rs) together with the other invariants of the `unsafe` code.
+
+### Checking CPython's layouts
+
+`braced-py` reads a number of CPython structures. [`build.rs`](../rust/braced-py/build.rs) has the C compiler
+evaluate the same offsets from the headers of the target Python, and the build fails if they differ from
+[`layout.rs`](../rust/braced-py/src/layout.rs). The C compiler checks the declared functions as well. What it
+cannot evaluate is compared at import, and a difference raises `ImportError`.
+
+### Depth, stack and panics
+
+Containers may nest 254 levels deep. Before callbacks and at intervals during the descent, the code compares
+the stack pointer with the end of the thread's stack and raises `RecursionError` while there is still room
+([`stack.rs`](../rust/braced-py/src/stack.rs)). A Rust panic, which would be a bug in braced, is caught and
+becomes `SystemError`.
+
+## Build variants
+
+| Variant | Purpose | How |
+|---|---|---|
+| Default | `pip install .`, any stable Rust from 1.89 | nothing to set |
+| Small | the released wheels: same code, with a reduced Rust standard library | `BRACED_RUST_STD=private` |
+| Development | adds the C `dumps` as a test oracle | `make build` |
+| Sanitizer | the C module with AddressSanitizer and UBSan | `make asan` |
+| Test variants | no SIMD, all cached strings in one slot, no fast objects | `BRACED_DEFINES` |
+
+[building.md](building.md) describes them in detail.

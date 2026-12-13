@@ -1,0 +1,18 @@
+name: Performance report
+description: A document or object for which braced is slower than expected
+labels: [performance]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What is slow
+      description: The kind of document or objects, and a script that measures it (against orjson if you can).
+      render: python
+    validations:
+      required: true
+  - type: input
+    id: python
+    attributes:
+      label: braced version, Python and platform
+    validations:
+      required: true

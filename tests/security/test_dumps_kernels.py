@@ -1,0 +1,39 @@
+"""Builds and runs fuzz/dumps_kernels.c under ASan + UBSan: kernels never read outside the source
+string or write outside their stated bound, and SIMD equals the portable code."""
+
+import os
+import subprocess
+import sysconfig
+
+import pytest
+
+import needs
+
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+
+def sanitizing_compiler():
+    """GCC's sanitizer runtimes are separate packages on many systems."""
+    cc = needs.compiler()
+    p = subprocess.run([cc, "-fsanitize=address,undefined", "-x", "c", "-", "-o", os.devnull],
+                       input="int main(void) { return 0; }", capture_output=True, text=True)
+    return cc if p.returncode == 0 else needs.missing("a C compiler with ASan and UBSan")
+
+
+@pytest.mark.parametrize("defines", [(), ("BRACED_NO_SIMD",),
+                                     ("BRACED_NO_SIMD", "BRACED_NO_INT128")])
+def test_kernels(tmp_path, defines):
+    cc, exe = sanitizing_compiler(), tmp_path / "kernels"
+    # A sanitizer runtime preloaded for the interpreter must not end up in the compiler: GCC leaks.
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("DYLD_", "LD_PRELOAD"))}
+    # The last one is off on macOS anyway, and takes 70 times as long with GCC on Linux.
+    env["ASAN_OPTIONS"] = "abort_on_error=0:detect_stack_use_after_return=0"
+    subprocess.run(
+        [cc, "-std=c11", "-g", "-O1", "-fsanitize=address,undefined",
+         "-fno-sanitize-recover=undefined", *("-D" + d for d in defines),
+         "-I" + sysconfig.get_path("include"), "-Icsrc/common", "-Icsrc/dumps",
+         "fuzz/dumps_kernels.c", "-o", str(exe)],
+        cwd=ROOT, env=env, check=True)
+    p = subprocess.run([str(exe), os.environ.get("BRACED_KERNEL_ITERATIONS", "50000")],
+                       capture_output=True, text=True, env=env)
+    assert p.returncode == 0, p.stderr[-4000:]

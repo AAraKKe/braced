@@ -1,0 +1,38 @@
+name: Bug report
+description: Wrong output, an unexpected exception, or a difference from orjson
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        A crash, a hang or memory corruption is a security problem: please report it privately
+        through **Security > Report a vulnerability** instead of opening an issue.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happens
+      description: A minimal script that shows the problem, its output, and what you expected.
+      render: python
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: braced version
+      placeholder: python -c "import braced; print(braced.__version__)"
+    validations:
+      required: true
+  - type: input
+    id: python
+    attributes:
+      label: Python and platform
+      description: Output of `python -VV`, and the operating system and CPU architecture.
+    validations:
+      required: true
+  - type: dropdown
+    id: orjson
+    attributes:
+      label: Does orjson behave differently for the same input?
+      options: ["Yes", "No", "Not checked"]
+    validations:
+      required: true

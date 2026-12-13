@@ -1,0 +1,143 @@
+//! The NEON backend agrees with the safe reference on every operation.
+use braced_simd::portable::{U8x16 as B, U16x8 as B16, U32x4 as B32};
+use braced_simd::{U8x16 as A, U16x8 as A16, U32x4 as A32};
+
+struct Rng(u64);
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let z = (self.0 ^ self.0 >> 30).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        let z = (z ^ z >> 27).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ z >> 31
+    }
+    fn bytes(&mut self) -> [u8; 16] {
+        let (a, b) = (self.next().to_le_bytes(), self.next().to_le_bytes());
+        core::array::from_fn(|i| if i < 8 { a[i] } else { b[i - 8] })
+    }
+}
+fn a(v: A) -> [u8; 16] {
+    let mut d = [0; 16];
+    v.store(&mut d);
+    d
+}
+fn b(v: B) -> [u8; 16] {
+    let mut d = [0; 16];
+    v.store(&mut d);
+    d
+}
+const N: usize = if cfg!(miri) { 20 } else { 300_000 };
+
+#[test]
+fn bytes() {
+    let mut r = Rng(1);
+    for c in 0..=255u8 {
+        let v = [c; 16];
+        assert_eq!(a(A::load(&v).escapes()), b(B::load(&v).escapes()));
+        assert_eq!(a(A::load(&v).escapes())[0] == 0xff, c < 0x20 || c == b'"' || c == b'\\');
+        assert_eq!(a(A::load(&v).high())[0] == 0xff, c >= 0x80);
+    }
+    for _ in 0..N {
+        let (x, y, i) = (r.bytes(), r.bytes(), r.bytes().map(|b| b & 63));
+        let (p, q) = (A::load(&x), B::load(&x));
+        assert_eq!(a(p), x);
+        assert_eq!(a(p.or(A::load(&y))), b(q.or(B::load(&y))));
+        assert_eq!(a(p.escapes()), b(q.escapes()));
+        assert_eq!(a(p.high()), b(q.high()));
+        assert_eq!(a(p.nonzero()), b(q.nonzero()));
+        assert_eq!(p.high().nibbles(), q.high().nibbles());
+        assert_eq!(p.low_half(), q.low_half());
+        assert_eq!(p.high_half(), q.high_half());
+        assert_eq!(a(p.lookup(A::load(&i))), b(q.lookup(B::load(&i))));
+        assert_eq!(a(p.lookup2(A::load(&y), A::load(&i))), b(q.lookup2(B::load(&y), B::load(&i))));
+        assert_eq!(a(A::from_halves(1, r.0)), b(B::from_halves(1, r.0)));
+        assert_eq!(a(A::splat(x[0])), b(B::splat(x[0])));
+        assert_eq!(a(p.lookup_or(A::load(&i), A::load(&y))), b(q.lookup_or(B::load(&i), B::load(&y))));
+        assert_eq!(a(p.widen().0.to_bytes()), b(q.widen().0.to_bytes()));
+        assert_eq!(a(p.widen().1.to_bytes()), b(q.widen().1.to_bytes()));
+        assert_eq!(a(A16::from_bytes(p).to_bytes()), x);
+        assert_eq!(b(B16::from_bytes(q).to_bytes()), x);
+    }
+}
+
+#[test]
+fn digits() {
+    let mut r = Rng(2);
+    for i in 0..N as u64 {
+        let v = match i % 3 {
+            0 => r.next() % 10u64.pow(16),
+            1 => 10u64.pow((i % 17) as u32).saturating_sub(i / 3 % 2).min(10u64.pow(16) - 1),
+            _ => r.next() % 10u64.pow((r.0 % 16 + 1) as u32),
+        };
+        let want: [u8; 16] = format!("{v:016}").into_bytes().try_into().unwrap();
+        assert_eq!(a(A::digits16(v)), want.map(|c| c - b'0'), "{v}");
+        assert_eq!(b(B::digits16(v)), want.map(|c| c - b'0'), "{v}");
+    }
+}
+
+#[test]
+fn units() {
+    let mut r = Rng(3);
+    for n in 0..N {
+        let mask = [0x7f, 0xff, 0x7ff, 0xffff][n % 4];
+        let x: [u16; 8] = core::array::from_fn(|_| r.next() as u16 & mask);
+        let (p, q) = (A16::load(&x), B16::load(&x));
+        assert_eq!((p.max(), p.min()), (q.max(), q.min()));
+        assert_eq!((p.any_escape(), p.any_surrogate()), (q.any_escape(), q.any_surrogate()), "{x:x?}");
+        assert_eq!(p.any_escape() || p.any_surrogate(), x.iter().any(|&c| special(c as u32)));
+        let (mut c, mut d) = ([0; 24], [0; 24]);
+        p.utf8_3(&mut c);
+        q.utf8_3(&mut d);
+        assert_eq!(c, d);
+        let y = x.map(|u| u & 0x7ff);
+        let ((e, m), (f, k)) = (A16::load(&y).utf8_1_2(), B16::load(&y).utf8_1_2());
+        assert_eq!((a(e), m), (b(f), k));
+        let text: Vec<u8> = (0..8).flat_map(|i| a(e)[2 * i..2 * i + 1 + (m >> i & 1) as usize].to_vec()).collect();
+        assert_eq!(text, String::from_utf16(&y).unwrap().as_bytes());
+        let (lo, hi) = (p.widen().0, p.widen().1);
+        assert_eq!(wide(lo.utf8_1_4()), wide_b(q.widen().0.utf8_1_4()));
+        assert_eq!(wide(hi.utf8_1_4()), wide_b(q.widen().1.utf8_1_4()));
+    }
+}
+
+fn special(c: u32) -> bool {
+    c < 0x20 || c == 0x22 || c == 0x5c || (0xd800..0xe000).contains(&c)
+}
+/// The bytes that count.
+fn pick(bytes: [u8; 16], code: u8) -> Vec<u8> {
+    (0..4).flat_map(|i| bytes[4 * i + 3 - (code >> (2 * i) & 3) as usize..4 * i + 4].to_vec()).collect()
+}
+fn wide((v, code): (A, u8)) -> Vec<u8> {
+    pick(a(v), code)
+}
+fn wide_b((v, code): (B, u8)) -> Vec<u8> {
+    pick(b(v), code)
+}
+
+#[test]
+fn code_points() {
+    let mut r = Rng(4);
+    for n in 0..N {
+        let limit = [0x80, 0x800, 0x1_0000, 0x11_0000][n % 4];
+        let x: [u32; 4] = core::array::from_fn(|_| (r.next() % limit) as u32);
+        let (p, q) = (A32::load(&x), B32::load(&x));
+        assert_eq!((p.any_special(), q.any_special()), (x.iter().any(|&c| special(c)), q.any_special()));
+        assert_eq!(p.any_special(), q.any_special());
+        assert_eq!(wide(p.utf8_1_4()), wide_b(q.utf8_1_4()), "{x:x?}");
+        if let Some(s) = x.iter().map(|&c| char::from_u32(c)).collect::<Option<String>>() {
+            assert_eq!(wide(p.utf8_1_4()), s.as_bytes());
+        }
+    }
+}
+
+#[test]
+fn tails() {
+    let data: [u8; 48] = core::array::from_fn(|i| i as u8 + 1);
+    for end in 16..=48 {
+        for n in 0..=16 {
+            let end = data[..end].as_ptr_range().end;
+            // SAFETY: the 16 bytes before `end` are part of `data`.
+            let (x, y) = unsafe { (braced_simd::tail(end, n), braced_simd::portable_tail(end, n)) };
+            assert_eq!(a(x)[16 - n..], b(y)[16 - n..]);
+        }
+    }
+}

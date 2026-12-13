@@ -1,0 +1,23 @@
+#!/bin/sh
+# Rust tests: rust/test.sh [cargo arguments], or rust/test.sh miri [cargo arguments].
+# PY selects the Python whose layouts are used, python3 by default. Miri (needs a nightly toolchain with
+# the component miri) runs no C code and takes the minor version in BRACED_MIRI_MINOR, 14 by default.
+# BRACED_MIRI_TOOLCHAIN names another toolchain for it than `nightly`.
+set -e
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+PY="${PY:-python3}"
+export BRACED_PYTHON_INCLUDE="$("$PY" -c 'import sysconfig; print(sysconfig.get_config_var("INCLUDEPY"))')"
+BR_ROOT="$ROOT"; . "$ROOT/tools/rustenv.sh"
+TARGET="${BUILD:-$ROOT/build}/rust/test"
+case "$TARGET" in /*) ;; *) TARGET="$PWD/$TARGET" ;; esac
+export CARGO_TARGET_DIR="$TARGET"
+cd "$ROOT/rust"
+export RUST_MIN_STACK=67108864   # 254 nested levels of unoptimised frames
+if [ "$1" = miri ]; then
+    shift
+    nightly="${BRACED_MIRI_TOOLCHAIN:-nightly}"
+    export MIRI_SYSROOT="$CARGO_TARGET_DIR/miri-sysroot"
+    [ -d "$MIRI_SYSROOT" ] || cargo "+$nightly" miri setup
+    exec cargo "+$nightly" miri test "$@"
+fi
+exec cargo test "$@"

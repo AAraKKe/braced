@@ -1,0 +1,807 @@
+"""Hostile objects for every type that the Rust `dumps` adds to the C one.
+
+The rule under test: whatever Python code runs in the middle of a call (and every kind of call into
+Python below can be made to do it), the containers being serialised may be cleared, shrunk or
+replaced, and the outcome is correct output or an exception. Same runner as test_dumps_hostile."""
+
+import os
+import subprocess
+import sys
+
+import pytest
+
+import braced
+
+from test_dumps_hostile import child_env, run
+
+pytestmark = pytest.mark.skipif(braced.dumps.__module__ != "braced._dumps_rs", reason="Rust dumps not in use")
+
+SANITIZED = "asan" in child_env().get("DYLD_INSERT_LIBRARIES", "") + os.environ.get("LD_PRELOAD", "")
+
+TOOLS = """
+import dataclasses, datetime, enum, json, uuid
+from braced import *
+assert braced.dumps.__module__ == "braced._dumps_rs"
+UTC = datetime.timezone.utc
+NOON = datetime.datetime(2020, 1, 2, 12)
+
+# Each trigger returns an object (or key) for which dumps calls `act` while it is serialised.
+def t_default(act):
+    return X(), {"default": lambda o: act()}
+def t_default_raises(act):
+    def default(o): act(); raise ValueError
+    return X(), {"default": default}
+def t_enum(act):
+    class E(enum.Enum):
+        A = 1
+        @property
+        def value(self): act(); return ["v", {"k": 1.5}]
+    return E.A, {}
+def t_enum_raises(act):
+    class E(enum.Enum):
+        A = 1
+        @property
+        def value(self): act(); raise ValueError
+    return E.A, {}
+def t_dataclass_dict(act):
+    @dataclasses.dataclass
+    class D:
+        a: object
+        @property
+        def __dict__(self): act(); return {"a": [1], "b": "x" * 50}
+    return D.__new__(D), {}
+def t_dataclass_dict_raises(act):
+    @dataclasses.dataclass
+    class D:
+        __slots__ = ("a",)
+        a: object
+        @property
+        def __dict__(self): act(); raise ValueError
+    return D([1]), {}
+def t_slots(act):
+    @dataclasses.dataclass
+    class D:
+        a: int
+        __slots__ = ("b",)
+        @property
+        def a(self): act(); return ["a" * 50]
+        @a.setter
+        def a(self, v): pass
+    return D(1), {}
+def t_slots_raises(act):
+    @dataclasses.dataclass
+    class D:
+        a: int
+        __slots__ = ()
+        @property
+        def a(self): act(); raise ValueError
+        @a.setter
+        def a(self, v): pass
+    return D(1), {}
+def t_field_type(act):
+    class Field:
+        @property
+        def _field_type(self): act(); return dataclasses._FIELD
+    class D:
+        __slots__ = ("a",)
+        __dataclass_fields__ = {"a": Field(), "b": Field()}
+    d = D(); d.a = "x" * 50; D.b = 2
+    return d, {}
+def t_namespace_eq(act):
+    class Key:
+        def __hash__(self): return hash("__dataclass_fields__")
+        def __eq__(self, other): act(); return False
+    ns = {Key(): 1}
+    return type("C", (), ns)(), {"default": lambda o: "c"}
+class TZ(datetime.tzinfo):
+    def __init__(self, f): self.f = f
+    def utcoffset(self, dt): return self.f()
+    def dst(self, dt): return None
+def t_utcoffset(act):
+    return NOON.replace(tzinfo=TZ(lambda: act() or datetime.timedelta(hours=1))), {}
+def t_utcoffset_raises(act):
+    def f(): act(); raise ValueError
+    return NOON.replace(tzinfo=TZ(f)), {}
+def t_utcoffset_none(act):
+    return NOON.replace(tzinfo=TZ(lambda: act())), {}
+def t_tz_getattr(act):
+    class Z(TZ):
+        def __getattr__(self, name): act(); raise AttributeError(name)
+    return NOON.replace(tzinfo=Z(lambda: datetime.timedelta(0))), {}
+def t_normalize(act):
+    class Z(TZ):
+        def normalize(self, dt): act(); return NOON.replace(tzinfo=UTC)
+    return NOON.replace(tzinfo=Z(None)), {}
+def t_convert(act):
+    class Z(TZ):
+        convert = None
+    return NOON.replace(tzinfo=Z(lambda: act() or datetime.timedelta(0))), {}
+def t_del(act):
+    class Dying:
+        def __del__(self): act()
+    class E(enum.Enum):
+        A = 1
+        @property
+        def value(self):
+            d = Dying(); r = ["x"]; r.append(Sub([d])); return r
+    class Sub(list): pass
+    return E.A, {"default": lambda o: 1}
+TRIGGERS = [v for k, v in list(globals().items()) if k.startswith("t_")]
+
+def outcome(root, **kwargs):
+    try:
+        out = dumps(root, **kwargs)
+    except (JSONEncodeError, RuntimeError) as e:
+        return e
+    json.loads(out)
+    return out
+def outcome2(f):
+    try: return f()
+    except (JSONEncodeError, RuntimeError, RecursionError) as e: return e
+def fresh(n=40): return ["filler %d" % i * 3 for i in range(n)]
+"""
+
+CASES = {
+    "every_callback_mutates_every_container": """
+def mutations(box):
+    def clear(): box[0].clear()
+    def shrink():
+        c = box[0]
+        if isinstance(c, list): del c[2:]
+        else:
+            for k in list(c)[2:]: del c[k]
+    def replace():
+        c = box[0]
+        if isinstance(c, list): c[:] = fresh(len(c))
+        else:
+            n = len(c); c.clear(); c.update((k, k) for k in fresh(n))
+    def grow():
+        c = box[0]
+        if len(c) > 2000: return
+        if isinstance(c, list): c.extend(fresh())
+        else: c.update((k + str(len(c)), k) for k in fresh())
+    def churn():
+        clear(); gc.collect(); box.append([bytearray(48) for _ in range(200)])
+    return clear, shrink, replace, grow, churn
+
+@dataclasses.dataclass
+class Holder:
+    a: object = None
+def containers(t):
+    f = fresh(6)
+    yield [f[0], t, *f[1:]], lambda c: c
+    yield [f[0], *f[1:], t], lambda c: c
+    yield {"a": f[0], "b": t, **{k: k for k in f}}, lambda c: c
+    yield [[[t, f[0]]], f], lambda c: c
+    yield {"a": {"b": [t]}, "c": f}, lambda c: c
+    yield [(f[0], t, f[1]), f], lambda c: c
+    class L(list): pass
+    class D(dict): pass
+    yield L([f[0], t, *f[1:]]), lambda c: c
+    yield D({"a": f[0], "b": t, "c": f}), lambda c: c
+    h = Holder(); h.__dict__.update({"a": f[0], "b": t, "c": f, "d": f[1]})
+    yield h, lambda c: c.__dict__
+    inner = [t, f[0]]
+    yield [inner, f[1]], lambda c: inner
+
+count = 0
+for trigger in TRIGGERS:
+    for option in (0, OPT_INDENT_2, OPT_SORT_KEYS, OPT_NON_STR_KEYS, OPT_SORT_KEYS | OPT_NON_STR_KEYS | OPT_STRICT_INTEGER):
+        for m in range(5):
+            for i in range(10):
+                box = []
+                def act():
+                    if box: mutations(box)[m]()
+                t, kwargs = trigger(act)
+                root, part = list(containers(t))[i]
+                box.append(part(root))
+                del t
+                outcome(root, option=option, **kwargs)
+                count += 1
+assert count == len(TRIGGERS) * 250
+""",
+    "every_callback_mutates_as_a_key": """
+for trigger in TRIGGERS:
+    for option in (OPT_NON_STR_KEYS, OPT_NON_STR_KEYS | OPT_SORT_KEYS):
+        for action in ("clear", "replace", "pop"):
+            def act():
+                if action == "clear": root.clear()
+                elif action == "pop" and root: root.popitem()
+                elif action == "replace":
+                    root.clear(); root.update((k, k) for k in fresh(4))
+            t, kwargs = trigger(lambda: None)
+            root = {}
+            t, kwargs = trigger(act)
+            try: hash(t)
+            except (TypeError, ValueError): continue
+            root.update({"first": ["x" * 30], t: ["y" * 30], "last": ["z" * 30]})
+            del t
+            outcome(root, option=option, **kwargs)
+""",
+    "results_of_callbacks_may_have_no_other_reference": """
+class E(enum.Enum):
+    A = 1
+    @property
+    def value(self): return ["x" * 100, {"k" * 40: "y" * 100}]
+assert dumps([E.A]) == b'[["%s",{"%s":"%s"}]]' % (b"x" * 100, b"k" * 40, b"y" * 100)
+class K(enum.Enum):
+    A = 1
+    @property
+    def value(self): return "x" * 100 + str(time.time())[:0]
+assert dumps({K.A: 1}, option=OPT_NON_STR_KEYS) == b'{"%s":1}' % (b"x" * 100)
+@dataclasses.dataclass
+class S:
+    a: int
+    __slots__ = ()
+    @property
+    def a(self): return ["z" * 100]
+    @a.setter
+    def a(self, v): pass
+assert dumps(S(1)) == b'{"a":["%s"]}' % (b"z" * 100)
+""",
+    "enum_value": """
+class Self(enum.Enum):
+    A = 1
+    @property
+    def value(self): return self
+assert str(raises(JSONEncodeError, dumps, Self.A)) == "Recursion limit reached"
+assert str(raises(JSONEncodeError, dumps, {Self.A: 1}, option=OPT_NON_STR_KEYS)) == "Recursion limit reached"
+class Wrapped(enum.Enum):
+    A = 1
+    @property
+    def value(self): return [self]
+assert str(raises(JSONEncodeError, dumps, Wrapped.A)) == "Recursion limit reached"
+class Bad(enum.Enum):
+    A = 1
+    @property
+    def value(self): raise KeyError("boom")
+for f in (lambda: dumps(Bad.A), lambda: dumps({Bad.A: 1}, option=OPT_NON_STR_KEYS)):
+    e = raises(JSONEncodeError, f)
+    assert str(e) == "Type is not JSON serializable: Bad" and repr(e.__cause__) == "KeyError('boom')"
+class Missing(enum.Enum):
+    A = 1
+del Missing.A._value_
+raises(JSONEncodeError, dumps, Missing.A)
+class D(enum.Enum):
+    A = X()
+assert dumps(D.A, default=lambda o: "x") == b'"x"'
+""",
+    "utcoffset": """
+td = datetime.timedelta
+class Delta(td): pass
+def off(f): return lambda: dumps([NOON.replace(tzinfo=TZ(f))])
+assert off(lambda: td(hours=5, minutes=30))() == b'["2020-01-02T12:00:00+05:30"]'
+assert off(lambda: Delta(hours=-5))() == b'["2020-01-02T12:00:00-05:00"]'
+for bad in (None, 1, "x", (0, 3600), object()):
+    e = raises(JSONEncodeError, off(lambda: bad))
+    assert str(e).startswith("datetime's timezone library is not supported"), e
+def boom(): raise KeyError("boom")
+e = raises(JSONEncodeError, off(boom))
+assert str(e).startswith("datetime's timezone library") and repr(e.__cause__) == "KeyError('boom')"
+# utcoffset() of the datetime checks the range; tzinfo.utcoffset called directly does not
+for far in (td(days=1), td(days=-1), td(days=999999999), td.min):
+    raises(JSONEncodeError, off(lambda: far))
+class Bare(datetime.tzinfo): pass
+raises(JSONEncodeError, dumps, NOON.replace(tzinfo=Bare()))
+class N(TZ):
+    def normalize(self, dt): return self.r
+for r in (None, 5, "x", X(), NOON.date(), NOON):
+    z = N(None); z.r = r
+    raises(JSONEncodeError, dumps, NOON.replace(tzinfo=z))
+""",
+    "uuid_int": """
+for bad in (None, "x", 1.5, -1, 1 << 128, 1 << 500, True, type("I", (int,), {})(5), X()):
+    u = uuid.uuid4(); object.__setattr__(u, "int", bad)
+    assert str(raises(JSONEncodeError, dumps, [u])) == "Type is not JSON serializable: UUID"
+    u = uuid.uuid4(); bad_key = {u: 1}; object.__setattr__(u, "int", bad)
+    raises(JSONEncodeError, dumps, bad_key, option=OPT_NON_STR_KEYS)
+u = uuid.uuid4(); object.__delattr__(u, "int")
+raises(JSONEncodeError, dumps, u)
+for v in (0, 1, (1 << 30) - 1, 1 << 30, 1 << 120, (1 << 128) - 1):
+    assert dumps(uuid.UUID(int=v)) == b'"%s"' % str(uuid.UUID(int=v)).encode()
+# a hook that mutates the list while the UUID is being read
+class Hook:
+    def __get__(self, o, t): root.clear(); return 7
+    def __set__(self, o, v): pass
+old = uuid.UUID.__dict__["int"]
+root = [uuid.uuid4(), "x" * 50]
+uuid.UUID.int = Hook()
+assert dumps(root) == b'["00000000-0000-0000-0000-000000000007"]'
+uuid.UUID.int = old
+""",
+    "dataclass_shapes": """
+class D:
+    __dataclass_fields__ = 5
+d = D(); d.a = 1
+assert dumps(d) == b'{"a":1}'
+class S:
+    __slots__ = ("a",)
+    __dataclass_fields__ = 5
+raises(JSONEncodeError, dumps, S())
+class T:
+    __slots__ = ("a",)
+    __dataclass_fields__ = {"a": 1}
+assert repr(raises(JSONEncodeError, dumps, T()).__cause__).startswith("AttributeError")
+class U:
+    __slots__ = ("a",)
+    __dataclass_fields__ = {1: 1}
+assert str(raises(JSONEncodeError, dumps, U())) == "Dict key must be str"
+class V:
+    __dataclass_fields__ = {}
+    __dict__ = 7
+assert dumps(V()) == b"{}"
+d = D(); d.__dict__[1] = 2
+assert str(raises(JSONEncodeError, dumps, d)) == "Dict key must be str"
+d = D(); d.__dict__[""] = 2
+assert dumps(d) == b'{"":2}'
+@dataclasses.dataclass
+class Unset:
+    __slots__ = ("a",)
+    a: int
+assert repr(raises(JSONEncodeError, dumps, Unset.__new__(Unset)).__cause__).startswith("AttributeError")
+@dataclasses.dataclass
+class R:
+    r: object = None
+r = R(); r.r = r
+assert str(raises(JSONEncodeError, dumps, r)) == "Recursion limit reached"
+@dataclasses.dataclass
+class RS:
+    __slots__ = ("r",)
+    r: object
+r = RS(None); r.r = [r]
+assert str(raises(JSONEncodeError, dumps, r)) == "Recursion limit reached"
+""",
+    "monkeypatched_modules": """
+import sys
+real = datetime.datetime
+class Fake(real): pass
+datetime.datetime = Fake
+datetime.date = object
+dumps([real(2020, 1, 1), 1])
+raises(JSONEncodeError, dumps, [Fake(2020, 1, 1)])
+datetime.datetime = real
+uuid.UUID, keep = 5, uuid.UUID
+raises(JSONEncodeError, dumps, X())
+sys.modules["enum"] = None
+raises(JSONEncodeError, dumps, X())
+class M:
+    def __getattr__(self, n): raise ValueError
+sys.modules["uuid"] = M()
+raises(JSONEncodeError, dumps, X())
+""",
+    "str_subclass": """
+class S(str):
+    def __str__(self): raise ValueError
+    def encode(self, *a): raise ValueError
+    def __hash__(self): return 1
+    def __eq__(self, o): root.clear(); return False
+for t in ("", "a", "x" * 100, "\\xe9" * 9, "\\u65e5" * 33, "\\U0001f680a", 'q"\\\\'):
+    assert json.loads(dumps([S(t)])) == [t]
+    assert json.loads(dumps({S(t): S(t)}, option=OPT_NON_STR_KEYS | OPT_SORT_KEYS)) == {t: t}
+root = {}
+root = {S("b"): 1, S("a"): 2, "c": 3}
+assert dumps(root, option=OPT_NON_STR_KEYS | OPT_SORT_KEYS) == b'{"a":2,"b":1,"c":3}'
+assert str(raises(JSONEncodeError, dumps, root)) == "Dict key must be str"
+raises(JSONEncodeError, dumps, S("\\ud800"))
+raises(JSONEncodeError, dumps, {S("\\ud800"): 1}, option=OPT_NON_STR_KEYS | OPT_SORT_KEYS)
+""",
+    "int_subclass": """
+class I(int):
+    def __int__(self): raise ValueError
+    def __index__(self): raise ValueError
+    def __str__(self): raise ValueError
+for v in (0, 1, -1, 1 << 29, 1 << 30, -(1 << 60), (1 << 63) - 1, -(1 << 63), 1 << 63, (1 << 64) - 1):
+    assert dumps([I(v)]) == b"[%d]" % v
+    assert dumps({I(v): 0}, option=OPT_NON_STR_KEYS) == b'{"%d":0}' % v
+for v in (1 << 64, -(1 << 63) - 1, 1 << 90, 1 << 200):
+    assert "64-bit" in str(raises(JSONEncodeError, dumps, I(v)))
+    assert "64-bit" in str(raises(JSONEncodeError, dumps, {I(v): 0}, option=OPT_NON_STR_KEYS))
+for v in ((1 << 53), -(1 << 53), 1 << 63, 1 << 64):
+    assert "53-bit" in str(raises(JSONEncodeError, dumps, I(v), option=OPT_STRICT_INTEGER))
+    assert "53-bit" in str(raises(JSONEncodeError, dumps, v, option=OPT_STRICT_INTEGER))
+""",
+    "container_subclass_overrides": """
+class L(list):
+    def __len__(self): return 10**9
+    def __iter__(self): raise ValueError
+    def __getitem__(self, i): raise ValueError
+class D(dict):
+    def __len__(self): return 10**9
+    def __iter__(self): raise ValueError
+    def items(self): raise ValueError
+    def keys(self): raise ValueError
+assert dumps([L([1, "a"]), D({"a": L()})]) == b'[[1,"a"],{"a":[]}]'
+assert dumps(D({"b": 1, "a": 2}), option=OPT_SORT_KEYS) == b'{"a":2,"b":1}'
+""",
+    "error_releases_everything": """
+# errors at every depth of a document whose entries have been copied, and no reference may leak
+class K(enum.Enum):
+    A = 1
+leaf = object()
+doc = {("k%d" % i): {"z": [leaf, 1], K.A: leaf, 5: {"a": leaf, (1,): 2}} for i in range(5)}
+good = {("k%d" % i): {"z": [1, "x"], K.A: 1, 5: {"a": "b"}} for i in range(5)}
+opt = OPT_NON_STR_KEYS | OPT_SORT_KEYS
+def once():
+    raises(JSONEncodeError, dumps, doc, option=opt, default=lambda o: 1)
+    raises(JSONEncodeError, dumps, doc, option=opt)
+    raises(JSONEncodeError, dumps, {"a": doc}, option=OPT_SORT_KEYS)
+    dumps(good, option=opt)
+once()
+before = sys.getrefcount(leaf), sys.getrefcount(K.A), sys.getrefcount("z")
+for _ in range(200): once()
+assert (sys.getrefcount(leaf), sys.getrefcount(K.A), sys.getrefcount("z")) == before
+""",
+    "callbacks_under_other_threads": """
+stop = False
+shared = {"list": list(range(50)), "dict": {str(i): [i] for i in range(50)}}
+def mutate():
+    while not stop:
+        shared["list"].clear(); shared["list"].extend([str(i) * 5 for i in range(50)])
+        shared["dict"].clear(); shared["dict"].update({str(i): ["v" * i] for i in range(50)})
+class E(enum.Enum):
+    A = 1
+    @property
+    def value(self): time.sleep(0); return "v"
+for _ in range(1): threading.Thread(target=mutate, daemon=True).start()
+end = time.time() + 2
+root = [E.A, shared, E.A, shared["list"], E.A, NOON.replace(tzinfo=TZ(lambda: time.sleep(0) or datetime.timedelta(0)))]
+while time.time() < end:
+    for i in range(40): shared["list"].append(E.A); shared["dict"]["e%d" % i] = E.A
+    outcome(root); outcome(root, option=OPT_SORT_KEYS)
+stop = True
+""",
+    "reentrant_through_every_callback": """
+for trigger in TRIGGERS:
+    inner = []
+    t, kwargs = trigger(lambda: inner.append(dumps(["x" * 20000, {"b": 1, "a": 2}], option=OPT_SORT_KEYS)) and None)
+    outcome(["y" * 100, t, "z" * 100], **kwargs)
+    assert inner and all(len(i) == 20018 for i in inner), trigger
+# unbounded
+class E(enum.Enum):
+    A = 1
+    @property
+    def value(self): return dumps([E.A])
+raises((JSONEncodeError, RecursionError), dumps, E.A)
+""",
+    "every_open_container_loses_its_parent": """
+# dumps takes references to the containers it is inside of only when Python code is about to run
+def build(t, depth, shape):
+    chain = [[1, t, "gone" * 9]]
+    for i in range(1, depth):
+        o, after = chain[-1], "after %d" % i
+        chain.append([[o, after], {"k": o, "l": after}, (o, after)][shape if shape < 3 else i % 3])
+    return chain
+for trigger in TRIGGERS:
+    for depth in (1, 2, 15, 16, 17, 33, 120):
+        for shape in range(4):
+            chain = []
+            def act():
+                if not chain: return
+                held = list(reversed(chain)); chain.clear()
+                while held:
+                    c = held.pop(0)
+                    if not isinstance(c, tuple): c.clear()
+                    del c
+                gc.collect(); junk = [bytearray(56) for _ in range(300)]
+            t, kwargs = trigger(act)
+            chain += build(t, depth, shape)
+            root = chain[-1]
+            del t
+            outcome(root, **kwargs)
+            assert not chain
+# one list open many times at once
+def default(o):
+    calls.append(1)
+    if len(calls) < 100: return root
+    root.clear()
+root, calls = [X(), "gone"], []
+assert dumps(root, default=default) == b"[" * 100 + b"null" + b"]" * 100
+# the same for every key and value of a large document, which needs no Python code at all
+for n, size in ((5, 10), (60, 10), (60, 2000), (400, 10), (400, 2000), (3, 100000)):
+    keys = ["key %d" % i for i in range(n)]; vals = [["v %d" % i, {"x" * size: (1, "y")}] for i in range(n)]
+    every = keys + vals + [v[0] for v in vals] + [v[1] for v in vals]
+    docs = dict(zip(keys, vals)), {"a": dict(zip(keys, vals)), "b": vals}, vals, [[vals], vals], {i: v for i, v in enumerate(vals)}
+    before = [sys.getrefcount(o) for o in every]
+    for doc in docs:
+        for option in (0, OPT_SORT_KEYS, OPT_NON_STR_KEYS, OPT_SORT_KEYS | OPT_NON_STR_KEYS, OPT_INDENT_2):
+            outcome(doc, option=option)
+            assert [sys.getrefcount(o) for o in every] == before, (n, size, option)
+# counts are exact afterwards, whether or not Python code ran
+inner = ["x"]; mid = {"a": inner, "b": (inner, [inner])}; root = [mid, inner, mid]
+before = [sys.getrefcount(o) for o in (inner, mid, root)]
+for tail in ([], [X()], [1 << 70]):
+    for option in (0, OPT_SORT_KEYS, OPT_INDENT_2):
+        outcome(root + tail, option=option, default=lambda o: root)
+        outcome(root + tail, option=option)
+assert [sys.getrefcount(o) for o in (inner, mid, root)] == before
+""",
+    "reference_counts_are_exact_for_random_documents": """
+import random
+class E(enum.Enum):
+    A = "member" * 9
+    B = 7
+class L(list): pass
+class D(dict): pass
+class S(str): pass
+@dataclasses.dataclass
+class C:
+    a: object
+    _p: object = None
+@dataclasses.dataclass
+class CS:
+    __slots__ = ("a",)
+    a: object
+def leaf(r):
+    return r.choice([
+        lambda: "s" * r.choice((0, 3, 17, 300, 9000)), lambda: r.choice(("\xe9", "\u65e5", "\U0001f680")) * r.randrange(1, 40), lambda: r.random(), lambda: r.getrandbits(62),
+        lambda: None, lambda: uuid.UUID(int=r.getrandbits(128)), lambda: NOON.replace(tzinfo=TZ(lambda: datetime.timedelta(hours=1))),
+        lambda: NOON, lambda: E.A, lambda: S("sub" * 5), lambda: Fragment(b"[0]"), X, lambda: NOON.replace(tzinfo=TZ(lambda: 5))])()
+def key(r):
+    k = r.choice("kkk\xe9") + "%d" % r.randrange(1000) * r.choice((1, 1, 9))
+    return k if r.random() < 0.97 else r.choice((5, None, 1.5, E.A, E.B, NOON, S(k), (1, 2)))
+def node(r, depth, pool):
+    if pool and r.random() < 0.15: return r.choice(pool)  # shared, and so possibly open twice
+    if depth == 0 or r.random() < 0.3: o = leaf(r) if r.random() < 0.9 else r.choice((L, D, list, dict, tuple))()
+    else:
+        n = r.choice((1, 2, 3, 8, 40))
+        kids = [node(r, depth - 1 if i < 4 else 0, pool) for i in range(n)]
+        o = r.choice([lambda: kids, lambda: tuple(kids), lambda: L(kids), lambda: {key(r): v for v in kids},
+                      lambda: {"k%d" % i: v for i, v in enumerate(kids)}, lambda: D((key(r), v) for v in kids),
+                      lambda: C(kids[0]), lambda: CS(kids[0])])()
+    pool.append(o)
+    return o
+def children(o):
+    if isinstance(o, dict): return [*o.keys(), *o.values()]
+    if isinstance(o, (list, tuple)): return list(o)
+    if isinstance(o, C): return [o.a, o.__dict__]
+    if isinstance(o, CS): return [o.a]
+    return []
+def every(root):
+    seen, todo = {}, [root]
+    while todo:
+        o = todo.pop()
+        if id(o) not in seen: seen[id(o)] = o; todo += children(o)
+    # Before 3.12 these are counted, and used by everything in the process. That includes the names
+    # of the dataclass fields: CPython's method cache holds a reference to any name looked up.
+    return [o for o in seen.values() if o is not None and type(o) is not int and not (type(o) is str and o in ("a", "_p"))]
+def text(r): return str(r) if isinstance(r, Exception) else r  # an exception refers to the frames, and they to everything
+failures = successes = 0
+end = time.monotonic() + SECONDS
+seed = 0
+while seed < 300 or time.monotonic() < end:
+    r = random.Random(seed); seed += 1
+    root = node(r, r.choice((1, 2, 4, 6)), [])
+    objs = every(root)
+    result = r.choice((None, "x", root, ["r"], [root]))
+    for option in r.sample((0, OPT_SORT_KEYS, OPT_NON_STR_KEYS, OPT_INDENT_2, OPT_SORT_KEYS | OPT_NON_STR_KEYS, OPT_PASSTHROUGH_SUBCLASS, OPT_STRICT_INTEGER), 3):
+        for kwargs in ({}, {"default": lambda o: result}):
+            before = list(map(sys.getrefcount, objs))
+            plain = text(outcome(root, option=option, **kwargs))
+            failed = type(plain) is str
+            failures += failed; successes += not failed
+            assert list(map(sys.getrefcount, objs)) == before, (seed - 1, option, kwargs)
+            for _ in range(2):  # stores the UTF-8 forms, then uses them
+                assert text(outcome(root, option=option | OPT_CACHE_UTF8, **kwargs)) == plain, (seed - 1, option, kwargs)
+                assert list(map(sys.getrefcount, objs)) == before, (seed - 1, option, kwargs)
+    result = None
+assert successes > 100 and failures > 100, (successes, failures)
+""".replace("SECONDS", os.environ.get("BRACED_FUZZ_SECONDS", "2")),
+    "a_dict_that_changes_size_is_an_error": """
+def grow(d): d["new"] = 1
+def shrink(d): del d["c"]
+def replace(d): d["c"] = "replaced"
+for trigger in (t_default, t_enum, t_dataclass_dict, t_utcoffset, t_slots):
+    for change in (grow, shrink, replace, dict.clear):
+        for where in (lambda d: d, lambda d: [d], lambda d: {"x": (d,)}):
+            t, kwargs = trigger(lambda: change(d))
+            d = {"a": 1, "b": t, "c": "x" * 50}
+            r = outcome(where(d), **kwargs)
+            if change is replace: assert b"replaced" in r
+            else: assert type(r) is RuntimeError and str(r) == "dictionary changed size during iteration", r
+            # with sorting all entries are copied first
+            t, kwargs = trigger(lambda: change(d))
+            d = {"a": 1, "b": t, "c": "x" * 50}
+            assert b"x" * 50 in outcome(where(d), option=OPT_SORT_KEYS, **kwargs)
+""",
+    "a_list_that_grows_is_cut": """
+# At its first length, whether the new items fit in the old storage or move it. The second half grows
+# with every item, so without the cut it would not end.
+class S(list): pass
+for trigger in (t_default, t_enum, t_dataclass_dict, t_utcoffset, t_slots):
+    for kind in (list, S):
+        for option in (0, OPT_SORT_KEYS, OPT_NON_STR_KEYS, OPT_INDENT_2, OPT_CACHE_UTF8):
+            for more in (1, 1000):
+                t, kwargs = trigger(lambda: l.extend(["new"] * more))
+                l = kind([1, t, "last"])
+                r = outcome([l, "after"], option=option, **kwargs)
+                assert b"last" in r and b"new" not in r and b"after" in r, (trigger, kind, option, more, r)
+                assert len(l) == 3 + more or len(l) == 3 + 2 * more, len(l)
+class Unknown: pass
+for kind in (list, S):
+    for option in (0, OPT_SORT_KEYS):
+        def default(o):
+            if len(l) < 5000: l.append(Unknown())
+            return 7
+        l = kind([Unknown(), Unknown(), Unknown()])
+        assert dumps(l, default=default, option=option) == b"[7,7,7]"
+        assert len(l) == 6
+""",
+    "strings_that_go_away_after_their_utf8_form_was_stored": """
+# The string is the last thing that the callback's container has, and the callback is in between.
+for text in ("\xe9" * 50, "\u65e5" * 50, "\U0001f680" * 50):
+    new = lambda: "".join(list(text))
+    for trigger in (t_default, t_enum, t_dataclass_dict, t_utcoffset, t_slots, t_del):
+        for build in (lambda t: [new(), t, new(), new()], lambda t: {new(): new(), "t": t, new() + "x": new()}):
+            for option in (OPT_CACHE_UTF8, OPT_CACHE_UTF8 | OPT_SORT_KEYS):
+                box = []
+                t, kwargs = trigger(lambda: box[0].clear())
+                box.append(build(t)); del t
+                outcome([box[0], new()], option=option, **kwargs)
+""",
+    "utf8_forms_are_stored_at_the_end": """
+# Many strings wait until the document is finished. Each has to survive its container until then, and
+# to get its reference back whether the call succeeds or fails, also with another call in between.
+import sys
+for count in (1, 255, 256, 257, 3000):
+    for option in (OPT_CACHE_UTF8, OPT_CACHE_UTF8 | OPT_SORT_KEYS, OPT_CACHE_UTF8 | OPT_INDENT_2):
+        for fails in (False, True):
+            strings = ["\u65e5" * (i % 40 + 1) + str(i) for i in range(count)]
+            before = list(map(sys.getrefcount, strings))
+            class Unknown: pass
+            def default(o):
+                d.clear(); l.clear()            # only the writer holds them now, but for `strings`
+                dumps([strings, {s: s for s in strings}], option=option)
+                if fails: raise ValueError
+                return "\xe9"
+            l = list(strings); d = {s: s for s in strings}
+            r = outcome([l, d, strings[0], Unknown(), strings], default=default, option=option)
+            assert (type(r) is JSONEncodeError) if fails else (r.count(strings[-1].encode()) >= 3), r
+            del l, d, r     # an exception refers to the frames, and one of them has the document
+            assert list(map(sys.getrefcount, strings)) == before, (count, option, fails)
+            # strings that nothing else refers to
+            l = ["".join(["\xfc", s]) for s in strings]
+            outcome([l, Unknown()], default=lambda o: l.clear(), option=option)
+# one with surrogates, after and before others, is an error, and is not given a form
+for doc in (["\xe9", "\\ud800", "\xe9"], {"\xe9": 1, "\\ud800": 2}, {"a": "\\ud800\u65e5"}):
+    for option in (OPT_CACHE_UTF8, OPT_CACHE_UTF8 | OPT_SORT_KEYS):
+        for _ in range(2): assert type(outcome(doc, option=option)) is JSONEncodeError
+""",
+    "deepest_documents_on_any_stack": """
+# Correct output or RecursionError, however small the stack of the thread. If this is broken after
+# all, the signal handler needs a stack of its own, or macOS writes a crash report.
+import ctypes
+libc = ctypes.CDLL(None)
+def alternate_stack(): pass
+if sys.platform == "darwin" and not SANITIZED:
+    class Action(ctypes.Structure): _fields_ = [("f", ctypes.c_void_p), ("mask", ctypes.c_uint32), ("flags", ctypes.c_int)]
+    class Stack(ctypes.Structure): _fields_ = [("sp", ctypes.c_void_p), ("size", ctypes.c_size_t), ("flags", ctypes.c_int)]
+    for s in (4, 10, 11): libc.sigaction(s, ctypes.byref(Action(ctypes.cast(libc._exit, ctypes.c_void_p).value, 0, 1)), None)
+    keep = []
+    def alternate_stack():
+        keep.append(ctypes.create_string_buffer(65536))
+        assert libc.sigaltstack(ctypes.byref(Stack(ctypes.addressof(keep[-1]), 65536, 0)), None) == 0
+class L(list): pass
+@dataclasses.dataclass
+class C: a: object
+class Again: pass
+CACHE = OPT_CACHE_UTF8
+shapes = [(lambda d: [d], 0), (lambda d: (d,), 0), (lambda d: {"k": d}, 0), (lambda d: {"k": d}, OPT_SORT_KEYS | OPT_INDENT_2),
+          (lambda d: {5: d}, OPT_NON_STR_KEYS), (lambda d: L([d]), 0), (C, 0), (lambda d: {"\u65e5": d}, CACHE)]
+docs = []
+for make, option in shapes:
+    for leaf in (["leaf", 1.5, 2**63, NOON, uuid.UUID(int=0)], [Again()]):
+        d = leaf
+        for _ in range(253): d = make(d)
+        docs.append((d, option, leaf))
+done = {True: 0, False: 0}
+def work(d, option):
+    alternate_stack()
+    def default(o): return dumps(d, default, option)
+    try: ok = len(dumps(d, default, option)) > 500
+    except (RecursionError, JSONEncodeError): ok = False
+    done[ok] += 1
+def usable():   # are exceptions possible at all? With musl, the smallest sizes may be too small
+    good, hook = [], threading.excepthook
+    def f():
+        try: raise ValueError
+        except (KeyError, ValueError): good.append(1)
+    threading.excepthook = lambda args: None
+    t = threading.Thread(target=f); t.start(); t.join()
+    threading.excepthook = hook
+    return bool(good)
+sizes = [*range(32, 400, 12), 512, 1024, 0]     # 0: Python's default
+default_is_roomy = True
+def look():     # with musl, threads have 128 KiB before Python 3.14
+    global default_is_roomy
+    attr, addr, size = ctypes.create_string_buffer(128), ctypes.c_void_p(), ctypes.c_size_t()
+    libc.pthread_self.restype = ctypes.c_ulong
+    assert libc.pthread_getattr_np(ctypes.c_ulong(libc.pthread_self()), attr) == 0
+    libc.pthread_attr_getstack(attr, ctypes.byref(addr), ctypes.byref(size))
+    default_is_roomy = size.value >= ROOMY << 10
+if sys.platform == "linux":
+    t = threading.Thread(target=look); t.start(); t.join()
+tried = 0
+for size in sizes:
+    try: threading.stack_size(size << 10)
+    except ValueError: continue     # since 3.14 the minimum is higher
+    if size and size < 128 and not usable(): continue
+    tried += 1
+    for d, option, leaf in docs:
+        before = done[True]
+        t = threading.Thread(target=work, args=(d, option)); t.start(); t.join()
+        if (size >= ROOMY or size == 0 and default_is_roomy) and type(leaf[0]) is str: assert done[True] == before + 1, (size, option)
+assert sum(done.values()) == tried * len(docs), done  # every thread came back
+assert done[True] > 100 and done[False] > 100, done
+""".replace("ROOMY", "1024" if SANITIZED else "400").replace("SANITIZED", str(SANITIZED)),
+    "unbounded_reentrancy_with_a_raised_recursion_limit": """
+# Before 3.14 only the check of the stack itself stands between this and the end of the stack.
+sys.setrecursionlimit(10**6)
+class Again: pass
+def nest(make, n):
+    d = Again()
+    for _ in range(n): d = make(d)
+    return d
+def work(d, option):
+    depth = [0, 0]
+    def default(o):
+        depth[0] += 1; depth[1] = max(depth)
+        try: return dumps(d, default, option)
+        finally: depth[0] -= 1
+    try: dumps(d, default, option)
+    except (RecursionError, JSONEncodeError): reached.append(depth[1])
+for size in (0, 256, 1024):
+    threading.stack_size(size << 10)
+    reached = []
+    for n in (0, 1, 14, 15, 16, 100, 250):
+        for make, option in ((lambda d: [d], 0), (lambda d: {"k": d}, 0), (lambda d: {"k": d}, OPT_SORT_KEYS)):
+            t = threading.Thread(target=work, args=(nest(make, n), option)); t.start(); t.join()
+    assert len(reached) == 21, (size, reached)      # an exception each time
+work(nest(lambda d: [d], 250), 0)                   # and on the main thread
+assert len(reached) == 22
+""",
+    "arguments_that_go_away": """
+# functools.partial passes the contents of its tuple without references of its own.
+def forget(p): p.__setstate__((dumps, (), {}, None)); gc.collect(); return fresh()
+for trigger in (t_enum, t_dataclass_dict, t_utcoffset, t_slots, t_default):
+    for build in (lambda t: t, lambda t: [t, fresh(), t], lambda t: (fresh(), {"k": t}, fresh()), lambda t: {"a": [[t]], "b": fresh()}):
+        for option in (OPT_SORT_KEYS, OPT_NON_STR_KEYS, OPT_CACHE_UTF8, int("1") << 24 | 1):
+            box = []
+            t, kwargs = trigger(lambda: forget(box[0]))
+            default = kwargs.get("default") or (lambda o: None)
+            box.append(functools.partial(dumps, build(t), lambda o, d=default: d(o), option)); del t, default, kwargs
+            outcome2(box[0])
+""",
+    "circular_through_new_types": """
+class L(list): pass
+class D(dict): pass
+a = L(); a.append(a)
+assert str(raises(JSONEncodeError, dumps, a)) == "Recursion limit reached"
+b = D(); b["b"] = [b]
+assert str(raises(JSONEncodeError, dumps, b)) == "Recursion limit reached"
+assert str(raises(JSONEncodeError, dumps, b, option=OPT_SORT_KEYS | OPT_INDENT_2)) == "Recursion limit reached"
+""",
+}
+
+
+SLOW = ("callbacks_under_other_threads",)
+
+
+@pytest.mark.parametrize("name", [pytest.param(n, marks=pytest.mark.slow) if n in SLOW else n for n in CASES])
+def test_hostile(name):
+    run(TOOLS + CASES[name])
+
+
+def test_names_not_imported_yet():
+    """uuid.UUID is recognised although the module is imported after braced and the first call."""
+    code = """if True:
+        import sys, braced
+        assert "uuid" not in sys.modules and "dataclasses" not in sys.modules
+        class X: pass
+        try: braced.dumps(X())
+        except braced.JSONEncodeError: pass
+        import uuid
+        assert braced.dumps(uuid.UUID(int=1)) == b'"00000000-0000-0000-0000-000000000001"'
+    """
+    p = subprocess.run([sys.executable, "-S", "-c", code], capture_output=True, text=True,
+                       env={**child_env(), "PYTHONPATH": os.path.dirname(os.path.dirname(braced.__file__))})
+    assert p.returncode == 0, p.stderr

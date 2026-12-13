@@ -1,0 +1,279 @@
+"""Allocation failure at every allocation of a parse, and leak checks."""
+
+import os
+import subprocess
+import sys
+import sysconfig
+from pathlib import Path
+
+import pytest
+
+import needs
+from test_loads_common import SANITIZER
+from test_loads_hostile import run_child
+from test_loads_keycache import build_variant, run_variant
+
+import braced
+
+ROOT = Path(__file__).resolve().parent.parent.parent
+TESTS = str(ROOT / "tests")
+
+OOM = r"""
+import ctypes, gc, random, sys
+sys.path.insert(0, TESTS)
+import braced
+from test_loads_common import exact, rand_document, std_loads
+lib = ctypes.PyDLL(HOOK)
+lib.oom_call.restype = ctypes.py_object
+lib.oom_call.argtypes = [ctypes.py_object, ctypes.py_object, ctypes.py_object, ctypes.c_long, ctypes.c_int]
+r = random.Random(5)
+bs = chr(92)
+docs = [
+    b'{"a":{"b":[1.5,[2.5,"' + b"x" * 300 + b'"]],"c":{}},"d":[[],{}]}',
+    ("[" + ",".join(str(1.5 * i) for i in range(700)) + "]").encode(),
+    ("[" + ",".join('"%d%s"' % (i, "e" * 30) for i in range(300)) + "]").encode(),
+    ("{" + ",".join('"key%d":{"v%d":[%d]}' % (i, i, i + 5000) for i in range(120)) + "}").encode(),
+    ('["' + (bs + "u00e9" + bs + "n") * 400 + '","' + "日" * 2000 + '","' + "\U0001f680é" * 300 + '"]').encode(),
+    ('["' + "a" * 900 + bs + "n" + "b" * 900 + '"]').encode(),
+    b"[" * 600 + b"]" * 600, b'{"k":' * 300 + b"1" + b"}" * 300,
+    ("[0." + "123456789" * 100 + "," + "7" * 300 + "e-200]").encode(),
+    b"[" + b"[1,2],[3.5,4.5]," * 100 + b"0]",
+    b'{"a":[1.5,"zzzzzzzzzzzzzzzzzzzzzz",{"b":[[],x]}]}', b'["\xff"]', b'["' + b"q" * 600 + b"\\", b"", b"[1" * 1025,
+] + [rand_document(r) for _ in range(60)]
+injected = 0
+def sweep(doc, conv):
+    global injected
+    data = conv(doc)
+    try: want, fails = exact(std_loads(doc.decode())), False
+    except ValueError: want, fails = None, True
+    for once in (0, 1):
+        for k in range(STEPS):
+            refs = sys.getrefcount(data)
+            result, exc, failures = lib.oom_call(braced.loads, (data,), {}, k, once)
+            if exc is None: assert not fails and exact(result) == want
+            elif not failures or type(exc) is not MemoryError:
+                assert fails and isinstance(exc, braced.JSONDecodeError), (doc[:80], repr(exc))
+            del result, exc
+            assert sys.getrefcount(data) == refs
+            if isinstance(data, bytearray):
+                data.append(32); data.pop()      # BufferError if still exported
+            if not failures: break
+            injected += 1
+def all_docs():
+    for doc in docs:
+        for conv in (bytes, bytearray, memoryview) + ((bytes.decode,) if b"\xff" not in doc else ()):
+            sweep(doc, conv)
+for _ in range(4): all_docs(); gc.collect()      # the caches fill up slowly when most inserts fail
+seen = []
+for _ in range(3):
+    all_docs(); gc.collect(); seen.append(sys.getallocatedblocks())
+assert max(seen) - min(seen) < 200, seen         # tens of thousands of failures, no trend
+assert injected > 20000, injected
+for doc in docs[:10]: assert exact(braced.loads(doc)) == exact(std_loads(doc))
+print("injected", injected, seen)
+"""
+
+
+def test_allocation_failures(tmp_path):
+    so = build_hook(tmp_path)
+    print(run_child(OOM.replace("HOOK", repr(str(so))).replace("TESTS", repr(TESTS)).replace("STEPS", "3000")))
+
+
+def build_hook(tmp_path):
+    so = tmp_path / "oom.so"
+    link = ["-bundle", "-undefined", "dynamic_lookup"] if sys.platform == "darwin" else ["-shared"]
+    env = {k: v for k, v in os.environ.items() if not k.startswith("DYLD_")}
+    subprocess.run([needs.compiler(), "-std=c11", "-O1", "-fPIC", *link, "-I" + sysconfig.get_path("include"),
+                    str(ROOT / "fuzz" / "alloc_failures.c"), "-o", str(so)], env=env, check=True)
+    return so
+
+
+FAST = r"""
+import ctypes, gc, json, sys
+import braced
+lib = ctypes.PyDLL(HOOK)
+lib.oom_call.restype = ctypes.py_object
+lib.oom_call.argtypes = [ctypes.py_object, ctypes.py_object, ctypes.py_object, ctypes.c_long, ctypes.c_int]
+# Dicts of every kind (shared keys, copied table, too big, repeated key), containers in
+# containers, pairs; > 2 KiB so that the hand-off to the garbage collector is in play.
+def rec(i):
+    return {"a": [1, 2.5, "x" * 20], "b": {"c": 70000 + i % 3, "d": "\u00e9" * 9, "e": [[]]}, "p": [1.5, i],
+            **{"f%d" % j: 5000 + j for j in range((0, 3, 28, 40)[i % 4])}}
+docs = [json.dumps([rec(i) for i in range(24)], ensure_ascii=False).encode(),
+        json.dumps([{"n%d" % j: [j] for j in range(90)}] * 3).encode(),
+        b"[" + b'{"q":1,"r":{"s":2},"q":[3]},' * 120 + b"0]"]
+assert all(len(d) >= 2048 for d in docs)
+filler = [json.dumps({"z%d_%d" % (k, i): i for i in range(80)}).encode() for k in range(4)]
+def cold():
+    # Fill the trie (this build has 256 nodes), so that the next parse starts empty.
+    for f in filler: braced.loads(f)
+injected = 0
+def sweep(doc, warm, once, step):
+    global injected
+    want = json.loads(doc)
+    for k in range(0, 100000, step):
+        cold()
+        for _ in range(warm): braced.loads(doc)
+        result, exc, failures = lib.oom_call(braced.loads, (doc,), {}, k, once)
+        if exc is None: assert result == want and [list(d) for d in result if type(d) is dict] == \
+                               [list(d) for d in want if type(d) is dict]
+        else: assert failures and type(exc) is MemoryError, repr(exc)
+        del result, exc
+        assert braced.loads(doc) == want       # whatever was half learned is usable
+        if not failures: return
+        injected += 1
+def everything():
+    for doc in docs:
+        for warm in (0, 1, 3):
+            for once in (0, 1): sweep(doc, warm, once, STEP)
+    cold(); braced.loads(b"1"); gc.collect()
+    return sys.getallocatedblocks()
+for threshold in (1, 2000):                      # 1: a collection is due in every parse
+    gc.set_threshold(threshold)
+    everything()
+    a, b = everything(), everything()
+    assert abs(b - a) < 100, (a, b)
+assert injected > 2000, injected
+print("injected", injected, "blocks", a, b, braced._braced.fast_objects)
+"""
+
+
+def test_allocation_failures_while_learning_shapes(tmp_path):
+    lib = build_variant("nodes256", "BR_SHAPE_NODES=256 BR_SHAPE_MAX_PAUSE=0")
+    step = os.environ.get("BRACED_OOM_STEP", "7")
+    print(run_variant(lib, ["-c", FAST.replace("HOOK", repr(str(build_hook(tmp_path)))).replace("STEP", step)]))
+
+
+INIT = r"""
+import _imp, ctypes, gc, importlib.machinery, importlib.util, json, sys
+import braced
+lib = ctypes.PyDLL(HOOK)
+lib.oom_call.restype = ctypes.py_object
+lib.oom_call.argtypes = [ctypes.py_object, ctypes.py_object, ctypes.py_object, ctypes.c_long, ctypes.c_int]
+j = braced._braced
+loader = importlib.machinery.ExtensionFileLoader("braced._braced", j.__file__)
+spec = importlib.util.spec_from_file_location("braced._braced", j.__file__, loader=loader)
+doc = json.dumps([{"a": [i], "b": {"c": i}} for i in range(60)])
+want = json.loads(doc)
+injected = partial = 0
+for enabled, thresholds in ((True, (700, 10, 10)), (False, (1234, 7, 10))):
+    (gc.enable if enabled else gc.disable)()
+    gc.set_threshold(*thresholds)
+    thresholds, callbacks = gc.get_threshold(), len(gc.callbacks)
+    for once in (1, 0):
+        for k in range(100000):
+            m, exc, failures = lib.oom_call(_imp.create_dynamic, (spec,), {}, k, once)
+            assert exc is None or (failures and type(exc) is MemoryError), repr(exc)
+            assert (gc.isenabled(), gc.get_threshold()) == (enabled, thresholds), k
+            assert len(gc.callbacks) == callbacks, k
+            partial += m is not None and m.fast_objects != j.fast_objects
+            assert braced.loads(doc) == want
+            del m, exc
+            if not failures: break
+            injected += 1
+print("injected", injected, "imports with a feature off", partial)
+assert injected > 4 * 20        # every allocation; few if the self-tests do not run
+"""
+
+# The first import in a process also creates the exception classes: one process per step.
+FIRST = r"""
+import _imp, ctypes, gc, importlib.machinery, importlib.util, json, os, sys, traceback
+lib = ctypes.PyDLL(HOOK)
+lib.oom_call.restype = ctypes.py_object
+lib.oom_call.argtypes = [ctypes.py_object, ctypes.py_object, ctypes.py_object, ctypes.c_long, ctypes.c_int]
+loader = importlib.machinery.ExtensionFileLoader("braced._braced", FILE)
+spec = importlib.util.spec_from_file_location("braced._braced", FILE, loader=loader)
+def step(k, once):
+    settings = gc.isenabled(), gc.get_threshold(), len(gc.callbacks)
+    m, exc, failures = lib.oom_call(_imp.create_dynamic, (spec,), {}, k, once)
+    assert exc is None or (failures and type(exc) is MemoryError), repr(exc)
+    assert settings == (gc.isenabled(), gc.get_threshold(), len(gc.callbacks))
+    import braced                              # works now
+    for _ in range(4): assert braced.loads('[{"a":1,"b":[2]}]') == [{"a": 1, "b": [2]}]
+    for module in (braced, m or braced):
+        try: module.loads("[1")
+        except braced.JSONDecodeError as e: assert isinstance(e, json.JSONDecodeError) and e.pos == 2
+        else: raise AssertionError
+    gc.collect()
+    return 0 if failures else 100
+injected = 0
+for once in (1, 0):
+    for k in range(0, 100000, STEP):
+        pid = os.fork()
+        if pid == 0:
+            try: r = step(k, once)
+            except BaseException: traceback.print_exc(); r = 1
+            sys.stderr.flush(); os._exit(r)
+        status = os.waitpid(pid, 0)[1]
+        if os.WIFEXITED(status) and os.WEXITSTATUS(status) == 100: break
+        assert status == 0, (k, once, status)
+        injected += 1
+print("injected", injected, "in first imports")
+assert injected * STEP > 2 * 50
+"""
+
+
+def test_allocation_failures_during_import(tmp_path):
+    """The self-tests change settings of the garbage collector for a moment; they must be back
+    to what the user chose even if an allocation in between fails."""
+    hook = repr(str(build_hook(tmp_path)))
+    print(run_child(INIT.replace("HOOK", hook)))
+    step = os.environ.get("BRACED_OOM_STEP", "7")
+    print(run_child(FIRST.replace("HOOK", hook).replace("FILE", repr(braced._braced.__file__)).replace("STEP", step)))
+
+
+LEAK = r"""
+import gc, resource, sys
+sys.path.insert(0, TESTS)
+import braced
+from test_loads_common import FIXTURES, variants
+def total():
+    gc.collect()
+    return sys.getallocatedblocks()
+def rss():
+    import subprocess, os
+    if sys.platform == "linux":     # busybox has another ps, small images have none
+        with open("/proc/self/statm") as f:
+            return int(f.read().split()[1]) * resource.getpagesize() // 1024
+    return int(subprocess.run(["ps", "-o", "rss=", "-p", str(os.getpid())], capture_output=True, text=True).stdout)
+def bad(v):
+    try: braced.loads(v)
+    except braced.JSONDecodeError: return
+    raise AssertionError
+fixtures = [p.read_bytes() for p in sorted(FIXTURES.glob("*.json"))]
+work = [(braced.loads, v) for raw in fixtures for _, v in variants(raw)]
+broken = []
+for raw in fixtures:
+    for cut in range(1, 14):
+        at = len(raw) * cut // 14
+        broken += [raw[:at], raw[:at] + b"\x01" + raw[at + 1:], raw[:at] + b"\xff" + raw[at + 1:]]
+work += [(bad, v) for b in broken for _, v in variants(b) if len(b) and not is_ok(b)]
+def once():
+    for f, v in work: f(v)
+once(); once(); total(); rss()      # rss() imports things on first use
+gc.collect()                         # its leftovers refer to None, True, ...
+refs = [(o, sys.getrefcount(o)) for o in (None, True, False, "", 0, 1, 1000)]  # not a dict: 0 == False
+a, ra = total(), rss()
+for _ in range(ROUNDS): once()
+b, rb = total(), rss()
+print("docs", len(work), "blocks", a, b, "rss KB", ra, rb)
+assert abs(b - a) < 100
+assert not RSS or rb - ra < 20000
+gc.collect()
+for o, n in refs: assert abs(sys.getrefcount(o) - n) < 50, (o, n, sys.getrefcount(o))
+""".replace("def total", "def is_ok(b):\n    try: braced.loads(b)\n    except braced.JSONDecodeError: return False\n    return True\ndef total")
+
+
+def leak_check(rounds, rss):
+    needs.data()
+    print(run_child(LEAK.replace("TESTS", repr(TESTS)).replace("ROUNDS", str(rounds)).replace("RSS", str(rss))))
+
+
+def test_no_leaks():
+    leak_check(3, False)
+
+
+@pytest.mark.slow
+@pytest.mark.skipif(SANITIZER is not None, reason="the sanitizer keeps freed memory")
+def test_memory_use_does_not_grow():
+    leak_check(os.environ.get("BRACED_LEAK_ROUNDS", "10"), True)

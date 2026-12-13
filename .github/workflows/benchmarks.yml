@@ -1,0 +1,88 @@
+# Compares the wheels of this run with orjson from PyPI, on every platform that has a wheel.
+# Called by ci.yml. Both libraries are measured in the same job, so their ratio is meaningful;
+# times of different jobs are not comparable.
+name: benchmarks
+
+on:
+  workflow_call:
+    inputs:
+      platforms:
+        description: linux, linux-macos or all
+        type: string
+        default: all
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.matrix.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: matrix
+        env:
+          PLATFORMS: ${{ inputs.platforms }}
+        run: python3 tools/ci/matrix.py benchmarks "$PLATFORMS" >> "$GITHUB_OUTPUT"
+
+  run:
+    needs: plan
+    name: ${{ matrix.name }} cp${{ matrix.python }}
+    runs-on: ${{ matrix.runner }}
+    continue-on-error: ${{ matrix.experimental }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      NAME: ${{ matrix.name }}
+      PYTHON: ${{ matrix.python }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: version
+        run: echo "dotted=${PYTHON:0:1}.${PYTHON:1}" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ steps.version.outputs.dotted }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: wheels-${{ matrix.name }}
+          path: wheels
+      - run: python -m pip install wheels/*-cp"$PYTHON"-*.whl orjson==3.13.0
+      - run: python tools/fetch_test_data.py
+      - run: python bench/bench.py --libs orjson,braced --json "bench-$NAME-cp$PYTHON.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bench-${{ matrix.name }}-cp${{ matrix.python }}
+          path: bench-*.json
+
+  merge:
+    needs: run
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: bench-*
+          path: runs
+          merge-multiple: true
+      - run: python3 bench/merge.py runs benchmarks.md benchmarks.html && cat benchmarks.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: benchmarks
+          path: |
+            benchmarks.md
+            benchmarks.html

@@ -1,0 +1,38 @@
+[workspace]
+members = ["braced-simd", "braced-tables", "braced-core", "braced-py"]
+resolver = "3"
+
+[workspace.package]
+version = "0.0.0"       # the crates are not published; the version of braced is in pyproject.toml
+edition = "2024"
+rust-version = "1.89"
+license = "MIT"
+repository = "https://github.com/AAraKKe/braced"
+publish = false
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "unwind"      # a broken invariant becomes a Python exception, see braced-py/src/lib.rs
+debug = false
+strip = true
+
+# Release code plus debug assertions and integer overflow checks, for the test-suite.
+[profile.checked]
+inherits = "release"
+overflow-checks = true
+debug-assertions = true
+
+[profile.asan]
+inherits = "release"
+lto = false
+debug = 1
+strip = false
+debug-assertions = true
+overflow-checks = true
+
+[profile.prof]
+inherits = "release"
+debug = 1
+strip = false

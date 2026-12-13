@@ -1,0 +1,146 @@
+# Contributing
+
+Bug reports and pull requests are welcome. **Do not report security problems in a public issue or pull request**;
+[SECURITY.md](SECURITY.md) explains how to report them. A crash, a hang, a wrong result or an access outside an object
+counts as a security problem.
+
+Useful reading: [docs/architecture.md](docs/architecture.md) for the structure,
+[docs/security.md](docs/security.md) for the rules the code has to keep, [docs/building.md](docs/building.md) for all
+build switches.
+
+## Set up
+
+You need Linux or macOS, CPython 3.10 to 3.15 with its headers, `make`, `git`, a C compiler (GCC or Clang), and Rust 1.89
+or newer. The tests do not run on Windows.
+
+```sh
+python3 -m venv .venv
+. .venv/bin/activate
+python -m pip install --upgrade pip      # --group needs pip 25.1 or newer
+python -m pip install --group test
+make test
+```
+
+`make test` compiles both modules in place, in `src/braced/`, downloads orjson's test suite and the benchmark documents if
+they are missing, and runs the tests. All commands below assume that the environment is active. Without that, or for another
+interpreter, pass one to `make`, with a directory for its build files:
+
+```sh
+make test PY=path/to/python3.13 BUILD=build/py313
+```
+
+To import the build, put `src` on the path:
+
+```sh
+PYTHONPATH=src python -c "import braced; print(braced.dumps([1, 2]))"
+```
+
+Rust does not have to be on the `PATH`: if the repository has a directory `.rust/` with `cargo` and `rustup` in it (made by
+installing Rust with `CARGO_HOME=$PWD/.rust/cargo RUSTUP_HOME=$PWD/.rust/rustup`), the scripts use that one, through
+[`tools/rustenv.sh`](tools/rustenv.sh).
+
+## Test
+
+| Command | What it runs |
+|---|---|
+| `make test` | builds, then runs `tests/` without the slow tests |
+| `make test-slow` | the tests marked `slow`: long races, very large documents, and measurements of time and memory |
+| `make test-asan` | `tests/` against the C code with sanitizers, see below |
+| `make test-rust` | unit tests of the Rust crates |
+| `make test-rust ARGS=miri` | the same under Miri; needs a nightly toolchain with the component `miri` |
+| `PYTHONPATH=src python tools/run_orjson_suite.py -q` | orjson's own tests against braced |
+
+`ARGS` passes arguments to pytest, for example `make test ARGS="-x -k numbers"`.
+
+A test that needs something that is missing, for example orjson, a compiler or the downloaded data, is skipped;
+`make test ARGS=-rs` lists the reasons. With `BRACED_REQUIRE_ALL=1`, as in CI, such a test fails. Tests for other Python
+versions or platforms are skipped in any case.
+
+The random tests are short by default; the variables in [building.md](docs/building.md#tests-and-tools) make them longer.
+
+After a change to `loads`, run the tests with the direct construction of objects turned off as well:
+
+```sh
+BRACED_SAFE_OBJECTS=1 make test
+```
+
+The tables in `csrc/` and `rust/braced-tables/` are written by [`csrc/generate_tables.py`](csrc/generate_tables.py). Change
+the script, not the files; a test compares them.
+
+## Sanitizer build
+
+`make test-asan` builds the C module, including the C `dumps`, with AddressSanitizer and UndefinedBehaviorSanitizer in
+`build/asan/lib`, and runs the tests with it. `make asan` only builds. This build has no Rust module, so it is used with
+`BRACED_DUMPS=c`.
+
+On Linux this works with GCC, which links the sanitizers dynamically; some distributions have them in packages of their own
+(`libasan`, `libubsan`).
+
+On macOS, Python must not be a framework build (the ones from python.org and Homebrew are), because the launcher of a
+framework build drops the variable that loads the sanitizer. Use a second environment for it, made with another Python:
+
+```sh
+path/to/non-framework/python3 -m venv .venv-asan
+.venv-asan/bin/python -m pip install --upgrade pip
+.venv-asan/bin/python -m pip install --group test
+make test-asan PYASAN=.venv-asan/bin/python
+```
+
+## Fuzzing harness
+
+`verify/run_all.py` generates documents and objects, runs them in child processes and compares the results with Python's
+`json` and, with `--ref`, with another library:
+
+```sh
+make build
+python verify/run_all.py --seconds 300 --seed 1
+```
+
+Use a new seed for each long run. The exit status is not 0 if something was found; programs that show the findings again are
+written to `build/fuzz-findings/`. With `--asan` the harness uses the sanitizer build from `make asan`; on macOS, start it
+with the Python for which that was built. [verify/README.md](verify/README.md) describes all options and suites.
+
+## Code that may crash
+
+Run code that may crash the interpreter, such as a reproducer or a test of broken input, with a sanitizer build. A test
+that may crash belongs in a child process of its own, so that a crash is an exit status and not the end of the test run.
+The tests in [`tests/security`](tests/security) have helpers for that.
+
+## What a change must come with
+
+For every change:
+
+- A test that fails without it.
+- `make test` and orjson's test suite pass.
+- One subject per pull request. Update the documentation if behaviour, options or switches change.
+
+### `loads` and the other C code (`csrc/`)
+
+- A passing sanitizer run. CI does one on Linux, with the direct construction of objects on.
+- For a change to the parser, strings, numbers or caches: a run of the fuzzing suites `loads` and `key_cache`, and a test
+  with truncated input.
+- The rules at the top of [`reader.h`](csrc/loads/reader.h) still hold. If a read needs more than the guaranteed margin, it
+  needs its own check.
+- A cache hit must compare length and bytes. A hash may only select a slot.
+- Use of private CPython structures belongs in [`fastobj.c`](csrc/loads/fastobj.c), behind its three conditions, with an
+  equivalent path through exported functions. A change there needs the tests with fast objects on and off, on every minor
+  version it affects. See also [listing a new CPython release](docs/building.md#listing-a-new-cpython-release-as-tested).
+
+### `dumps` (`rust/`)
+
+- No `unsafe` in `braced-core`; the compiler rejects it.
+- New `unsafe` code elsewhere only where there is no safe way, with a `SAFETY` comment that names the invariant it relies on.
+  Run `python rust/tools/count_unsafe.py` (it needs [`ast-grep`](https://ast-grep.github.io)) and state the difference in the pull request.
+- Everything in the `Host` trait that can run Python code, releasing a reference included, takes `&mut self`. In `braced-py`
+  it must call `Gil::settle` first; the compiler does not check that.
+- A passing Miri run for changes to `braced-py`, and a run of the fuzzing suites `dumps` and `hostile`.
+- For a new type or a new call into Python: cases in
+  [`test_dumps_rs_hostile.py`](tests/security/test_dumps_rs_hostile.py) in which the called code clears or replaces the
+  containers being serialized.
+
+The C `dumps` in `csrc/dumps` is only a test oracle. It does not need to support new types.
+
+### Performance
+
+State how you measured it. [docs/benchmarks.md](docs/benchmarks.md) describes the method and
+[`bench/bench.py`](bench/bench.py) does the work. A faster path must not remove one of the checks above.

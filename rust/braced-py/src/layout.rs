@@ -1,0 +1,242 @@
+//! CPython object layouts, as far as this crate reads them (64-bit builds with the GIL).
+//!
+//! Nothing here is trusted: build.rs has the C compiler evaluate the same offsets from the real
+//! headers, and the assertions at the end compare them, so a wrong layout does not compile. What C
+//! cannot evaluate at compile time (bit fields) is checked by `object::self_check` when the module
+//! is imported.
+use core::ffi::{c_char, c_int, c_void};
+
+#[repr(C)]
+pub struct Object {
+    pub refcnt: isize,
+    pub ty: *mut Type,
+}
+#[repr(C)]
+pub struct Var {
+    pub ob: Object,
+    pub size: isize,
+}
+/// Only the beginning; only used behind pointers.
+#[repr(C)]
+pub struct Type {
+    pub ob: Var,
+    pub name: *const c_char,
+    pub to_flags: [*const c_void; 17],
+    pub flags: usize,
+    pub to_dict: [*const c_void; 11],
+    pub dict: *mut Object,
+}
+#[repr(C)]
+pub struct Float {
+    pub ob: Object,
+    pub value: f64,
+}
+#[repr(C)]
+pub struct Long {
+    pub ob: Object,
+    /// 3.12+: number of digits << 3 | sign. Before: number of digits, negative for a negative int.
+    pub tag: isize,
+    pub digit: [u32; 1],
+}
+#[repr(C)]
+pub struct Ascii {
+    pub ob: Object,
+    pub length: isize,
+    pub hash: isize,
+    pub state: u32,
+    #[cfg(not(py312))]
+    pub wstr: *const c_void,
+}
+#[repr(C)]
+pub struct Unicode {
+    pub ascii: Ascii,
+    pub utf8_length: isize,
+    pub utf8: *const u8,
+    #[cfg(not(py312))]
+    pub wstr_length: isize,
+}
+/// Instances of subclasses of `str` have this form.
+#[repr(C)]
+pub struct Legacy {
+    pub unicode: Unicode,
+    pub data: *const u8,
+}
+#[repr(C)]
+pub struct ListObject {
+    pub ob: Var,
+    pub items: *const *mut Object,
+}
+#[repr(C)]
+pub struct TupleObject {
+    pub ob: Var,
+    #[cfg(py314)]
+    pub hash: isize,
+    pub items: [*mut Object; 1],
+}
+#[repr(C)]
+pub struct DictObject {
+    pub ob: Object,
+    pub used: isize,
+}
+#[repr(C)]
+pub struct BytesObject {
+    pub ob: Var,
+    pub hash: isize,
+    pub data: [u8; 1],
+}
+#[repr(C)]
+pub struct DateObject {
+    pub ob: Object,
+    pub hash: isize,
+    pub has_tz: c_char,
+    pub data: [u8; 4],
+}
+#[repr(C)]
+pub struct TimeObject {
+    pub ob: Object,
+    pub hash: isize,
+    pub has_tz: c_char,
+    pub data: [u8; 6],
+}
+/// Without a timezone, the object ends before `tz`.
+#[repr(C)]
+pub struct DateTimeObject {
+    pub ob: Object,
+    pub hash: isize,
+    pub has_tz: c_char,
+    pub data: [u8; 10],
+    pub fold: u8,
+    pub tz: *mut Object,
+}
+#[repr(C)]
+pub struct DeltaObject {
+    pub ob: Object,
+    pub hash: isize,
+    pub days: c_int,
+    pub seconds: c_int,
+}
+/// Contents of the capsule `datetime.datetime_CAPI`.
+#[repr(C)]
+pub struct DateTimeApi {
+    pub date: *mut Object,
+    pub datetime: *mut Object,
+    pub time: *mut Object,
+    pub delta: *mut Object,
+    pub tzinfo: *mut Object,
+    pub utc: *mut Object,
+}
+#[repr(C)]
+pub struct MethodDef {
+    pub name: *const c_char,
+    pub func: Option<FastCall>,
+    pub flags: c_int,
+    pub doc: *const c_char,
+}
+pub type FastCall =
+    unsafe extern "C" fn(*mut Object, *const *mut Object, isize, *mut Object) -> *mut Object;
+#[repr(C)]
+pub struct ModuleDef {
+    pub ob: Object,
+    pub init: *const c_void,
+    pub index: isize,
+    pub copy: *mut Object,
+    pub name: *const c_char,
+    pub doc: *const c_char,
+    pub size: isize,
+    pub methods: *mut MethodDef,
+    pub slots: *mut Slot,
+    pub rest: [*const c_void; 3],
+}
+#[repr(C)]
+pub struct Slot {
+    pub slot: c_int,
+    pub value: *const c_void,
+}
+
+// Bits of `Ascii::state`; verified at import.
+pub const STATE_KIND_SHIFT: u32 = 2;
+pub const STATE_KIND_MASK: u32 = 7;
+pub const STATE_COMPACT: u32 = 1 << 5;
+pub const STATE_ASCII: u32 = 1 << 6;
+#[cfg(not(py312))]
+pub const STATE_READY: u32 = 1 << 7;
+
+pub const FLAG_LONG: usize = 1 << 24;
+pub const FLAG_LIST: usize = 1 << 25;
+pub const FLAG_STR: usize = 1 << 28;
+pub const FLAG_DICT: usize = 1 << 29;
+
+pub const METH_FASTCALL_KEYWORDS: c_int = 0x80 | 0x02;
+pub const MOD_CREATE: c_int = if cfg!(py315) { 84 } else { 1 };
+/// With the value null: main interpreter only.
+pub const MOD_INTERPRETERS: c_int = if cfg!(py315) { 86 } else if cfg!(py312) { 3 } else { 0 };
+
+#[cfg(not(miri))]
+#[deny(dead_code)] // every constant that build.rs produces has to be compared
+mod check {
+    use super::*;
+    use core::mem::{offset_of, size_of};
+
+    mod c {
+        include!(concat!(env!("OUT_DIR"), "/layout_c.rs"));
+    }
+    macro_rules! same {
+        ($($c:ident = $rust:expr;)*) => { $(const _: () = assert!($rust == c::$c, stringify!($c));)* };
+    }
+    same! {
+        POINTER = 8;
+        OBJECT = size_of::<Object>();
+        OBJECT_TYPE = offset_of!(Object, ty);
+        VAR_SIZE = offset_of!(Var, size);
+        TYPE_NAME = offset_of!(Type, name);
+        TYPE_FLAGS = offset_of!(Type, flags);
+        TYPE_FLAGS_SIZE = 8;
+        TYPE_DICT = offset_of!(Type, dict);
+        FLAG_LONG = FLAG_LONG;
+        FLAG_LIST = FLAG_LIST;
+        FLAG_STR = FLAG_STR;
+        FLAG_DICT = FLAG_DICT;
+        FLOAT_VALUE = offset_of!(Float, value);
+        LONG_TAG = offset_of!(Long, tag);
+        LONG_DIGIT = offset_of!(Long, digit);
+        LONG_TAG_BITS = if cfg!(py312) { 3 | 3 << 8 } else { 0 };
+        DIGIT_SIZE = 4;
+        DIGIT_BITS = 30;
+        ASCII = size_of::<Ascii>();
+        ASCII_LENGTH = offset_of!(Ascii, length);
+        ASCII_STATE = offset_of!(Ascii, state);
+        UNICODE = size_of::<Unicode>();
+        UNICODE_UTF8_LENGTH = offset_of!(Unicode, utf8_length);
+        UNICODE_UTF8 = offset_of!(Unicode, utf8);
+        LEGACY_DATA = offset_of!(Legacy, data);
+        LIST_ITEMS = offset_of!(ListObject, items);
+        TUPLE_ITEMS = offset_of!(TupleObject, items);
+        DICT_USED = offset_of!(DictObject, used);
+        BYTES_DATA = offset_of!(BytesObject, data);
+        DATE_DATA = offset_of!(DateObject, data);
+        TIME_HAS_TZ = offset_of!(TimeObject, has_tz);
+        TIME_DATA = offset_of!(TimeObject, data);
+        DATETIME_HAS_TZ = offset_of!(DateTimeObject, has_tz);
+        DATETIME_DATA = offset_of!(DateTimeObject, data);
+        DATETIME_TZ = offset_of!(DateTimeObject, tz);
+        DELTA_DAYS = offset_of!(DeltaObject, days);
+        DELTA_SECONDS = offset_of!(DeltaObject, seconds);
+        API_DATE = offset_of!(DateTimeApi, date);
+        API_DATETIME = offset_of!(DateTimeApi, datetime);
+        API_TIME = offset_of!(DateTimeApi, time);
+        API_DELTA = offset_of!(DateTimeApi, delta);
+        API_UTC = offset_of!(DateTimeApi, utc);
+        METHOD = size_of::<MethodDef>();
+        METHOD_FUNC = offset_of!(MethodDef, func);
+        METHOD_FLAGS = offset_of!(MethodDef, flags);
+        METH_FASTCALL_KEYWORDS = METH_FASTCALL_KEYWORDS as usize;
+        MODULE = size_of::<ModuleDef>();
+        MODULE_NAME = offset_of!(ModuleDef, name);
+        MODULE_METHODS = offset_of!(ModuleDef, methods);
+        MODULE_SLOTS = offset_of!(ModuleDef, slots);
+        SLOT = size_of::<Slot>();
+        SLOT_VALUE = offset_of!(Slot, value);
+        MOD_CREATE = MOD_CREATE as usize;
+        MOD_INTERPRETERS = MOD_INTERPRETERS as usize;
+    }
+}

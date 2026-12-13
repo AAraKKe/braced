@@ -1,0 +1,150 @@
+"""Builds the two extension modules: `_braced` (C: loads, exceptions, Fragment, options) and
+`_dumps_rs` (Rust: dumps). The Rust crate is a plain cdylib, which rust/build.sh builds and copies
+under the right name. docs/building.md describes the builds and all variables.
+
+BRACED_RUST_STD=private builds the smaller `_dumps_rs` of the released wheels, with a standard
+library of its own. That takes the rustc version it was made for, the component rust-src and
+network access; by default any stable toolchain does and nothing is downloaded. The code of braced
+is the same in both.
+
+The other variables are for development:
+
+BRACED_C_DUMPS=1     also build the C `dumps`, the test oracle that BRACED_DUMPS=c selects at import
+BRACED_NO_RUST=1     no Rust module: the package then only imports with BRACED_DUMPS=c
+BRACED_SANITIZE=1    ASan+UBSan for the C module (see Makefile)
+BRACED_DEFINES="A B=1"  extra preprocessor defines, for test variants such as BRACED_NO_SIMD or
+                      BRACED_TEST_HASH=0 (every cached string in one slot)
+"""
+import glob
+import os
+import platform
+import shutil
+import subprocess
+import sys
+import sysconfig
+
+env = os.environ
+
+# The Rust module is only built for this machine's architecture. A universal2 Python would have
+# setuptools build the C module for two and label the wheel accordingly.
+if sys.platform == "darwin" and sysconfig.get_platform().endswith("universal2"):
+    env.setdefault("ARCHFLAGS", "-arch " + platform.machine())
+    env.setdefault("_PYTHON_HOST_PLATFORM",
+                   sysconfig.get_platform().replace("universal2", platform.machine()))
+
+from setuptools import Extension, setup  # noqa: E402
+from setuptools.command.build_ext import build_ext  # noqa: E402
+
+PACKAGE = "braced"
+
+sanitize = env.get("BRACED_SANITIZE") == "1"
+c_dumps = env.get("BRACED_C_DUMPS") == "1"
+rust = env.get("BRACED_NO_RUST") != "1"
+if not (rust or c_dumps):
+    raise SystemExit("BRACED_NO_RUST=1 needs BRACED_C_DUMPS=1: there would be no dumps at all")
+
+
+class RustExtension(Extension):
+    """The crate in rust/braced-py."""
+
+    def __init__(self, name):
+        super().__init__(name, sources=[])
+
+
+class BuildExt(build_ext):
+    def finalize_options(self):
+        super().finalize_options()
+        self.force = True  # the variables above are not among the dependencies that it checks
+
+    def build_extension(self, ext):
+        if isinstance(ext, RustExtension):
+            self.build_rust(ext)
+        else:
+            version = self.distribution.get_version()  # from pyproject.toml
+            ext.define_macros.append(("BRACED_VERSION", f'"{version}"'))
+            super().build_extension(ext)
+
+    def build_rust(self, ext):
+        rustc = shutil.which("rustc")
+        if rustc is None or shutil.which("cargo") is None:
+            raise SystemExit(f"building {ext.name} needs a Rust toolchain (1.89 or newer): https://rustup.rs")
+
+        def ask(*args):
+            return subprocess.run([rustc, *args], stdout=subprocess.PIPE, text=True, check=True).stdout
+        triple = next(line[6:] for line in ask("-vV").splitlines() if line.startswith("host: "))
+        out = os.path.abspath(self.get_ext_fullpath(ext.name))
+        private = env.get("BRACED_RUST_STD") == "private"
+        # With an explicit --target the flags are for the module only, not for build scripts.
+        flags = env.get("RUSTFLAGS", "").split()
+        build_env = dict(env, STD="private" if private else "prebuilt", TRIPLE=triple,
+                         BUILD=os.path.abspath(self.build_temp),
+                         CARGO_ARGS="" if private else f"--locked --offline --target {triple}")
+        sysroot = ask("--print", "sysroot").strip()
+        if " " not in sysroot:  # otherwise panic messages carry the path of this machine's toolchain
+            flags.append(f"--remap-path-prefix={sysroot}=/rust")
+        if sys.platform == "darwin":
+            archs = env.get("ARCHFLAGS", "").replace("-arch", "").split()
+            if archs not in ([], [platform.machine()]):
+                raise SystemExit(f"{ext.name} can only be built for {platform.machine()}, not for {archs}")
+            minimum = sysconfig.get_config_var("MACOSX_DEPLOYMENT_TARGET")
+            if minimum:
+                build_env.setdefault("MACOSX_DEPLOYMENT_TARGET", str(minimum))
+            # rustc's default is the absolute path of the file in the build directory.
+            flags.append("-Clink-arg=-Wl,-install_name,@rpath/" + os.path.basename(out))
+        elif triple.endswith("-musl"):
+            # The default is a static libc, which a shared library cannot have.
+            flags.append("-Ctarget-feature=-crt-static")
+            # Alpine has no libgcc_s, so the wheel would carry a copy (200 KB) for the few functions
+            # that unwind a panic. A linker script in its place takes them from the static library.
+            libs = os.path.join(build_env["BUILD"], "static-unwinder")
+            os.makedirs(libs, exist_ok=True)
+            with open(os.path.join(libs, "libgcc_s.so"), "w") as f:
+                f.write("INPUT(-lgcc_eh)\n")
+            flags.append("-Lnative=" + libs)
+        build_env["RUSTFLAGS"] = " ".join(flags)
+        subprocess.run(["sh", "rust/build.sh", sys.executable, os.path.dirname(out)], env=build_env, check=True)
+        if not os.path.exists(out):
+            raise SystemExit(f"rust/build.sh did not make {out}")
+
+
+sources = glob.glob("csrc/common/*.c") + glob.glob("csrc/loads/*.c")
+macros = [tuple((d + "=1").split("=")[:2]) for d in env.get("BRACED_DEFINES", "").split()]
+if c_dumps:
+    sources += glob.glob("csrc/dumps/*.c")
+else:
+    macros.append(("BRACED_NO_DUMPS", "1"))
+
+if sys.platform == "win32":  # not ported yet
+    cflags, ldflags = ["/std:c11", "/O2"], []
+else:
+    cflags = ["-std=c11", "-fvisibility=hidden", "-Wall", "-Wextra", "-Wshadow",
+              "-Wno-unused-parameter", "-fno-strict-aliasing"]
+    ldflags = []
+    if sanitize:
+        san = ["-fsanitize=address,undefined", "-fno-sanitize-recover=undefined",
+               "-fno-omit-frame-pointer", "-g", "-O1"]
+        cflags += san
+        ldflags += san
+        macros.append(("BRACED_SANITIZE", "1"))
+    else:
+        cflags += ["-O3", "-flto", "-g0"]
+        ldflags += ["-flto"]
+        if sys.platform.startswith("linux"):  # no symbol table, and the hardening that rustc uses
+            ldflags += ["-Wl,-s,-z,relro,-z,now"]
+
+modules = [
+    Extension(
+        PACKAGE + "._braced",
+        sources=sorted(sources),
+        depends=sorted(glob.glob("csrc/*/*.h")),
+        # Not csrc/loads: the C library's <string.h> would find the strings.h in there.
+        include_dirs=["csrc/common"],
+        define_macros=macros,
+        extra_compile_args=cflags,
+        extra_link_args=ldflags,
+    )
+]
+if rust:
+    modules.append(RustExtension(PACKAGE + "._dumps_rs"))
+
+setup(ext_modules=modules, cmdclass={"build_ext": BuildExt})

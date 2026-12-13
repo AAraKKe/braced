@@ -1,0 +1,67 @@
+# A long run of the fuzzer (verify/README.md), every week in a public repository, or started by hand.
+name: fuzz
+
+on:
+  schedule:
+    - cron: "23 3 * * 1"
+  workflow_dispatch:
+    inputs:
+      minutes:
+        description: Minutes for each job
+        type: number
+        default: 45
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      run: ${{ steps.decide.outputs.run }}
+    steps:
+      # The event of a schedule does not reliably say whether the repository is public.
+      - id: decide
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          visibility=$(gh api "repos/$GITHUB_REPOSITORY" --jq .visibility)
+          if [ "$visibility" = public ] || [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            echo run=true >> "$GITHUB_OUTPUT"
+          fi
+
+  run:
+    needs: plan
+    if: needs.plan.outputs.run == 'true'
+    name: ${{ matrix.build }} ${{ matrix.runner }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+        build: [release, sanitizers]
+    env:
+      BRACED_REQUIRE_ALL: "1"
+      MINUTES: ${{ inputs.minutes || 45 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+      - run: python -m pip install --group test
+      - if: matrix.build == 'release'
+        run: |
+          make build data PY=python
+          python verify/run_all.py --seconds $((MINUTES * 60)) --seed "$GITHUB_RUN_NUMBER" --workers 4
+      - if: matrix.build == 'sanitizers'
+        run: |
+          make asan data PY=python
+          python verify/run_all.py --asan --seconds $((MINUTES * 60)) --seed "$GITHUB_RUN_NUMBER" --workers 4

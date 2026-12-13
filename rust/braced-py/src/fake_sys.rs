@@ -1,0 +1,725 @@
+//! A miniature CPython for tests: the functions and statics of `sys.rs`, implemented in Rust on
+//! real heap objects with the layouts of `layout.rs`. It lets Miri execute `object.rs`, i.e. all
+//! the unsafe code of this crate, including callbacks that free the objects being serialised.
+//! Everything that can run Python code in CPython can run a closure here.
+#![allow(non_upper_case_globals, non_snake_case, static_mut_refs)]
+use crate::layout::*;
+use core::ffi::{CStr, c_char, c_int, c_void};
+use core::mem::offset_of;
+use core::ptr::{null, null_mut};
+use std::alloc::{Layout, alloc, dealloc};
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+pub type Ptr = *mut Object;
+
+const IMMORTAL: isize = 1 << 40;
+const fn ty(name: &'static CStr, flags: usize, meta: *mut Type) -> Type {
+    Type {
+        ob: Var { ob: Object { refcnt: IMMORTAL, ty: meta }, size: 0 },
+        name: name.as_ptr(),
+        to_flags: [null(); 17],
+        flags,
+        to_dict: [null(); 11],
+        dict: null_mut(),
+    }
+}
+macro_rules! types {
+    ($($name:ident($text:literal, $flags:expr, $meta:expr);)*) => {
+        $(pub static mut $name: Type = ty($text, $flags, $meta);)*
+    };
+}
+types! {
+    TypeType(c"type", 0, &raw mut TypeType);
+    PyUnicode_Type(c"str", FLAG_STR, &raw mut TypeType);
+    PyLong_Type(c"int", FLAG_LONG, &raw mut TypeType);
+    PyBool_Type(c"bool", FLAG_LONG, &raw mut TypeType);
+    PyFloat_Type(c"float", 0, &raw mut TypeType);
+    PyList_Type(c"list", FLAG_LIST, &raw mut TypeType);
+    PyTuple_Type(c"tuple", 0, &raw mut TypeType);
+    PyDict_Type(c"dict", FLAG_DICT, &raw mut TypeType);
+    PyBytes_Type(c"bytes", 0, &raw mut TypeType);
+    NoneType(c"NoneType", 0, &raw mut TypeType);
+    ExceptionType(c"Exception", 0, &raw mut TypeType);
+    DateType(c"datetime.date", 0, &raw mut TypeType);
+    TimeType(c"datetime.time", 0, &raw mut TypeType);
+    DateTimeType(c"datetime.datetime", 0, &raw mut TypeType);
+    DeltaType(c"datetime.timedelta", 0, &raw mut TypeType);
+    // the rest are instances with attributes
+    OtherType(c"X", 0, &raw mut TypeType);
+    FragmentType(c"braced.Fragment", 0, &raw mut TypeType);
+    UuidType(c"UUID", 0, &raw mut TypeType);
+    EnumMeta(c"EnumMeta", 0, &raw mut TypeType);
+    EnumType(c"E", 0, &raw mut EnumMeta);
+    // Tests put a dict with `__dataclass_fields__` into it.
+    DataclassType(c"D", 0, &raw mut TypeType);
+    // subclasses
+    StrSub(c"S", FLAG_STR, &raw mut TypeType);
+    IntSub(c"I", FLAG_LONG, &raw mut TypeType);
+    ListSub(c"L", FLAG_LIST, &raw mut TypeType);
+    DictSub(c"M", FLAG_DICT, &raw mut TypeType);
+}
+#[cfg(py315)]
+pub static mut PyFrozenDict_Type: Type = ty(c"frozendict", FLAG_DICT, &raw mut TypeType);
+
+pub static mut _Py_NoneStruct: Object = Object { refcnt: IMMORTAL, ty: &raw mut NoneType };
+pub static mut _Py_TrueStruct: Object = Object { refcnt: IMMORTAL, ty: &raw mut PyBool_Type };
+pub static mut _Py_FalseStruct: Object = Object { refcnt: IMMORTAL, ty: &raw mut PyBool_Type };
+/// `datetime.timezone.utc`
+pub static mut Utc: Object = Object { refcnt: IMMORTAL, ty: &raw mut NoneType };
+pub static mut PyExc_RuntimeError: Ptr = null_mut();
+pub static mut PyExc_RecursionError: Ptr = null_mut();
+pub static mut PyExc_SystemError: Ptr = null_mut();
+pub static mut PyExc_ImportError: Ptr = null_mut();
+
+thread_local! {
+    static ERROR: Cell<Ptr> = const { Cell::new(null_mut()) };
+    pub static SUBINTERPRETER: Cell<bool> = const { Cell::new(false) };
+    pub static ON_CACHE: RefCell<Option<Rc<dyn Fn() -> bool>>> = const { RefCell::new(None) };
+    static ALIVE: RefCell<isize> = const { RefCell::new(0) };
+}
+pub fn alive() -> isize {
+    ALIVE.with_borrow(|a| *a)
+}
+/// Message of the current exception, followed by those of its causes.
+pub fn take_error() -> Option<String> {
+    let e = ERROR.take();
+    if e.is_null() {
+        return None;
+    }
+    // SAFETY: the only values of ERROR are exceptions made in this file.
+    unsafe {
+        let mut text = (*e.cast::<Exception>()).text.clone();
+        let mut cause = (*e.cast::<Exception>()).cause;
+        while !cause.is_null() {
+            text = text + " <- " + &(*cause.cast::<Exception>()).text;
+            cause = (*cause.cast::<Exception>()).cause;
+        }
+        Py_DecRef(e);
+        Some(text)
+    }
+}
+pub fn raise(text: &str) -> Ptr {
+    // SAFETY: as above.
+    unsafe {
+        PyErr_Clear();
+        let e = new(size_of::<Exception>(), &raw mut ExceptionType);
+        (&raw mut (*e.cast::<Exception>()).text).write(text.into());
+        (&raw mut (*e.cast::<Exception>()).cause).write(null_mut());
+        ERROR.set(e);
+    }
+    null_mut()
+}
+
+/// Reads an attribute (null argument) or calls a method. Null: raises.
+pub type Attr = Rc<dyn Fn(Ptr) -> Ptr>;
+#[repr(C)]
+struct Instance {
+    ob: Object,
+    attrs: RefCell<Vec<(&'static str, Attr)>>,
+}
+#[repr(C)]
+struct Exception {
+    ob: Object,
+    text: String,
+    cause: Ptr,
+}
+#[repr(C)]
+struct FullList {
+    head: ListObject,
+    allocated: usize,
+}
+#[repr(C)]
+struct FullDict {
+    head: DictObject,
+    entries: Vec<(Ptr, Ptr)>,
+}
+
+/// An object of `size` bytes, aligned to 8, uninitialised except for its head.
+unsafe fn new(size: usize, ty: *mut Type) -> Ptr {
+    unsafe {
+        ALIVE.with_borrow_mut(|a| *a += 1);
+        let p = alloc(Layout::from_size_align(size, 8).unwrap()).cast::<Object>();
+        p.write(Object { refcnt: 1, ty });
+        p
+    }
+}
+
+pub unsafe fn str(text: &str) -> Ptr {
+    unsafe { str_of(text, &raw mut PyUnicode_Type) }
+}
+
+/// Subclass instances keep their characters in a separate allocation.
+pub unsafe fn str_of(text: &str, ty: *mut Type) -> Ptr {
+    unsafe {
+        let n = text.chars().count();
+        let max = text.chars().map(u32::from).max().unwrap_or(0);
+        let kind = if max < 0x100 { 1 } else if max < 0x10000 { 2 } else { 4 };
+        let compact = ty == &raw mut PyUnicode_Type;
+        let head = if max < 0x80 { size_of::<Ascii>() } else { size_of::<Unicode>() };
+        let o = new(if compact { head + n * kind } else { size_of::<Legacy>() }, ty);
+        let a = o.cast::<Ascii>();
+        (&raw mut (*a).length).write(n as isize);
+        (&raw mut (*a).hash).write(-1);
+        let mut state = (kind as u32) << STATE_KIND_SHIFT;
+        state |= if max < 0x80 { STATE_ASCII } else { 0 };
+        state |= if compact { STATE_COMPACT } else { 0 };
+        #[cfg(not(py312))]
+        {
+            state |= STATE_READY;
+            (&raw mut (*a).wstr).write(null());
+        }
+        (&raw mut (*a).state).write(state);
+        if max >= 0x80 || !compact {
+            (&raw mut (*o.cast::<Unicode>()).utf8_length).write(0);
+            (&raw mut (*o.cast::<Unicode>()).utf8).write(null());
+        }
+        let data = if compact {
+            o.cast::<u8>().add(head)
+        } else {
+            let data = alloc(Layout::from_size_align(n * kind + 4, 4).unwrap());
+            (&raw mut (*o.cast::<Legacy>()).data).write(data);
+            data
+        };
+        for (i, c) in text.chars().enumerate() {
+            match kind {
+                1 => data.add(i).write(c as u32 as u8),
+                2 => data.cast::<u16>().add(i).write(c as u32 as u16),
+                _ => data.cast::<u32>().add(i).write(c as u32),
+            }
+        }
+        o
+    }
+}
+
+pub unsafe fn int(v: i128) -> Ptr {
+    unsafe { int_of(v, &raw mut PyLong_Type) }
+}
+pub unsafe fn int_of(v: i128, ty: *mut Type) -> Ptr {
+    unsafe {
+        let mut digits = vec![];
+        let mut a = v.unsigned_abs();
+        while a > 0 {
+            digits.push((a & ((1 << 30) - 1)) as u32);
+            a >>= 30;
+        }
+        // zero has no digit that may be read: that is so in 3.11
+        let o = new(offset_of!(Long, digit) + 4 * digits.len(), ty);
+        let n = digits.len() as isize;
+        let tag = if cfg!(py312) {
+            n << 3 | if v == 0 { 1 } else if v < 0 { 2 } else { 0 }
+        } else {
+            n * v.signum() as isize
+        };
+        (&raw mut (*o.cast::<Long>()).tag).write(tag);
+        o.cast::<u8>().add(offset_of!(Long, digit)).cast::<u32>().copy_from(digits.as_ptr(), digits.len());
+        o
+    }
+}
+
+pub unsafe fn float(v: f64) -> Ptr {
+    unsafe {
+        let o = new(size_of::<Float>(), &raw mut PyFloat_Type);
+        (&raw mut (*o.cast::<Float>()).value).write(v);
+        o
+    }
+}
+
+/// Takes over the references in `items`, like the other containers.
+pub unsafe fn list(items: &[Ptr]) -> Ptr {
+    unsafe { list_of(items, &raw mut PyList_Type) }
+}
+pub unsafe fn list_of(items: &[Ptr], ty: *mut Type) -> Ptr {
+    unsafe {
+        let o = new(size_of::<FullList>(), ty).cast::<ListObject>();
+        (&raw mut (*o).ob.size).write(items.len() as isize);
+        (&raw mut (*o).items).write(Box::leak(items.to_vec().into_boxed_slice()).as_mut_ptr());
+        (&raw mut (*o.cast::<FullList>()).allocated).write(items.len());
+        o.cast()
+    }
+}
+
+/// `list.clear()`: frees the items and their array.
+pub unsafe fn list_clear(o: Ptr) {
+    unsafe {
+        let l = o.cast::<ListObject>();
+        let (items, n) = ((*l).items, (*l).ob.size as usize);
+        (*l).ob.size = 0;
+        (*l).items = null();
+        if !items.is_null() {
+            let items = Box::from_raw(core::ptr::slice_from_raw_parts_mut(items.cast_mut(), (*o.cast::<FullList>()).allocated));
+            items[..n].iter().for_each(|&i| Py_DecRef(i));
+        }
+    }
+}
+
+/// `list.append(item)`. Takes over the reference.
+pub unsafe fn list_push(o: Ptr, item: Ptr) {
+    unsafe {
+        let l = o.cast::<ListObject>();
+        let (items, n) = ((*l).items, (*l).ob.size as usize);
+        let mut all = Vec::with_capacity(n + 1);
+        if !items.is_null() {
+            let old = Box::from_raw(core::ptr::slice_from_raw_parts_mut(items.cast_mut(), (*o.cast::<FullList>()).allocated));
+            all.extend_from_slice(&old[..n]);
+        }
+        all.push(item);
+        (*o.cast::<FullList>()).allocated = n + 1;
+        (*l).items = Box::leak(all.into_boxed_slice()).as_mut_ptr();
+        (*l).ob.size += 1;
+    }
+}
+
+/// `del list[n:]`, keeping the array.
+pub unsafe fn list_truncate(o: Ptr, n: usize) {
+    unsafe {
+        let l = o.cast::<ListObject>();
+        while (*l).ob.size as usize > n {
+            (*l).ob.size -= 1;
+            Py_DecRef(*(*l).items.add((*l).ob.size as usize));
+        }
+    }
+}
+
+pub unsafe fn tuple(items: &[Ptr]) -> Ptr {
+    unsafe {
+        let head = offset_of!(TupleObject, items);
+        let o = new(head + 8 * items.len(), &raw mut PyTuple_Type);
+        (&raw mut (*o.cast::<Var>()).size).write(items.len() as isize);
+        o.cast::<u8>().add(head).cast::<Ptr>().copy_from(items.as_ptr(), items.len());
+        o
+    }
+}
+
+pub unsafe fn dict(entries: &[(Ptr, Ptr)]) -> Ptr {
+    unsafe { dict_of(entries, &raw mut PyDict_Type) }
+}
+pub unsafe fn dict_of(entries: &[(Ptr, Ptr)], ty: *mut Type) -> Ptr {
+    unsafe {
+        let o = new(size_of::<FullDict>(), ty).cast::<FullDict>();
+        (&raw mut (*o).head.used).write(entries.len() as isize);
+        (&raw mut (*o).entries).write(entries.to_vec());
+        o.cast()
+    }
+}
+
+/// Replaces the contents, freeing the old ones.
+pub unsafe fn dict_set(o: Ptr, entries: &[(Ptr, Ptr)]) {
+    unsafe {
+        let d = o.cast::<FullDict>();
+        let old = core::mem::replace(&mut (*d).entries, entries.to_vec());
+        (*d).head.used = entries.len() as isize;
+        for (k, v) in old {
+            Py_DecRef(k);
+            Py_DecRef(v);
+        }
+    }
+}
+
+pub unsafe fn instance(ty: *mut Type, attrs: &[(&'static str, Attr)]) -> Ptr {
+    unsafe {
+        let o = new(size_of::<Instance>(), ty);
+        (&raw mut (*o.cast::<Instance>()).attrs).write(RefCell::new(attrs.to_vec()));
+        o
+    }
+}
+/// An object that nothing knows; calling it runs `f`.
+pub unsafe fn function(f: impl Fn(Ptr) -> Ptr + 'static) -> Ptr {
+    unsafe { instance(&raw mut OtherType, &[("()", Rc::new(f))]) }
+}
+pub unsafe fn other() -> Ptr {
+    unsafe { instance(&raw mut OtherType, &[]) }
+}
+
+pub unsafe fn date(data: [u8; 4]) -> Ptr {
+    unsafe {
+        let o = new(size_of::<DateObject>(), &raw mut DateType);
+        (&raw mut (*o.cast::<DateObject>()).data).write(data);
+        o
+    }
+}
+pub unsafe fn time(data: [u8; 6], has_tz: bool) -> Ptr {
+    unsafe {
+        let o = new(size_of::<TimeObject>(), &raw mut TimeType);
+        (&raw mut (*o.cast::<TimeObject>()).data).write(data);
+        (&raw mut (*o.cast::<TimeObject>()).has_tz).write(has_tz as _);
+        o
+    }
+}
+const NAIVE: usize = offset_of!(DateTimeObject, tz);
+/// Takes over the reference to `tz`. Without one, the object ends before the field.
+pub unsafe fn datetime(data: [u8; 10], tz: Ptr) -> Ptr {
+    unsafe {
+        let o = new(if tz.is_null() { NAIVE } else { size_of::<DateTimeObject>() }, &raw mut DateTimeType);
+        let d = o.cast::<DateTimeObject>();
+        (&raw mut (*d).data).write(data);
+        (&raw mut (*d).has_tz).write(!tz.is_null() as _);
+        if !tz.is_null() {
+            (&raw mut (*d).tz).write(tz);
+        }
+        o
+    }
+}
+pub unsafe fn delta(days: i32, seconds: i32) -> Ptr {
+    unsafe {
+        let o = new(size_of::<DeltaObject>(), &raw mut DeltaType);
+        (&raw mut (*o.cast::<DeltaObject>()).days).write(days);
+        (&raw mut (*o.cast::<DeltaObject>()).seconds).write(seconds);
+        o
+    }
+}
+
+pub unsafe fn Py_IncRef(o: Ptr) {
+    unsafe { (*o).refcnt += 1 }
+}
+
+pub unsafe fn Py_DecRef(o: Ptr) {
+    unsafe {
+        (*o).refcnt -= 1;
+        if (*o).refcnt > 0 {
+            return;
+        }
+        let t = (*o).ty;
+        let flags = (*t).flags;
+        let size = if flags == FLAG_STR {
+            if let Some(u) = utf8_of(o)
+                && !(*u).utf8.is_null()
+            {
+                let n = (*u).utf8_length as usize + 1;
+                dealloc((*u).utf8.cast_mut(), Layout::from_size_align(n, 1).unwrap());
+            }
+            let (s, n) = ((*o.cast::<Ascii>()).state, (*o.cast::<Ascii>()).length as usize);
+            let n = n * (s >> STATE_KIND_SHIFT & STATE_KIND_MASK) as usize;
+            if s & STATE_COMPACT == 0 {
+                let data = (*o.cast::<Legacy>()).data.cast_mut();
+                dealloc(data, Layout::from_size_align(n + 4, 4).unwrap());
+                size_of::<Legacy>()
+            } else {
+                n + if s & STATE_ASCII != 0 { size_of::<Ascii>() } else { size_of::<Unicode>() }
+            }
+        } else if flags == FLAG_LONG {
+            let tag = (*o.cast::<Long>()).tag;
+            offset_of!(Long, digit) + 4 * if cfg!(py312) { tag as usize >> 3 } else { tag.unsigned_abs() }
+        } else if t == &raw mut PyFloat_Type {
+            size_of::<Float>()
+        } else if flags == FLAG_LIST {
+            list_clear(o);
+            size_of::<FullList>()
+        } else if t == &raw mut PyTuple_Type {
+            let n = (*o.cast::<Var>()).size as usize;
+            let head = offset_of!(TupleObject, items);
+            for i in 0..n {
+                Py_DecRef(*o.cast::<u8>().add(head).cast::<Ptr>().add(i));
+            }
+            head + 8 * n
+        } else if flags == FLAG_DICT {
+            dict_set(o, &[]);
+            core::ptr::drop_in_place(&raw mut (*o.cast::<FullDict>()).entries);
+            size_of::<FullDict>()
+        } else if t == &raw mut PyBytes_Type {
+            offset_of!(BytesObject, data) + (*o.cast::<Var>()).size as usize + 1
+        } else if t == &raw mut DateType {
+            size_of::<DateObject>()
+        } else if t == &raw mut TimeType {
+            size_of::<TimeObject>()
+        } else if t == &raw mut DeltaType {
+            size_of::<DeltaObject>()
+        } else if t == &raw mut DateTimeType {
+            let d = o.cast::<DateTimeObject>();
+            if (*d).has_tz != 0 {
+                Py_DecRef((*d).tz);
+                size_of::<DateTimeObject>()
+            } else {
+                NAIVE
+            }
+        } else if t == &raw mut ExceptionType {
+            let e = o.cast::<Exception>();
+            if !(*e).cause.is_null() {
+                Py_DecRef((*e).cause);
+            }
+            core::ptr::drop_in_place(&raw mut (*e).text);
+            size_of::<Exception>()
+        } else {
+            (*o).refcnt = 1; // alive for its finaliser
+            if let Some(f) = attr(o, "__del__") {
+                Py_DecRef(f(null_mut()));
+            }
+            core::ptr::drop_in_place(&raw mut (*o.cast::<Instance>()).attrs);
+            size_of::<Instance>()
+        };
+        ALIVE.with_borrow_mut(|a| *a -= 1);
+        dealloc(o.cast(), Layout::from_size_align(size, 8).unwrap());
+    }
+}
+
+unsafe fn attr(o: Ptr, name: &str) -> Option<Attr> {
+    unsafe {
+        let t = (*o).ty;
+        let known = [&raw mut OtherType, &raw mut FragmentType, &raw mut UuidType, &raw mut EnumType, &raw mut DataclassType];
+        if !known.contains(&t) {
+            return None;
+        }
+        let attrs = (*o.cast::<Instance>()).attrs.borrow();
+        attrs.iter().find(|a| a.0 == name).map(|a| a.1.clone())
+    }
+}
+unsafe fn text(o: Ptr) -> String {
+    unsafe {
+        let a = o.cast::<Ascii>();
+        let (state, n) = ((*a).state, (*a).length as usize);
+        let data = if state & STATE_COMPACT == 0 {
+            (*o.cast::<Legacy>()).data
+        } else if state & STATE_ASCII != 0 {
+            a.add(1).cast::<u8>()
+        } else {
+            o.cast::<Unicode>().add(1).cast()
+        };
+        (0..n)
+            .map(|i| match state >> STATE_KIND_SHIFT & STATE_KIND_MASK {
+                1 => char::from(data.add(i).read()),
+                2 => char::from_u32(data.cast::<u16>().add(i).read() as u32).unwrap(),
+                _ => char::from_u32(data.cast::<u32>().add(i).read()).unwrap(),
+            })
+            .collect()
+    }
+}
+
+pub unsafe fn PyDict_Next(d: Ptr, pos: *mut isize, k: *mut Ptr, v: *mut Ptr) -> c_int {
+    unsafe {
+        let entries = &(*d.cast::<FullDict>()).entries;
+        match entries.get(*pos as usize) {
+            None => 0,
+            Some(e) => {
+                (*k, *v) = *e;
+                *pos += 1;
+                1
+            }
+        }
+    }
+}
+/// Keys that are instances have their `__eq__` called first, as if their hash collided.
+pub unsafe fn PyDict_Contains(d: Ptr, key: Ptr) -> c_int {
+    unsafe {
+        let keys: Vec<Ptr> = (*d.cast::<FullDict>()).entries.iter().map(|e| e.0).collect();
+        for k in keys {
+            if (*k).ty == &raw mut PyUnicode_Type {
+                if text(k) == text(key) {
+                    return 1;
+                }
+            } else if let Some(f) = attr(k, "__eq__") {
+                let r = f(key);
+                if r.is_null() {
+                    return -1;
+                }
+                Py_DecRef(r);
+            }
+        }
+        0
+    }
+}
+
+pub unsafe fn PyObject_GetAttr(o: Ptr, name: Ptr) -> Ptr {
+    unsafe { call_method(o, name, null_mut()) }
+}
+pub unsafe fn PyObject_HasAttr(o: Ptr, name: Ptr) -> c_int {
+    unsafe { attr(o, &text(name)).is_some() as c_int }
+}
+pub unsafe fn call_method(o: Ptr, name: Ptr, a: Ptr) -> Ptr {
+    unsafe {
+        match attr(o, &text(name)) {
+            Some(f) => f(a),
+            None => raise("AttributeError"),
+        }
+    }
+}
+pub unsafe fn call(f: Ptr, a: Ptr) -> Ptr {
+    unsafe {
+        match attr(f, "()") {
+            Some(f) => f(a),
+            None => raise("not callable"),
+        }
+    }
+}
+pub unsafe fn PyType_IsSubtype(a: *mut Type, b: *mut Type) -> c_int {
+    (a == b) as c_int
+}
+
+fn object(t: *mut Type) -> Attr {
+    Rc::new(move |_| t.cast())
+}
+pub unsafe fn PyImport_ImportModule(name: *const c_char) -> Ptr {
+    unsafe {
+        let encode_error = object(&raw mut ExceptionType);
+        match CStr::from_ptr(name).to_str().unwrap() {
+            "braced._braced" => instance(
+                &raw mut OtherType,
+                &[("JSONEncodeError", encode_error), ("Fragment", object(&raw mut FragmentType))],
+            ),
+            // the marker can be any object
+            "dataclasses" => instance(&raw mut OtherType, &[("_FIELD", object(&raw mut NoneType))]),
+            _ => raise("ImportError"),
+        }
+    }
+}
+pub unsafe fn PyImport_GetModule(name: Ptr) -> Ptr {
+    unsafe {
+        match &*text(name) {
+            "_datetime" => other(),
+            "uuid" => instance(&raw mut OtherType, &[("UUID", object(&raw mut UuidType))]),
+            "enum" => instance(&raw mut OtherType, &[("EnumMeta", object(&raw mut EnumMeta))]),
+            _ => null_mut(),
+        }
+    }
+}
+pub unsafe fn PyCapsule_Import(_: *const c_char, _: c_int) -> *mut c_void {
+    struct Api(#[allow(dead_code)] DateTimeApi);
+    // SAFETY: never written.
+    unsafe impl Sync for Api {}
+    static API: Api = Api(DateTimeApi {
+        date: (&raw mut DateType).cast(),
+        datetime: (&raw mut DateTimeType).cast(),
+        time: (&raw mut TimeType).cast(),
+        delta: (&raw mut DeltaType).cast(),
+        tzinfo: null_mut(),
+        utc: &raw mut Utc,
+    });
+    (&raw const API).cast_mut().cast()
+}
+
+pub unsafe fn Py_EnterRecursiveCall(_: *const c_char) -> c_int {
+    0
+}
+pub unsafe fn Py_LeaveRecursiveCall() {}
+
+pub unsafe fn PyBytes_FromStringAndSize(p: *const c_char, n: isize) -> Ptr {
+    unsafe {
+        let o = new(offset_of!(BytesObject, data) + n as usize + 1, &raw mut PyBytes_Type);
+        (&raw mut (*o.cast::<Var>()).size).write(n);
+        if !p.is_null() {
+            PyBytes_AsString(o).copy_from(p, n as usize);
+        }
+        o
+    }
+}
+pub unsafe fn _PyBytes_Resize(o: *mut Ptr, n: isize) -> c_int {
+    unsafe {
+        assert_eq!((**o).refcnt, 1);
+        let new = PyBytes_FromStringAndSize(null(), n);
+        let keep = n.min((*(*o).cast::<Var>()).size) as usize;
+        PyBytes_AsString(new).cast::<core::mem::MaybeUninit<u8>>().copy_from(PyBytes_AsString(*o).cast(), keep);
+        Py_DecRef(*o);
+        *o = new;
+        0
+    }
+}
+pub unsafe fn PyBytes_AsString(o: Ptr) -> *mut c_char {
+    unsafe { o.cast::<u8>().add(offset_of!(BytesObject, data)).cast() }
+}
+pub unsafe fn bytes<'a>(o: Ptr) -> &'a [u8] {
+    unsafe { core::slice::from_raw_parts(PyBytes_AsString(o).cast(), (*o.cast::<Var>()).size as usize) }
+}
+pub unsafe fn PyUnicode_FromStringAndSize(p: *const c_char, n: isize) -> Ptr {
+    unsafe { str(core::str::from_utf8(core::slice::from_raw_parts(p.cast(), n as usize)).unwrap()) }
+}
+pub unsafe fn PyUnicode_InternFromString(p: *const c_char) -> Ptr {
+    unsafe { str(CStr::from_ptr(p).to_str().unwrap()) }
+}
+#[cfg(not(py312))]
+pub unsafe fn PyUnicode_GetLength(o: Ptr) -> isize {
+    unsafe { (*o.cast::<Ascii>()).length }
+}
+pub unsafe fn PyLong_FromLongLong(v: i64) -> Ptr {
+    unsafe { int(v as i128) }
+}
+
+pub unsafe fn PyErr_NoMemory() -> Ptr {
+    raise("MemoryError")
+}
+pub unsafe fn PyErr_Clear() {
+    let e = ERROR.take();
+    if !e.is_null() {
+        unsafe { Py_DecRef(e) };
+    }
+}
+pub unsafe fn PyErr_SetObject(_: Ptr, v: Ptr) {
+    raise(&unsafe { text(v) });
+}
+pub unsafe fn take_raised() -> Ptr {
+    ERROR.take()
+}
+pub unsafe fn set_raised(e: Ptr) {
+    unsafe { PyErr_Clear() };
+    ERROR.set(e);
+}
+pub unsafe fn PyException_SetCause(e: Ptr, cause: Ptr) {
+    unsafe { (*e.cast::<Exception>()).cause = cause };
+}
+pub unsafe fn PyModule_New(_: *const c_char) -> Ptr {
+    unsafe { other() }
+}
+pub unsafe fn PyModuleDef_Init(def: *mut ModuleDef) -> Ptr {
+    def.cast()
+}
+pub enum Interpreter {}
+pub unsafe fn PyInterpreterState_Get() -> *mut Interpreter {
+    if SUBINTERPRETER.get() { core::ptr::dangling_mut::<u8>().cast() } else { null_mut() }
+}
+pub unsafe fn PyInterpreterState_Main() -> *mut Interpreter {
+    null_mut()
+}
+
+/// The dict of the interpreter: one entry.
+static INTERPRETER_DICT: std::sync::atomic::AtomicPtr<Object> = std::sync::atomic::AtomicPtr::new(null_mut());
+pub unsafe fn PyInterpreterState_GetDict(_: *mut Interpreter) -> Ptr {
+    (&raw const INTERPRETER_DICT).cast_mut().cast()
+}
+pub unsafe fn PyCapsule_New(_: *mut c_void, _: *const c_char, f: Option<unsafe extern "C" fn(Ptr)>) -> Ptr {
+    let destructor: Attr = Rc::new(move |_| unsafe {
+        f.unwrap()(null_mut());
+        own(&raw mut _Py_NoneStruct)
+    });
+    unsafe { instance(&raw mut OtherType, &[("__del__", destructor)]) }
+}
+pub unsafe fn PyDict_SetItemString(_: Ptr, _: *const c_char, v: Ptr) -> c_int {
+    let old = INTERPRETER_DICT.swap(unsafe { own(v) }, std::sync::atomic::Ordering::AcqRel);
+    assert!(old.is_null(), "registered twice");
+    0
+}
+pub unsafe fn end_interpreter() {
+    unsafe { Py_DecRef(INTERPRETER_DICT.swap(null_mut(), std::sync::atomic::Ordering::AcqRel)) }
+}
+unsafe fn own(o: Ptr) -> Ptr {
+    unsafe { Py_IncRef(o) };
+    o
+}
+
+/// Where a string has its UTF-8 form, if it has room for one.
+unsafe fn utf8_of(o: Ptr) -> Option<*mut Unicode> {
+    unsafe {
+        let s = (*o.cast::<Ascii>()).state;
+        (s & STATE_COMPACT == 0 || s & STATE_ASCII == 0).then_some(o.cast())
+    }
+}
+pub unsafe fn has_utf8(o: Ptr) -> bool {
+    unsafe { utf8_of(o).is_some_and(|u| !(*u).utf8.is_null()) }
+}
+/// Runs `ON_CACHE`, as if the garbage collector had started, and fails if that returns false.
+pub unsafe fn PyUnicode_AsUTF8AndSize(o: Ptr, _: *mut isize) -> *const c_char {
+    let hook = ON_CACHE.with_borrow(Option::clone);
+    unsafe {
+        if hook.is_some_and(|f| !f()) {
+            raise("UnicodeEncodeError");
+            return null();
+        }
+        let u = utf8_of(o).expect("asked for nothing else");
+        if (*u).utf8.is_null() {
+            let s = text(o);
+            let p = alloc(Layout::from_size_align(s.len() + 1, 1).unwrap());
+            p.copy_from_nonoverlapping(s.as_ptr(), s.len());
+            p.add(s.len()).write(0);
+            (&raw mut (*u).utf8).write(p);
+            (&raw mut (*u).utf8_length).write(s.len() as isize);
+        }
+        (*u).utf8.cast()
+    }
+}

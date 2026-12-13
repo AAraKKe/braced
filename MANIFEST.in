@@ -1,0 +1,10 @@
+# The sdist: what is needed to build the wheel and to run the tests. The tests also need orjson's
+# test suite and the benchmark documents, which tools/fetch_test_data.py downloads.
+graft csrc
+graft rust
+prune rust/target
+graft tests
+graft fuzz
+graft tools
+include Makefile SECURITY.md CONTRIBUTING.md CHANGELOG.md bench/*.py
+global-exclude __pycache__/* *.py[cod] *.so *.o .DS_Store

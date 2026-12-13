@@ -1,0 +1,708 @@
+//! Run with `rust/test.sh miri`.
+use crate::sys::*;
+use crate::{PyInit__dumps_rs, create, py_dumps};
+use core::ptr::null_mut;
+use braced_core::{FIRST, SCALE, flag};
+use std::rc::Rc;
+use std::sync::{Mutex, MutexGuard, OnceLock};
+
+/// Calls `dumps` as CPython would; `Err` is the message of the exception.
+unsafe fn dumps(obj: Ptr, default: Option<Ptr>, option: u32) -> Result<String, String> {
+    unsafe {
+        let option = int(option as i128);
+        let args = [obj, default.unwrap_or(&raw mut _Py_NoneStruct), option];
+        let r = py_dumps(null_mut(), args.as_ptr(), 3, null_mut());
+        Py_DecRef(option);
+        if r.is_null() {
+            return Err(take_error().expect("an error is set"));
+        }
+        assert_eq!(take_error(), None, "a result and an error");
+        let v = String::from_utf8(bytes(r).to_vec()).unwrap();
+        Py_DecRef(r);
+        Ok(v)
+    }
+}
+
+unsafe fn import() {
+    unsafe {
+        let m = create(null_mut(), null_mut());
+        assert!(!m.is_null(), "{:?}", take_error());
+        Py_DecRef(m);
+    }
+}
+
+/// One test at a time (there is one GIL), and no object may outlive it.
+struct Session(isize, #[allow(dead_code)] MutexGuard<'static, ()>);
+impl Session {
+    fn new() -> Self {
+        static GIL: Mutex<()> = Mutex::new(());
+        static READY: OnceLock<bool> = OnceLock::new();
+        let gil = GIL.lock().unwrap_or_else(|e| e.into_inner());
+        READY.get_or_init(|| {
+            // SAFETY: the fake interpreter in `fake_sys.rs`. The calls after the import make the
+            // module look up everything that it looks up lazily.
+            unsafe {
+                assert!(!PyInit__dumps_rs().is_null());
+                SUBINTERPRETER.set(true);
+                assert!(create(null_mut(), null_mut()).is_null());
+                assert_eq!(take_error().unwrap(), "braced does not support subinterpreters");
+                SUBINTERPRETER.set(false);
+                import();
+                import();
+                let o = other();
+                let _ = dumps(o, None, 0);
+                Py_DecRef(o);
+                let fields = dataclass_type(false);
+                let d = instance(&raw mut DataclassType, &[getter("__dataclass_fields__", move || own(fields))]);
+                assert_eq!(dumps(d, None, 0).unwrap_err(), "Type is not JSON serializable: D <- AttributeError");
+                Py_DecRef(d);
+                end_dataclass_type();
+            }
+            true
+        });
+        Session(alive(), gil)
+    }
+}
+impl Drop for Session {
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            assert_eq!(alive(), self.0, "leaked references");
+        }
+    }
+}
+
+unsafe fn own(o: Ptr) -> Ptr {
+    unsafe { Py_IncRef(o) };
+    o
+}
+fn none() -> Ptr {
+    &raw mut _Py_NoneStruct
+}
+fn getter(name: &'static str, f: impl Fn() -> Ptr + 'static) -> (&'static str, Attr) {
+    (name, Rc::new(move |_| f()))
+}
+fn method(name: &'static str, f: impl Fn(Ptr) -> Ptr + 'static) -> (&'static str, Attr) {
+    (name, Rc::new(f))
+}
+unsafe fn enum_member(value: impl Fn() -> Ptr + 'static) -> Ptr {
+    unsafe { instance(&raw mut EnumType, &[getter("value", value)]) }
+}
+
+/// Gives `DataclassType` the fields `a`, `_p`, `é` and the pseudo-field `k`; returns them.
+unsafe fn dataclass_type(slots: bool) -> Ptr {
+    unsafe {
+        let field = |ty: Ptr| instance(&raw mut OtherType, &[getter("_field_type", move || ty)]);
+        let regular: Ptr = (&raw mut NoneType).cast();
+        let fields = dict(&[
+            (str("a"), field(regular)),
+            (str("_p"), field(regular)),
+            (str("k"), field(none())),
+            (str("é"), field(regular)),
+        ]);
+        let mut entries = vec![(str("__dataclass_fields__"), fields)];
+        if slots {
+            entries.push((str("__slots__"), none()));
+        }
+        DataclassType.dict = dict(&entries);
+        fields
+    }
+}
+unsafe fn end_dataclass_type() {
+    unsafe {
+        Py_DecRef(DataclassType.dict);
+        DataclassType.dict = null_mut();
+    }
+}
+
+#[test]
+fn values() {
+    let _s = Session::new();
+    // SAFETY: the fake interpreter in `fake_sys.rs`, here and below.
+    unsafe {
+        let long = "x".repeat(100);
+        let strs: Vec<String> = (0..=40).map(|n| long[..n].to_string()).collect();
+        let mut items: Vec<Ptr> = strs.iter().map(|s| str(s)).collect();
+        let more = ["q\"", "0123456789abcde\\", "é", "naïve café, longer than eight", "日本語のテキストです", "😀 x"];
+        items.extend(more.iter().map(|s| str(s)));
+        let ints = [0, 7, -7, 999, 1000, 1 << 30, -(1 << 59), 1 << 60, i64::MIN as i128, u64::MAX as i128];
+        items.extend(ints.iter().map(|&v| int(v)));
+        items.extend([float(0.1), float(-1e300), float(f64::NAN), tuple(&[]), tuple(&[int(1), int(2)]), list(&[])]);
+        items.extend([none(), &raw mut _Py_TrueStruct, &raw mut _Py_FalseStruct]);
+        items.push(dict(&[(str("a"), int(1)), (str("ключ"), list(&[int(3)]))]));
+        items.extend(strs.iter().chain([&"日本語 😀\"".to_string()]).map(|s| str_of(s, &raw mut StrSub)));
+        items.extend(ints.iter().map(|&v| int_of(v, &raw mut IntSub)));
+        items.push(list_of(&[int(1)], &raw mut ListSub));
+        items.push(dict_of(&[(str("k"), none())], &raw mut DictSub));
+        let o = list(&items);
+
+        let ints = "0,7,-7,999,1000,1073741824,-576460752303423488,1152921504606846976,\
+                    -9223372036854775808,18446744073709551615";
+        let mut want: Vec<String> = strs.iter().map(|s| format!("{s:?}")).collect();
+        want.push(r#""q\"","0123456789abcde\\","é","naïve café, longer than eight","日本語のテキストです","😀 x""#.into());
+        want.push(format!("{ints},0.1,-1e+300,null,[],[1,2],[],null,true,false"));
+        want.push(r#"{"a":1,"ключ":[3]}"#.into());
+        want.extend(strs.iter().map(|s| format!("{s:?}")));
+        want.push(format!(r#""日本語 😀\"",{ints},[1],{{"k":null}}"#));
+        let want = format!("[{}]", want.join(","));
+        let f = function(|_| raise("not needed"));
+        for (default, option) in [(None, 0), (Some(f), 0), (None, flag::SORT_KEYS), (None, flag::NON_STR_KEYS)] {
+            assert_eq!(dumps(o, default, option).unwrap(), want);
+        }
+        let mut pretty = dumps(o, None, flag::INDENT_2).unwrap();
+        pretty.retain(|c| c != '\n');
+        assert_eq!(pretty.replace("  ", "").replace(": ", ":"), want);
+        Py_DecRef(o);
+        Py_DecRef(f);
+    }
+}
+
+#[test]
+fn moments() {
+    let _s = Session::new();
+    unsafe {
+        let when = [7, 228, 1, 2, 3, 4, 5, 0, 0, 9]; // 2020-01-02 03:04:05.000009
+        let zone = |attrs: &[_]| instance(&raw mut OtherType, attrs);
+        let hour = |d, s| move |_| delta(d, s);
+        let dt = move |tz| datetime(when, tz);
+        let items = [
+            date([0, 1, 12, 31]),
+            time([1, 2, 3, 1, 0, 0], false),
+            dt(null_mut()),
+            dt(&raw mut Utc),
+            dt(zone(&[method("dst", hour(0, 0)), method("utcoffset", hour(-1, 82_800))])),
+            dt(zone(&[method("normalize", move |dt| {
+                // the result of `normalize` is an object with a method of its own here
+                assert!(!dt.is_null());
+                instance(&raw mut OtherType, &[method("utcoffset", hour(0, 3600))])
+            })])),
+            instance(&raw mut UuidType, &[getter("int", || int(0x1234_5678_9abc_def0_1122_3344_5566_7788))]),
+        ];
+        let o = list(&items);
+        let text = "2020-01-02T03:04:05.000009";
+        let want = format!(
+            "[\"0001-12-31\",\"01:02:03.065536\",\"{text}\",\"{text}+00:00\",\"{text}-01:00\",\"{text}+01:00\",\
+             \"12345678-9abc-def0-1122-334455667788\"]"
+        );
+        assert_eq!(dumps(o, None, 0).unwrap(), want);
+        let keys: Vec<_> = items.iter().map(|&k| (own(k), none())).collect();
+        let d = dict(&keys);
+        let want = want.replace('[', "{").replace(']', ":null}").replace("\",", "\":null,");
+        assert_eq!(dumps(d, None, flag::NON_STR_KEYS).unwrap(), want);
+        dumps(d, None, flag::NON_STR_KEYS | flag::SORT_KEYS).unwrap();
+        Py_DecRef(d);
+        Py_DecRef(o);
+
+        let library = "datetime's timezone library is not supported: \
+                       use datetime.timezone.utc, pendulum, pytz, or dateutil";
+        for (o, msg) in [
+            (time([0; 6], true), "datetime.time must not have tzinfo set".to_string()),
+            (dt(zone(&[])), library.into()),
+            (dt(zone(&[getter("dst", none), method("utcoffset", |_| none())])), library.into()),
+            (dt(zone(&[getter("dst", none), method("utcoffset", |_| raise("E"))])), format!("{library} <- E")),
+            (dt(zone(&[getter("dst", none), method("utcoffset", hour(1, 0))])), library.into()),
+            (dt(zone(&[method("normalize", |_| int(1))])), format!("{library} <- AttributeError")),
+            (instance(&raw mut UuidType, &[getter("int", || int(-1))]), "Type is not JSON serializable: UUID".into()),
+            (instance(&raw mut UuidType, &[getter("int", || str("1"))]), "Type is not JSON serializable: UUID".into()),
+        ] {
+            assert_eq!(dumps(o, None, 0).unwrap_err(), msg);
+            Py_DecRef(o);
+        }
+    }
+}
+
+#[test]
+fn keys() {
+    let _s = Session::new();
+    unsafe {
+        let o = dict(&[
+            (none(), int(1)),
+            (&raw mut _Py_TrueStruct, int(2)),
+            (int(-5), int(3)),
+            (int_of(1 << 63, &raw mut IntSub), int(4)),
+            (float(1.5), int(5)),
+            (float(f64::INFINITY), int(6)),
+            (str("é"), int(7)),
+            (str_of("日本", &raw mut StrSub), int(8)),
+            (enum_member(|| enum_member(|| str("member"))), list(&[dict(&[(int(1), str("inner"))])])),
+            (str("zzzzzzzz2"), int(9)),
+            (str("zzzzzzzz1"), int(10)),
+        ]);
+        let want = r#"{"null":1,"true":2,"-5":3,"9223372036854775808":4,"1.5":5,"null":6,"é":7,"日本":8,"member":[{"1":"inner"}],"zzzzzzzz2":9,"zzzzzzzz1":10}"#;
+        assert_eq!(dumps(o, None, flag::NON_STR_KEYS).unwrap(), want);
+        let want = r#"{"-5":3,"1.5":5,"9223372036854775808":4,"member":[{"1":"inner"}],"null":1,"null":6,"true":2,"zzzzzzzz1":10,"zzzzzzzz2":9,"é":7,"日本":8}"#;
+        assert_eq!(dumps(o, None, flag::NON_STR_KEYS | flag::SORT_KEYS).unwrap(), want);
+        Py_DecRef(o);
+    }
+}
+
+#[test]
+fn dataclasses() {
+    let _s = Session::new();
+    unsafe {
+        for slots in [false, true] {
+            let fields = dataclass_type(slots);
+            let o = instance(
+                &raw mut DataclassType,
+                &[
+                    getter("__dict__", || dict(&[(str("_p"), int(0)), (str("a"), int(1)), (str("é"), list(&[]))])),
+                    getter("__dataclass_fields__", move || own(fields)),
+                    getter("a", || list(&[str("only here")])),
+                    getter("é", || int(2)),
+                ],
+            );
+            let want = if slots { r#"{"a":["only here"],"é":2}"# } else { r#"{"a":1,"é":[]}"# };
+            assert_eq!(dumps(o, None, 0).unwrap(), want);
+            let f = function(|_| str("d"));
+            assert_eq!(dumps(o, Some(f), flag::PASSTHROUGH_DATACLASS).unwrap(), "\"d\"");
+            Py_DecRef(f);
+            Py_DecRef(o);
+            end_dataclass_type();
+        }
+    }
+}
+
+#[test]
+fn errors() {
+    let _s = Session::new();
+    unsafe {
+        let unknown = "Dict key must a type serializable with OPT_NON_STR_KEYS";
+        let fragment = |f: fn() -> Ptr| instance(&raw mut FragmentType, &[getter("contents", f)]);
+        for (o, option, msg) in [
+            (int(1 << 64), 0, "Integer exceeds 64-bit range"),
+            (int(-(1 << 63) - 1), 0, "Integer exceeds 64-bit range"),
+            (int(1 << 100), 0, "Integer exceeds 64-bit range"),
+            (int(1 << 53), flag::STRICT_INTEGER, "Integer exceeds 53-bit range"),
+            (int_of(1 << 63, &raw mut IntSub), flag::STRICT_INTEGER, "Integer exceeds 53-bit range"),
+            (dict(&[(int(1), int(1))]), 0, "Dict key must be str"),
+            (dict(&[(str("a"), int(1)), (int(1), int(1))]), flag::SORT_KEYS, "Dict key must be str"),
+            (dict(&[(str("a"), int(1)), (tuple(&[]), int(1))]), flag::NON_STR_KEYS, unknown),
+            (dict(&[(str("a"), int(1)), (other(), int(1))]), flag::NON_STR_KEYS, unknown),
+            (dict(&[(int(1 << 64), int(1))]), flag::NON_STR_KEYS, "Dict integer key must be within 64-bit range"),
+            (dict(&[(str("a"), other()), (str("b"), str("left over"))]), flag::SORT_KEYS, "Type is not JSON serializable: X"),
+            (list(&[other()]), 0, "Type is not JSON serializable: X"),
+            (fragment(|| int(1)), 0, "braced.Fragment's content is not of type bytes or str"),
+            (fragment(|| raise("E")), 0, "Type is not JSON serializable: braced.Fragment <- E"),
+            (enum_member(|| raise("E")), 0, "Type is not JSON serializable: E <- E"),
+            ((0..255).fold(int(1), |o, _| list(&[o])), 0, "Recursion limit reached"),
+            (int(1), 1 << 12, "Invalid opts"),
+        ] {
+            assert_eq!(dumps(o, None, option).unwrap_err(), msg);
+            Py_DecRef(o);
+        }
+        let o = fragment(|| str("[1, \"é\"]"));
+        assert_eq!(dumps(o, None, flag::APPEND_NEWLINE).unwrap(), "[1, \"é\"]\n");
+        Py_DecRef(o);
+        let f = function(|_| raise("E"));
+        let o = list(&[other()]);
+        assert_eq!(dumps(o, Some(f), 0).unwrap_err(), "Type is not JSON serializable: X <- E");
+        Py_DecRef(o);
+        Py_DecRef(f);
+        // `default` returns its argument for ever
+        let f = function(|o| own(o));
+        let o = other();
+        assert_eq!(dumps(o, Some(f), 0).unwrap_err(), "default serializer exceeds recursion limit");
+        Py_DecRef(o);
+        Py_DecRef(f);
+    }
+}
+
+/// Output past the first segment, with a token on every side of the boundary.
+#[test]
+fn growth() {
+    let _s = Session::new();
+    unsafe {
+        for pad in [FIRST - 14, FIRST - 1] {
+            let o = list(&[str(&"a".repeat(pad)), int(1), float(0.5), str(&"\n".repeat(20)), str("end")]);
+            let want = format!("[\"{}\",1,0.5,\"{}\",\"end\"]", "a".repeat(pad), "\\n".repeat(20));
+            assert!(dumps(o, None, 0).unwrap() == want);
+            Py_DecRef(o);
+        }
+        // the first token is already too long
+        for n in [20_000 / SCALE, 200_000 / SCALE] {
+            let o = str(&"a".repeat(n));
+            assert!(dumps(o, None, 0).unwrap() == format!("\"{}\"", "a".repeat(n)));
+            Py_DecRef(o);
+        }
+        // four segments
+        let sizes = [10, 16_000 / SCALE, 100_000 / SCALE, 30_000 / SCALE, 900_000 / SCALE, 200_000 / SCALE, 5];
+        let o = list(&sizes.map(|n| str(&"b".repeat(n))));
+        let want = sizes.map(|n| format!("\"{}\"", "b".repeat(n))).join(",");
+        assert!(dumps(o, None, 0).unwrap() == format!("[{want}]"));
+        assert!(dumps(o, None, flag::STRICT_INTEGER).unwrap() == format!("[{want}]"));
+        Py_DecRef(o);
+    }
+}
+
+/// Objects that run `act` when they are serialised.
+unsafe fn triggers(act: Rc<dyn Fn()>) -> Vec<Ptr> {
+    let a = || act.clone();
+    let zone = |attrs: &[_]| unsafe { datetime([7, 228, 1, 2, 3, 4, 5, 0, 0, 0], instance(&raw mut OtherType, attrs)) };
+    unsafe {
+        let (f1, f2, f3, f4, f5, f6, f7, f8) = (a(), a(), a(), a(), a(), a(), a(), a());
+        vec![
+            enum_member(move || {
+                f1();
+                list(&[str("v"), dict(&[(str("k"), int(1))])])
+            }),
+            enum_member(move || {
+                f2();
+                raise("E")
+            }),
+            zone(&[getter("dst", none), method("utcoffset", move |_| {
+                f3();
+                delta(0, 60)
+            })]),
+            zone(&[method("normalize", move |_| {
+                f4();
+                raise("E")
+            })]),
+            instance(&raw mut UuidType, &[getter("int", move || {
+                f5();
+                int(5)
+            })]),
+            instance(&raw mut FragmentType, &[getter("contents", move || {
+                f6();
+                PyBytes_FromStringAndSize(c"[2]".as_ptr(), 3)
+            })]),
+            instance(&raw mut DataclassType, &[getter("__dict__", move || {
+                f7();
+                dict(&[(str("a"), list(&[int(1)]))])
+            })]),
+            // runs when the only reference is given up, i.e. in `release`
+            enum_member(move || {
+                let f = f8.clone();
+                let dying = instance(&raw mut OtherType, &[getter("__del__", move || {
+                    f();
+                    none()
+                })]);
+                list(&[int(1), list_of(&[str("x"), dict(&[(str("y"), dying)])], &raw mut ListSub)])
+            }),
+        ]
+    }
+}
+
+/// Every kind of callback frees what is being serialised, in every kind of container.
+#[test]
+fn hostile() {
+    let _s = Session::new();
+    unsafe {
+        dataclass_type(false);
+        let default = function(|_| none());
+        for option in [0, flag::SORT_KEYS, flag::NON_STR_KEYS | flag::INDENT_2] {
+            let count = {
+                let t = triggers(Rc::new(|| {}));
+                t.iter().for_each(|&o| Py_DecRef(o));
+                t.len()
+            };
+            for i in 0..count {
+                for shape in 0..4 {
+                    let target = Rc::new(std::cell::Cell::new(null_mut::<crate::layout::Object>()));
+                    let t = target.clone();
+                    let act: Rc<dyn Fn()> = Rc::new(move || {
+                        let o = t.get();
+                        match shape {
+                            0 => list_clear(o),
+                            1 => list_truncate(o, 2),
+                            2 => dict_set(o, &[]),
+                            _ => dict_set(o, &[(str("new"), str("1")), (str("new2"), str("2")), (str("new3"), int(3))]),
+                        }
+                    });
+                    let mut all = triggers(act);
+                    let t = all.swap_remove(i);
+                    all.iter().for_each(|&o| {
+                        // their finalisers must not touch the target
+                        Py_DecRef(o)
+                    });
+                    let part = if shape < 2 {
+                        list(&[int(1), t, str("gone")])
+                    } else {
+                        dict(&[(str("a"), int(1)), (str("b"), t), (str("c"), str("gone"))])
+                    };
+                    target.set(part);
+                    let root = list(&[part, str("after")]);
+                    match dumps(root, Some(default), option) {
+                        Ok(s) => assert!(s.contains("after"), "{s}"),
+                        Err(e) => assert!(
+                            e == "dictionary changed size during iteration" || e.ends_with("<- E"),
+                            "{e}"
+                        ),
+                    }
+                    target.set(null_mut());
+                    // `act` may be held by what is left in the containers
+                    let dummy = if shape < 2 { list(&[]) } else { dict(&[]) };
+                    target.set(dummy);
+                    Py_DecRef(root);
+                    Py_DecRef(dummy);
+                }
+            }
+        }
+        Py_DecRef(default);
+        end_dataclass_type();
+    }
+}
+
+/// `default` callbacks with a known outcome.
+#[test]
+fn default_frees() {
+    let _s = Session::new();
+    unsafe {
+        let root = list(&[other(), str("gone"), int(5)]);
+        let f = function(move |_| {
+            list_clear(root);
+            none()
+        });
+        assert_eq!(dumps(root, Some(f), 0).unwrap(), "[null]");
+        Py_DecRef(root);
+        Py_DecRef(f);
+
+        // the parents of the object being serialised disappear
+        let inner = list(&[other(), int(1)]);
+        let outer = list(&[inner, int(2)]);
+        let root = list(&[outer, int(3)]);
+        let f = function(move |_| {
+            list_clear(outer);
+            list_clear(root);
+            str("z")
+        });
+        assert_eq!(dumps(root, Some(f), 0).unwrap(), "[[[\"z\",1]]]");
+        Py_DecRef(root);
+        Py_DecRef(f);
+
+        // entries copied for sorting outlive the dict's own
+        let root = dict(&[(str("b"), str("still here")), (str("a"), other())]);
+        let f = function(move |_| {
+            dict_set(root, &[]);
+            none()
+        });
+        assert_eq!(dumps(root, Some(f), flag::SORT_KEYS).unwrap(), r#"{"a":null,"b":"still here"}"#);
+        Py_DecRef(root);
+        Py_DecRef(f);
+
+        // `default` calls dumps
+        let nested = list(&[int(1)]);
+        let root = list(&[other(), other()]);
+        let f = function(move |_| str(&dumps(nested, None, 0).unwrap()));
+        assert_eq!(dumps(root, Some(f), 0).unwrap(), "[\"[1]\",\"[1]\"]");
+        Py_DecRef(root);
+        Py_DecRef(f);
+        Py_DecRef(nested);
+    }
+}
+
+/// A key in a class namespace compares equal to nothing and clears the list on the way.
+#[test]
+fn namespace_lookup_frees() {
+    let _s = Session::new();
+    unsafe {
+        let o = instance(&raw mut DataclassType, &[]);
+        let root = list(&[o, str("gone")]);
+        let key = instance(&raw mut OtherType, &[method("__eq__", move |_| {
+            list_clear(root);
+            end_dataclass_type(); // the class loses its namespace, too
+            none()
+        })]);
+        DataclassType.dict = dict(&[(key, none()), (str("z"), none())]);
+        assert_eq!(dumps(root, None, 0).unwrap_err(), "Type is not JSON serializable: D");
+        Py_DecRef(root);
+    }
+}
+
+/// Open containers are only kept alive by references that are taken when foreign code is about to
+/// run. Here every one of them loses its last other reference at that moment, at every depth, with
+/// the same object open several times, and with more of them than `OWED`.
+#[test]
+fn owed_references() {
+    let _s = Session::new();
+    unsafe {
+        for depth in [1, 2, 15, 16, 17, 100, 250] {
+            for tuples in [false, true] {
+                let mut open = Vec::new();
+                let mut o = list(&[int(1), other(), str("gone")]);
+                open.push(o);
+                for i in 1..depth {
+                    let after = str(&format!("after {i}"));
+                    o = match i % 3 {
+                        0 => dict(&[(str("k"), o), (str("l"), after)]),
+                        1 if tuples => tuple(&[o, after]),
+                        _ => list(&[o, after]),
+                    };
+                    open.push(o);
+                }
+                let kinds: Vec<_> = (0..depth).map(|i| if i == 0 { 2 } else { i % 3 }).collect();
+                let f = function(move |_| {
+                    // from the outside in: each loses the reference that its parent had
+                    for (&o, &kind) in open.iter().zip(&kinds).rev() {
+                        match kind {
+                            0 => dict_set(o, &[]),
+                            1 if tuples => {}
+                            _ => list_clear(o),
+                        }
+                    }
+                    none()
+                });
+                match dumps(o, Some(f), 0) {
+                    Ok(s) => assert!(s.contains("1,null]"), "{s}"),
+                    Err(e) => assert_eq!(e, "dictionary changed size during iteration"),
+                }
+                Py_DecRef(o);
+                Py_DecRef(f);
+            }
+        }
+        // the same list is open 100 times when `default` empties it
+        let root = list(&[]);
+        let calls = Rc::new(std::cell::Cell::new(0));
+        let n = calls.clone();
+        let f = function(move |_| {
+            n.set(n.get() + 1);
+            if n.get() < 100 {
+                return own(root);
+            }
+            list_clear(root);
+            none()
+        });
+        list_push(root, other());
+        list_push(root, str("gone"));
+        assert_eq!(dumps(root, Some(f), 0).unwrap(), format!("{}null{}", "[".repeat(100), "]".repeat(100)));
+        Py_DecRef(root);
+        Py_DecRef(f);
+        // handles that are given up in another order than they were made, and no foreign code
+        // before the end: copied entries, with an output that does not fit the first segment
+        let long = "x".repeat(LONG);
+        const LONG: usize = if cfg!(miri) { 20 } else { 500 };
+        let entries: Vec<_> = (0..60).map(|i| (str(&format!("key {i:02}")), list(&[str(&long), int(i)]))).collect();
+        for shared in [false, true] {
+            if shared {
+                entries.iter().for_each(|&(k, v)| [k, v].iter().for_each(|&o| Py_IncRef(o)));
+            }
+            let o = dict(&entries.iter().map(|&(k, v)| (own(k), own(v))).collect::<Vec<_>>());
+            // As in real programs. Without them giving back the root would settle everything.
+            let others = [own(o), own(o), own(o)];
+            for option in [flag::SORT_KEYS, flag::NON_STR_KEYS, 0] {
+                assert_eq!(dumps(o, None, option).unwrap().len(), 60 * (LONG + 15) + 110 + 1);
+                for (k, v) in &entries {
+                    assert_eq!([(**k).refcnt, (**v).refcnt], [2 + shared as isize; 2]);
+                }
+            }
+            others.iter().for_each(|&o| Py_DecRef(o));
+            Py_DecRef(o);
+            if shared {
+                entries.iter().for_each(|&(k, v)| [k, v].iter().for_each(|&o| Py_DecRef(o)));
+            }
+        }
+        entries.iter().for_each(|&(k, v)| [k, v].iter().for_each(|&o| Py_DecRef(o)));
+        // a list that contains itself, which needs no callback
+        let root = list(&[int(1)]);
+        list_push(root, own(root));
+        assert_eq!(dumps(root, None, 0).unwrap_err(), "Recursion limit reached");
+        list_clear(root);
+        Py_DecRef(root);
+        // open containers of nested results of `default`: 250 levels by way of 125 calls
+        let left = Rc::new(std::cell::Cell::new(125));
+        let f = function(move |_| {
+            left.set(left.get() - 1);
+            let inner = if left.get() == 0 { none() } else { other() };
+            list(&[list(&[inner, str("x")])])
+        });
+        let o = other();
+        let want = format!("{}null{}", "[[".repeat(125), ",\"x\"]]".repeat(125));
+        assert_eq!(dumps(o, Some(f), 0).unwrap(), want);
+        Py_DecRef(o);
+        Py_DecRef(f);
+    }
+}
+
+#[test]
+fn cache_utf8() {
+    let _s = Session::new();
+    unsafe {
+        let cache = flag::CACHE_UTF8;
+        let texts = [str("é"), str("日本"), str("😀x"), str_of("ü-sub", &raw mut StrSub), str("ascii")];
+        let keys = [str("ключ"), str_of("clé", &raw mut StrSub), str("b")];
+        let inner = str("în");
+        let fragment = str("\"ƒ\"");
+        let doc = || {
+            let d = dict(&[(own(keys[0]), own(texts[0])), (own(keys[2]), list(&[own(texts[1]), own(texts[2])]))]);
+            let any = dict(&[(own(keys[1]), own(texts[3]))]);
+            let e = enum_member(move || own(inner));
+            let f = instance(&raw mut FragmentType, &[getter("contents", move || own(fragment))]);
+            list(&[d, any, own(texts[4]), e, f])
+        };
+        let want = r#"[{"ключ":"é","b":["日本","😀x"]},{"clé":"ü-sub"},"ascii","în","ƒ"]"#;
+        let sorted = r#"[{"b":["日本","😀x"],"ключ":"é"},{"clé":"ü-sub"},"ascii","în","ƒ"]"#;
+        let all = || [&texts[..4], &keys[..2], &[inner, fragment]].concat();
+        let o = doc();
+        let any = flag::NON_STR_KEYS;
+        assert_eq!(dumps(o, None, any).unwrap(), want);
+        assert_eq!(dumps(o, None, any | flag::SORT_KEYS).unwrap(), sorted);
+        assert!(!all().iter().any(|&s| has_utf8(s)), "stored without being asked to");
+        assert_eq!(dumps(o, None, any | cache).unwrap(), want);
+        assert!(all().iter().all(|&s| has_utf8(s)), "not stored");
+        assert_eq!(dumps(o, None, any | cache).unwrap(), want);
+        assert_eq!(dumps(o, None, any | cache | flag::SORT_KEYS).unwrap(), sorted);
+        assert_eq!(dumps(o, None, any).unwrap(), want);
+        Py_DecRef(o);
+        all().iter().for_each(|&s| Py_DecRef(s));
+        Py_DecRef(texts[4]);
+        Py_DecRef(keys[2]);
+
+        // the plain dict path, the sorted one and the fields of a dataclass
+        for option in [0, flag::SORT_KEYS] {
+            let (k, v) = (str("ż"), str("ź"));
+            let o = dict(&[(own(k), own(v))]);
+            assert_eq!(dumps(o, None, option | cache).unwrap(), r#"{"ż":"ź"}"#);
+            assert!(has_utf8(k) && has_utf8(v));
+            [o, k, v].iter().for_each(|&o| Py_DecRef(o));
+        }
+        for bit in [12, 23, 25, 30, 31] {
+            assert_eq!(dumps(none(), None, 1 << bit).unwrap_err(), "Invalid opts");
+        }
+    }
+}
+
+/// As often as the host likes.
+#[test]
+fn end_and_start_again() {
+    let _s = Session::new();
+    unsafe {
+        let o = list(&[str("é"), enum_member(|| int(5))]);
+        for _ in 0..3 {
+            assert_eq!(dumps(o, None, 0).unwrap(), r#"["é",5]"#);
+            end_interpreter();
+            let e = dumps(o, None, 0).unwrap_err();
+            assert_eq!(e, "braced.dumps called after the end of the interpreter");
+            import();
+        }
+        Py_DecRef(o);
+    }
+}
+
+/// Even if storing ran Python code that frees the string and everything around it: the document has
+/// been written by then, and each string has a reference of its own.
+#[test]
+fn cache_utf8_frees() {
+    let _s = Session::new();
+    unsafe {
+        for (fails, option) in [(false, 0), (true, 0), (false, flag::SORT_KEYS), (true, flag::SORT_KEYS)] {
+            for shape in 0..3 {
+                let part = match shape {
+                    0 => list(&[str("é"), str("ü"), list(&[str("ö")])]),
+                    1 => dict(&[(str("é"), str("ü")), (str("ö"), list(&[str("ä")]))]),
+                    _ => dict(&[(str("a"), str("ü")), (str("b"), str("ö"))]),
+                };
+                let root = list(&[part, str("after")]);
+                let want = dumps(root, None, option);
+                ON_CACHE.set(Some(Rc::new(move || {
+                    match shape {
+                        0 => list_clear(part),
+                        _ => dict_set(part, &[]),
+                    }
+                    !fails
+                })));
+                let r = dumps(root, None, option | flag::CACHE_UTF8);
+                ON_CACHE.set(None);
+                assert!(r.is_ok() && r == want, "{r:?}");
+                Py_DecRef(root);
+            }
+        }
+    }
+}

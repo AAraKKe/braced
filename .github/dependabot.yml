@@ -1,0 +1,12 @@
+# Keeps the pinned GitHub Actions current. The project has no Python or Rust dependencies at run time.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      actions:
+        patterns: ["*"]

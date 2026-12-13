@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="326 325 1280 1280" role="img" aria-label="braced">
+  <title>braced</title>
+  <g fill="none" stroke="#1F2933" stroke-width="78" stroke-linejoin="round">
+    <path d="M702 563 H690 C610 563 570 603 570 693 V825 C570 915 530 966 450 966 M450 966 C530 966 570 1017 570 1107 V1239 C570 1329 610 1369 690 1369 H702"/>
+    <path d="M702 563 H690 C610 563 570 603 570 693 V825 C570 915 530 966 450 966 M450 966 C530 966 570 1017 570 1107 V1239 C570 1329 610 1369 690 1369 H702" transform="translate(1931 0) scale(-1 1)"/>
+  </g>
+  <path d="M1093 532 H1157 L842 1398 H778 Z" fill="#1F2933" stroke="#1F2933" stroke-width="12" stroke-linejoin="round"/>
+</svg>

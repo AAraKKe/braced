@@ -1,0 +1,233 @@
+# Building
+
+How to build braced from source, for users and packagers. To work on braced itself, start with
+[CONTRIBUTING.md](../CONTRIBUTING.md).
+
+## Requirements
+
+| | |
+|---|---|
+| Python | CPython 3.10 to 3.15 with its headers, 64-bit, with the GIL |
+| C compiler | Clang or GCC: C11 and some GNU extensions |
+| Rust | 1.89 or newer, with `cargo` |
+| Python packages | `setuptools` 77 or newer; `pip` installs it for the build |
+| System | Linux (glibc or musl) or macOS, on x86-64 or 64-bit Arm |
+
+Windows is not ported.
+
+A build is for one Python version and for the machine it runs on. Cross-compilation is not supported: the build
+compiles and runs a small C program to compare CPython's structures with the ones the Rust code expects. A
+universal2 Python on macOS gives a wheel for the machine's own architecture only.
+
+## Default build
+
+```sh
+pip install .
+```
+
+This works with any stable Rust toolchain from 1.89 on. It uses the standard library that comes with Rust. The Rust
+crates have no dependencies outside this repository, and `cargo` runs with `--locked --offline`, so it downloads
+nothing. (`pip` fetches `setuptools` unless it is told not to.)
+
+## Small build
+
+The released wheels are built with `BRACED_RUST_STD=private`:
+
+```sh
+rustup toolchain install 1.100.1 --profile minimal --component rust-src
+RUSTUP_TOOLCHAIN=1.100.1 BRACED_RUST_STD=private pip install .
+```
+
+| | Default | Small |
+|---|---|---|
+| Rust version | any stable version from 1.89 | exactly the one in [`pyproject.toml`](../pyproject.toml) |
+| Standard library | the one that comes with Rust | rebuilt with braced |
+| Component `rust-src` | not needed | needed |
+| Network access for `cargo` | no | once, for the dependencies of the standard library |
+| Unstable flags | none | see below |
+| braced's own code | the same | the same |
+| Size of the Rust module | larger | smaller |
+
+**Why the standard library is rebuilt.** The one that comes with Rust contains code that turns addresses into function
+names for backtraces, which a Python extension never uses. It takes up a large part of so small a module, and can only be
+left out by building the library again. [`rust/small.toml`](../rust/small.toml) does that, and compiles the library for
+size.
+
+**Which unstable features it uses.** `RUSTC_BOOTSTRAP=1` permits them on a stable compiler.
+
+| Feature | Effect |
+|---|---|
+| `build-std` (cargo) | builds `std` and `panic_unwind` from source |
+| `build-std-features` (cargo) | `panic-unwind` and `optimize_for_size`; leaves out the backtrace code |
+| `-Zlocation-detail=none` | no source positions in panic messages |
+| `-Zfmt-debug=none` | no derived `Debug` output |
+| `-Zuse-sync-unwind=yes` | unwind tables that are exact at calls only, which is where panics start |
+
+**Why the version is pinned.** Unstable features may change or disappear in any release of Rust, so this build is
+tested with one version. To move to another one, change it everywhere in `pyproject.toml` (and the default in
+[`install_rust.sh`](../tools/ci/install_rust.sh)), run the test suite, and compare sizes with [`tools/size_report.py`](../tools/size_report.py).
+
+Packagers should use the default build unless they can meet these conditions. It is fully supported.
+
+## Switches
+
+Set these as environment variables. "Build" variables are read by `setup.py`, "run time" variables when braced is
+imported.
+
+### Build
+
+| Variable | Effect |
+|---|---|
+| `BRACED_RUST_STD=private` | small build, see above |
+| `BRACED_C_DUMPS=1` | also builds the C `dumps`, the test oracle |
+| `BRACED_NO_RUST=1` | no Rust module; needs `BRACED_C_DUMPS=1`, and the package then imports only with `BRACED_DUMPS=c` |
+| `BRACED_SANITIZE=1` | builds the C module with AddressSanitizer and UndefinedBehaviorSanitizer |
+| `BRACED_DEFINES="A B=1"` | extra preprocessor definitions for the C module, see the next table |
+
+`CC`, `CFLAGS`, `RUSTFLAGS`, `ARCHFLAGS` and `MACOSX_DEPLOYMENT_TARGET` work as usual.
+
+### Definitions for `BRACED_DEFINES`
+
+| Definition | Effect |
+|---|---|
+| `BRACED_NO_FAST_OBJECTS` | leaves out the direct construction of lists and dicts ([fast objects](architecture.md#fast-objects)) |
+| `BRACED_NO_SIMD` | portable C instead of NEON |
+| `BRACED_TEST_HASH=0` | for tests: all cached strings share one slot |
+
+`setup.py` sets `BRACED_VERSION`, from `pyproject.toml`, and `BRACED_NO_DUMPS` when the C `dumps` is not built.
+Tests also use `BRACED_DRIFT` and some names that begin with `BR_`. `BRACED_NO_INT128` is for a test program and
+selects 64-bit arithmetic in the C `dumps`.
+
+### Run time
+
+| Variable | Effect |
+|---|---|
+| `BRACED_SAFE_OBJECTS=1` | turns the direct construction of objects off |
+| `BRACED_UNTESTED_OBJECTS=1` | permits it on a final CPython release that is not listed as tested; at your own risk |
+| `BRACED_DUMPS=c` | uses the C `dumps`; only in a build that has it |
+
+For the first two, an empty value and `0` count as not set.
+
+### Tests and tools
+
+| Variable | Effect |
+|---|---|
+| `BRACED_REQUIRE_ALL=1` | a test that needs something that is missing (orjson, the test data, a compiler) fails instead of being skipped |
+| `BRACED_EXPECT_NO_FAST=1` | tells the tests that the build has no fast objects |
+| `BRACED_COMPAT_STAGE=DIR` | where `tools/run_orjson_suite.py` puts its copy of the tests |
+| `BRACED_COMPAT_LIB` | set by that script: the module under test |
+| `BRACED_DIFF_DOCS`, `_FLOATS`, `_SECONDS`, `_SEED` | size and seed of the differential tests of `dumps` |
+| `BRACED_FUZZ_N`, `BRACED_FUZZ_SEED` | the same for `loads`; the seed is also that of the number tests |
+| `BRACED_FUZZ_SECONDS` | duration of the random test of reference counts in `dumps` |
+| `BRACED_NUM_N` | number of random numbers in the number tests |
+| `BRACED_TORTURE_N`, `BRACED_TORTURE_SEED` | size and seed of the container tests |
+| `BRACED_GC_DOCS` | number of documents in the garbage collector tests |
+| `BRACED_KERNEL_ITERATIONS` | rounds of the test program for the C `dumps`, `fuzz/dumps_kernels.c` |
+| `BRACED_OOM_STEP` | the tests of failing allocations try every N-th one; 1 for all |
+| `BRACED_LEAK_ROUNDS` | rounds of the slow test of memory use in `loads` |
+| `BRACED_MIRI_TOOLCHAIN` | toolchain for `rust/test.sh miri`, `nightly` by default |
+| `BRACED_MIRI_MINOR` | minor version of the Python that Miri simulates, 14 by default |
+
+### `rust/build.sh`
+
+`rust/build.sh PYTHON DEST` builds only the Rust module and copies it to `DEST`. `setup.py` calls it, and so does
+`make rust`. It reads:
+
+| Variable | Effect |
+|---|---|
+| `STD=prebuilt` or `private` | standard library as above, `prebuilt` by default |
+| `PROFILE` | cargo profile: `release`, `checked` (with assertions and overflow checks), `asan`, `prof` |
+| `BUILD` | directory for build files |
+| `TRIPLE`, `RUSTFLAGS`, `CARGO_ARGS` | passed on to cargo |
+
+`rust/build.sh` passes the directory of Python's headers to the crate's build script in `BRACED_PYTHON_INCLUDE`. To run
+`cargo` by hand, set that variable.
+
+If the directory `.rust/` exists in the repository, the scripts use the Rust toolchain in it instead of the one on the
+`PATH`.
+
+## Wheels and source distribution
+
+```sh
+make wheel                             # default build, in dist/
+make sdist
+BRACED_RUST_STD=private make wheel     # small build; needs the pinned toolchain, see above
+```
+
+`PY` selects the Python, `python3` by default. `python -m build`, from the package `build`, works as well.
+
+The sdist contains everything needed to build the package, and braced's tests. Two things the tests need are not in it:
+orjson's test suite and the benchmark documents, which `tools/fetch_test_data.py` downloads with `git`. The harness in
+`verify/` and the documentation are not in it either.
+
+The version number is in `pyproject.toml` and nowhere else; `setup.py` passes it to the compiler.
+
+Released wheels are built with [cibuildwheel](https://cibuildwheel.pypa.io), configured in `pyproject.toml`:
+
+| Platform | Architectures |
+|---|---|
+| manylinux 2.28 | x86-64, AArch64 |
+| musllinux 1.2 | x86-64, AArch64 |
+| macOS | arm64, x86-64 |
+
+There is one wheel for each Python version from 3.10 to 3.15. The stable ABI is not used, because both modules depend on
+structures that it does not cover. After the build,
+
+- [`tools/test_installed.py`](../tools/test_installed.py) runs the test suite and orjson's suite against the
+  installed wheel, and
+- [`tools/check_wheel.py`](../tools/check_wheel.py) checks its contents.
+
+On musl, the functions that unwind a Rust panic are linked statically, so that the wheel needs no `libgcc_s`.
+
+## CPython releases
+
+`loads` fills new lists and dicts directly only on CPython releases that are listed in `BR_TESTED_RELEASES` in
+[`fastobj.h`](../csrc/loads/fastobj.h). **Both** the release used for the build and the one at run time must be listed.
+A wheel built with an unlisted release works everywhere, with the slower way of building objects.
+
+```sh
+python -c "import braced; print(braced._braced.fast_objects, dict(braced._braced.fast_objects_off))"
+```
+
+### Listing a new CPython release as tested
+
+For a new patch release of a supported minor version:
+
+1. Compare the structures with those of a release that is already listed. Use a Python of the same minor version:
+
+   ```sh
+   git clone --filter=blob:none --no-checkout https://github.com/python/cpython /tmp/cpython
+   python3.14 tools/cpython_layouts.py /tmp/cpython v3.14.11 v3.14.12
+   ```
+
+   Releases printed on the same line have the same layout. A difference has to be understood before going on. The same
+   layout is not proof enough, because the meaning of a field can change; hence the next steps.
+2. Build braced with the new release, in an environment of its own.
+3. Run the complete test suite with the direct construction on, and again with it off:
+
+   ```sh
+   BRACED_UNTESTED_OBJECTS=1 make test test-slow
+   BRACED_SAFE_OBJECTS=1 make test test-slow
+   PYTHONPATH=src python tools/run_orjson_suite.py -q
+   ```
+
+   Check with the command above that the features really are on in the first run. A sanitizer run with
+   `BRACED_UNTESTED_OBJECTS=1` is recommended; `make test-asan` sets it.
+4. Extend the range in `BR_TESTED_RELEASES`, rebuild, and check that `fast_objects` lists the features without any
+   variable set.
+
+The versions in step 1 are examples. CI does part of step 3 by itself: on an unlisted release,
+`tools/test_installed.py` runs the tests of `loads` a second time with `BRACED_UNTESTED_OBJECTS=1`.
+
+### A new minor version
+
+A new minor version, for example 3.16, needs more than an entry in the list:
+
+| Place | What to check |
+|---|---|
+| [`fastobj.h`](../csrc/loads/fastobj.h), `fastobj.c` | the ranges of `BR_WHITELIST`, and all structures used |
+| [`parser.c`](../csrc/loads/parser.c) | the version limits of the two private functions |
+| [`rust/braced-py/build.rs`](../rust/braced-py/build.rs) | `NEWEST`; the build refuses newer versions |
+| [`layout.rs`](../rust/braced-py/src/layout.rs) and the code that uses it | the structures `dumps` reads. A changed offset stops the build; a changed meaning does not |
+| `pyproject.toml`, `.github/workflows`, `tools/ci/matrix.py` | the lists of versions |
+| [`test_loads_fastobj.py`](../tests/test_loads_fastobj.py) | `supported()` and the list of minor versions |

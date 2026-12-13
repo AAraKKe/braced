@@ -1,0 +1,75 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "braced"
+version = "0.1.0"
+description = "Fast, small, hardened JSON library for Python. orjson-compatible loads and dumps, written in C and Rust."
+readme = "README.md"
+requires-python = ">=3.10"
+license = "MIT"
+license-files = ["LICENSE", "THIRD-PARTY-NOTICES.md"]
+keywords = ["json", "orjson", "serialization", "parser", "fast", "rfc8259"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Operating System :: MacOS",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: C",
+    "Programming Language :: Rust",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: 3.15",
+    "Programming Language :: Python :: Implementation :: CPython",
+    "Topic :: File Formats :: JSON",
+    "Topic :: Software Development :: Libraries :: Python Modules",
+    "Typing :: Typed",
+]
+
+[project.urls]
+Homepage = "https://github.com/AAraKKe/braced"
+Documentation = "https://github.com/AAraKKe/braced/tree/main/docs"
+Issues = "https://github.com/AAraKKe/braced/issues"
+Changelog = "https://github.com/AAraKKe/braced/blob/main/CHANGELOG.md"
+
+[dependency-groups]
+# setuptools: some tests build variants of the C module. psutil: for orjson's tests of memory use.
+test = ["pytest", "setuptools>=77", "orjson==3.13.0", "psutil", "python-dateutil", "pytz", "tzdata"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+"*" = ["py.typed", "*.pyi"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["tests", "tests/security"]    # helper modules; braced itself comes from PYTHONPATH or is installed
+markers = ["slow: takes long, or measures time or memory; run with `-m slow`"]
+addopts = "-m 'not slow'"
+
+[tool.cibuildwheel]
+build = "cp310-* cp311-* cp312-* cp313-* cp314-* cp315-*"
+skip = "cp3??t-*"          # free-threaded builds are not supported
+archs = "auto64"
+# rust/small.toml rebuilds Rust's standard library with unstable flags, hence one exact version.
+environment = { BRACED_RUST_STD = "private", RUSTUP_TOOLCHAIN = "1.100.1" }
+before-all = "rustup toolchain install 1.100.1 --profile minimal --component rust-src"
+test-groups = ["test"]
+test-command = "python {project}/tools/test_installed.py"
+
+[tool.cibuildwheel.linux]
+manylinux-x86_64-image = "manylinux_2_28"
+manylinux-aarch64-image = "manylinux_2_28"
+musllinux-x86_64-image = "musllinux_1_2"
+musllinux-aarch64-image = "musllinux_1_2"
+# The images have no Rust (GitHub's macOS and Windows machines have rustup): install the pinned
+# rustup-init, checked against its SHA-256.
+before-all = "sh {project}/tools/ci/install_rust.sh 1.100.1"
+environment = { BRACED_RUST_STD = "private", RUSTUP_TOOLCHAIN = "1.100.1", PATH = "$HOME/.cargo/bin:$PATH" }

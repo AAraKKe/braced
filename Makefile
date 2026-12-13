@@ -1,0 +1,87 @@
+# Development targets, for Linux and macOS. CONTRIBUTING.md explains how to set up.
+#
+#   make build       both modules, in place in src/braced/: what ships, plus the C dumps, which the
+#                    tests compare with
+#   make data        downloads orjson's test suite and the benchmark documents, if missing
+#   make test        build and data, then the tests; those that take long are not included
+#   make test-slow   the tests that take long
+#   make test-asan   the C code under AddressSanitizer and UndefinedBehaviorSanitizer
+#   make test-rust   unit tests of the Rust crates
+#   make rust        only the Rust module, in place
+#   make wheel       a wheel in dist/; BRACED_RUST_STD=private makes the small one that is released
+#   make sdist       the source distribution, in dist/
+#   make bench       build and data, then a comparison with orjson
+#   make clean       removes build/ and the modules in src/braced/
+#
+# Variables:
+#   PY               the Python to build for and to test with, python3 by default
+#   PYASAN           the same for test-asan. On macOS it must not be a framework build.
+#   BUILD            directory for build files. Use one for each Python version:
+#                        make test PY=python3.13 BUILD=build/py313
+#   ARGS             more arguments for pytest, or for cargo in test-rust
+PY ?= python3
+PYASAN ?= $(PY)
+BUILD ?= build
+ARGS ?=
+
+# The Rust toolchain in .rust/, if there is one.
+RUSTENV := . tools/rustenv.sh &&
+PYTEST := -m pytest -q $(ARGS)
+PKG := src/braced/__init__.py src/braced/__init__.pyi src/braced/py.typed
+ASAN := $(BUILD)/asan/lib
+
+# The sanitizer libraries have to be loaded before Python.
+ifeq ($(shell uname -s),Darwin)
+PRELOAD := DYLD_INSERT_LIBRARIES
+PRELOAD_LIBS = clang -print-file-name=libclang_rt.asan_osx_dynamic.dylib
+else
+PRELOAD := LD_PRELOAD
+PRELOAD_LIBS = ldd $(ASAN)/braced/_braced*.so | grep -oE '/[^ ]*lib(a|ub)san[^ ]*' | tr '\n' ' '
+endif
+
+.PHONY: build data test test-slow asan test-asan test-rust rust wheel sdist bench clean
+
+build:
+	$(RUSTENV) BRACED_C_DUMPS=1 $(PY) setup.py -q build_ext --inplace --build-temp $(BUILD)/release
+
+data:
+	$(PY) tools/fetch_test_data.py
+
+test: build data
+	PYTHONPATH="$(CURDIR)/src" $(PY) $(PYTEST) tests
+
+test-slow: build data
+	PYTHONPATH="$(CURDIR)/src" $(PY) $(PYTEST) -m slow tests
+
+# Without the Rust module, so this build is used with BRACED_DUMPS=c.
+asan:
+	BRACED_SANITIZE=1 BRACED_C_DUMPS=1 BRACED_NO_RUST=1 $(PYASAN) setup.py -q build_ext --build-lib $(ASAN) --build-temp $(BUILD)/asan/tmp
+	cp $(PKG) $(ASAN)/braced/
+
+# A report goes to stderr and ends the process with an error.
+test-asan: asan data
+	@$(PYASAN) -c 'import sys, sysconfig; sys.exit("make test-asan needs a Python that is not a framework build, see CONTRIBUTING.md" if sysconfig.get_config_var("PYTHONFRAMEWORK") else 0)'
+	libs="$$($(PRELOAD_LIBS))"; test -n "$$libs" || { echo "no sanitizer libraries found" >&2; exit 1; }; \
+	ASAN_OPTIONS=detect_leaks=0:abort_on_error=0:allocator_may_return_null=1:detect_stack_use_after_return=0 \
+	PYTHONMALLOC=malloc PYTHONPATH="$(abspath $(ASAN))" BRACED_DUMPS=c BRACED_UNTESTED_OBJECTS=1 \
+	$(PRELOAD)="$$libs" $(PYASAN) $(PYTEST) -p no:cacheprovider tests
+
+test-rust:
+	PY="$(PY)" BUILD="$(BUILD)" sh rust/test.sh $(ARGS)
+
+# Goes next to the C module; DEST puts it into another copy of the package.
+DEST ?= src/braced
+rust:
+	BUILD="$(BUILD)" sh rust/build.sh $(PY) $(DEST)
+
+wheel:
+	$(RUSTENV) $(PY) -m pip wheel -q --no-deps -w dist .
+
+sdist:
+	$(PY) setup.py -q sdist
+
+bench: build data
+	PYTHONPATH="$(CURDIR)/src" $(PY) bench/bench.py --libs orjson,braced
+
+clean:
+	rm -rf build src/braced/*.so

@@ -1,0 +1,18 @@
+# Cargo configuration for the released module: a Rust standard library of our own, without what a
+# Python extension never uses. The one that comes with Rust includes 190 KB that turn addresses into
+# names for backtraces. Used by build.sh, which also sets the compiler flags that belong to this.
+#
+# Needs RUSTC_BOOTSTRAP=1, because rebuilding the standard library is not a stable feature of cargo,
+# the component rust-src, and an explicit --target.
+[unstable]
+build-std = ["std", "panic_unwind"]
+build-std-features = ["panic-unwind", "optimize_for_size"]
+
+# What we use of it is either generic, and then compiled with our own code, or not worth speed.
+[profile.release.package]
+std.opt-level = "s"
+core.opt-level = "s"
+alloc.opt-level = "s"
+panic_unwind.opt-level = "s"
+unwind.opt-level = "s"
+hashbrown.opt-level = "s"

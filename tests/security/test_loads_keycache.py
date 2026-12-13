@@ -1,0 +1,125 @@
+"""The key and value caches must never substitute one string for another.
+
+In CVE-2026-111182, orjson returned a cached key on hash match alone, so a colliding key in
+a later request yielded the earlier request's key. braced compares bytes on every hit.
+Real collisions are impractical to produce for a seeded hash, so these tests build a
+variant in which every string hashes to the same slot (and tag).
+"""
+
+import os
+import random
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+import needs
+from test_loads_common import SANITIZER, child_env, exact, std_loads
+from test_loads_hostile import FAULTS
+
+import braced
+
+ROOT = Path(__file__).resolve().parent.parent.parent
+
+
+def build_variant(name, defines, **extra):
+    """Build a variant of the C extension; returns its import path. extra: environment
+    variables for the build."""
+    needs.build()
+    # Patch releases share a file name suffix but not necessarily struct layouts.
+    version = "%d.%d.%d" % sys.version_info[:3]
+    out = ROOT / "build" / ("variant-%s-%s%s" % (name, version, "-asan" if SANITIZER else ""))
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("DYLD_", "LD_PRELOAD"))}
+    env.update(extra, BRACED_C_DUMPS="1", BRACED_NO_RUST="1", BRACED_DEFINES=defines,
+               BRACED_SANITIZE="1" if SANITIZER else "0")
+    p = subprocess.run([sys.executable, "setup.py", "-q", "build_ext", "--build-lib", str(out / "lib"),
+                        "--build-temp", str(out / "tmp")], cwd=ROOT, env=env, capture_output=True, text=True)
+    assert p.returncode == 0, p.stderr[-4000:]
+    for f in ("__init__.py", "__init__.pyi", "py.typed"):
+        (out / "lib" / "braced" / f).write_bytes((ROOT / "src" / "braced" / f).read_bytes())
+    return str(out / "lib")
+
+
+def run_variant(lib, args, **env):
+    p = subprocess.run([sys.executable, *args], cwd=ROOT, capture_output=True, text=True, timeout=1800,
+                       env=child_env(PYTHONPATH=lib, **env))
+    assert p.returncode not in FAULTS and p.returncode >= 0, (p.returncode, p.stderr[-4000:])
+    assert p.returncode == 0, (p.stdout + p.stderr)[-4000:]
+    return p.stdout
+
+
+@pytest.fixture(scope="module")
+def colliding():
+    return build_variant("collide", "BRACED_TEST_HASH=0")
+
+
+def test_cross_request_key_confusion(colliding):
+    run_variant(colliding, ["-c", """
+import braced
+assert braced.__file__.startswith(%r)
+for a, b in (('admin', 'guest'), ('admin', 'admim'), ('admin', 'admin '), ('a', 'b'), ('', 'a'),
+             ('x' * 64, 'x' * 63 + 'y'), ('x' * 17, 'x' * 16 + 'y'), ('x' * 16, 'x' * 17),
+             ('k' * 40, 'k' * 39), ('é', 'è'), ('ab\\0', 'ab'), ('日本', '日木')):
+    import json
+    for k in (a, b, a, a, b, b, a):
+        doc = json.dumps({k: False}, ensure_ascii=False)
+        for d in (doc, json.dumps({k: False})):
+            got = braced.loads(d)
+            assert list(got) == [k], (a, b, got)
+            got = braced.loads(json.dumps([k, k], ensure_ascii=False))
+            assert got == [k, k]
+""" % str(ROOT)])
+
+
+def test_whole_suite_with_every_slot_colliding(colliding):
+    out = run_variant(colliding, ["-m", "pytest", "-q", "-p", "no:cacheprovider", "-p", "no:faulthandler", "tests/test_loads.py",
+                                  "tests/test_loads_differential.py"], BRACED_FUZZ_N="20000")
+    assert "passed" in out and "failed" not in out
+
+
+def test_portable_build():
+    """-DBRACED_NO_SIMD, the reference implementation, passes the same tests."""
+    lib = build_variant("nosimd", "BRACED_NO_SIMD")
+    out = run_variant(lib, ["-m", "pytest", "-q", "-p", "no:cacheprovider", "-p", "no:faulthandler", "tests/test_loads.py",
+                            "tests/test_loads_differential.py", "tests/test_loads_numbers.py",
+                            "tests/security/test_loads_hostile.py"], BRACED_FUZZ_N="20000")
+    assert "passed" in out and "failed" not in out
+
+
+def test_advisory_sequence():
+    assert braced.loads(b'{"admin":false}') == {"admin": False}
+    for i in range(50_000):
+        k = "k%d" % i
+        assert braced.loads('{"%s":false}' % k) == {k: False}
+    assert braced.loads(b'{"admin":false}') == {"admin": False}
+
+
+def test_keys_survive_eviction():
+    """More distinct keys than slots inside one document, nested so that outer keys are
+    held while their cache entries are replaced."""
+    r = random.Random(11)
+    inner = "{" + ",".join('"e%d":"v%d"' % (i, i) for i in range(9000)) + "}"
+    doc = '{"outer":{"outer2":[%s,%s]},"tail":{"outer":1}}' % (inner, inner)
+    for _ in range(3):
+        assert exact(braced.loads(doc)) == exact(std_loads(doc))
+    keys = ["%x" % r.getrandbits(r.choice((20, 60, 64, 128, 240, 260))) for _ in range(6000)]
+    for _ in range(3):
+        r.shuffle(keys)
+        doc = "{" + ",".join('"%s":["%s"]' % (k, k[:15]) for k in keys) + "}"
+        assert exact(braced.loads(doc)) == exact(std_loads(doc))
+
+
+def test_wrong_predictions_are_harmless():
+    """Keys that share a prefix with, extend, or truncate the predicted one."""
+    ks = ["a", "ab", "abc", "abcdefgh", "abcdefghi", "abcdefghijklmnop", "abcdefghijklmnopq", "abcdefghijklmnopr",
+          "abcdefghijklmnopqrstuvwxyzabcdef", "abcdefghijklmnopqrstuvwxyzabcdeg", "", "é", "éa", "x" * 64, "x" * 65]
+    r = random.Random(12)
+    for _ in range(5000):
+        pairs = [(r.choice(ks), i) for i in range(r.randrange(1, 9))]
+        doc = "{" + ",".join('"%s":%d' % p for p in pairs) + "}"
+        assert list(braced.loads(doc).items()) == list(dict(pairs).items())
+    for doc, want in ((r'{"a":1,"b\n":2}', {"a": 1, "b\n": 2}), (r'{"a":1,"b\"c":2}', {"a": 1, 'b"c': 2}),
+                      (r'{"a":1,"b\u0000":2}', {"a": 1, "b\0": 2}), (r'{"a":1,"b":2}', {"a": 1, "b": 2})):
+        for _ in range(3):
+            assert braced.loads(doc) == want

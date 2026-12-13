@@ -1,0 +1,1068 @@
+//! Safe, typed access to Python objects. All reads of object memory are in this file.
+//!
+//! [`Gil`] is the proof that foreign code can only run when we say so. A [`Ref<'q, K>`](Ref)
+//! exists only within a shared borrow of it; whatever can run Python code takes it by `&mut`.
+//!
+//! Invariants the `unsafe` blocks rely on:
+//! * **R1** A `Ref<'q, K>` points to an object of kind `K` that is alive throughout `'q`, and no
+//!   Python code runs, and the GIL is not released, during `'q`.
+//! * **R2** An `Owned<K>` stands for one reference to an object of kind `K`: either one that was
+//!   taken, or one that is *owed*, which means that the object is listed in `Gil::owed`.
+//! * **R3** Layouts are those of `layout.rs` (checked by the C compiler and `self_check`).
+//! * **R4** A listed object is alive. It was when it was listed, and everything that could change
+//!   that begins with [`Gil::settle`], which takes the owed references and empties the list.
+//!   References are interchangeable, so it does not matter which handle of an object is the one
+//!   that is owed.
+//!
+//! `List`, `Dict`, `Str` and `Int` include subclasses, whose instances begin with the same
+//! struct; `Tuple` is exact. `Any` is any object.
+//!
+//! Owing references is what makes plain data cheap: a container that is only read is not written
+//! to, which for a large document would mean sending every one of its headers back to memory.
+//!
+//! From R1: list items, dict entries and string buffers reached from a `Ref<'q, _>` stay put and
+//! alive for `'q`, because only Python code could change or free them.
+use crate::host::PyHost;
+use crate::layout::*;
+use crate::sys::*;
+use core::cell::{Cell, UnsafeCell};
+use core::ffi::CStr;
+use core::marker::PhantomData;
+use core::mem::ManuallyDrop;
+use core::ops::{Deref, DerefMut};
+use core::ptr::{NonNull, null, null_mut};
+use core::slice;
+use braced_core::{Memory, U8x16, tail};
+use braced_core::host::{self, Any, AsciiStr, DictPos, Number, Text, Zone};
+use braced_core::time::{Date, Time};
+
+/// The attached thread state. Not `Send`; one per call from Python.
+pub struct Gil {
+    /// The first `owing` entries are the objects for R2 and R4. Valid as long as the `Gil`.
+    owed: NonNull<Owed>,
+    owing: Cell<usize>,
+}
+
+/// A handle can be given up while its object is still listed, if another reference was given back
+/// for it. So the list has to be settled in the end, too, whichever way the end comes.
+impl Drop for Gil {
+    #[inline(always)]
+    fn drop(&mut self) {
+        self.settle();
+    }
+}
+
+/// Room for the list in [`Gil`], enough for the deepest nesting of plain containers.
+pub struct Owed([Cell<Ptr>; 256]);
+impl Owed {
+    pub const fn new() -> Self {
+        Owed([const { Cell::new(null_mut()) }; 256])
+    }
+}
+
+/// Proof that no reference is owed, for as long as `'g` lasts.
+struct Settled<'g>(PhantomData<&'g mut Gil>);
+
+/// Borrowed reference, see R1. In an `Option` it is a pointer that can be null.
+#[repr(transparent)]
+pub struct Ref<'q, K>(NonNull<Object>, PhantomData<(&'q Object, K)>);
+impl<K> Clone for Ref<'_, K> {
+    #[inline(always)]
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+impl<K> Copy for Ref<'_, K> {}
+
+/// Strong reference, see R2. Giving it up can run Python code, so it has to go through
+/// [`Gil::release`]; merely dropping it leaks the object, which is safe.
+#[must_use]
+#[repr(transparent)]
+pub struct Owned<K>(NonNull<Object>, PhantomData<K>);
+// SAFETY: every use goes through a `Gil`, which is neither `Send` nor `Sync`.
+unsafe impl<K> Send for Owned<K> {}
+// SAFETY: as above.
+unsafe impl<K> Sync for Owned<K> {}
+
+/// A place for something that is looked up once. `std::sync::OnceLock` without the lock: the GIL is
+/// one, and it would be a kilobyte or two of code.
+pub struct Once<T>(UnsafeCell<Option<T>>);
+// SAFETY: every use goes through a `Gil`, which only the attached thread has.
+unsafe impl<T: Send + Sync> Sync for Once<T> {}
+impl<T> Once<T> {
+    pub const fn new() -> Self {
+        Once(UnsafeCell::new(None))
+    }
+    #[inline(always)]
+    pub fn get(&self, _gil: &Gil) -> Option<&T> {
+        // SAFETY: nobody writes at the same time, as that takes a `Gil`, too, and that write is the
+        // only one, so it cannot happen during the lifetime of a reference to a value.
+        unsafe { (*self.0.get()).as_ref() }
+    }
+    /// Gives the value back if there is one already.
+    pub fn set(&self, gil: &mut Gil, v: T) -> Result<(), T> {
+        if self.get(gil).is_some() {
+            return Err(v);
+        }
+        // SAFETY: there is no reference to a value, see `get`, and none to the empty option: it
+        // does not leave `get`. Nothing is dropped, so no other code runs.
+        unsafe { self.0.get().write(Some(v)) };
+        Ok(())
+    }
+    pub fn into_inner(self) -> Option<T> {
+        self.0.into_inner()
+    }
+}
+
+pub type Value<'q> = host::Value<'q, PyHost>;
+
+/// `Py_INCREF` without a call for ordinary counts.
+///
+/// # Safety
+/// `o` is alive and the thread is attached.
+#[inline(always)]
+unsafe fn incref(o: Ptr) {
+    if cfg!(target_endian = "little") {
+        // In every supported version the low 32 bits of the first word are the (low part of the)
+        // count. From 2^31 on, the object may be immortal or the count may carry into the upper
+        // half; both are left to CPython.
+        // SAFETY: the count is the first word of the object, and only touched under the GIL.
+        unsafe {
+            let count = o.cast::<u32>();
+            let c = count.read();
+            if (c as i32) >= 0 {
+                return count.write(c + 1);
+            }
+        }
+    }
+    // SAFETY: given.
+    unsafe { Py_IncRef(o) }
+}
+
+/// `Py_DECREF` if that is sure to leave the object alive and simple to do. Returns whether it was.
+///
+/// # Safety
+/// The thread is attached. The caller gives away a reference to `o` if this returns true.
+#[inline(always)]
+unsafe fn decref_shared(o: Ptr) -> bool {
+    if cfg!(target_endian = "little") {
+        // SAFETY: as in `incref`.
+        unsafe {
+            let count = o.cast::<u32>();
+            let c = count.read();
+            if (c as i32) > 1 {
+                count.write(c - 1);
+                return true;
+            }
+        }
+    }
+    false
+}
+
+pub enum Int {}
+
+impl<'q, K> Ref<'q, K> {
+    #[inline(always)]
+    fn cast<T>(self) -> *const T {
+        self.0.as_ptr().cast_const().cast()
+    }
+    /// Not `unsafe`, but private: the caller has checked the type.
+    #[inline(always)]
+    fn kind<L>(self) -> Ref<'q, L> {
+        Ref(self.0, PhantomData)
+    }
+    #[inline(always)]
+    pub fn to_owned(self) -> Owned<K> {
+        // SAFETY: R1: the object is alive and the thread attached.
+        unsafe { incref(self.0.as_ptr()) };
+        Owned(self.0, PhantomData)
+    }
+    #[inline(always)]
+    pub fn is<L>(self, o: &Owned<L>) -> bool {
+        self.0 == o.0
+    }
+    #[inline(always)]
+    fn ty(self) -> *mut Type {
+        // SAFETY: R1, R3.
+        unsafe { (*self.cast::<Object>()).ty }
+    }
+    /// The type as an object. Alive as long as the object, whose `__class__` cannot change
+    /// during 'q.
+    #[inline(always)]
+    pub fn type_of(self) -> Ref<'q, TypeObject> {
+        match NonNull::new(self.ty().cast()) {
+            Some(p) => Ref(p, PhantomData),
+            None => unreachable!("an object without a type"),
+        }
+    }
+}
+
+pub enum TypeObject {}
+
+impl<'q> Ref<'q, TypeObject> {
+    #[inline(always)]
+    fn flags(self) -> usize {
+        // SAFETY: R1, R3.
+        unsafe { (*self.cast::<Type>()).flags }
+    }
+    /// The type's own namespace. Static builtin types do not have one here since 3.12.
+    #[inline(always)]
+    pub fn dict(self) -> Option<Ref<'q, host::Dict>> {
+        // SAFETY: R1, R3: null or a dict that lives as long as the type.
+        unsafe { Ref::new((*self.cast::<Type>()).dict).map(Ref::kind) }
+    }
+}
+
+impl<'q> Ref<'q, Any> {
+    /// # Safety
+    /// `p` is null or points to an object that satisfies R1 for `'q`.
+    #[inline(always)]
+    unsafe fn new(p: Ptr) -> Option<Self> {
+        Some(Ref(NonNull::new(p)?, PhantomData))
+    }
+
+    #[inline(always)]
+    pub fn value(self) -> Value<'q> {
+        let o = self.0.as_ptr();
+        let ty = self.ty();
+        if ty == &raw mut PyUnicode_Type {
+            self.kind::<host::Str>().value()
+        } else if ty == &raw mut PyLong_Type {
+            match self.kind::<Int>().number() {
+                Number::Int(v) => Value::Int(v),
+                Number::Big(v) => Value::BigInt(v),
+                Number::Huge => Value::HugeInt,
+            }
+        } else if (ty == &raw mut PyBool_Type) | (o == &raw mut _Py_NoneStruct) {
+            // no branch on which of the three it is
+            let is_true = o == &raw mut _Py_TrueStruct;
+            let is_bool = ty == &raw mut PyBool_Type;
+            Value::Const((is_bool as u8) << 1 >> is_true as u8)
+        } else if ty == &raw mut PyFloat_Type {
+            // SAFETY: R1, R3, and the type was just checked.
+            Value::Float(unsafe { (*self.cast::<Float>()).value })
+        } else if ty == &raw mut PyList_Type {
+            let r = self.kind::<host::List>();
+            if r.len() == 0 { Value::Empty(*b"[]") } else { Value::List(r) }
+        } else if ty == &raw mut PyDict_Type {
+            let r = self.kind::<host::Dict>();
+            if r.len() == 0 { Value::Empty(*b"{}") } else { Value::Dict(r) }
+        } else if ty == &raw mut PyTuple_Type {
+            Value::Tuple(self.kind())
+        } else {
+            #[cfg(py315)]
+            if ty == &raw mut PyFrozenDict_Type {
+                return Value::Dict(self.kind());
+            }
+            Value::Other
+        }
+    }
+
+    #[inline(always)]
+    pub fn as_str(self) -> Option<Ref<'q, host::Str>> {
+        (self.ty() == &raw mut PyUnicode_Type).then(|| self.kind())
+    }
+    /// An `int`, not a subclass.
+    pub fn as_int(self) -> Option<Ref<'q, Int>> {
+        (self.ty() == &raw mut PyLong_Type).then(|| self.kind())
+    }
+    /// A `dict` or a subclass.
+    pub fn as_dict(self) -> Option<Ref<'q, host::Dict>> {
+        (self.type_of().flags() & FLAG_DICT != 0).then(|| self.kind())
+    }
+    /// The contents of a `bytes` object, not of a subclass.
+    pub fn as_bytes(self) -> Option<&'q [u8]> {
+        if self.ty() != &raw mut PyBytes_Type {
+            return None;
+        }
+        let p = self.cast::<BytesObject>();
+        // SAFETY: R1, R3, and the type was just checked: `size` immutable bytes follow the header.
+        unsafe { Some(slice::from_raw_parts((&raw const (*p).data).cast(), (*p).ob.size as usize)) }
+    }
+
+    /// What an instance of a subclass of exactly one of these four types is.
+    pub fn subclass(self) -> Option<Subclass<'q>> {
+        match self.type_of().flags() & (FLAG_STR | FLAG_LONG | FLAG_LIST | FLAG_DICT) {
+            FLAG_STR => Some(Subclass::Str(self.kind())),
+            FLAG_LONG => Some(Subclass::Int(self.kind())),
+            FLAG_LIST => Some(Subclass::List(self.kind())),
+            FLAG_DICT => Some(Subclass::Dict(self.kind())),
+            _ => None,
+        }
+    }
+
+    #[cold]
+    pub fn type_name(self) -> String {
+        // SAFETY: R1, R3; `tp_name` is a NUL-terminated string that lives as long as the type,
+        // which the object keeps alive.
+        let name = unsafe { CStr::from_ptr((*self.ty()).name) };
+        name.to_string_lossy().into_owned()
+    }
+}
+
+pub enum Subclass<'q> {
+    Str(Ref<'q, host::Str>),
+    Int(Ref<'q, Int>),
+    List(Ref<'q, host::List>),
+    Dict(Ref<'q, host::Dict>),
+}
+
+impl Ref<'_, Int> {
+    /// Number of digits and sign (1, 0 or -1).
+    #[inline(always)]
+    fn size(self) -> (usize, i64) {
+        // SAFETY: R1, R3.
+        let tag = unsafe { (*self.cast::<Long>()).tag };
+        if cfg!(py312) { (tag as usize >> 3, 1 - (tag & 3) as i64) } else { (tag.unsigned_abs(), tag.signum() as i64) }
+    }
+    /// `i < n`, the number of digits.
+    #[inline(always)]
+    fn digit(self, i: usize, n: usize) -> u64 {
+        assert!(i < n);
+        let p = self.cast::<Long>();
+        // SAFETY: R1, R3: there are `n` digits. The pointer is derived from the object, not from
+        // the one-element array.
+        unsafe { *(&raw const (*p).digit).cast::<u32>().add(i) as u64 }
+    }
+
+    #[inline(always)]
+    pub fn number(self) -> Number {
+        let (n, sign) = self.size();
+        if n <= 1 {
+            return Number::Int(if n == 0 { 0 } else { sign * self.digit(0, n) as i64 });
+        }
+        let top = if n == 3 { self.digit(2, n) } else { 0 };
+        if n > 3 || top >> 4 != 0 {
+            return Number::Huge;
+        }
+        let abs = self.digit(0, n) | self.digit(1, n) << 30 | top << 60;
+        match (sign >= 0, i64::try_from(abs)) {
+            (true, Ok(v)) => Number::Int(v),
+            (true, Err(_)) => Number::Big(abs),
+            (false, _) if abs <= 1 << 63 => Number::Int((abs as i64).wrapping_neg()),
+            _ => Number::Huge,
+        }
+    }
+
+    /// `None` if out of range.
+    pub fn to_u128(self) -> Option<u128> {
+        let (n, sign) = self.size();
+        if n > 5 || sign < 0 || (n == 5 && self.digit(4, n) >> 8 != 0) {
+            return None;
+        }
+        Some((0..n).fold(0, |v, i| v | (self.digit(i, n) as u128) << (30 * i)))
+    }
+}
+
+/// Start and length of the characters. Not a slice: `tail16` also reads the header before them,
+/// which a pointer derived from a slice of the characters must not do (found by Miri).
+#[derive(Clone, Copy)]
+pub struct Ascii<'q>(*const u8, usize, PhantomData<&'q Object>);
+
+type AsciiHeader = crate::layout::Ascii;
+
+impl<'q> Ref<'q, host::Str> {
+    #[inline(always)]
+    fn header(self) -> (u32, usize) {
+        let p = self.cast::<AsciiHeader>();
+        // SAFETY: R1, R3.
+        unsafe { ((*p).state, (*p).length as usize) }
+    }
+
+    #[inline(always)]
+    pub fn value(self) -> Value<'q> {
+        let (state, len) = self.header();
+        if state & (STATE_COMPACT | STATE_ASCII) == STATE_COMPACT | STATE_ASCII {
+            // SAFETY: R3: the characters follow the header in the same object.
+            Value::Ascii(Ascii(unsafe { self.cast::<AsciiHeader>().add(1).cast() }, len, PhantomData))
+        } else {
+            Value::Str(self)
+        }
+    }
+
+    /// Any string, by its storage kind.
+    #[inline(always)]
+    pub fn text(self) -> Text<'q> {
+        #[cfg(not(py312))]
+        if self.header().0 & STATE_READY == 0 {
+            // A string made by the old wchar_t API and not looked at since.
+            // SAFETY: R1. This only fills in the fields that are read below; it runs no Python
+            // code. It can fail for lack of memory, see the assertion.
+            unsafe { PyUnicode_GetLength(self.0.as_ptr()) };
+            assert!(self.header().0 & STATE_READY != 0, "out of memory");
+        }
+        let p = self.cast::<Unicode>();
+        let (state, len) = self.header();
+        let compact = state & STATE_COMPACT != 0;
+        if compact && state & STATE_ASCII != 0 {
+            // SAFETY: R1, R3: a compact ASCII string has `length` immutable bytes after the header.
+            return Text::Utf8(unsafe { slice::from_raw_parts(self.cast::<AsciiHeader>().add(1).cast(), len) });
+        }
+        // SAFETY: R1, R3: `utf8`, when set, points to `utf8_length` bytes that the string owns;
+        // once set it is never replaced or freed before the string. The characters, `length` units
+        // of the string's kind and aligned for it, are immutable and come after the header if the
+        // string is compact, otherwise at `data`.
+        unsafe {
+            if !(*p).utf8.is_null() {
+                return Text::Utf8(slice::from_raw_parts((*p).utf8, (*p).utf8_length as usize));
+            }
+            let data = if compact { p.add(1).cast() } else { (*self.cast::<Legacy>()).data };
+            assert!(!data.is_null());
+            match state >> STATE_KIND_SHIFT & STATE_KIND_MASK {
+                1 if state & STATE_ASCII != 0 => Text::Utf8(slice::from_raw_parts(data, len)),
+                1 => Text::Ucs1(slice::from_raw_parts(data, len)),
+                2 => Text::Ucs2(slice::from_raw_parts(data.cast(), len)),
+                4 => Text::Ucs4(slice::from_raw_parts(data.cast(), len)),
+                _ => unreachable!(),
+            }
+        }
+    }
+}
+
+#[inline(always)]
+fn bytes_of<'q>(s: Ascii<'q>) -> &'q [u8] {
+    // SAFETY: R1, R3: a compact ASCII string has `length` immutable bytes after the header.
+    unsafe { slice::from_raw_parts(s.0, s.1) }
+}
+
+impl AsciiStr for Ascii<'_> {
+    #[inline(always)]
+    fn len(&self) -> usize {
+        self.1
+    }
+    #[inline(always)]
+    fn bytes(&self) -> &[u8] {
+        bytes_of(*self)
+    }
+    #[inline(always)]
+    fn tail16(&self) -> U8x16 {
+        const { assert!(size_of::<AsciiHeader>() >= 16) };
+        // SAFETY: R1, R3: the characters follow a header of at least 16 bytes in the same object.
+        // The header may end with padding that nobody has ever written to.
+        unsafe { tail(self.0.add(self.1), self.1) }
+    }
+}
+
+impl<'q> Ref<'q, host::List> {
+    #[inline(always)]
+    pub fn len(self) -> usize {
+        // SAFETY: R1, R3.
+        unsafe { (*self.cast::<Var>()).size as usize }
+    }
+    #[inline(always)]
+    pub fn get(self, i: usize) -> Option<Ref<'q, Any>> {
+        if i >= self.len() {
+            return None;
+        }
+        // SAFETY: R1, R3: `items` has `size` entries, each null or a reference owned by the list,
+        // and the list cannot change during 'q.
+        unsafe { Ref::new(*(*self.cast::<ListObject>()).items.add(i)) }
+    }
+    #[inline(always)]
+    pub fn items(self) -> &'q [Option<Ref<'q, Any>>] {
+        // SAFETY: as above. `items` can be null if there are none, which a slice must not be. `Ref` is
+        // transparent around a `NonNull`, for which `None` is null.
+        unsafe {
+            let items = NonNull::new((*self.cast::<ListObject>()).items.cast_mut().cast());
+            slice::from_raw_parts(items.unwrap_or(NonNull::dangling()).as_ptr(), self.len())
+        }
+    }
+}
+
+impl<'q> Ref<'q, host::Tuple> {
+    #[inline(always)]
+    pub fn get(self, i: usize) -> Option<Ref<'q, Any>> {
+        let p = self.cast::<TupleObject>();
+        // SAFETY: R1, R3: as for lists, with the entries inside the object.
+        unsafe {
+            if i >= (*p).ob.size as usize {
+                return None;
+            }
+            Ref::new(*(&raw const (*p).items).cast::<Ptr>().add(i))
+        }
+    }
+}
+
+impl<'q> Ref<'q, host::Dict> {
+    #[inline(always)]
+    pub fn len(self) -> usize {
+        // SAFETY: R1, R3.
+        unsafe { (*self.cast::<DictObject>()).used as usize }
+    }
+    #[inline(always)]
+    pub fn next(self, pos: &mut DictPos) -> Option<(Ref<'q, Any>, Ref<'q, Any>)> {
+        let (mut k, mut v) = (null_mut(), null_mut());
+        // SAFETY: R1. PyDict_Next runs no Python code and checks `pos` against the current state
+        // of the dict. On success the dict owns `k` and `v` and cannot change during 'q.
+        unsafe {
+            if PyDict_Next(self.0.as_ptr(), &mut pos.0, &mut k, &mut v) == 0 {
+                return None;
+            }
+            Some((Ref::new(k)?, Ref::new(v)?))
+        }
+    }
+}
+
+/// The types of the `datetime` module, from its C API rather than its attributes, which anybody
+/// can replace: the layouts are only valid for the original types.
+pub struct DateTimeTypes {
+    date: Owned<Any>,
+    datetime: Owned<Any>,
+    time: Owned<Any>,
+    delta: Owned<Any>,
+    utc: Owned<Any>,
+}
+
+pub enum Moment {
+    Date(Date),
+    Time(Time, bool),
+    DateTime(Date, Time, Zone),
+}
+
+impl DateTimeTypes {
+    pub fn into_array(self) -> [Owned<Any>; 5] {
+        let DateTimeTypes { date, datetime, time, delta, utc } = self;
+        [date, datetime, time, delta, utc]
+    }
+    /// What `o` is if its type is exactly `date`, `time` or `datetime`.
+    pub fn read(&self, o: Ref<Any>) -> Option<Moment> {
+        let date = |d: &[u8]| Date { year: u16::from_be_bytes([d[0], d[1]]), month: d[2], day: d[3] };
+        let time = |d: &[u8]| Time {
+            hour: d[0],
+            minute: d[1],
+            second: d[2],
+            micros: u32::from_be_bytes([0, d[3], d[4], d[5]]),
+        };
+        let ty = o.type_of();
+        if ty.is(&self.datetime) {
+            let p = o.cast::<DateTimeObject>();
+            // SAFETY: R1, R3, and the type was just checked. `tz` is only there if `has_tz`.
+            let (data, zone) = unsafe {
+                let zone = if (*p).has_tz == 0 {
+                    Zone::Naive
+                } else if (*p).tz == self.utc.0.as_ptr() {
+                    Zone::Utc
+                } else {
+                    Zone::Other
+                };
+                ((*p).data, zone)
+            };
+            Some(Moment::DateTime(date(&data[..4]), time(&data[4..]), zone))
+        } else if ty.is(&self.date) {
+            // SAFETY: as above.
+            Some(Moment::Date(date(unsafe { &(*o.cast::<DateObject>()).data })))
+        } else if ty.is(&self.time) {
+            let p = o.cast::<TimeObject>();
+            // SAFETY: as above.
+            let (data, has_tz) = unsafe { ((*p).data, (*p).has_tz != 0) };
+            Some(Moment::Time(time(&data), has_tz))
+        } else {
+            None
+        }
+    }
+
+    /// The timezone of a `datetime`.
+    pub fn zone<'q>(&self, o: Ref<'q, Any>) -> Option<Ref<'q, Any>> {
+        if !o.type_of().is(&self.datetime) {
+            return None;
+        }
+        let p = o.cast::<DateTimeObject>();
+        // SAFETY: as in `read`; the immutable object owns a reference to the timezone.
+        unsafe { if (*p).has_tz == 0 { None } else { Ref::new((*p).tz) } }
+    }
+
+    /// Days and seconds of a `timedelta` (or subclass).
+    pub fn delta(&self, o: Ref<Any>) -> Option<(i32, i32)> {
+        // SAFETY: R1, R2; both arguments are types.
+        if unsafe { PyType_IsSubtype(o.ty(), self.delta.0.as_ptr().cast()) } == 0 {
+            return None;
+        }
+        let p = o.cast::<DeltaObject>();
+        // SAFETY: R1, R3, and the type was just checked.
+        unsafe { Some(((*p).days, (*p).seconds)) }
+    }
+}
+
+impl<K> Owned<K> {
+    #[inline(always)]
+    pub fn borrow<'q>(&'q self, _gil: &'q Gil) -> Ref<'q, K> {
+        Ref(self.0, PhantomData) // R1 from R2 or R4, and `_gil` keeps Python from running
+    }
+    /// For C functions, which may run Python code.
+    #[inline(always)]
+    fn ptr(&self, _: &Settled) -> Ptr {
+        self.0.as_ptr()
+    }
+}
+
+impl Owned<Any> {
+    /// # Safety
+    /// `p` is null or a reference that the caller owns and gives away.
+    pub unsafe fn new(p: Ptr) -> Option<Self> {
+        Some(Owned(NonNull::new(p)?, PhantomData))
+    }
+}
+
+/// Arguments of a METH_FASTCALL | METH_KEYWORDS call: positional ones, then keyword values.
+pub struct Args<'a> {
+    values: &'a [Ptr],
+    positional: usize,
+    names: Ptr,
+}
+
+impl<'a> Args<'a> {
+    /// # Safety
+    /// The arguments CPython passed to such a function, which has just been entered. `get` and
+    /// `name` are not called after the first use of the `Gil` by `&mut`, other than to raise.
+    #[inline(always)]
+    pub unsafe fn new(args: *const Ptr, nargs: isize, names: Ptr) -> Self {
+        // SAFETY: `names` is null or a tuple with one entry per value after the positional ones;
+        // `args` is only null if there are none at all.
+        unsafe {
+            let n = nargs + if names.is_null() { 0 } else { (*names.cast::<Var>()).size };
+            let values = if n == 0 { &[] } else { slice::from_raw_parts(args, n as usize) };
+            Args { values, positional: nargs as usize, names }
+        }
+    }
+    #[inline(always)]
+    pub fn positional(&self) -> usize {
+        self.positional
+    }
+    #[inline(always)]
+    pub fn get<'q>(&'q self, _gil: &'q Gil, i: usize) -> Option<Ref<'q, Any>> {
+        // SAFETY: R1: nothing has happened to the arguments yet that could free them. The caller
+        // need not keep them alive longer than that: `functools.partial` passes the contents of a
+        // tuple that a callback can replace.
+        unsafe { Ref::new(*self.values.get(i)?) }
+    }
+    /// Name of the value at `i`, if it was passed by keyword.
+    #[inline(always)]
+    pub fn name<'q>(&'q self, _gil: &'q Gil, i: usize) -> Option<&'q [u8]> {
+        // SAFETY: as in `get`; `names` is null or an exact tuple.
+        let names = unsafe { Ref::new(self.names)? }.kind::<host::Tuple>();
+        match names.get(i.checked_sub(self.positional)?)?.value() {
+            Value::Ascii(s) => Some(bytes_of(s)),
+            _ => Some(b"?"),
+        }
+    }
+}
+
+/// Everything that can run Python code, hence `&mut self`. `None` and `false` mean that a Python
+/// exception is set, unless stated otherwise.
+///
+/// Each of them calls `settle` before anything else, see R4, unless it says why not.
+impl Gil {
+    /// # Safety
+    /// The thread is attached, and until it returns to Python no Python code runs except through
+    /// the result. `owed` outlives the result; it may be shared with other `Gil`s of this thread.
+    #[inline(always)]
+    pub unsafe fn assume(owed: &Owed) -> Self {
+        // Sharing is fine because whatever leads to another `Gil` empties the list first.
+        Gil { owed: NonNull::from(owed), owing: Cell::new(0) }
+    }
+
+    #[inline(always)]
+    fn slot(&self, i: usize) -> Option<&Cell<Ptr>> {
+        // SAFETY: the list outlives `self`, and its entries are only accessed through `Cell`.
+        unsafe { self.owed.as_ref() }.0.get(i)
+    }
+
+    /// A handle whose reference is owed, if there is room.
+    #[inline(always)]
+    pub fn hold<'q, K>(&'q self, r: Ref<'q, K>) -> Owned<K> {
+        let n = self.owing.get();
+        match self.slot(n) {
+            Some(slot) => {
+                slot.set(r.0.as_ptr());
+                self.owing.set(n + 1);
+                Owned(r.0, PhantomData)
+            }
+            None => r.to_owned(),
+        }
+    }
+
+    /// Takes the owed references.
+    #[inline(always)]
+    fn settle(&mut self) -> Settled<'_> {
+        if self.owing.get() != 0 {
+            self.settle_all();
+        }
+        Settled(PhantomData)
+    }
+    #[inline(never)]
+    fn settle_all(&mut self) {
+        for i in 0..self.owing.replace(0) {
+            let Some(slot) = self.slot(i) else { break };
+            // SAFETY: R4.
+            unsafe { incref(slot.get()) }
+        }
+    }
+
+    #[inline(always)]
+    pub fn release<K>(&mut self, o: Owned<K>) {
+        let last = self.owing.get().wrapping_sub(1);
+        if self.slot(last).is_some_and(|slot| slot.get() == o.0.as_ptr()) {
+            return self.owing.set(last);
+        }
+        self.give_back(Owned(o.0, PhantomData))
+    }
+    /// `release` where speed does not matter.
+    #[inline(never)]
+    pub fn discard<K>(&mut self, o: Owned<K>) {
+        self.release(o)
+    }
+    #[inline(never)]
+    fn give_back(&mut self, o: Owned<Any>) {
+        // SAFETY: R2. If this is not the last reference, nothing else happens.
+        if !unsafe { decref_shared(o.0.as_ptr()) } {
+            let at = self.settle();
+            // SAFETY: R2; no `Ref` exists because `self` is borrowed mutably.
+            unsafe { Py_DecRef(o.ptr(&at)) }
+        }
+    }
+
+    pub fn call(&mut self, f: &Owned<Any>, arg: &Owned<Any>) -> Option<Owned<Any>> {
+        let at = self.settle();
+        // SAFETY: R2 for both; no `Ref` exists because `self` is borrowed mutably.
+        unsafe { Owned::new(call(f.ptr(&at), arg.ptr(&at))) }
+    }
+
+    pub fn call_method(&mut self, o: &Owned<Any>, name: &Owned<Any>, arg: Option<&Owned<Any>>) -> Option<Owned<Any>> {
+        let at = self.settle();
+        // SAFETY: as above.
+        unsafe { Owned::new(call_method(o.ptr(&at), name.ptr(&at), arg.map_or(null_mut(), |a| a.ptr(&at)))) }
+    }
+
+    pub fn get_attr<K>(&mut self, o: &Owned<Any>, name: &Owned<K>) -> Option<Owned<Any>> {
+        let at = self.settle();
+        // SAFETY: as above.
+        unsafe { Owned::new(PyObject_GetAttr(o.ptr(&at), name.ptr(&at))) }
+    }
+
+    /// Never leaves an exception.
+    pub fn has_attr(&mut self, o: &Owned<Any>, name: &Owned<Any>) -> bool {
+        let at = self.settle();
+        // SAFETY: as above.
+        unsafe { PyObject_HasAttr(o.ptr(&at), name.ptr(&at)) == 1 }
+    }
+
+    /// Whether the dict has this key. Never leaves an exception.
+    pub fn contains(&mut self, dict: &Owned<host::Dict>, key: &Owned<Any>) -> bool {
+        let at = self.settle();
+        // SAFETY: as above. This may call `__eq__` of keys in the dict, which is why the dict has
+        // to be owned.
+        let r = unsafe { PyDict_Contains(dict.ptr(&at), key.ptr(&at)) };
+        if r < 0 {
+            self.clear_error();
+        }
+        r == 1
+    }
+
+    pub fn import(&mut self, name: &CStr) -> Option<Owned<Any>> {
+        self.settle();
+        // SAFETY: attached; the name is NUL-terminated.
+        unsafe { Owned::new(PyImport_ImportModule(name.as_ptr())) }
+    }
+
+    /// The module if it has been imported already. Never leaves an exception.
+    pub fn imported(&mut self, name: &Owned<Any>) -> Option<Owned<Any>> {
+        let at = self.settle();
+        // SAFETY: R2.
+        let m = unsafe { Owned::new(PyImport_GetModule(name.ptr(&at))) };
+        if m.is_none() {
+            self.clear_error();
+        }
+        m
+    }
+
+    pub fn datetime_types(&mut self) -> Option<DateTimeTypes> {
+        self.settle();
+        // SAFETY: attached. The capsule holds a `PyDateTime_CAPI` that lives forever, whose first
+        // members are references to these objects (R3).
+        unsafe {
+            let api = PyCapsule_Import(c"datetime.datetime_CAPI".as_ptr(), 0).cast::<DateTimeApi>();
+            let own = |p| Ref::<Any>::new(p).map(Ref::to_owned);
+            let DateTimeApi { date, datetime, time, delta, utc, .. } = *api.as_ref()?;
+            Some(DateTimeTypes {
+                date: own(date)?,
+                datetime: own(datetime)?,
+                time: own(time)?,
+                delta: own(delta)?,
+                utc: own(utc)?,
+            })
+        }
+    }
+
+    /// An interned string.
+    #[inline(never)]
+    pub fn intern(&mut self, s: &CStr) -> Option<Owned<Any>> {
+        self.settle();
+        // SAFETY: attached; NUL-terminated.
+        unsafe { Owned::new(PyUnicode_InternFromString(s.as_ptr())) }
+    }
+
+    /// Has CPython store the UTF-8 form in the string, if it can. Leaves no exception.
+    ///
+    /// If the string has surrogates this could run Python code (a replaced "strict" error handler),
+    /// whose result would be stored, so the core does not ask for it then.
+    #[cold]
+    #[inline(never)]
+    pub fn cache_utf8(&mut self, s: &Owned<host::Str>) {
+        let at = self.settle();
+        // SAFETY: attached; R2; the length may be null. The string owns the result.
+        unsafe {
+            if PyUnicode_AsUTF8AndSize(s.ptr(&at), null_mut()).is_null() {
+                PyErr_Clear();
+            }
+        }
+    }
+
+    /// Has `f` called when the interpreter ends, after the last Python code (but for finalisers of
+    /// objects in cycles). If that is not possible, `f` is called now and an exception set.
+    ///
+    /// # Safety
+    /// `f` can be called with the thread attached and any pointer.
+    pub unsafe fn at_exit(&mut self, key: &CStr, f: unsafe extern "C" fn(Ptr)) -> bool {
+        self.settle();
+        // SAFETY: attached. The dict of the interpreter is borrowed and lives as long as it; the
+        // capsule needs some pointer other than null. The capsule calls `f` when it is freed.
+        unsafe {
+            let dict = PyInterpreterState_GetDict(PyInterpreterState_Get());
+            if dict.is_null() {
+                PyErr_NoMemory();
+                f(null_mut());
+                return false;
+            }
+            let capsule = PyCapsule_New(dict.cast(), null(), Some(f));
+            if capsule.is_null() {
+                f(null_mut());
+                return false;
+            }
+            let r = PyDict_SetItemString(dict, key.as_ptr(), capsule);
+            Py_DecRef(capsule);
+            r == 0
+        }
+    }
+
+    /// Whether this is an interpreter other than the main one.
+    pub fn in_subinterpreter(&self) -> bool {
+        // SAFETY: attached.
+        unsafe { PyInterpreterState_Get() != PyInterpreterState_Main() }
+    }
+
+    /// Runs Python code only before 3.12, where making the exception for a failure can start the
+    /// garbage collector. Since then that has to wait for the interpreter loop.
+    pub fn enter_recursive(&mut self) -> bool {
+        if cfg!(not(py312)) {
+            self.settle();
+        }
+        // SAFETY: attached; the string is NUL-terminated.
+        unsafe { Py_EnterRecursiveCall(c" in braced.dumps".as_ptr()) == 0 }
+    }
+
+    /// Must be paired with a successful `enter_recursive`; an unpaired call only miscounts.
+    /// Just a counter.
+    pub fn leave_recursive(&mut self) {
+        // SAFETY: attached.
+        unsafe { Py_LeaveRecursiveCall() }
+    }
+
+    /// New `bytes` holding `data`.
+    #[inline]
+    pub fn bytes(&mut self, data: &[u8]) -> Option<Owned<Any>> {
+        self.settle();
+        // SAFETY: pointer and length come from a slice, whose length fits in isize.
+        unsafe { Owned::new(PyBytes_FromStringAndSize(data.as_ptr().cast(), data.len() as isize)) }
+    }
+
+    pub fn clear_error(&mut self) {
+        self.settle();
+        // SAFETY: attached.
+        unsafe { PyErr_Clear() }
+    }
+
+    /// Takes the current exception, if any, so that cleaning up can run Python code.
+    #[cold]
+    pub fn take_error(&mut self) -> Option<Owned<Any>> {
+        self.settle();
+        // SAFETY: attached; the result is null or a new reference.
+        unsafe { Owned::new(take_raised()) }
+    }
+
+    /// Raises an exception that came from `take_error`.
+    #[cold]
+    pub fn raise_again(&mut self, e: Owned<Any>) {
+        let at = self.settle();
+        // SAFETY: attached; `e` is an exception, and the reference is given away.
+        unsafe { set_raised(e.ptr(&at)) }
+    }
+
+    /// Raises `exc(msg)`, with `cause` as its cause. There must be no current exception.
+    #[cold]
+    pub fn raise(&mut self, exc: Exc, msg: &str, cause: Option<Owned<Any>>) {
+        let at = self.settle();
+        // SAFETY: attached; every pointer is checked or allowed to be null where it is passed,
+        // and the references follow the documented ownership of each function.
+        unsafe {
+            let ty = match exc {
+                Exc::Encode(ref e) => e.ptr(&at),
+                Exc::Runtime => PyExc_RuntimeError,
+                Exc::Recursion => PyExc_RecursionError,
+                Exc::System => PyExc_SystemError,
+                Exc::Import => PyExc_ImportError,
+            };
+            let text = PyUnicode_FromStringAndSize(msg.as_ptr().cast(), msg.len() as isize);
+            if !text.is_null() {
+                PyErr_SetObject(ty, text);
+                Py_DecRef(text);
+            }
+            if let Some(cause) = cause {
+                let e = take_raised();
+                if e.is_null() {
+                    return self.release(cause);
+                }
+                PyException_SetCause(e, cause.ptr(&at)); // steals the reference
+                set_raised(e);
+            }
+        }
+    }
+
+    #[cold]
+    pub fn raise_no_memory(&mut self) {
+        self.settle();
+        // SAFETY: attached.
+        unsafe { PyErr_NoMemory() };
+    }
+}
+
+/// Output memory: `bytes` objects that nobody else has seen yet. Needs the attached thread like
+/// [`Gil`], but making and freeing them runs no Python code.
+pub struct BytesMemory(PhantomData<*mut ()>);
+
+impl Gil {
+    pub fn memory(&self) -> BytesMemory {
+        BytesMemory(PhantomData)
+    }
+}
+
+impl Memory for BytesMemory {
+    type Block = Block;
+    fn alloc(&mut self, n: usize) -> Option<Block> {
+        // SAFETY: the thread is attached, as this type is not `Send` and lives no longer than the
+        // call from Python. A null pointer asks for arbitrary contents; a size that does not fit
+        // turns negative or is too large, which is an error.
+        unsafe {
+            let o = PyBytes_FromStringAndSize(core::ptr::null(), n as isize);
+            let Some(object) = NonNull::new(o) else {
+                PyErr_Clear();
+                return None;
+            };
+            let data = NonNull::new(PyBytes_AsString(o).cast())?;
+            Some(Block { object, data, len: n })
+        }
+    }
+}
+
+/// Invariant: owns the only reference to a `bytes` object with `len` bytes at `data`.
+pub struct Block {
+    object: NonNull<Object>,
+    data: NonNull<u8>,
+    len: usize,
+}
+
+impl Block {
+    /// The first `n` bytes as a `bytes` object. `None`: a Python exception is set.
+    pub fn finish(self, _gil: &mut Gil, n: usize) -> Option<Owned<Any>> {
+        assert!(n <= self.len);
+        let mut o = ManuallyDrop::new(self).object.as_ptr();
+        // SAFETY: the invariant is what `_PyBytes_Resize` asks for. It replaces the object, and on
+        // failure leaves null in its place.
+        unsafe {
+            _PyBytes_Resize(&mut o, n as isize);
+            Owned::new(o)
+        }
+    }
+}
+impl Drop for Block {
+    fn drop(&mut self) {
+        // SAFETY: the invariant; freeing a `bytes` object runs no Python code.
+        unsafe { Py_DecRef(self.object.as_ptr()) }
+    }
+}
+impl Deref for Block {
+    type Target = [u8];
+    #[inline(always)]
+    fn deref(&self) -> &[u8] {
+        // SAFETY: the invariant. The contents start out arbitrary, but they come from outside of
+        // Rust, so that they are some bytes. The core only reads what it has written.
+        unsafe { slice::from_raw_parts(self.data.as_ptr(), self.len) }
+    }
+}
+impl DerefMut for Block {
+    #[inline(always)]
+    fn deref_mut(&mut self) -> &mut [u8] {
+        // SAFETY: as above, and nobody else has a reference.
+        unsafe { slice::from_raw_parts_mut(self.data.as_ptr(), self.len) }
+    }
+}
+
+pub enum Exc<'a> {
+    Encode(&'a Owned<Any>),
+    Runtime,
+    Recursion,
+    System,
+    Import,
+}
+
+/// Transfers the reference to C; null for `None`. For handles from a C function, whose reference
+/// is never owed.
+pub fn into_raw(o: Option<Owned<Any>>) -> Ptr {
+    o.map_or(null_mut(), |o| o.0.as_ptr())
+}
+
+/// Checks what `layout.rs` assumes about bit fields, and the reference counts, on objects created
+/// through the public API. Objects created here are leaked on failure only.
+pub fn self_check(gil: &mut Gil) -> Result<(), &'static str> {
+    let mut int = |v: i64| {
+        // SAFETY: attached.
+        let o = unsafe { Owned::new(PyLong_FromLongLong(v)) }.ok_or("out of memory")?;
+        let ok = matches!(o.borrow(gil).value(), Value::Int(r) if r == v);
+        gil.discard(o);
+        if ok { Ok(()) } else { Err("int layout") }
+    };
+    for v in [0, 1, -1, 7, (1 << 30) - 1, 1 << 30, -(1 << 30), (1 << 60) - 1, 1 << 60, -(1 << 60), i64::MAX, i64::MIN] {
+        int(v)?;
+    }
+    // the expected characters of those that are not ASCII
+    for (text, kind, first) in [("", 0, 0), ("ascii", 0, 0), ("\u{e9}x", 1, 0xe9), ("\u{20ac}x", 2, 0x20ac), ("\u{1f600}x", 4, 0x1f600)] {
+        // SAFETY: attached; pointer and length come from a str.
+        let o = unsafe { Owned::new(PyUnicode_FromStringAndSize(text.as_ptr().cast(), text.len() as isize)) }
+            .ok_or("out of memory")?;
+        let ok = match o.borrow(gil).value() {
+            Value::Ascii(s) => kind == 0 && s.bytes() == text.as_bytes(),
+            Value::Str(s) => match s.text() {
+                Text::Ucs1(s) => kind == 1 && matches!(*s, [a, b'x'] if a as u32 == first),
+                Text::Ucs2(s) => kind == 2 && matches!(*s, [a, 0x78] if a as u32 == first),
+                Text::Ucs4(s) => kind == 4 && *s == [first, 0x78],
+                Text::Utf8(s) => kind != 0 && s == text.as_bytes(), // static single characters
+            },
+            _ => false,
+        };
+        gil.discard(o);
+        if !ok {
+            return Err("str layout");
+        }
+    }
+    let o = gil.bytes(b"refcount").ok_or("out of memory")?;
+    let count = |o: &Owned<Any>| {
+        // SAFETY: R2, R3.
+        unsafe { (*o.0.as_ptr()).refcnt & 0xffff_ffff }
+    };
+    let before = count(&o);
+    let second = o.borrow(gil).to_owned();
+    let during = count(&o);
+    gil.release(second);
+    let ok = (before, during, count(&o)) == (1, 2, 1);
+    gil.release(o);
+    if ok { Ok(()) } else { Err("reference count") }
+}

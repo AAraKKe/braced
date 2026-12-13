@@ -1,0 +1,218 @@
+# Every push to main and every pull request: the tests on Linux for each supported CPython, the slow
+# tests, the Rust tests, sanitizers and a short fuzzing run, on x86-64 and 64-bit Arm where the code
+# differs, and a check of the workflow files.
+#
+# Wheels for all platforms, their sizes and the benchmarks run as well in a public repository. In a
+# private one, where machine time is paid for, they run only when started by hand, and the tests
+# and sanitizers run on fewer versions and processors.
+#
+# Pull requests from forks get a read-only token and no secrets; nothing here needs more.
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      platforms:
+        description: Platforms to build wheels and run benchmarks on
+        type: choice
+        options: [all, linux-macos, linux, none]
+        default: all
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: test cp${{ matrix.python }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ${{ fromJSON(github.event.repository.private && github.event_name != 'workflow_dispatch' && '["3.10", "3.14", "3.15"]'
+          || '["3.10", "3.11", "3.12", "3.13", "3.14", "3.15"]') }}
+    env:
+      # A test that cannot run for want of something fails instead of being skipped.
+      BRACED_REQUIRE_ALL: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python -m pip install --group test
+      - name: Build, then the tests
+        run: make test PY=python ARGS=-rs
+      - name: orjson's own test suite
+        run: python tools/run_orjson_suite.py -q -rs
+
+  slow:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      BRACED_REQUIRE_ALL: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+      - run: python -m pip install --group test
+      - name: Build, then the tests that take long
+        run: make test-slow PY=python ARGS=-rs
+
+  rust:
+    name: rust ${{ matrix.runner }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        # The SIMD code is for Arm only, x86-64 has the portable version.
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+      - name: Unit tests of the crates
+        run: make test-rust PY=python
+      - name: The same with the oldest supported Rust
+        env:
+          RUSTUP_TOOLCHAIN: "1.89.0"
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          make test-rust PY=python BUILD=build/oldest
+
+  miri:
+    # Looks for undefined behaviour in the unsafe Rust code.
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    env:
+      BRACED_MIRI_TOOLCHAIN: nightly-2026-12-11
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+      - run: rustup toolchain install "$BRACED_MIRI_TOOLCHAIN" --profile minimal --component miri,rust-src
+      - name: Unit tests of the crates under Miri
+        run: make test-rust PY=python ARGS=miri
+
+  sanitizers:
+    # The C code (loads, and the C dumps that the tests compare with) under ASan and UBSan.
+    name: sanitizers ${{ matrix.runner }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: ${{ fromJSON(github.event.repository.private && github.event_name != 'workflow_dispatch' && '["ubuntu-24.04-arm"]'
+          || '["ubuntu-24.04", "ubuntu-24.04-arm"]') }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+      - run: python -m pip install --group test
+      - name: Build, then the tests
+        run: make test-asan PY=python ARGS=-rs
+      - name: Fuzzing
+        run: python verify/run_all.py --asan --seconds 60 --seed "$GITHUB_RUN_NUMBER"
+
+  fuzz:
+    # fuzz.yml has the long runs. To repeat a run, use the seed that is printed.
+    name: fuzz ${{ matrix.runner }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    env:
+      BRACED_REQUIRE_ALL: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+      - run: python -m pip install --group test
+      - run: make build data PY=python
+      - name: Under Valgrind, for the Rust code as well
+        run: |
+          sudo apt-get -qq update && sudo apt-get -qq install -y valgrind
+          PY=python tools/ci/valgrind.sh "$GITHUB_RUN_NUMBER"
+      - name: Compared with json
+        run: python verify/run_all.py --seconds 120 --seed "$GITHUB_RUN_NUMBER"
+      - name: Compared with orjson as well
+        run: python verify/run_all.py --ref orjson --seconds 60 --seed "$GITHUB_RUN_NUMBER"
+
+  workflows:
+    # The workflow files themselves: syntax, and the usual security mistakes.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: pipx run --spec actionlint-py==1.7.12.25 actionlint
+      - run: pipx run zizmor==1.33.1 --offline --min-severity medium .github
+
+  wheels:
+    # `ok` below has the same condition.
+    if: >-
+      github.event_name == 'workflow_dispatch' && inputs.platforms != 'none'
+      || github.event_name != 'workflow_dispatch' && !github.event.repository.private
+    uses: ./.github/workflows/wheels.yml
+    with:
+      platforms: ${{ inputs.platforms || 'all' }}
+
+  sizes:
+    needs: wheels
+    uses: ./.github/workflows/sizes.yml
+
+  benchmarks:
+    needs: wheels
+    if: github.event_name != 'pull_request'
+    uses: ./.github/workflows/benchmarks.yml
+    with:
+      platforms: ${{ inputs.platforms || 'all' }}
+
+  ok:
+    # The one status to require in the rules for main.
+    if: always()
+    needs: [test, slow, rust, miri, sanitizers, fuzz, workflows, wheels, sizes, benchmarks]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Every job passed, or was skipped for a known reason
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+          WHEELS: >-
+            ${{ github.event_name == 'workflow_dispatch' && inputs.platforms != 'none'
+            || github.event_name != 'workflow_dispatch' && !github.event.repository.private }}
+          BENCHMARKS: ${{ github.event_name != 'pull_request' }}
+        run: |
+          echo "$RESULTS" | jq -r 'to_entries[] | "\(.value.result)\t\(.key)"'
+          echo "$RESULTS" | jq -e --argjson wheels "$WHEELS" --argjson benchmarks "$BENCHMARKS" '
+            (if $wheels then [] else ["wheels", "sizes", "benchmarks"] end
+             + if $benchmarks then [] else ["benchmarks"] end) as $may_skip
+            | all(to_entries[]; .key as $job | .value.result == "success"
+                  or (.value.result == "skipped" and any($may_skip[]; . == $job)))' > /dev/null
