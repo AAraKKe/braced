@@ -11,7 +11,7 @@ How to build braced from source, for users and packagers. To work on braced itse
 | C compiler | Clang or GCC: C11 and some GNU extensions |
 | Rust | 1.89 or newer, with `cargo` |
 | Python packages | `setuptools` 77 or newer; `pip` installs it for the build |
-| System | Linux (glibc or musl) or macOS, on x86-64 or 64-bit Arm |
+| System | Linux (glibc or musl) or macOS, on x86-64 (x86-64-v2: SSE4.2 and POPCNT) or 64-bit Arm |
 
 Windows is not ported.
 

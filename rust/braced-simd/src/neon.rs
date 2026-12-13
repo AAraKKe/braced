@@ -83,6 +83,11 @@ impl U8x16 {
     pub fn nonzero(self) -> Self {
         Self(neon!(vtstq_u8(self.0, self.0)))
     }
+    /// Lanes are 0x00 or 0xff; whether any is 0xff.
+    #[inline(always)]
+    pub fn any(self) -> bool {
+        self.nibbles() != 0
+    }
     /// Lanes are 0x00 or 0xff; four bits per lane, lane 0 lowest.
     #[inline(always)]
     pub fn nibbles(self) -> u64 {

@@ -53,6 +53,10 @@ impl U8x16 {
         Self(self.0.map(|b| mask(b != 0)))
     }
     #[inline(always)]
+    pub fn any(self) -> bool {
+        self.0 != [0; 16]
+    }
+    #[inline(always)]
     pub fn nibbles(self) -> u64 {
         self.0.iter().enumerate().fold(0, |m, (i, &b)| m | ((b & 0xf) as u64) << (4 * i))
     }

@@ -1,4 +1,4 @@
-//! The NEON backend agrees with the safe reference on every operation.
+//! The NEON or SSE backend agrees with the safe reference on every operation.
 use braced_simd::portable::{U8x16 as B, U16x8 as B16, U32x4 as B32};
 use braced_simd::{U8x16 as A, U16x8 as A16, U32x4 as A32};
 
@@ -36,8 +36,9 @@ fn bytes() {
         assert_eq!(a(A::load(&v).escapes())[0] == 0xff, c < 0x20 || c == b'"' || c == b'\\');
         assert_eq!(a(A::load(&v).high())[0] == 0xff, c >= 0x80);
     }
-    for _ in 0..N {
-        let (x, y, i) = (r.bytes(), r.bytes(), r.bytes().map(|b| b & 63));
+    for n in 0..N {
+        let range = [0x0f, 0x3f, 0xff][n % 3];
+        let (x, y, i) = (r.bytes(), r.bytes(), r.bytes().map(|b| b & range));
         let (p, q) = (A::load(&x), B::load(&x));
         assert_eq!(a(p), x);
         assert_eq!(a(p.or(A::load(&y))), b(q.or(B::load(&y))));
@@ -45,6 +46,9 @@ fn bytes() {
         assert_eq!(a(p.high()), b(q.high()));
         assert_eq!(a(p.nonzero()), b(q.nonzero()));
         assert_eq!(p.high().nibbles(), q.high().nibbles());
+        let one: [u8; 16] = core::array::from_fn(|k| if k == n % 17 { 0xff } else { 0 });
+        assert_eq!((A::load(&one).any(), B::load(&one).any()), (n % 17 < 16, n % 17 < 16));
+        assert_eq!(A::load(&one).nibbles(), B::load(&one).nibbles());
         assert_eq!(p.low_half(), q.low_half());
         assert_eq!(p.high_half(), q.high_half());
         assert_eq!(a(p.lookup(A::load(&i))), b(q.lookup(B::load(&i))));

@@ -133,6 +133,14 @@ static PyObject *create_module(PyObject *spec, PyModuleDef *def)
         PyErr_SetString(PyExc_ImportError, "braced does not support subinterpreters");
         return NULL;
     }
+#if defined(__x86_64__) && defined(__GNUC__)
+    /* What the Rust module is compiled for, see rust/build.sh. It is imported after this one. */
+    __builtin_cpu_init();
+    if (!__builtin_cpu_supports("sse4.2") || !__builtin_cpu_supports("popcnt")) {
+        PyErr_SetString(PyExc_ImportError, "braced needs a CPU with SSE4.2 and POPCNT (x86-64-v2)");
+        return NULL;
+    }
+#endif
     PyObject *m = PyModule_New("braced._braced");
     if (m == NULL) {
         return NULL;

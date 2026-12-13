@@ -78,7 +78,7 @@ pub fn ascii<'b, M: Memory, const INLINE: bool>(out: &mut Out<'b, M>, free: Free
     // down. Lanes that are not part of the string are dropped from the escape mask.
     let v = s.tail16();
     let down = shift(16 - n);
-    if v.escapes().lookup(down).nibbles() != 0 {
+    if v.escapes().lookup(down).any() {
         return escaped(out, free, s.bytes(), pre);
     }
     short(out, free, v.lookup(down), n, pre)
@@ -149,7 +149,7 @@ fn copy<const N: usize>(d: &mut [u8; N], s: &[u8; N]) -> U8x16 {
 fn copy_ends<const N: usize>(d: &mut [u8], s: &[u8]) -> Option<bool> {
     let a = copy::<N>(d.first_chunk_mut()?, s.first_chunk()?);
     let b = copy::<N>(d.last_chunk_mut()?, s.last_chunk()?);
-    Some(a.or(b).nibbles() == 0)
+    Some(!a.or(b).any())
 }
 
 /// Copies `s` to `d` (same length, more than 16) and returns the length of a clean prefix, which
@@ -165,13 +165,13 @@ fn copy_clean(d: &mut [u8], s: &[u8]) -> usize {
     }
     let mut done = 0;
     for (d, s) in d.as_chunks_mut::<64>().0.iter_mut().zip(s.as_chunks().0) {
-        if copy(d, s).nibbles() != 0 {
+        if copy(d, s).any() {
             return done;
         }
         done += 64;
     }
     let last = d.last_chunk_mut::<64>().zip(s.last_chunk());
-    if last.is_some_and(|(d, s)| copy(d, s).nibbles() == 0) { n } else { done }
+    if last.is_some_and(|(d, s)| !copy(d, s).any()) { n } else { done }
 }
 
 #[cold]
@@ -342,10 +342,10 @@ impl Unit for u8 {
                 (U8x16::load(s.last_chunk()?).lookup_or(shift(fill), U8x16::splat(b'a')), fill)
             }
         };
-        if v.escapes().nibbles() != 0 {
+        if v.escapes().any() {
             return None;
         }
-        if v.high().nibbles() == 0 {
+        if !v.high().any() {
             v.store(t.first_chunk_mut()?);
             return Some(16 - fill);
         }

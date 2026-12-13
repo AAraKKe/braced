@@ -15,6 +15,10 @@ export BRACED_PYTHON_INCLUDE
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 BR_ROOT="$ROOT"; . "$ROOT/tools/rustenv.sh"
 PROFILE="${PROFILE:-release}"
+# SSE4.2 and older, which every x86-64 CPU since 2009 has. csrc/common/module.c checks it at import.
+case "${TRIPLE:-$(rustc -vV | sed -n 's/^host: //p')}" in
+    x86_64-*) export RUSTFLAGS="${RUSTFLAGS:-} -Ctarget-cpu=x86-64-v2" ;;
+esac
 # One target directory per ABI, or cargo would rebuild braced-py for every switch. The wheels set
 # BRACED_RUST_TARGET instead: they build each ABI once, and then share the standard library.
 TARGET="${BRACED_RUST_TARGET:-${BUILD:-$ROOT/build}/rust/$TAG}"

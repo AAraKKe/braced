@@ -105,7 +105,7 @@ platform that has a wheel. Both libraries are always measured in the same job.
 - **Ratios from shared CI machines are noisy.** Small differences between two runs mean nothing.
 - **The mean hides cases.** The table also names the worst document of each operation. Look at the documents that
   resemble your data.
-- **The type of processor matters.** braced has SIMD code for 64-bit Arm only. On x86-64 it runs portable C and Rust.
+- **The type of processor matters.** `dumps` has SIMD code for 64-bit Arm and x86-64, `loads` for 64-bit Arm only. On x86-64 it runs portable C.
 - **The Python release matters for `loads`.** On a release that is not listed as tested, `loads` builds objects through
   CPython's exported functions and is slower. The column "fast objects" shows which features were active
   ([explanation](architecture.md#fast-objects)).

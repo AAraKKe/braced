@@ -12,6 +12,9 @@ TARGET="${BUILD:-$ROOT/build}/rust/test"
 case "$TARGET" in /*) ;; *) TARGET="$PWD/$TARGET" ;; esac
 export CARGO_TARGET_DIR="$TARGET"
 cd "$ROOT/rust"
+case "$(rustc -vV | sed -n 's/^host: //p')" in     # as in build.sh
+    x86_64-*) export RUSTFLAGS="${RUSTFLAGS:-} -Ctarget-cpu=x86-64-v2" ;;
+esac
 export RUST_MIN_STACK=67108864   # 254 nested levels of unoptimised frames
 if [ "$1" = miri ]; then
     shift
