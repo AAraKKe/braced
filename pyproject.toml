@@ -64,6 +64,13 @@ before-all = "rustup toolchain install 1.100.1 --profile minimal --component rus
 test-groups = ["test"]
 test-command = "python {project}/tools/test_installed.py"
 
+# Rust supports Intel Macs from macOS 10.12; these two Pythons would ask for 10.9. Newer ones ask
+# for more than 10.12 themselves.
+[[tool.cibuildwheel.overrides]]
+select = "cp31[01]-macosx_x86_64"
+inherit.environment = "append"
+environment = { MACOSX_DEPLOYMENT_TARGET = "10.12" }
+
 [tool.cibuildwheel.linux]
 manylinux-x86_64-image = "manylinux_2_28"
 manylinux-aarch64-image = "manylinux_2_28"
