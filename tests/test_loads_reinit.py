@@ -21,7 +21,8 @@ LIB = str(Path(braced.__file__).resolve().parent.parent)
 @pytest.fixture(scope="module")
 def host():
     cc, embed = needs.compiler(), needs.libpython()
-    out = ROOT / "build" / ("reinit-%d.%d.%d%s" % (*sys.version_info[:3], "-asan" if SANITIZER else ""))
+    worker = os.environ.get("PYTEST_XDIST_WORKER", "")
+    out = ROOT / "build" / ("reinit-%d.%d.%d%s%s" % (*sys.version_info[:3], "-asan" if SANITIZER else "", worker and "-" + worker))
     out.parent.mkdir(exist_ok=True)
     flags = ["-fsanitize=address,undefined", "-g"] if SANITIZER else []
     env = {k: v for k, v in os.environ.items() if not k.startswith(("DYLD_", "LD_PRELOAD"))}

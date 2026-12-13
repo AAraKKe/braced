@@ -90,7 +90,7 @@ class BuildExt(build_ext):
             if minimum:
                 build_env.setdefault("MACOSX_DEPLOYMENT_TARGET", str(minimum))
             # rustc's default is the absolute path of the file in the build directory.
-            flags.append("-Clink-arg=-Wl,-install_name,@rpath/" + os.path.basename(out))
+            build_env["BRACED_LINK_ARGS"] = "-Wl,-install_name,@rpath/" + os.path.basename(out)
         elif triple.endswith("-musl"):
             # The default is a static libc, which a shared library cannot have.
             flags.append("-Ctarget-feature=-crt-static")
@@ -100,7 +100,7 @@ class BuildExt(build_ext):
             os.makedirs(libs, exist_ok=True)
             with open(os.path.join(libs, "libgcc_s.so"), "w") as f:
                 f.write("INPUT(-lgcc_eh)\n")
-            flags.append("-Lnative=" + libs)
+            build_env["BRACED_LINK_ARGS"] = "-L" + libs
         build_env["RUSTFLAGS"] = " ".join(flags)
         subprocess.run(["sh", "rust/build.sh", sys.executable, os.path.dirname(out)], env=build_env, check=True)
         if not os.path.exists(out):

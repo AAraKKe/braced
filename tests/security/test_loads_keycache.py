@@ -26,10 +26,13 @@ ROOT = Path(__file__).resolve().parent.parent.parent
 def build_variant(name, defines, **extra):
     """Build a variant of the C extension; returns its import path. extra: environment
     variables for the build."""
+    if os.environ.get("BRACED_INSTALLED_ONLY"):     # set by tools/test_installed.py
+        pytest.skip("tests a rebuilt C module, not the installed one")
     needs.build()
     # Patch releases share a file name suffix but not necessarily struct layouts.
     version = "%d.%d.%d" % sys.version_info[:3]
-    out = ROOT / "build" / ("variant-%s-%s%s" % (name, version, "-asan" if SANITIZER else ""))
+    worker = os.environ.get("PYTEST_XDIST_WORKER", "")      # they must not build into the same directory
+    out = ROOT / "build" / ("variant-%s-%s%s%s" % (name, version, "-asan" if SANITIZER else "", worker and "-" + worker))
     env = {k: v for k, v in os.environ.items() if not k.startswith(("DYLD_", "LD_PRELOAD"))}
     env.update(extra, BRACED_C_DUMPS="1", BRACED_NO_RUST="1", BRACED_DEFINES=defines,
                BRACED_SANITIZE="1" if SANITIZER else "0")

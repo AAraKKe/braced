@@ -15,8 +15,9 @@ export BRACED_PYTHON_INCLUDE
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 BR_ROOT="$ROOT"; . "$ROOT/tools/rustenv.sh"
 PROFILE="${PROFILE:-release}"
-# One target directory per ABI, or cargo would rebuild for every switch.
-TARGET="${BUILD:-$ROOT/build}/rust/$TAG"
+# One target directory per ABI, or cargo would rebuild braced-py for every switch. The wheels set
+# BRACED_RUST_TARGET instead: they build each ABI once, and then share the standard library.
+TARGET="${BRACED_RUST_TARGET:-${BUILD:-$ROOT/build}/rust/$TAG}"
 case "$TARGET" in /*) ;; *) TARGET="$PWD/$TARGET" ;; esac
 if [ "${STD:-prebuilt}" = private ] && [ "$PROFILE" = release ]; then
     if [ ! -d "$(rustc --print sysroot)/lib/rustlib/src/rust/library" ]; then

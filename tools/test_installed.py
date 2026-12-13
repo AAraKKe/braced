@@ -32,7 +32,9 @@ def main():
     core = braced._braced
     print(f"{where.parent}\n{platform.platform()} {platform.machine()}, Python {sys.version}\n"
           f"fast objects {core.fast_objects}, off {dict(core.fast_objects_off)}", flush=True)
-    tests = ["-m", "pytest", "-q", "-rs", "-p", "no:cacheprovider"]
+    # `make test` covers the tests that rebuild the C module. Here they would take most of the time.
+    os.environ["BRACED_INSTALLED_ONLY"] = "1"
+    tests = ["-m", "pytest", "-q", "-rs", "-p", "no:cacheprovider", "-n", "auto"]
     failed = run(*tests, *(sys.argv[1:] or ["tests"]))
     if "untested version" in core.fast_objects_off.values():
         loads = [str(p.relative_to(ROOT)) for p in sorted(ROOT.glob("tests/**/test_loads*.py"))]

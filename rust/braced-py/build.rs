@@ -94,10 +94,16 @@ fn main() {
     println!("cargo::rerun-if-env-changed=BRACED_PYTHON_INCLUDE");
     println!("cargo::rerun-if-env-changed=BRACED_MIRI_MINOR");
     println!("cargo::rerun-if-env-changed=CC");
+    println!("cargo::rerun-if-env-changed=BRACED_LINK_ARGS");
     println!("cargo::rerun-if-changed=src/sys.rs");
     println!("cargo::rerun-if-changed=build.rs");
     for v in OLDEST..=NEWEST {
         println!("cargo::rustc-check-cfg=cfg(py3{v})");
+    }
+    // Arguments that differ between Python versions, one per line. In RUSTFLAGS they would make cargo
+    // rebuild the standard library for each version.
+    for arg in env::var("BRACED_LINK_ARGS").unwrap_or_default().lines() {
+        println!("cargo::rustc-cdylib-link-arg={arg}");
     }
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
         println!("cargo::rustc-cdylib-link-arg=-undefined");

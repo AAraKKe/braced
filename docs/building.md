@@ -138,6 +138,8 @@ For the first two, an empty value and `0` count as not set.
 | `STD=prebuilt` or `private` | standard library as above, `prebuilt` by default |
 | `PROFILE` | cargo profile: `release`, `checked` (with assertions and overflow checks), `asan`, `prof` |
 | `BUILD` | directory for build files |
+| `BRACED_RUST_TARGET` | cargo's target directory, to share it between Python versions |
+| `BRACED_LINK_ARGS` | more linker arguments, one per line (set by `setup.py`) |
 | `TRIPLE`, `RUSTFLAGS`, `CARGO_ARGS` | passed on to cargo |
 
 `rust/build.sh` passes the directory of Python's headers to the crate's build script in `BRACED_PYTHON_INCLUDE`. To run

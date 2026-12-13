@@ -40,7 +40,7 @@ Changelog = "https://github.com/AAraKKe/braced/blob/main/CHANGELOG.md"
 
 [dependency-groups]
 # setuptools: some tests build variants of the C module. psutil: for orjson's tests of memory use.
-test = ["pytest", "setuptools>=77", "orjson==3.13.0", "psutil", "python-dateutil", "pytz", "tzdata"]
+test = ["pytest", "pytest-xdist", "setuptools>=77", "orjson==3.13.0", "psutil", "python-dateutil", "pytz", "tzdata"]
 
 [tool.setuptools.packages.find]
 where = ["src"]
@@ -59,7 +59,7 @@ build = "cp310-* cp311-* cp312-* cp313-* cp314-* cp315-*"
 skip = "cp3??t-*"          # free-threaded builds are not supported
 archs = "auto64"
 # rust/small.toml rebuilds Rust's standard library with unstable flags, hence one exact version.
-environment = { BRACED_RUST_STD = "private", RUSTUP_TOOLCHAIN = "1.100.1" }
+environment = { BRACED_RUST_STD = "private", BRACED_RUST_TARGET = "/tmp/braced-rust", RUSTUP_TOOLCHAIN = "1.100.1" }
 before-all = "rustup toolchain install 1.100.1 --profile minimal --component rust-src"
 test-groups = ["test"]
 test-command = "python {project}/tools/test_installed.py"
@@ -79,4 +79,4 @@ musllinux-aarch64-image = "musllinux_1_2"
 # The images have no Rust (GitHub's macOS and Windows machines have rustup): install the pinned
 # rustup-init, checked against its SHA-256.
 before-all = "sh {project}/tools/ci/install_rust.sh 1.100.1"
-environment = { BRACED_RUST_STD = "private", RUSTUP_TOOLCHAIN = "1.100.1", PATH = "$HOME/.cargo/bin:$PATH" }
+environment = { BRACED_RUST_STD = "private", BRACED_RUST_TARGET = "/tmp/braced-rust", RUSTUP_TOOLCHAIN = "1.100.1", PATH = "$HOME/.cargo/bin:$PATH" }
