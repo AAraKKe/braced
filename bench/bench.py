@@ -36,7 +36,9 @@ import math
 import os
 import platform
 import random
+import re
 import statistics
+import subprocess
 import sys
 import time
 
@@ -122,6 +124,20 @@ def load_fixtures():
 # --------------------------------------------------------------------------
 # libraries
 # --------------------------------------------------------------------------
+
+def processor():
+    """Its name, because CI runs on whatever machine is free. "" if unknown."""
+    if sys.platform == "darwin":
+        command, pattern = ["sysctl", "-n", "machdep.cpu.brand_string"], r"(.+)"
+    else:
+        command, pattern = ["lscpu"], r"Model name:\s*(.+)"
+    try:
+        out = subprocess.run(command, capture_output=True, text=True, env={**os.environ, "LC_ALL": "C"}).stdout
+    except OSError:
+        return ""
+    found = re.search(pattern, out)
+    return found[1].strip() if found else ""
+
 
 def load_libs(names):
     libs = {}
@@ -322,7 +338,7 @@ def main():
             core = sys.modules.get("braced._braced")
             json.dump({
                 "python": platform.python_version(), "machine": platform.machine(),
-                "system": platform.system(),
+                "system": platform.system(), "processor": processor(),
                 "libs": {n: v[2] for n, v in libs.items()},
                 "geomean_ratio_vs_orjson": summary,
                 "fast_objects": list(core.fast_objects) if core else None,

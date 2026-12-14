@@ -99,10 +99,13 @@ For useful numbers, close other programs, connect a laptop to power, and do not 
 In CI, the wheels of the same run are installed and measured with Python 3.10 and 3.15 on each Linux (glibc) and macOS
 platform that has a wheel. Both libraries are always measured in the same job.
 [`bench/merge.py`](../bench/merge.py) combines the results into one table.
+[`bench/publish.py`](../bench/publish.py) puts them into this page and the README.
 
 ## Reading the results
 
 - **Ratios from shared CI machines are noisy.** Small differences between two runs mean nothing.
+- **CI gets whatever processor is free.** Two runs on Linux x86-64 with the same `dumps` code gave 1.33 and 1.15, on
+  machines of different speed. The tables name the processor.
 - **The mean hides cases.** The table also names the worst document of each operation. Look at the documents that
   resemble your data.
 - **The type of processor matters.** Both directions have SIMD code for 64-bit Arm and x86-64, but `loads` uses less of it on x86-64.

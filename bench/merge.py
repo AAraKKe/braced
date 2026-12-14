@@ -28,20 +28,21 @@ def summarize(path):
             ops[op] = {"mean": math.exp(sum(map(math.log, ratios.values())) / len(ratios)),
                        "worst": ratios[worst], "fixture": worst, "n": len(ratios)}
     return {"name": path.stem.removeprefix("bench-"), "python": run["python"], "ops": ops,
+            "processor": run.get("processor") or "?",
             "fast": run.get("fast_objects"), "version": run["libs"].get(LIB, "?"), "base": run["libs"][BASE],
             "failures": [f for f in run["correctness_failures"] if f[0] == LIB]}
 
 
 def cells(r):
     """The table row of one run, as text."""
-    out = [r["name"], r["python"], "?" if r["fast"] is None else ", ".join(r["fast"]) or "none"]
+    out = [r["name"], r["processor"], r["python"], "?" if r["fast"] is None else ", ".join(r["fast"]) or "none"]
     for op in OPS:
         o = r["ops"].get(op)
         out += [f"{o['mean']:.2f}", f"{o['worst']:.2f} {o['fixture']}"] if o else ["missing", ""]
     return out
 
 
-HEADER = ["machine", "Python", "fast objects"] + [x for op in OPS.values() for x in (op, "worst file")]
+HEADER = ["machine", "processor", "Python", "fast objects"] + [x for op in OPS.values() for x in (op, "worst file")]
 
 
 def markdown(runs):
