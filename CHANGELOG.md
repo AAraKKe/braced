@@ -5,7 +5,7 @@ behaviour.
 
 ## 0.1.0 (not released yet)
 
-First version.
+First version, a proof of concept that is not ready for use.
 
 - `loads`, written in C, and `dumps`, written in Rust, with orjson's interface: the `OPT_*` flags, `default`, `Fragment`,
   `JSONEncodeError` and `JSONDecodeError`. The differences are listed in [docs/compatibility.md](docs/compatibility.md).

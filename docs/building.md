@@ -67,7 +67,7 @@ size.
 tested with one version. To move to another one, change it everywhere in `pyproject.toml` (and the default in
 [`install_rust.sh`](../tools/ci/install_rust.sh)), run the test suite, and compare sizes with [`tools/size_report.py`](../tools/size_report.py).
 
-Packagers should use the default build unless they can meet these conditions. It is fully supported.
+Packagers should use the default build unless they can meet these conditions. CI's test jobs use it.
 
 ## Switches
 

@@ -126,9 +126,11 @@ Code should not depend on how another library handles these cases. braced does t
 - An exception in `utcoffset()`, in a property or in an enum's `value` becomes a `JSONEncodeError` with the
   original exception as its cause.
 
-## Supported platforms
+## Platforms
 
-| | Supported | Not supported |
+braced is a proof of concept without a release. This is what it is built for and tested on.
+
+| | Works | Does not work |
 |---|---|---|
 | Python | CPython 3.10 to 3.15 with the GIL | free-threaded builds (rejected at build time), PyPy, GraalPy |
 | Interpreters | the main interpreter, also after the host has ended and restarted Python | subinterpreters: the import raises `ImportError` |

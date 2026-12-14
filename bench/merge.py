@@ -28,7 +28,7 @@ def summarize(path):
             ops[op] = {"mean": math.exp(sum(map(math.log, ratios.values())) / len(ratios)),
                        "worst": ratios[worst], "fixture": worst, "n": len(ratios)}
     return {"name": path.stem.removeprefix("bench-"), "python": run["python"], "ops": ops,
-            "processor": run.get("processor") or "?",
+            "processor": run.get("processor") or "not recorded",
             "fast": run.get("fast_objects"), "version": run["libs"].get(LIB, "?"), "base": run["libs"][BASE],
             "failures": [f for f in run["correctness_failures"] if f[0] == LIB]}
 

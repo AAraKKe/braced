@@ -105,7 +105,7 @@ platform that has a wheel. Both libraries are always measured in the same job.
 
 - **Ratios from shared CI machines are noisy.** Small differences between two runs mean nothing.
 - **CI gets whatever processor is free.** Two runs on Linux x86-64 with the same `dumps` code gave 1.33 and 1.15, on
-  machines of different speed. The tables name the processor.
+  machines of different speed. The tables name the processor, if the run recorded it.
 - **The mean hides cases.** The table also names the worst document of each operation. Look at the documents that
   resemble your data.
 - **The type of processor matters.** Both directions have SIMD code for 64-bit Arm and x86-64, but `loads` uses less of it on x86-64.
@@ -138,4 +138,83 @@ braced was slower than orjson for these:
 ## Results
 
 <!-- results:start -->
+### braced against orjson, geometric mean over the files (higher is faster, orjson = 1)
+
+| machine | processor | Python | fast objects | loads | worst file | dumps | worst file | dumps, fresh objects | worst file |
+|---|---|---|---|---|---|---|---|---|---|
+| manylinux-aarch64-cp310 | not recorded | 3.10.22 | list | 1.30 | 0.61 deep_nesting | 1.38 | 0.36 str_nonascii | 1.35 | 0.88 deep_nesting |
+| manylinux-aarch64-cp315 | not recorded | 3.15.2 | list, dict, gc | 1.52 | 0.92 str_escapes | 1.34 | 0.39 str_nonascii | 1.36 | 0.88 deep_nesting |
+| manylinux-x86_64-cp310 | not recorded | 3.10.22 | list | 1.30 | 0.66 canada | 1.13 | 0.33 str_nonascii | 1.12 | 0.82 bools_nulls |
+| manylinux-x86_64-cp315 | not recorded | 3.15.2 | list, dict, gc | 1.62 | 1.00 wide_dict | 1.15 | 0.31 str_nonascii | 1.17 | 0.53 bools_nulls |
+| macos-arm64-cp310 | not recorded | 3.10.11 | none | 1.43 | 0.69 canada | 1.43 | 0.53 str_nonascii | 1.46 | 0.69 deep_nesting |
+| macos-arm64-cp315 | not recorded | 3.15.2 | list, dict, gc | 1.72 | 1.05 wide_dict | 1.84 | 0.47 str_nonascii | 1.98 | 1.06 tiny_doc |
+
+### Each document: loads, Python 3.15.2
+
+| document | macOS, Apple Silicon | Linux, Arm | Linux, x86-64 |
+| --- | --: | --: | --: |
+| `twitter` | 2.18 | 2.17 | 2.10 |
+| `github` | 1.71 | 1.82 | 1.94 |
+| `citm_catalog` | 2.35 | 1.89 | 1.94 |
+| `canada` | 1.58 | 1.20 | 1.30 |
+| `small_dicts` | 2.18 | 2.20 | 2.25 |
+| `tiny_doc` | 1.85 | 1.99 | 1.99 |
+| `ints_small` | 1.58 | 1.48 | 1.50 |
+| `ints_large` | 1.37 | 0.95 | 1.11 |
+| `floats` | 1.13 | 1.00 | 1.09 |
+| `floats_short` | 1.28 | 1.08 | 1.07 |
+| `bools_nulls` | 1.75 | 1.41 | 1.63 |
+| `str_ascii_short` | 2.82 | 3.04 | 4.16 |
+| `str_ascii_long` | 3.49 | 2.86 | 3.10 |
+| `str_nonascii` | 1.24 | 1.18 | 1.19 |
+| `str_escapes` | 1.32 | 0.92 | 1.02 |
+| `deep_nesting` | 1.83 | 1.55 | 1.60 |
+| `nested_num_lists` | 1.76 | 1.55 | 1.65 |
+| `wide_dict` | 1.05 | 0.95 | 1.00 |
+
+### Each document: dumps, Python 3.15.2
+
+| document | macOS, Apple Silicon | Linux, Arm | Linux, x86-64 |
+| --- | --: | --: | --: |
+| `twitter` | 1.38 | 1.32 | 1.00 |
+| `github` | 1.63 | 1.45 | 1.20 |
+| `citm_catalog` | 1.52 | 1.37 | 1.31 |
+| `canada` | 1.94 | 1.27 | 1.42 |
+| `small_dicts` | 2.13 | 1.52 | 1.50 |
+| `tiny_doc` | 1.07 | 1.18 | 1.13 |
+| `ints_small` | 2.09 | 1.56 | 1.28 |
+| `ints_large` | 1.85 | 1.48 | 1.61 |
+| `floats` | 3.45 | 1.31 | 1.40 |
+| `floats_short` | 2.45 | 1.36 | 1.03 |
+| `bools_nulls` | 2.40 | 1.13 | 0.51 |
+| `str_ascii_short` | 4.13 | 3.77 | 1.88 |
+| `str_ascii_long` | 3.03 | 1.40 | 1.21 |
+| `str_nonascii` | 0.47 | 0.39 | 0.31 |
+| `str_escapes` | 1.16 | 1.09 | 0.88 |
+| `deep_nesting` | 1.19 | 1.07 | 1.26 |
+| `nested_num_lists` | 2.70 | 1.88 | 2.31 |
+| `wide_dict` | 2.30 | 1.56 | 1.26 |
+
+### Each document: dumps, fresh objects, Python 3.15.2
+
+| document | macOS, Apple Silicon | Linux, Arm | Linux, x86-64 |
+| --- | --: | --: | --: |
+| `twitter` | 1.93 | 1.46 | 1.32 |
+| `github` | 1.73 | 1.36 | 1.04 |
+| `citm_catalog` | 1.38 | 1.12 | 0.97 |
+| `canada` | 1.50 | 1.13 | 1.15 |
+| `small_dicts` | 1.92 | 1.32 | 1.18 |
+| `tiny_doc` | 1.06 | 1.17 | 1.05 |
+| `ints_small` | 2.09 | 1.63 | 1.26 |
+| `ints_large` | 1.94 | 1.44 | 1.54 |
+| `floats` | 3.30 | 1.23 | 1.37 |
+| `floats_short` | 2.52 | 1.29 | 0.99 |
+| `bools_nulls` | 2.44 | 1.13 | 0.53 |
+| `str_ascii_short` | 3.10 | 2.56 | 1.18 |
+| `str_ascii_long` | 3.82 | 1.39 | 1.31 |
+| `str_nonascii` | 2.54 | 2.13 | 2.59 |
+| `str_escapes` | 1.12 | 1.08 | 0.89 |
+| `deep_nesting` | 1.12 | 0.88 | 0.99 |
+| `nested_num_lists` | 2.31 | 1.71 | 1.89 |
+| `wide_dict` | 2.09 | 1.27 | 0.96 |
 <!-- results:end -->

@@ -85,10 +85,12 @@ def main(src):
     charts.mkdir(exist_ok=True)
     for suffix, colors in THEMES.items():
         (charts / f"speedup{suffix}.svg").write_text(chart(shown, colors), encoding="utf-8")
+    # Runs from before bench.py recorded the processor have "not recorded".
+    known = all(r["processor"] != "not recorded" for r in shown)
     replace("README.md", "bench", table(
-        ["Machine", "Processor", "`loads`", "`dumps`"],
-        [[MACHINES[r["machine"]], r["processor"]] + [f"{r['ops'][op]['mean']:.2f}x" for op in ("loads", "dumps")]
-         for r in shown], 2))
+        ["Machine"] + ["Processor"] * known + ["`loads`", "`dumps`"],
+        [[MACHINES[r["machine"]]] + [r["processor"]] * known
+         + [f"{r['ops'][op]['mean']:.2f}x" for op in ("loads", "dumps")] for r in shown], 2))
 
     each = {r["machine"]: ratios(files[f"{r['machine']}-{PYTHON}"]) for r in shown}
     documents = list(dict.fromkeys(d for d, _ in next(iter(each.values()))))

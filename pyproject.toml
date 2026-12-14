@@ -5,14 +5,14 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "braced"
 version = "0.1.0"
-description = "Fast, small, hardened JSON library for Python. orjson-compatible loads and dumps, written in C and Rust."
+description = "Proof of concept: a fast, hardened JSON library for Python with orjson's API, written in C and Rust."
 readme = "README.md"
 requires-python = ">=3.10"
 license = "MIT"
 license-files = ["LICENSE", "THIRD-PARTY-NOTICES.md"]
 keywords = ["json", "orjson", "serialization", "parser", "fast", "rfc8259"]
 classifiers = [
-    "Development Status :: 4 - Beta",
+    "Development Status :: 2 - Pre-Alpha",
     "Intended Audience :: Developers",
     "Operating System :: MacOS",
     "Operating System :: POSIX :: Linux",
