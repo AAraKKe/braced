@@ -53,6 +53,29 @@ static utf8_stats scan_utf8(const uint8_t *s, size_t n)
     st.max = vmaxvq_u8(vmaxq_u8(max, v));
 #undef IS_CONT
 #else
+#if BR_SSE
+    __m128i max = _mm_setzero_si128();
+    while (n - i >= 16) {
+        /* as above */
+        size_t blocks = (n - i) / 16;
+        if (blocks > 255) {
+            blocks = 255;
+        }
+        __m128i cnt = _mm_setzero_si128();
+        for (size_t b = 0; b < blocks; b++, i += 16) {
+            const __m128i v = br_vload(s + i);
+            max = _mm_max_epu8(max, v);
+            cnt = _mm_sub_epi8(cnt, _mm_cmplt_epi8(v, _mm_set1_epi8(-64)));
+        }
+        cnt = _mm_sad_epu8(cnt, _mm_setzero_si128());
+        cont += (size_t)_mm_cvtsi128_si64(cnt) + (size_t)_mm_cvtsi128_si64(_mm_srli_si128(cnt, 8));
+    }
+    uint8_t lanes[16];
+    br_vstore(lanes, max);
+    for (size_t k = 0; k < 16; k++) {
+        st.max = lanes[k] > st.max ? lanes[k] : st.max;
+    }
+#endif
     for (; i < n; i++) {
         cont += (s[i] & 0xc0) == 0x80;
         st.max = s[i] > st.max ? s[i] : st.max;
@@ -399,14 +422,11 @@ static int scratch_reserve(br_ctx *c, size_t need)
     return 0;
 }
 
-#if BR_NEON
-/* 4 bits per input byte, set for '"', '\\' and control characters. */
-BR_INLINE uint64_t string_end_mask(uint8x16_t v)
+#if BR_SIMD
+/* Set for '"', '\\' and control characters. */
+BR_INLINE uint64_t string_end_mask(br_v16 v)
 {
-    uint8x16_t m = vcltq_u8(v, vdupq_n_u8(0x20));
-    m = vorrq_u8(m, vceqq_u8(v, vdupq_n_u8('"')));
-    m = vorrq_u8(m, vceqq_u8(v, vdupq_n_u8('\\')));
-    return vget_lane_u64(vreinterpret_u64_u8(vshrn_n_u16(vreinterpretq_u16_u8(m), 4)), 0);
+    return br_vmask(br_vor(br_vcontrol(v), br_vor(br_veq(v, '"'), br_veq(v, '\\'))));
 }
 
 /* ASCII string with up to MAX_ESC two-character escapes and no \u: find them all first,
@@ -424,14 +444,14 @@ static PyObject *ascii_escapes(br_ctx *c, const uint8_t *s, const uint8_t *q, in
         if (lim - q < 32) {
             return NULL;
         }
-        const uint8x16_t block = vld1q_u8(q);
-        if (vmaxvq_u8(block) >= 0x80) {
+        const br_v16 block = br_vload(q);
+        if (br_vany_high(block)) {
             return NULL;
         }
         uint64_t m = string_end_mask(block);
         size_t next = 16;
         while (m != 0) {
-            const size_t i = (size_t)(__builtin_ctzll(m) >> 2);
+            const size_t i = br_vfirst(m);
             if (q[i] != '\\') {
                 q += i;
                 goto end;
@@ -444,7 +464,7 @@ static PyObject *ascii_escapes(br_ctx *c, const uint8_t *s, const uint8_t *q, in
                 next = i + 2;
                 break;
             }
-            m = m >> (4 * (i + 2)) << (4 * (i + 2));
+            m = m >> (BR_LANE * (i + 2)) << (BR_LANE * (i + 2));
         }
         q += next;
     }
@@ -468,7 +488,7 @@ end:
         if (BR_LIKELY(len <= 16 && dend - d >= 16)) {
             /* [s, s + 16) is readable: s < q + 1 and pass one saw lim - q >= 16. */
             BR_CHECK(lim - s >= 16);
-            vst1q_u8(d, vld1q_u8(s));
+            br_vstore(d, br_vload(s));
         }
         else if (len <= 16) {
             br_copy16(d, s, len);
@@ -496,11 +516,11 @@ PyObject *br_string_slow(br_ctx *c, const uint8_t *s, const uint8_t *q, Py_ssize
         *raw_len = -1;
     }
     /* No escape so far: find the end without copying. */
-#if BR_NEON
+#if BR_SIMD
     while (lim - q >= 16) {
-        const uint64_t m = string_end_mask(vld1q_u8(q));
+        const uint64_t m = string_end_mask(br_vload(q));
         if (m != 0) {
-            q += __builtin_ctzll(m) >> 2;
+            q += br_vfirst(m);
             break;
         }
         q += 16;
@@ -523,7 +543,7 @@ PyObject *br_string_slow(br_ctx *c, const uint8_t *s, const uint8_t *q, Py_ssize
         return br_fail(c, BR_E_CONTROL, q);
     }
 
-#if BR_NEON
+#if BR_SIMD
     if (q == plain_end) {
         int handled = 0;
         PyObject *const u = ascii_escapes(c, s, q, &handled);
@@ -551,26 +571,26 @@ PyObject *br_string_slow(br_ctx *c, const uint8_t *s, const uint8_t *q, Py_ssize
      * Tracked here because scanning the freshly written scratch buffer again would stall
      * on store forwarding. */
     uint8_t high = 0;
-#if BR_NEON
-    uint8x16_t vhigh = vdupq_n_u8(0);
+#if BR_SIMD
+    br_v16 vhigh = {0};
 #endif
     for (const uint8_t *t = plain_end; t < q; t++) {
         high |= *t;
     }
     for (;;) {
         BR_CHECK(d - out <= q - s);
-#if BR_NEON
+#if BR_SIMD
         /* Walk the specials of a 16-byte block from one mask instead of rescanning after
          * every escape. Copies are 16 bytes wide, from at most q + 16. */
         while (lim - q >= 32) {
-            const uint8x16_t block = vld1q_u8(q);
+            const br_v16 block = br_vload(q);
             uint64_t m = string_end_mask(block);
-            vhigh = vorrq_u8(vhigh, block);
+            vhigh = br_vor(vhigh, block);
             size_t at = 0; /* bytes of the block already handled, up to 17 */
             while (m != 0) {
-                const size_t i = (size_t)(__builtin_ctzll(m) >> 2);
+                const size_t i = br_vfirst(m);
                 BR_CHECK((size_t)(d - out) + 16 <= c->scratch_cap);
-                vst1q_u8(d, vld1q_u8(q + at));
+                br_vstore(d, br_vload(q + at));
                 d += i - at;
                 const uint8_t r = simple_escape[q[i + 1]];
                 if (BR_UNLIKELY(q[i] != '\\' || r == 0)) {
@@ -580,11 +600,11 @@ PyObject *br_string_slow(br_ctx *c, const uint8_t *s, const uint8_t *q, Py_ssize
                 *d++ = r;
                 at = i + 2;
                 /* drop the bits of both bytes; i == 15 leaves nothing */
-                m = i >= 14 ? 0 : m >> (4 * at) << (4 * at);
+                m = i >= 14 ? 0 : m >> (BR_LANE * at) << (BR_LANE * at);
             }
             if (at < 16) {
                 BR_CHECK((size_t)(d - out) + 16 <= c->scratch_cap);
-                vst1q_u8(d, vld1q_u8(q + at));
+                br_vstore(d, br_vload(q + at));
                 d += 16 - at;
                 at = 16;
             }
@@ -595,7 +615,7 @@ PyObject *br_string_slow(br_ctx *c, const uint8_t *s, const uint8_t *q, Py_ssize
             high |= *q;
             *d++ = *q++;
         }
-#if BR_NEON
+#if BR_SIMD
     special:
 #endif
         if (q >= end) {
@@ -603,8 +623,8 @@ PyObject *br_string_slow(br_ctx *c, const uint8_t *s, const uint8_t *q, Py_ssize
         }
         if (*q == '"') {
             c->p = q + 1;
-#if BR_NEON
-            high |= vmaxvq_u8(vhigh);
+#if BR_SIMD
+            high |= br_vany_high(vhigh) ? 0x80 : 0;
 #endif
             if (high < 0x80 && d != out) {
                 return br_str_ascii(out, (size_t)(d - out));

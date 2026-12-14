@@ -28,6 +28,13 @@
 #else
 #define BR_NEON 0
 #endif
+#if !defined(BRACED_NO_SIMD) && defined(__x86_64__)
+#define BR_SSE 1
+#include <emmintrin.h>      /* SSE2, which every x86-64 CPU has */
+#else
+#define BR_SSE 0
+#endif
+#define BR_SIMD (BR_NEON || BR_SSE)
 
 #define BR_INLINE static inline __attribute__((always_inline))
 #define BR_COLD __attribute__((noinline, cold))
@@ -65,6 +72,39 @@ BR_INLINE uint32_t br_load32(const uint8_t *p)
 #endif
     return v;
 }
+
+/* Sixteen bytes. A mask has BR_LANE bits per byte, byte 0 lowest: all set, or none. */
+#if BR_NEON
+typedef uint8x16_t br_v16;
+#define BR_LANE 4
+BR_INLINE br_v16 br_vload(const uint8_t *p) { return vld1q_u8(p); }
+BR_INLINE void br_vstore(uint8_t *p, br_v16 v) { vst1q_u8(p, v); }
+BR_INLINE br_v16 br_vor(br_v16 a, br_v16 b) { return vorrq_u8(a, b); }
+BR_INLINE br_v16 br_veq(br_v16 v, uint8_t b) { return vceqq_u8(v, vdupq_n_u8(b)); }
+BR_INLINE br_v16 br_vcontrol(br_v16 v) { return vcltq_u8(v, vdupq_n_u8(0x20)); }
+/* Control characters and anything that is not ASCII, the negative signed bytes. */
+BR_INLINE br_v16 br_vcontrol_or_high(br_v16 v) { return vcltq_s8(vreinterpretq_s8_u8(v), vdupq_n_s8(0x20)); }
+BR_INLINE int br_vany_high(br_v16 v) { return vmaxvq_u8(v) >= 0x80; }
+BR_INLINE uint64_t br_vmask(br_v16 m)
+{
+    return vget_lane_u64(vreinterpret_u64_u8(vshrn_n_u16(vreinterpretq_u16_u8(m), 4)), 0);
+}
+#elif BR_SSE
+typedef __m128i br_v16;
+#define BR_LANE 1
+BR_INLINE br_v16 br_vload(const uint8_t *p) { return _mm_loadu_si128((const __m128i *)p); }
+BR_INLINE void br_vstore(uint8_t *p, br_v16 v) { _mm_storeu_si128((__m128i *)p, v); }
+BR_INLINE br_v16 br_vor(br_v16 a, br_v16 b) { return _mm_or_si128(a, b); }
+BR_INLINE br_v16 br_veq(br_v16 v, uint8_t b) { return _mm_cmpeq_epi8(v, _mm_set1_epi8((char)b)); }
+BR_INLINE br_v16 br_vcontrol(br_v16 v) { return _mm_cmpeq_epi8(_mm_min_epu8(v, _mm_set1_epi8(0x1f)), v); }
+BR_INLINE br_v16 br_vcontrol_or_high(br_v16 v) { return _mm_cmplt_epi8(v, _mm_set1_epi8(0x20)); }
+BR_INLINE int br_vany_high(br_v16 v) { return _mm_movemask_epi8(v) != 0; }
+BR_INLINE uint64_t br_vmask(br_v16 m) { return (uint32_t)_mm_movemask_epi8(m); }
+#endif
+#if BR_SIMD
+/* Byte that the lowest bit of a mask belongs to; m != 0. */
+BR_INLINE unsigned br_vfirst(uint64_t m) { return (unsigned)__builtin_ctzll(m) / BR_LANE; }
+#endif
 
 /* Error codes; the messages are in loads.c. */
 typedef enum {
@@ -126,17 +166,22 @@ BR_INLINE PyObject *br_fail(br_ctx *c, br_err e, const uint8_t *at)
 /* First byte in [p, lim) that is not JSON whitespace, or lim. */
 BR_INLINE const uint8_t *br_skip_ws(const uint8_t *p, const uint8_t *lim)
 {
+#if BR_SIMD
 #if BR_NEON
     /* Table lookup classifies 0x00..0x0f; larger values look up as 0. */
     static const uint8_t tab[16] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 0, 0, 0xff, 0, 0};
     const uint8x16_t t = vld1q_u8(tab);
+#endif
     while (BR_LIKELY(lim - p >= 16)) {
-        uint8x16_t v = vld1q_u8(p);
-        uint8x16_t ws = vorrq_u8(vqtbl1q_u8(t, v), vceqq_u8(v, vdupq_n_u8(0x20)));
-        uint64_t m = ~vget_lane_u64(
-            vreinterpret_u64_u8(vshrn_n_u16(vreinterpretq_u16_u8(ws), 4)), 0);
+        const br_v16 v = br_vload(p);
+#if BR_NEON
+        const br_v16 ws = br_vor(vqtbl1q_u8(t, v), br_veq(v, ' '));
+#else
+        const br_v16 ws = br_vor(br_vor(br_veq(v, ' '), br_veq(v, '\n')), br_vor(br_veq(v, '\r'), br_veq(v, '\t')));
+#endif
+        const uint64_t m = br_vmask(ws) ^ UINT64_MAX >> (64 - 16 * BR_LANE);
         if (m != 0) {
-            return p + (__builtin_ctzll(m) >> 2);
+            return p + br_vfirst(m);
         }
         p += 16;
     }

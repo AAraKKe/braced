@@ -78,7 +78,7 @@ least 128 bytes are readable, and anything of unbounded length checks the limit 
 zero-filled buffer on the stack and parsing goes on there. Nothing relies on the bytes behind the caller's
 object. Sanitizer builds check the rule with assertions.
 
-`loads` has SIMD code for little-endian AArch64 (NEON) only and uses portable C elsewhere, x86-64 included. `dumps` has it for AArch64 (NEON) and x86-64 (SSE4.1, as part of x86-64-v2, which the C module checks for at import).
+`loads` has SIMD code for little-endian AArch64 (NEON) and, for scanning strings and whitespace, x86-64 (SSE2). Elsewhere, and for decoding blocks of non-ASCII text and digits on x86-64, it uses portable C. `dumps` has it for AArch64 (NEON) and x86-64 (SSE4.1, as part of x86-64-v2, which the C module checks for at import).
 
 ### Parser
 

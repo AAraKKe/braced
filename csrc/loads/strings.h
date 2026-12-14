@@ -54,15 +54,12 @@ BR_INLINE PyObject *br_str_ascii(const uint8_t *s, size_t n)
     return u;
 }
 
-#if BR_NEON
-/* 4 bits per input byte, set where the byte ends a plain ASCII run: '"', '\\',
- * control characters and (as negative signed bytes) anything non-ASCII. */
-BR_INLINE uint64_t br_special_mask(uint8x16_t v)
+#if BR_SIMD
+/* Set where the byte ends a plain ASCII run: '"', '\\', control characters and anything
+ * non-ASCII. */
+BR_INLINE uint64_t br_special_mask(br_v16 v)
 {
-    uint8x16_t m = vcltq_s8(vreinterpretq_s8_u8(v), vdupq_n_s8(0x20));
-    m = vorrq_u8(m, vceqq_u8(v, vdupq_n_u8('"')));
-    m = vorrq_u8(m, vceqq_u8(v, vdupq_n_u8('\\')));
-    return vget_lane_u64(vreinterpret_u64_u8(vshrn_n_u16(vreinterpretq_u16_u8(m), 4)), 0);
+    return br_vmask(br_vor(br_vcontrol_or_high(v), br_vor(br_veq(v, '"'), br_veq(v, '\\'))));
 }
 #endif
 
@@ -74,9 +71,9 @@ BR_INLINE int br_is_special(uint8_t b)
 /* Length of the plain ASCII run at s, looking at no more than 16 bytes (16 = all). */
 BR_INLINE unsigned br_plain16(const uint8_t *s)
 {
-#if BR_NEON
-    uint64_t m = br_special_mask(vld1q_u8(s));
-    return m == 0 ? 16 : (unsigned)(__builtin_ctzll(m) >> 2);
+#if BR_SIMD
+    uint64_t m = br_special_mask(br_vload(s));
+    return m == 0 ? 16 : br_vfirst(m);
 #else
     unsigned i = 0;
     while (i < 16 && !br_is_special(s[i])) {
@@ -89,11 +86,11 @@ BR_INLINE unsigned br_plain16(const uint8_t *s)
 /* First special byte at or after s, or lim. */
 BR_INLINE const uint8_t *br_skip_plain(const uint8_t *s, const uint8_t *lim)
 {
-#if BR_NEON
+#if BR_SIMD
     while (BR_LIKELY(lim - s >= 16)) {
-        uint64_t m = br_special_mask(vld1q_u8(s));
+        uint64_t m = br_special_mask(br_vload(s));
         if (m != 0) {
-            return s + (__builtin_ctzll(m) >> 2);
+            return s + br_vfirst(m);
         }
         s += 16;
     }
