@@ -1,4 +1,5 @@
 //! Run with `rust/test.sh miri`.
+use crate::layout::FLAG_VERSION;
 use crate::sys::*;
 use crate::{PyInit__dumps_rs, create, py_dumps};
 use core::ptr::null_mut;
@@ -93,7 +94,7 @@ unsafe fn enum_member(value: impl Fn() -> Ptr + 'static) -> Ptr {
 /// Gives `DataclassType` the fields `a`, `_p`, `é` and the pseudo-field `k`; returns them.
 unsafe fn dataclass_type(slots: bool) -> Ptr {
     unsafe {
-        let field = |ty: Ptr| instance(&raw mut OtherType, &[getter("_field_type", move || ty)]);
+        let field = |ty: Ptr| instance(&raw mut FieldType, &[getter("_field_type", move || ty)]);
         let regular: Ptr = (&raw mut NoneType).cast();
         let fields = dict(&[
             (str("a"), field(regular)),
@@ -107,13 +108,18 @@ unsafe fn dataclass_type(slots: bool) -> Ptr {
         }
         static VERSIONS: AtomicU32 = AtomicU32::new(1);
         DataclassType.version = VERSIONS.fetch_add(1, Ordering::Relaxed);
+        DataclassType.flags = FLAG_VERSION;
         DataclassType.dict = dict(&entries);
         fields
     }
 }
 unsafe fn end_dataclass_type() {
     unsafe {
-        DataclassType.version = 0;
+        if cfg!(py313) {
+            DataclassType.version = 0;
+        } else {
+            DataclassType.flags = 0;
+        }
         Py_DecRef(DataclassType.dict);
         DataclassType.dict = null_mut();
     }
@@ -571,7 +577,6 @@ fn default_frees() {
     }
 }
 
-/// A key in a class namespace compares equal to nothing and clears the list on the way.
 /// What was found out about the type must not outlive the type's change in the middle of the call.
 #[test]
 fn class_changes_after_an_instance() {
@@ -605,6 +610,7 @@ fn class_changes_after_an_instance() {
     }
 }
 
+/// A key in a class namespace compares equal to nothing and clears the list on the way.
 #[test]
 fn namespace_lookup_frees() {
     let _s = Session::new();

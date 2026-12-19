@@ -21,6 +21,7 @@ unsafe extern "C" {
     #[cfg(py315)]
     pub static mut PyFrozenDict_Type: Type;
     pub static mut PyBytes_Type: Type;
+    pub static mut PyMemberDescr_Type: Type;
     pub static mut _Py_NoneStruct: Object;
     pub static mut _Py_TrueStruct: Object;
     pub static mut _Py_FalseStruct: Object;
@@ -34,6 +35,10 @@ unsafe extern "C" {
     pub fn PyDict_Next(d: Ptr, pos: *mut isize, k: *mut Ptr, v: *mut Ptr) -> c_int;
     pub fn PyDict_Contains(d: Ptr, k: Ptr) -> c_int;
     pub fn PyObject_GetAttr(o: Ptr, name: Ptr) -> Ptr;
+    #[cfg(py313)]
+    pub fn PyObject_GetOptionalAttr(o: Ptr, name: Ptr, v: *mut Ptr) -> c_int;
+    #[cfg(not(py313))]
+    pub fn _PyObject_LookupAttr(o: Ptr, name: Ptr, v: *mut Ptr) -> c_int;
     pub fn PyObject_HasAttr(o: Ptr, name: Ptr) -> c_int;
     pub fn PyObject_CallFunctionObjArgs(f: Ptr, ...) -> Ptr;
     pub fn PyObject_CallMethodObjArgs(o: Ptr, name: Ptr, ...) -> Ptr;

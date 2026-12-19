@@ -244,10 +244,13 @@ of a dataclass instance goes through the same loop as any dict, with an addition
 
 To find out that an object is a dataclass instance, and whether its `__dict__` or the fields of its class decide what is
 written, takes several lookups. `dumps` remembers the answer for a few types until the end of the call. An answer counts
-only for the same type with the same `tp_version_tag`. CPython takes this number away from a type when the type or one of
-its bases changes, and does not give it to a type again, so Python code that runs in the middle of a call cannot make an
-answer wrong. Attributes of the instances are never remembered. Of the fields, `dumps` remembers only that all of them are
-regular ones, and not `ClassVar` or `InitVar`.
+only for the same type with the same `tp_version_tag`. CPython takes this number away from a type when an attribute of
+the type or of one of its bases changes, or the bases themselves, and does not give it to a type again. So Python code
+that runs in the middle of a call cannot make an answer wrong. The metaclass is tested each time, because the number stays
+the same when it changes. What belongs to an instance is never remembered, nor is the content of `__dataclass_fields__`.
+
+Python 3.10 starts again at the first number after 2<sup>32</sup> of them. That many changes do not happen between two
+objects of one call in practice: they would take minutes.
 
 ### Depth, stack and panics
 

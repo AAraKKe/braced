@@ -3,7 +3,7 @@
 use crate::dumps::TOO_DEEP;
 use crate::layout::DICT_ENTRIES;
 use crate::stack;
-use crate::object::{DictLayout, Ascii, BytesMemory, DateTimeTypes, Exc, Gil, Moment, Once, Owned, Ref, Subclass, TypeVersion};
+use crate::object::{DictLayout, Ascii, BytesMemory, DateTimeTypes, Exc, Gil, Member, Moment, Once, Owned, Ref, Subclass, TypeVersion};
 use core::ffi::CStr;
 use braced_core::flag;
 use braced_core::host::{self, Any, Dict, DictPos, Fields, Host, Kind, List, Str, Text, Tuple};
@@ -18,7 +18,7 @@ pub struct Known {
     uuid: Lazy,
     enum_meta: Lazy,
     /// `dataclasses._FIELD`
-    regular_field: Once<Owned<Any>>,
+    field: Once<FieldTypes>,
     names: Names,
     dict_layout: Option<DictLayout>,
 }
@@ -48,8 +48,17 @@ names! {
     slots = c"__slots__",
     dataclass_fields = c"__dataclass_fields__",
     field_type = c"_field_type",
-    field = c"_FIELD",
+    regular_field = c"_FIELD",
+    field = c"Field",
     datetime = c"_datetime",
+}
+
+/// From the module `dataclasses`.
+struct FieldTypes {
+    /// The `_field_type` of regular fields, not `ClassVar` or `InitVar`.
+    regular: Owned<Any>,
+    /// The attribute `_field_type` of `Field`.
+    kind: Option<Member>,
 }
 
 /// An attribute of a module, read once the module has been imported. Before that there are no
@@ -140,7 +149,7 @@ impl Known {
         gil.discard(module);
         let uuid = Lazy::new(gil, c"uuid", c"UUID")?;
         let enum_meta = Lazy::new(gil, c"enum", c"EnumMeta")?;
-        Some(Known { encode_error, fragment, datetime: Once::new(), uuid, enum_meta, regular_field: Once::new(), names, dict_layout })
+        Some(Known { encode_error, fragment, datetime: Once::new(), uuid, enum_meta, field: Once::new(), names, dict_layout })
     }
 
     /// The attributes `fast_dicts` and `fast_attributes` of the module.
@@ -149,8 +158,10 @@ impl Known {
     }
 
     pub fn release(self, gil: &mut Gil) {
-        let Known { encode_error, fragment, datetime, uuid, enum_meta, regular_field, names, dict_layout: _ } = self;
-        let optional = [[Some(encode_error), Some(fragment), regular_field.into_inner()], uuid.into_array(), enum_meta.into_array()];
+        let Known { encode_error, fragment, datetime, uuid, enum_meta, field, names, dict_layout: _ } = self;
+        let (regular, kind) = field.into_inner().map_or((None, None), |f| (Some(f.regular), f.kind));
+        let field = [regular, kind.map(Member::into_type), None];
+        let optional = [[Some(encode_error), Some(fragment), None], field, uuid.into_array(), enum_meta.into_array()];
         optional.into_iter().flatten().flatten().for_each(|v| gil.discard(v));
         names.into_array().into_iter().for_each(|v| gil.discard(v));
         datetime.into_inner().into_iter().flat_map(DateTimeTypes::into_array).for_each(|v| gil.discard(v));
@@ -185,14 +196,10 @@ const CLASSES: usize = 4;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Class {
-    /// Instances are written from their `__dict__`.
+    /// Instances are written from their `__dict__` if they have one.
     WithDict,
-    /// Instances are written by `__dataclass_fields__`.
+    /// They have no `__dict__`, or `__slots__` excludes it: `__dataclass_fields__` says what is written.
     ByField,
-    /// `ByField`, and at least one entry is no regular field.
-    Mixed,
-    /// `ByField`, and every entry that is not private is a regular field.
-    Regular,
 }
 
 impl PyHost {
@@ -243,7 +250,13 @@ impl PyHost {
         r
     }
 
-    /// What is known about the type of `obj` as it is now.
+    #[inline(always)]
+    fn is_enum(&mut self, obj: &Owned<Any>) -> bool {
+        let meta = self.known.enum_meta.get(&mut self.gil);
+        meta.is_some_and(|meta| obj.borrow(&self.gil).type_of().type_of().is(meta))
+    }
+
+    /// What is known about the type of `obj` as it is now, except for its metaclass.
     #[inline(always)]
     fn class_of(&self, obj: &Owned<Any>) -> Option<Class> {
         let classes = self.classes.as_ref()?;
@@ -261,15 +274,34 @@ impl PyHost {
             self.classes.get_or_insert([None; CLASSES])[v.slot() % CLASSES] = Some((v, class));
         }
     }
-    /// Replaces `ByField`.
-    fn tested(&mut self, obj: &Owned<Any>, class: Class) {
-        if let Some(v) = obj.borrow(&self.gil).type_of().version()
-            && let Some(classes) = &mut self.classes
-            && let slot = &mut classes[v.slot() % CLASSES]
-            && *slot == Some((v, Class::ByField))
-        {
-            *slot = Some((v, class));
+
+    /// Reads `Known::field`.
+    #[cold]
+    fn field_types(&mut self, obj: &Owned<Any>) -> Result<&'static FieldTypes, HostError> {
+        let known = self.known;
+        let module = self.gil.import(c"dataclasses").ok_or_else(|| self.unsupported(obj))?;
+        let regular = self.attr(&module, &known.names.regular_field);
+        let class = self.gil.get_attr(&module, &known.names.field);
+        self.gil.discard(module);
+        let kind = match class {
+            Some(class) => self.gil.member(class, &known.names.field_type),
+            None => {
+                self.gil.clear_error();
+                None
+            }
+        };
+        let types = match regular {
+            Ok(regular) => FieldTypes { regular, kind },
+            Err(e) => {
+                kind.into_iter().for_each(|m| self.gil.discard(m.into_type()));
+                return Err(e);
+            }
+        };
+        if let Err(extra) = known.field.set(&mut self.gil, types) {
+            self.gil.discard(extra.regular);
+            extra.kind.into_iter().for_each(|m| self.gil.discard(m.into_type()));
         }
+        known.field.get(&self.gil).ok_or_else(|| self.unsupported(obj))
     }
 
     /// The result of `utcoffset`, if it was called.
@@ -395,7 +427,8 @@ impl Host for PyHost {
     #[inline(never)]
     fn classify(&mut self, obj: &Owned<Any>, flags: u32) -> Result<Kind<Self>, HostError> {
         let known = self.known;
-        if self.class_of(obj).is_some() {
+        // Another metaclass is the one change of a type that leaves its version as it is.
+        if self.class_of(obj).is_some() && !self.is_enum(obj) {
             return Ok(Kind::Dataclass); // OPT_PASSTHROUGH_DATACLASS is not set, or there would be no class
         }
         let version = obj.borrow(&self.gil).type_of().version();
@@ -430,9 +463,7 @@ impl Host for PyHost {
                 Subclass::Dict(r) => Kind::Dict(r.to_owned()),
             });
         }
-        if let Some(meta) = known.enum_meta.get(&mut self.gil)
-            && obj.borrow(&self.gil).type_of().type_of().is(meta)
-        {
+        if self.is_enum(obj) {
             return Ok(Kind::Enum);
         }
         if flags & flag::PASSTHROUGH_DATACLASS == 0 && self.type_has(obj, &known.names.dataclass_fields) {
@@ -485,11 +516,8 @@ impl Host for PyHost {
 
     fn fields(&mut self, obj: &Owned<Any>) -> Result<Fields<Self>, HostError> {
         let names = &self.known.names;
-        // To ask first saves the AttributeError.
-        let none = !obj.borrow(&self.gil).type_of().gives_dict() && !self.gil.has_attr(obj, &names.dict);
-        match if none { None } else { self.gil.get_attr(obj, &names.dict) } {
-            None if none => {}
-            None => self.gil.clear_error(),
+        match self.gil.get_optional_attr(obj, &names.dict) {
+            None => self.gil.clear_error(), // none, or an exception
             Some(dict) => {
                 let typed = dict.borrow(&self.gil).as_dict().map(Ref::to_owned);
                 self.gil.discard(dict);
@@ -505,48 +533,42 @@ impl Host for PyHost {
                 }
             }
         }
-        let class = self.class_of(obj);
-        if class.is_none() {
+        if self.class_of(obj).is_none() {
             self.learn(obj, Class::ByField);
         }
         let dict = self.attr(obj, &names.dataclass_fields)?;
         let typed = dict.borrow(&self.gil).as_dict().map(Ref::to_owned);
         self.gil.discard(dict);
-        typed.map(|d| Fields::Class(d, class == Some(Class::Regular))).ok_or_else(|| self.unsupported(obj))
+        typed.map(Fields::Class).ok_or_else(|| self.unsupported(obj))
     }
 
-    fn is_field(&mut self, obj: &Owned<Any>, field: &Owned<Any>) -> Result<bool, HostError> {
+    fn field_value(
+        &mut self,
+        obj: &Owned<Any>,
+        name: &Owned<Str>,
+        field: &Owned<Any>,
+    ) -> Result<Option<Owned<Any>>, HostError> {
         let known = self.known;
-        if known.regular_field.get(&self.gil).is_none() {
-            let module = self.gil.import(c"dataclasses").ok_or_else(|| self.unsupported(obj))?;
-            let marker = self.attr(&module, &self.known.names.field);
-            self.gil.discard(module);
-            if let Err(extra) = known.regular_field.set(&mut self.gil, marker?) {
-                self.gil.discard(extra);
-            }
-        }
-        let ty = match self.gil.get_attr(field, &self.known.names.field_type) {
-            Some(ty) => ty,
-            None => return Err(self.unsupported(obj)),
+        let types = match known.field.get(&self.gil) {
+            Some(types) => types,
+            None => self.field_types(obj)?,
         };
-        let regular = known.regular_field.get(&self.gil).is_some_and(|r| ty.borrow(&self.gil).is(r));
-        self.gil.discard(ty);
+        let kind = types.kind.as_ref().and_then(|m| field.borrow(&self.gil).get(m));
+        let regular = match kind {
+            Some(kind) => kind.is(&types.regular),
+            None => {
+                let kind = self.gil.get_attr(field, &known.names.field_type);
+                let Some(kind) = kind else { return Err(self.unsupported(obj)) };
+                let regular = kind.borrow(&self.gil).is(&types.regular);
+                self.gil.discard(kind);
+                regular
+            }
+        };
         if !regular {
-            self.tested(obj, Class::Mixed);
+            return Ok(None);
         }
-        Ok(regular)
-    }
-
-    /// `ByField` is there only if it was set for this object: one of the same type inside it would have
-    /// replaced it at its own end.
-    fn fields_tested(&mut self, obj: &Owned<Any>) {
-        self.tested(obj, Class::Regular);
-    }
-
-    #[inline(always)]
-    fn field_value(&mut self, obj: &Owned<Any>, name: &Owned<Str>) -> Result<Owned<Any>, HostError> {
         match self.gil.get_attr(obj, name) {
-            Some(v) => Ok(v),
+            Some(v) => Ok(Some(v)),
             None => Err(self.unsupported(obj)),
         }
     }

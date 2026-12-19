@@ -483,6 +483,108 @@ def test_dataclass_with_a_dict_that_cannot_be_read(error):
     assert dumps([d, 2, d, d]) == b'[{"a":1},2,{"a":1},{"a":1}]'
 
 
+def test_dataclass_without_dict_whose_attribute_fails():
+    """Like no `__dict__`, and nobody is told about the exception."""
+
+    @dataclasses.dataclass
+    class Data:
+        __slots__ = ("a",)
+        a: int
+
+        @property
+        def __dict__(self):
+            calls.append(self.a)
+            raise ValueError
+
+    calls, reported = [], []
+    hook, sys.unraisablehook = sys.unraisablehook, reported.append
+    try:
+        assert dumps([Data(1), Data(2)]) == b'[{"a":1},{"a":2}]'
+    finally:
+        sys.unraisablehook = hook
+    assert (calls, reported) == ([1, 2], [])
+
+
+@pytest.mark.parametrize("slots", [False, True])
+def test_dataclass_that_becomes_an_enum(slots):
+    """Another metaclass is the one change of a class that its version does not show."""
+
+    class Meta(type):
+        pass
+
+    def make():
+        ns = {"__annotations__": {"a": int, "value": int}, **({"__slots__": ("a", "value")} if slots else {})}
+        return dataclasses.dataclass(Meta("Data", (), ns))
+
+    def default(o):
+        Data.__class__ = enum.EnumMeta
+        return None
+
+    Data = make()
+    try:
+        Data.__class__ = enum.EnumMeta
+    except TypeError:
+        pytest.skip("not possible in this Python version")
+    Data = make()
+    docs = [Data(1, 2), Data(3, 4), object(), Data(5, 6), Data(7, 8)]
+    assert dumps(docs, default=default) == b'[{"a":1,"value":2},{"a":3,"value":4},null,6,8]'
+
+
+def test_fields_that_differ_between_instances():
+    """Only the class can say that an object is a dataclass instance, but the fields are looked up in the instance."""
+    regular = dataclasses.make_dataclass("O", ["a"]).__dataclass_fields__["a"]
+    other = dataclasses.make_dataclass("O", [("a", typing.ClassVar[int])]).__dataclass_fields__["a"]
+
+    class Fields:
+        def __get__(self, instance, owner):
+            return {"a": instance.kind} if instance else {}
+
+    @dataclasses.dataclass
+    class Data:
+        __slots__ = ("a", "kind")
+        a: int
+        kind: object
+
+    Data.__dataclass_fields__ = Fields()
+    docs = [Data(1, regular), Data(2, other), Data(3, regular), Data(4, regular), Data(5, other)]
+    for some in (docs, docs[1:], docs[2:]):
+        assert dumps(some) == b"[%s]" % b",".join(b"{}" if d.kind is other else b'{"a":%d}' % d.a for d in some)
+
+
+def test_field_whose_type_changes_during_the_call():
+    Data = dataclasses.make_dataclass("Data", ["a", "b"], slots=True)
+    class_var = dataclasses.make_dataclass("O", [("a", typing.ClassVar[int])]).__dataclass_fields__["a"]._field_type
+
+    def default(o):
+        Data.__dataclass_fields__["a"]._field_type = class_var
+
+    docs = [Data(1, 2), Data(1, 2), object(), Data(1, 2)]
+    assert dumps(docs, default=default) == b'[{"a":1,"b":2},{"a":1,"b":2},null,{"b":2}]'
+
+
+def test_class_that_changed_often():
+    """CPython gives a class only a limited number of versions, and then none."""
+    for slots in (False, True):
+        Data = dataclasses.make_dataclass("Data", ["a"], slots=slots)
+        d = Data(1)
+        for i in range(3000):
+            Data.x = i
+            d.x
+        assert dumps([d, d, d]) == b'[{"a":1},{"a":1},{"a":1}]'
+        fields = Data.__dataclass_fields__
+        del Data.__dataclass_fields__
+        assert dumps([d, d], default=lambda o: 1) == b"[1,1]"
+        Data.__dataclass_fields__ = fields
+        docs = [d, d, object(), d]
+
+        def default(o):
+            if type(o) is object:
+                del Data.__dataclass_fields__
+            return 1
+
+        assert dumps(docs, default=default) == b'[{"a":1},{"a":1},1,1]'
+
+
 def test_class_that_changes_while_its_fields_are_looked_up():
     """The instance is still written as a dataclass, the next one is not."""
 

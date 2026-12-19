@@ -18,9 +18,9 @@ const CONSTANTS: &[(&str, &str)] = &[
     ("TYPE_FLAGS", "offsetof(PyTypeObject, tp_flags)"),
     ("TYPE_FLAGS_SIZE", "sizeof(((PyTypeObject *)0)->tp_flags)"),
     ("TYPE_DICT", "offsetof(PyTypeObject, tp_dict)"),
-    ("TYPE_DICT_OFFSET", "offsetof(PyTypeObject, tp_dictoffset)"),
     ("TYPE_VERSION", "offsetof(PyTypeObject, tp_version_tag)"),
     ("TYPE_VERSION_SIZE", "sizeof(((PyTypeObject *)0)->tp_version_tag)"),
+    ("FLAG_VERSION", "Py_TPFLAGS_VALID_VERSION_TAG"),
     ("FLAG_LONG", "Py_TPFLAGS_LONG_SUBCLASS"),
     ("FLAG_LIST", "Py_TPFLAGS_LIST_SUBCLASS"),
     ("FLAG_STR", "Py_TPFLAGS_UNICODE_SUBCLASS"),
@@ -41,6 +41,14 @@ const CONSTANTS: &[(&str, &str)] = &[
     ("LIST_ITEMS", "offsetof(PyListObject, ob_item)"),
     ("TUPLE_ITEMS", "offsetof(PyTupleObject, ob_item)"),
     ("DICT_USED", "offsetof(PyDictObject, ma_used)"),
+    ("MEMBER_DESCR_TYPE", "offsetof(PyMemberDescrObject, d_common.d_type)"),
+    ("MEMBER_DESCR_MEMBER", "offsetof(PyMemberDescrObject, d_member)"),
+    ("MEMBER_KIND", "offsetof(struct PyMemberDef, type)"),
+    ("MEMBER_KIND_SIZE", "sizeof(((struct PyMemberDef *)0)->type)"),
+    ("MEMBER_OFFSET", "offsetof(struct PyMemberDef, offset)"),
+    ("MEMBER_FLAGS", "offsetof(struct PyMemberDef, flags)"),
+    ("MEMBER_FLAGS_SIZE", "sizeof(((struct PyMemberDef *)0)->flags)"),
+    ("MEMBER_OBJECT", "T_OBJECT_EX"),
     ("BYTES_DATA", "offsetof(PyBytesObject, ob_sval)"),
     ("DATE_DATA", "offsetof(PyDateTime_Date, data)"),
     ("TIME_HAS_TZ", "offsetof(PyDateTime_Time, hastzinfo)"),
@@ -119,6 +127,7 @@ const PRELUDE: &str = r#"
 #include <stddef.h>
 #include <stdio.h>
 #include <datetime.h>
+#include <structmember.h>
 #ifdef Py_GIL_DISABLED
 #error "builds without the GIL are not supported"
 #endif

@@ -212,14 +212,12 @@ impl<'q> Ref<'q, TypeObject> {
         // SAFETY: R1, R3: null or a dict that lives as long as the type.
         unsafe { Ref::new((*self.cast::<Type>()).dict).map(Ref::kind) }
     }
-    /// Whether instances have a `__dict__` of their own. Without one they can still have such an attribute.
-    pub fn gives_dict(self) -> bool {
-        // SAFETY: R1, R3.
-        unsafe { (*self.cast::<Type>()).dict_offset != 0 }
-    }
-    /// Stays the same only as long as nothing in the type and its bases changes.
+    /// Stays the same only as long as no attribute of the type and its bases changes, nor the bases themselves.
     #[inline(always)]
     pub fn version(self) -> Option<TypeVersion> {
+        if cfg!(not(py313)) && self.flags() & FLAG_VERSION == 0 {
+            return None; // the number is an old one
+        }
         // SAFETY: R1, R3.
         let version = NonZeroU32::new(unsafe { (*self.cast::<Type>()).version })?;
         Some(TypeVersion { ty: self.0.as_ptr().addr(), version })
@@ -242,7 +240,47 @@ impl TypeVersion {
     }
 }
 
+/// An attribute that the instances of `ty` have because of `__slots__`, as long as `ty` has this version.
+pub struct Member {
+    ty: Owned<Any>,
+    version: TypeVersion,
+    offset: usize,
+}
+
+impl Member {
+    pub fn into_type(self) -> Owned<Any> {
+        self.ty
+    }
+}
+
 impl<'q> Ref<'q, Any> {
+    /// If `descr` is the descriptor of a reference in the instances of the type `self`: the version of the type, and
+    /// where the reference is.
+    fn member(self, descr: Self) -> Option<(TypeVersion, usize)> {
+        if descr.ty() != &raw mut PyMemberDescr_Type {
+            return None;
+        }
+        let d = descr.cast::<MemberDescr>();
+        // SAFETY: R1, R3. The definition lives as long as the type to which it belongs, which the descriptor keeps
+        // alive. That this is `self` means that `self` is a type.
+        unsafe {
+            let m = (*d).member;
+            if (*d).ty.cast_const() != self.cast() || (*m).kind != MEMBER_OBJECT || (*m).flags != 0 {
+                return None;
+            }
+            Some((self.kind::<TypeObject>().version()?, (*m).offset.try_into().ok()?))
+        }
+    }
+    /// What the instance has at `m`, if it is an instance of that type and its attribute is set.
+    #[inline(always)]
+    pub fn get(self, m: &Member) -> Option<Ref<'q, Any>> {
+        if self.type_of().version() != Some(m.version) {
+            return None;
+        }
+        // SAFETY: R1. `m.version` contains the type, which `m` keeps alive, so `self` is an instance of it, and all its
+        // instances have a reference or null at this offset. Only Python code can change it.
+        unsafe { Ref::new(self.cast::<u8>().add(m.offset).cast::<Ptr>().read()) }
+    }
     /// # Safety
     /// `p` is null or points to an object that satisfies R1 for `'q`.
     #[inline(always)]
@@ -874,6 +912,40 @@ impl Gil {
         let at = self.settle();
         // SAFETY: as above.
         unsafe { Owned::new(PyObject_GetAttr(o.ptr(&at), name.ptr(&at))) }
+    }
+
+    /// `None` with an exception, or without one if there is no such attribute.
+    pub fn get_optional_attr(&mut self, o: &Owned<Any>, name: &Owned<Any>) -> Option<Owned<Any>> {
+        let at = self.settle();
+        let mut v = null_mut();
+        // SAFETY: as above. `v` is set to a new reference, or to null.
+        unsafe {
+            #[cfg(py313)]
+            PyObject_GetOptionalAttr(o.ptr(&at), name.ptr(&at), &mut v);
+            #[cfg(not(py313))]
+            _PyObject_LookupAttr(o.ptr(&at), name.ptr(&at), &mut v);
+            Owned::new(v)
+        }
+    }
+
+    /// Where the instances of `ty` have the attribute `name`. `None` if it is anything but a name in `__slots__` of
+    /// `ty` itself. Never leaves an exception.
+    pub fn member(&mut self, ty: Owned<Any>, name: &Owned<Any>) -> Option<Member> {
+        let descr = self.get_attr(&ty, name);
+        if descr.is_none() {
+            self.clear_error();
+        }
+        let found = descr.as_ref().and_then(|d| ty.borrow(self).member(d.borrow(self)));
+        if let Some(d) = descr {
+            self.discard(d);
+        }
+        match found {
+            Some((version, offset)) => Some(Member { ty, version, offset }),
+            None => {
+                self.discard(ty);
+                None
+            }
+        }
     }
 
     /// Never leaves an exception.

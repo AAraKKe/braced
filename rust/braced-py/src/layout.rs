@@ -25,11 +25,29 @@ pub struct Type {
     pub flags: usize,
     pub to_dict: [*const c_void; 11],
     pub dict: *mut Object,
-    pub to_dict_offset: [*const c_void; 2],
-    pub dict_offset: isize,
-    pub to_version: [*const c_void; 11],
-    /// 0 after every change of the type or one of its bases. CPython gives a number only once.
+    pub to_version: [*const c_void; 14],
+    /// 0 after every change of the type or one of its bases, and later a number that no type had before. Until 3.12
+    /// the old number stays there instead of 0, without `FLAG_VERSION`.
     pub version: u32,
+}
+#[repr(C)]
+pub struct MemberDef {
+    pub name: *const c_char,
+    pub kind: c_int,
+    /// From the start of the object, if `flags` is 0.
+    pub offset: isize,
+    pub flags: c_int,
+}
+/// `MemberDef::kind`: a reference, or null, which means that there is no such attribute.
+pub const MEMBER_OBJECT: c_int = 16;
+/// What a name in `__slots__` becomes in the namespace of the type.
+#[repr(C)]
+pub struct MemberDescr {
+    pub ob: Object,
+    pub ty: *mut Type,
+    pub names: [*const c_void; 2],
+    /// Belongs to `ty`.
+    pub member: *const MemberDef,
 }
 #[repr(C)]
 pub struct Float {
@@ -208,6 +226,8 @@ pub const STATE_ASCII: u32 = 1 << 6;
 #[cfg(not(py312))]
 pub const STATE_READY: u32 = 1 << 7;
 
+/// Until 3.12: `Type::version` is valid.
+pub const FLAG_VERSION: usize = 1 << 19;
 pub const FLAG_LONG: usize = 1 << 24;
 pub const FLAG_LIST: usize = 1 << 25;
 pub const FLAG_STR: usize = 1 << 28;
@@ -274,9 +294,17 @@ mod check {
         TYPE_FLAGS = offset_of!(Type, flags);
         TYPE_FLAGS_SIZE = 8;
         TYPE_DICT = offset_of!(Type, dict);
-        TYPE_DICT_OFFSET = offset_of!(Type, dict_offset);
         TYPE_VERSION = offset_of!(Type, version);
         TYPE_VERSION_SIZE = 4;
+        FLAG_VERSION = FLAG_VERSION;
+        MEMBER_DESCR_TYPE = offset_of!(MemberDescr, ty);
+        MEMBER_DESCR_MEMBER = offset_of!(MemberDescr, member);
+        MEMBER_KIND = offset_of!(MemberDef, kind);
+        MEMBER_KIND_SIZE = 4;
+        MEMBER_OFFSET = offset_of!(MemberDef, offset);
+        MEMBER_FLAGS = offset_of!(MemberDef, flags);
+        MEMBER_FLAGS_SIZE = 4;
+        MEMBER_OBJECT = MEMBER_OBJECT as usize;
         FLAG_LONG = FLAG_LONG;
         FLAG_LIST = FLAG_LIST;
         FLAG_STR = FLAG_STR;
