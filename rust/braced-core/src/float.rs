@@ -118,19 +118,24 @@ fn decimal_subnormal(sig: u64) -> (u64, u64) {
     Decimal { sig: s / 10, exp: d.exp, last, has_last: last != 0 }.pack()
 }
 
-/// The lanes `i..i + 16` for a lookup. From 17 on, every lane is 17. `None` if `i > 17`: all lanes are 17.
+/// `i`, at most 17, at position `i`
+static LANES: Aligned<[u8; 33]> = Aligned({
+    let mut t = [17; 33];
+    let mut i = 0;
+    while i < 17 {
+        t[i] = i as u8;
+        i += 1;
+    }
+    t
+});
+
+/// `(digits ++ tail)[i..i + 16]`, where `tail` repeats its second lane for ever. `i <= 17`
 #[inline(always)]
-fn lanes(i: usize) -> Option<U8x16> {
-    static LANES: Aligned<[u8; 33]> = Aligned({
-        let mut t = [17; 33];
-        let mut i = 0;
-        while i < 17 {
-            t[i] = i as u8;
-            i += 1;
-        }
-        t
-    });
-    LANES.get(i..).and_then(|l| l.first_chunk()).map(U8x16::load)
+fn from(digits: U8x16, tail: U8x16, i: usize) -> U8x16 {
+    match LANES.get(i..).and_then(|l| l.first_chunk()) {
+        Some(lanes) => digits.lookup2(tail, U8x16::load(lanes)),
+        None => tail,
+    }
 }
 
 /// Writes a finite `value` at `t[at..]`, touching at most [`MAX_FLOAT`] bytes.
@@ -153,12 +158,6 @@ pub fn put_f64(t: &mut [u8], at: usize, value: f64) -> usize {
         Decimal::unpack(decimal_subnormal(sig))
     };
 
-    put_decimal(t, at, d, -5, 15)
-}
-
-/// Writes `d` in fixed notation if its exponent is in `min..=max`. `min >= -6`, `max <= 15`
-#[inline(always)]
-fn put_decimal(t: &mut [u8], at: usize, d: Decimal, min: i32, max: i32) -> usize {
     // The number is D[0].D[1]D[2]... * 10^e, where D is the 16 digits of sig without the leading
     // zero (if sig has only 15), followed by the last digit.
     let lead = (d.sig < THRESHOLD) as usize;
@@ -168,43 +167,21 @@ fn put_decimal(t: &mut [u8], at: usize, d: Decimal, min: i32, max: i32) -> usize
     let trailing = (digits.nonzero().nibbles() | 1).leading_zeros() as usize >> 2;
     let n = if d.has_last { 17 } else { 16 - trailing } - lead;
     let digits = digits.or(U8x16::splat(b'0'));
-    // D[16], then zeros
-    let tail = U8x16::from_halves(0x3030_3030_3030_3030 | last, 0x3030_3030_3030_3030);
-    let window = |i| lanes(i).map_or(tail, |l| digits.lookup2(tail, l));
-    put_digits(t, at, Digits { e, n, lead }, min, max, window, || (digits, b'0' + last as u8))
-}
 
-/// D[0].D[1]D[2]... * 10^e, of which the first `n` digits matter, after `lead` zeros.
-struct Digits {
-    e: i32,
-    n: usize,
-    lead: usize,
-}
-
-/// `window(i)` are 16 digits from the `i`-th on, leading zeros included; `all` are the 17 there are.
-#[inline(always)]
-fn put_digits(
-    t: &mut [u8],
-    at: usize,
-    Digits { e, n, lead }: Digits,
-    min: i32,
-    max: i32,
-    window: impl Fn(usize) -> U8x16,
-    all: impl FnOnce() -> (U8x16, u8),
-) -> usize {
-    let fixed = (min..=max).contains(&e);
+    let fixed = (-5..=15).contains(&e);
     if fixed && e < 0 {
-        let (digits, last) = all();
-        return put_small(t, at, digits, last, n, lead, (1 - e) as usize);
+        return put_small(t, at, digits, b'0' + last as u8, n, lead, (1 - e) as usize);
     }
     // Place the point after D[point].
     let point = if fixed { e as usize & 15 } else { 0 };
+    // D[16], then zeros
+    let tail = U8x16::from_halves(0x3030_3030_3030_3030 | last, 0x3030_3030_3030_3030);
     if let Some(d) = t[at..].first_chunk_mut() {
-        window(lead).store(d);
+        from(digits, tail, lead).store(d);
     }
     if let Some([p, d @ ..]) = t[at + 1 + point..].first_chunk_mut::<17>() {
         *p = b'.';
-        window(lead + 1 + point).store(d);
+        from(digits, tail, lead + 1 + point).store(d);
     }
     if fixed {
         return at + 1 + n.max(point + 2); // "100.0": at least one digit after the point
@@ -317,15 +294,36 @@ pub fn put_f32(t: &mut [u8], at: usize, value: f32) -> usize {
         Decimal::unpack(decimal_f32_rare(sig, 1 - EXP_OFFSET_F32, false))
     };
 
-    // D is the 8 digits of sig without its up to two leading zeros, then the last digit.
+    // As above. D is the 8 digits of sig without its up to two leading zeros, then the last digit.
     let lead = (d.sig < 10_000_000) as usize + (d.sig < 1_000_000) as usize;
+    let e = d.exp + 8 - lead as i32;
     let last = if d.has_last { d.last as u64 & 15 } else { 0 };
     let digits = U8x16::digits8x2(d.sig, last * 10_000_000);
     let trailing = (digits.nonzero().nibbles() | 1).leading_zeros() as usize >> 2;
     let n = 16 - trailing - lead;
     let zeros = U8x16::splat(b'0');
-    let window = |i| lanes(i).map_or(zeros, |l| digits.lookup(l).or(zeros));
-    put_digits(t, at, Digits { e: d.exp + 8 - lead as i32, n, lead }, -6, 12, window, || (digits.or(zeros), b'0'))
+
+    let fixed = (-6..=12).contains(&e);
+    if fixed && e < 0 {
+        return put_small(t, at, digits.or(zeros), b'0', n, lead, (1 - e) as usize);
+    }
+    let point = if fixed { e as usize & 15 } else { 0 };
+    // one register is enough: the 16 digits end with seven zeros, and more follow
+    let from = |i: usize| match LANES.get(i..).and_then(|l| l.first_chunk()) {
+        Some(lanes) => digits.lookup(U8x16::load(lanes)).or(zeros),
+        None => zeros,
+    };
+    if let Some(d) = t[at..].first_chunk_mut() {
+        from(lead).store(d);
+    }
+    if let Some([p, d @ ..]) = t[at + 1 + point..].first_chunk_mut::<17>() {
+        *p = b'.';
+        from(lead + 1 + point).store(d);
+    }
+    if fixed {
+        return at + 1 + n.max(point + 2);
+    }
+    put_exp(t, at + n + (n > 1) as usize, e)
 }
 
 #[inline(always)]
