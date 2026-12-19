@@ -293,9 +293,10 @@ impl<'b, H: Host> Sink<'b, H> {
                 put_i64(t, 1, v)
             }),
             Value::Const(i) => token!(out, free, 9, |t| {
+                let i = (i & 3) as usize;
                 t[0] = pre;
-                t[1..].copy_from_slice(&CONSTS[(i & 3) as usize]);
-                5 + (i >> 1) as usize
+                t[1..].copy_from_slice(&CONSTS[i]);
+                5 + (i >> 1)
             }),
             Value::Float(v) if IN != LIST => token!(out, free, 1 + MAX_FLOAT, |t| {
                 let [p, t @ ..] = t;
