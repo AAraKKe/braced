@@ -183,12 +183,14 @@ def containers(t):
     yield h, lambda c: c.__dict__
     inner = [t, f[0]]
     yield [inner, f[1]], lambda c: inner
+    yield [[f[0]], {"a": t}, [t, f[1]], {}, [], *map(list, f)], lambda c: c  # only containers
+    yield [[t], f[0], [f[1]], t, *f[2:], {"a": t}, f[1]], lambda c: c  # and others after the first one
 
 count = 0
 for trigger in TRIGGERS:
     for option in (0, OPT_INDENT_2, OPT_SORT_KEYS, OPT_NON_STR_KEYS, OPT_SORT_KEYS | OPT_NON_STR_KEYS | OPT_STRICT_INTEGER):
         for m in range(5):
-            for i in range(10):
+            for i in range(12):
                 box = []
                 def act():
                     if box: mutations(box)[m]()
@@ -198,7 +200,7 @@ for trigger in TRIGGERS:
                 del t
                 outcome(root, option=option, **kwargs)
                 count += 1
-assert count == len(TRIGGERS) * 250
+assert count == len(TRIGGERS) * 300
 """,
     "every_callback_mutates_as_a_key": """
 for trigger in TRIGGERS:

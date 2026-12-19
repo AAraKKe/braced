@@ -5,6 +5,7 @@ import collections
 import dataclasses
 import datetime
 import enum
+import itertools
 import json
 import random
 import sys
@@ -198,6 +199,42 @@ def test_sort_large_dicts():
                     d = {k: {"b": i, "a": [k]} for i, k in enumerate(order)}
                     want = {k: {"a": [k], "b": d[k]["b"]} for k in sorted(keys)}
                     assert dumps(d, option=braced.OPT_SORT_KEYS) == dumps(want)
+
+
+def test_lists_that_begin_with_containers():
+    """They have a loop of their own, which gives up at the first item that is neither a list nor a dict."""
+
+    class Text(str):
+        pass
+
+    class List(list):
+        pass
+
+    items = [[], {}, [1], {"a": [2]}, [[], {}], [{}, 3], 4, 0.5, "text", "é", None, True, (), ([5],), Text("s"), List([[6]])]
+    for option in (0, braced.OPT_NON_STR_KEYS, braced.OPT_INDENT_2):
+        style = {"indent": 2} if option == braced.OPT_INDENT_2 else {"separators": (",", ":")}
+        for n in (1, 2, 3):
+            for some in itertools.product(items, repeat=n):
+                doc = list(some)
+                assert dumps(doc, option=option) == json.dumps(doc, ensure_ascii=False, **style).encode()
+    for n in range(1, 400, 7):
+        doc = [items[i % 6] for i in range(n)] + [items[i % len(items)] for i in range(n)]
+        assert dumps({"a": doc}) == json.dumps({"a": doc}, ensure_ascii=False, separators=(",", ":")).encode()
+
+
+def test_lists_that_begin_with_containers_at_the_depth_limit():
+    for inner in ([], {}, [[]], [{}], [[1]], [1], [[], 1, []], [{"a": 1}, {}], {"a": []}):
+        text = dumps(inner)
+        levels = max(itertools.accumulate((c in b"[{") - (c in b"]}") for c in text))
+        for depth in range(250 - levels, 258 - levels):
+            doc = inner
+            for _ in range(depth):
+                doc = [doc, 2]
+            if depth + levels <= 254:
+                assert dumps(doc) == b"[" * depth + text + b",2]" * depth
+            else:
+                with pytest.raises(braced.JSONEncodeError, match="Recursion limit reached"):
+                    dumps(doc)
 
 
 def test_indent_at_any_depth():

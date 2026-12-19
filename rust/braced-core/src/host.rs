@@ -178,6 +178,8 @@ pub trait Host {
     /* Cannot run foreign code. */
 
     fn value<'q>(&'q self, r: Self::Ref<'q, Any>) -> Value<'q, Self>;
+    /// The same if `r` is a list or a dict, and otherwise `None`. Finds out sooner than `value`.
+    fn container<'q>(&'q self, r: Self::Ref<'q, Any>) -> Option<Value<'q, Self>>;
     fn text<'q>(&'q self, r: Self::Ref<'q, Str>) -> Text<'q>;
     fn hold<'q, K>(&'q self, r: Self::Ref<'q, K>) -> Self::Held<K>;
     fn borrow<'q, K>(&'q self, h: &'q Self::Held<K>) -> Self::Ref<'q, K>;

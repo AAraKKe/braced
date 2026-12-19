@@ -266,6 +266,20 @@ impl<'q> Ref<'q, Any> {
     pub fn as_int(self) -> Option<Ref<'q, Int>> {
         (self.ty() == &raw mut PyLong_Type).then(|| self.kind())
     }
+    /// What `value` returns for lists and dicts.
+    #[inline(always)]
+    pub fn container(self) -> Option<Value<'q>> {
+        let ty = self.ty();
+        if ty == &raw mut PyList_Type {
+            let r = self.kind::<host::List>();
+            Some(if r.len() == 0 { Value::Empty(*b"[]") } else { Value::List(r) })
+        } else if ty == &raw mut PyDict_Type {
+            let r = self.kind::<host::Dict>();
+            Some(if r.len() == 0 { Value::Empty(*b"{}") } else { Value::Dict(r) })
+        } else {
+            None
+        }
+    }
     /// A `dict` or a subclass.
     pub fn as_dict(self) -> Option<Ref<'q, host::Dict>> {
         (self.type_of().flags() & FLAG_DICT != 0).then(|| self.kind())
