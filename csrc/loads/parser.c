@@ -54,7 +54,7 @@ static const uint8_t value_class[256] = {
 #endif
 
 #if PY_VERSION_HEX >= 0x030E0000 && PY_VERSION_HEX < 0x03100000
-extern int _PyDict_SetItem_Take2(PyDictObject *, PyObject *, PyObject *);
+PyAPI_FUNC(int) _PyDict_SetItem_Take2(PyDictObject *, PyObject *, PyObject *);
 #define DICT_SET_STEAL(d, k, v) _PyDict_SetItem_Take2((PyDictObject *)(d), (k), (v))
 #else
 BR_INLINE int DICT_SET_STEAL(PyObject *d, PyObject *k, PyObject *v)

@@ -17,7 +17,8 @@ from merge import OPS, markdown, summarize
 ROOT = Path(__file__).resolve().parent.parent
 PYTHON = "cp315"        # the one in the README
 MACHINES = {"macos-arm64": "macOS, Apple Silicon", "manylinux-aarch64": "Linux, Arm",
-            "manylinux-x86_64": "Linux, x86-64", "macos-x86_64": "macOS, Intel"}
+            "manylinux-x86_64": "Linux, x86-64", "macos-x86_64": "macOS, Intel",
+            "windows-x86_64": "Windows, x86-64", "windows-arm64": "Windows, Arm"}
 WHEELS = {**MACHINES, "musllinux-aarch64": "Alpine Linux, Arm", "musllinux-x86_64": "Alpine Linux, x86-64"}
 # Checked for contrast and colour-blind separation on GitHub's light and dark background.
 THEMES = {"": {"loads": "#C2410C", "dumps": "#1b4ed8", "ink": "#1F2933", "dim": "#59636e", "one": "#8b949e"},

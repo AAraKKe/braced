@@ -2,7 +2,7 @@
 
     python tools/ci/matrix.py wheels|benchmarks PLATFORMS
 
-PLATFORMS is `linux`, `linux-macos` or `all`. One list for both workflows, so the benchmarks run
+PLATFORMS is `linux`, `linux-macos`, `windows` or `all`. One list for both workflows, so the benchmarks run
 on exactly the machines that have a wheel.
 """
 import json
@@ -16,22 +16,24 @@ MACHINES = [
     {"name": "musllinux-aarch64", "runner": "ubuntu-24.04-arm", "os": "linux", "skip": "*-manylinux_*"},
     {"name": "macos-arm64", "runner": "macos-15", "os": "macos"},
     {"name": "macos-x86_64", "runner": "macos-15-intel", "os": "macos"},
-    # Not ported yet: the job is allowed to fail.
-    {"name": "windows-x86_64", "runner": "windows-2025", "os": "windows", "experimental": True},
+    {"name": "windows-x86_64", "runner": "windows-2025", "os": "windows"},
+    {"name": "windows-arm64", "runner": "windows-11-arm", "os": "windows"},
 ]
-SYSTEMS = {"linux": {"linux"}, "linux-macos": {"linux", "macos"}, "all": {"linux", "macos", "windows"}}
+SYSTEMS = {"linux": {"linux"}, "linux-macos": {"linux", "macos"}, "windows": {"windows"}, "all": {"linux", "macos", "windows"}}
 # The oldest and the newest supported CPython.
 BENCHMARK_PYTHONS = ("310", "315")
+# There, actions/setup-python has none before 3.11, and neither does orjson.
+BENCHMARK_PYTHONS_OF = {"windows-arm64": ("311", "315")}
 
 
 def main():
     if len(sys.argv) != 3 or sys.argv[1] not in ("wheels", "benchmarks") or sys.argv[2] not in SYSTEMS:
         sys.exit(__doc__)
-    machines = [dict(m, experimental=m.get("experimental", False)) for m in MACHINES if m["os"] in SYSTEMS[sys.argv[2]]]
+    machines = [m for m in MACHINES if m["os"] in SYSTEMS[sys.argv[2]]]
     if sys.argv[1] == "benchmarks":
         # The runners use glibc, so the musllinux wheels are not measured.
         machines = [dict(m, python=p) for m in machines if not m["name"].startswith("musllinux")
-                    for p in BENCHMARK_PYTHONS]
+                    for p in BENCHMARK_PYTHONS_OF.get(m["name"], BENCHMARK_PYTHONS)]
     print("matrix=" + json.dumps({"include": machines}, separators=(",", ":")))
 
 

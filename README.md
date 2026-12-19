@@ -135,12 +135,11 @@ See [docs/security.md](docs/security.md) for the threat model, verification deta
 **What works**
 
 - CPython 3.10 to 3.15 (64-bit, with the GIL) with no runtime dependencies.
-- Built and tested in CI on Linux (glibc and musl, x86-64 and Arm) and macOS (Apple Silicon and Intel).
+- Built and tested in CI on Linux (glibc and musl, x86-64 and Arm), macOS (Apple Silicon and Intel) and Windows (x86-64 and Arm).
 - On x86-64, requires a processor with SSE4.2 and POPCNT (2009 or later); otherwise importing fails with a clear error.
 
 **Missing before a first release**
 
-- **Windows:** the main missing piece. There will be no release without it.
 - **Wheels on PyPI:** installation is from Git source only.
 
 **Not planned for the first release**

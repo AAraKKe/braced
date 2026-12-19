@@ -22,6 +22,8 @@ def run(*args, **env):
     status = subprocess.call([sys.executable, *args], cwd=ROOT, env={**os.environ, **env})
     if status < 0:
         print(f"ended by {signal.Signals(-status).name}", flush=True)
+    elif status >= 0x80000000 or status == 0x40000015:     # the latter from abort()
+        print(f"ended by exception {status:#x}", flush=True)
     return status != 0
 
 
