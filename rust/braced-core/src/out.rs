@@ -49,8 +49,9 @@ type Segments<B> = Option<Box<[Segment<B>; MORE]>>;
 pub const SCALE: usize = if cfg!(miri) { 32 } else { 1 };
 /// Size of the first segment, which is kept between calls.
 pub const FIRST: usize = 16 * 1024 / SCALE;
-/// Least sizes of the next two, if there is no guess for the second.
+/// Least size of the next, unless there is a guess for it.
 const SECOND: usize = 128 * 1024 / SCALE;
+/// Least size of those after a segment of at least `SECOND`.
 const THIRD: usize = 1024 * 1024 / SCALE;
 
 /// The first segment. One word, so it is cheap to pass around.
@@ -163,12 +164,14 @@ impl<'b, M: Memory> Out<'b, M> {
     pub fn grow(&mut self, free: Free<'b>, need: usize) -> Step<'b> {
         let mut total = self.end - free.len();
         *self.position = total;
-        let mut least = THIRD;
+        let mut least = if self.end < SECOND { SECOND } else { THIRD };
         if let Some(slot) = self.more.take() {
             self.spare = slot.insert(Box::new([const { Segment::EMPTY }; MORE])).iter_mut();
-            // Not more than expected: some allocators get large blocks from the system each time
-            // (macOS on x86-64 from 128 KB), and touching new pages costs more than the output.
-            least = if self.expect == 0 { SECOND } else { self.expect };
+            // Not SECOND if less is expected: some allocators get blocks of that size from the system
+            // each time (macOS does on some machines), and touching new pages costs more than the output.
+            if self.expect != 0 {
+                least = self.expect;
+            }
             total = total.saturating_sub(1); // the first byte is not part of the output
         }
         let segment = self.spare.next().ok_or(Fail)?;
