@@ -200,6 +200,51 @@ for trigger in TRIGGERS:
                 count += 1
 assert count == len(TRIGGERS) * 250
 """,
+    "every_callback_changes_attributes": """
+# The dict of an instance shares its keys with other instances, and its values may be stored in the instance.
+NAMES = ["a", "b", "c", "d", "_e", "f"]
+def changes(o):
+    def delete(): delattr(o[0], "a")
+    def reorder(): v = o[0].a; delattr(o[0], "a"); o[0].a = v
+    def replace_all():
+        for n in NAMES: setattr(o[0], n, "new " * 20)
+    def same_size(): delattr(o[0], "f"); o[0].z = "z" * 50
+    def add(): o[0].more = "more" * 10
+    def many():
+        for i in range(60): setattr(o[0], "n%d" % i, "n" * 50)
+    def other_instances():
+        for i in range(40):
+            x = o[0].__class__(); setattr(x, "key%d" % i, 1); o.append(x)
+    def general(): vars(o[0])[1] = 2; del vars(o[0])[1]
+    def new_dict(): o[0].__dict__ = dict.fromkeys(NAMES, "other" * 9)
+    def drop_dict(): del o[0].__dict__
+    def drop_instance(): o.clear(); gc.collect(); o.append([bytearray(64) for _ in range(300)])
+    def drop_and_clear(): d = vars(o[0]); o.clear(); d.clear()
+    return (delete, reorder, replace_all, same_size, add, many, other_instances, general, new_dict, drop_dict,
+            drop_instance, drop_and_clear)
+@dataclasses.dataclass
+class Data: pass
+class Plain: pass
+count = 0
+for trigger in TRIGGERS:
+    for option in (0, OPT_INDENT_2, OPT_SORT_KEYS, OPT_NON_STR_KEYS):
+        for at in (0, 2, 5):
+            for m in range(12):
+                for which in range(3):
+                    o = []
+                    def act():
+                        if o and type(o[0]) is cls and "a" in vars(o[0]): changes(o)[m]()
+                    t, kwargs = trigger(act)
+                    cls = Plain if which == 0 else Data
+                    x = cls()
+                    for i, n in enumerate(NAMES): setattr(x, n, t if i == at else n * 30)
+                    root = vars(x) if which == 0 else x if which == 1 else [x, [x, vars(x)]]
+                    o[:] = [x]
+                    del t, x  # if only the dict is written, the list has the last reference to the instance
+                    outcome(root, option=option, **kwargs)
+                    count += 1
+assert count == len(TRIGGERS) * 4 * 3 * 12 * 3
+""",
     "every_callback_mutates_as_a_key": """
 for trigger in TRIGGERS:
     for option in (OPT_NON_STR_KEYS, OPT_NON_STR_KEYS | OPT_SORT_KEYS):

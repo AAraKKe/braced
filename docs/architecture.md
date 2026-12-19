@@ -229,12 +229,16 @@ evaluate the same offsets from the headers of the target Python, and the build f
 [`layout.rs`](../rust/braced-py/src/layout.rs). The C compiler checks the declared functions as well. What it
 cannot evaluate is compared at import, and a difference raises `ImportError`.
 
-The table with the entries of a dict is the only private structure among them. `PyDict_Next`, the exported function
+The tables with the entries of dicts are the only private structures among them. `PyDict_Next`, the exported function
 for reading it, costs more than writing a short key. So entries are read directly if the table is of the kind for
-keys that are exactly `str`, if the dict does not share its keys with others, and if the feature `dict` of
-[`loads`](#fast-objects) is on: the same structure, with the same tests and switches. In addition, both ways are
-compared on one dict at import. `braced._dumps_rs.fast_dicts` says whether this is on. All other dicts, and all dicts
-on Python 3.10, are read with `PyDict_Next`.
+keys that are exactly `str` and if the feature `dict` of [`loads`](#fast-objects) is on: the same structure, with the
+same tests and switches. In addition, both ways are compared on one dict at import. `braced._dumps_rs.fast_dicts` says
+whether this is on. All other dicts, and all dicts on Python 3.10, are read with `PyDict_Next`.
+
+The instances of a class usually share the table with their keys, and each has only an array of values and the order
+in which they were added. Since 3.13 these are read directly, too, with a second comparison at import, and
+`braced._dumps_rs.fast_attributes` says whether that is on. Before 3.13 they are read with `PyDict_Next`. The `__dict__`
+of a dataclass instance goes through the same loop as any dict, with an additional test for private names.
 
 ### Depth, stack and panics
 

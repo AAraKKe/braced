@@ -323,8 +323,40 @@ def test_dataclass_with_a_dict_of_its_own():
         assert dumps([d, d], option=option) == b'[{"a":[1],"c":{"d":3}},{"a":[1],"c":{"d":3}}]'
 
 
+def test_dataclasses_with_shared_keys():
+    """The dict of an instance has only values; keys and their order are somewhere else."""
+    for n in (0, 1, 2, 5, 28, 29, 30, 31, 40):  # more than 30 are not shared
+        names = [f"{'_' if i % 7 == 3 else ''}field{i}" for i in range(n)]
+        Data = dataclasses.make_dataclass("Data", names)
+        first = Data(*range(n))
+        for change in ("nothing", "other order", "deleted", "added", "values", "general"):
+            d = Data(*range(n))
+            if change == "other order":
+                d = Data.__new__(Data)
+                for name in reversed(names):
+                    setattr(d, name, [name])
+            elif change == "deleted":
+                for name in names[::3]:
+                    delattr(d, name)
+            elif change == "added":
+                for i in range(3):
+                    setattr(d, f"extra{i}", {"é": i})
+                    setattr(d, f"_extra{i}", i)
+            elif change == "values":
+                for name in names:
+                    setattr(d, name, vars(first))
+            elif change == "general":
+                vars(d)[1.5] = 1
+                del vars(d)[1.5]
+            want = {k: v for k, v in vars(d).items() if not k.startswith("_")}
+            for option in (0, braced.OPT_NON_STR_KEYS, braced.OPT_INDENT_2, braced.OPT_STRICT_INTEGER):
+                style = {"indent": 2} if option == braced.OPT_INDENT_2 else {"separators": (",", ":")}
+                for doc, like in ((d, want), ([d, first, vars(d)], [want, {k: v for k, v in vars(first).items() if k[0] != "_"}, dict(vars(d))])):
+                    assert dumps(doc, option=option) == json.dumps(like, ensure_ascii=False, **style).encode()
+
+
 def test_dicts_in_all_forms_without_private_structures():
-    code = "import test_dumps_rs as t; t.test_dicts_in_all_forms()"
+    code = "import test_dumps_rs as t; t.test_dicts_in_all_forms(); t.test_dataclasses_with_shared_keys()"
     env = {**os.environ, "BRACED_SAFE_OBJECTS": "1", "PYTHONPATH": os.pathsep.join(sys.path)}
     subprocess.run([sys.executable, "-c", code], env=env, check=True)
 

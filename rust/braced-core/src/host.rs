@@ -212,6 +212,8 @@ pub trait Host {
     /// The entries as they are now, with `None` where one was deleted; like [`Host::list_items`]. The index
     /// after an entry is the [`DictPos`] after it. Not for every dict, but those without are read by [`Host::dict_next`].
     fn dict_entries<'q>(&'q self, dict: &'q Self::Held<Dict>) -> Option<Entries<'q, Self>>;
+    /// The same for a dict that shares its keys with others, for which [`Host::dict_entries`] is `None`.
+    fn dict_shared<'q>(&'q self, dict: &'q Self::Held<Dict>) -> Option<Shared<'q, Self>>;
 
     /// `Ascii` or `Str`.
     fn str_value<'q>(&'q self, r: Self::Ref<'q, Str>) -> Value<'q, Self>;
@@ -255,6 +257,14 @@ pub trait Host {
 
 /// Keys and values, see [`Host::dict_entries`].
 pub type Entries<'q, H> = &'q [[Option<<H as Host>::Ref<'q, Any>>; 2]];
+
+/// The entries of a dict whose keys belong to several dicts, such as the attributes of the instances of a class.
+/// The entry at position i has the key `keys[order[i]][0]` and the value `values[order[i]]`.
+pub struct Shared<'q, H: Host + ?Sized + 'q> {
+    pub keys: Entries<'q, H>,
+    pub values: &'q [Option<H::Ref<'q, Any>>],
+    pub order: &'q [u8],
+}
 
 #[derive(Default)]
 pub struct DictPos(pub isize);

@@ -148,14 +148,48 @@ fn table_layout(entries: usize) -> Layout {
 fn is_split(entries: &[(Ptr, Ptr)]) -> bool {
     entries.len() % 6 == 5
 }
-fn separate_values(entries: &[(Ptr, Ptr)]) -> *const c_void {
-    if is_split(entries) { core::ptr::without_provenance(8) } else { null() }
+/// Where the key of entry `i` is: not in the order of insertion, as if another instance had got its attributes in
+/// another order. With an entry that this dict does not have.
+fn shared_position(i: usize, entries: usize) -> usize {
+    (i + 2) % (entries + 1)
+}
+fn values_layout(entries: usize) -> Layout {
+    Layout::from_size_align(size_of::<DictValues>() + 9 * entries, 8).unwrap()
+}
+/// For one more than there are entries.
+unsafe fn separate_values(entries: &[(Ptr, Ptr)]) -> *const DictValues {
+    if !is_split(entries) {
+        return null();
+    }
+    let n = entries.len();
+    unsafe {
+        let v = alloc(values_layout(n)).cast::<DictValues>();
+        let null = null_mut::<Object>();
+        v.write(DictValues { capacity: n as u8 + 1, size: n as u8, embedded: 0, valid: 1, values: [null] });
+        let values = (&raw mut (*v).values).cast::<Ptr>();
+        let order = values.add(n + 1).cast::<u8>();
+        (0..=n).for_each(|i| values.add(i).write(null));
+        for (i, e) in entries.iter().enumerate() {
+            values.add(shared_position(i, n)).write(e.1);
+            order.add(i).write(shared_position(i, n) as u8);
+        }
+        v
+    }
+}
+unsafe fn free_values(v: *const DictValues) {
+    unsafe {
+        if !v.is_null() {
+            dealloc(v.cast_mut().cast(), values_layout((*v).size as usize));
+        }
+    }
 }
 /// A table for `entries`, as long as it says and not a byte longer. In dicts of two entries and more, one has
 /// been deleted.
 unsafe fn dict_table(entries: &[(Ptr, Ptr)]) -> (*const DictKeys, Vec<(Ptr, Ptr)>) {
     let mut all = entries.to_vec();
-    if all.len() > 1 {
+    if is_split(entries) {
+        all.push((null_mut(), null_mut())); // has a key, but no value
+    } else if all.len() > 1 {
         all.insert(all.len() % 3, (null_mut(), null_mut()));
     }
     unsafe {
@@ -171,6 +205,13 @@ unsafe fn dict_table(entries: &[(Ptr, Ptr)]) -> (*const DictKeys, Vec<(Ptr, Ptr)
             entries: all.len() as isize,
         });
         let first = keys.add(1).cast::<u8>().add(index_bytes(all.len())).cast::<[Ptr; 2]>();
+        if is_split(entries) {
+            for (i, e) in entries.iter().enumerate() {
+                first.add(shared_position(i, entries.len())).write([e.0, null_mut()]);
+            }
+            first.add(shared_position(entries.len(), entries.len())).write([entries[0].0, null_mut()]);
+            return (keys, all);
+        }
         for (i, e) in all.iter().enumerate() {
             // an entry of the other kind is larger; nobody may look at these
             first.add(i).write(if exact { [e.0, e.1] } else { [core::ptr::without_provenance_mut(8); 2] });
@@ -345,7 +386,7 @@ pub unsafe fn dict_of(entries: &[(Ptr, Ptr)], ty: *mut Type) -> Ptr {
         (&raw mut (*o).head.used).write(entries.len() as isize);
         (&raw mut (*o).head.tag).write(0);
         (&raw mut (*o).head.keys).write(keys);
-        (&raw mut (*o).head.values).write(separate_values(entries).cast());
+        (&raw mut (*o).head.values).write(separate_values(entries));
         (&raw mut (*o).entries).write(all);
         o.cast()
     }
@@ -359,7 +400,7 @@ pub unsafe fn dict_set(o: Ptr, entries: &[(Ptr, Ptr)]) {
         let old_keys = core::mem::replace(&mut (*d).head.keys, keys);
         let old = core::mem::replace(&mut (*d).entries, all);
         (*d).head.used = entries.len() as isize;
-        (*d).head.values = separate_values(entries).cast();
+        free_values(core::mem::replace(&mut (*d).head.values, separate_values(entries)));
         dealloc(old_keys.cast_mut().cast(), table_layout(old.len()));
         for (k, v) in old.into_iter().filter(|e| !e.0.is_null()) {
             Py_DecRef(k);
@@ -597,6 +638,10 @@ pub unsafe fn PyType_IsSubtype(a: *mut Type, b: *mut Type) -> c_int {
     (a == b) as c_int
 }
 
+/// A dict that shares its keys, see `is_split`.
+pub unsafe fn attributes() -> Ptr {
+    unsafe { dict(&["a", "b", "c", "d", "e"].map(|k| (str(k), int(1)))) }
+}
 fn object(t: *mut Type) -> Attr {
     Rc::new(move |_| t.cast())
 }
@@ -611,6 +656,7 @@ pub unsafe fn PyImport_ImportModule(name: *const c_char) -> Ptr {
                     ("Fragment", object(&raw mut FragmentType)),
                     ("fast_objects", Rc::new(|_| tuple(&FAST.with_borrow(|f| f.iter().map(|s| str(s)).collect::<Vec<_>>())))),
                     ("__dict__", Rc::new(|_| dict(&[(str("a"), str("b")), (str("c"), int(1))]))),
+                    ("__spec__", Rc::new(|_| instance(&raw mut OtherType, &[("__dict__", Rc::new(|_| attributes()))]))),
                 ],
             ),
             // the marker can be any object

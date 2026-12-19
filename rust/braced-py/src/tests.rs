@@ -444,6 +444,7 @@ fn hostile() {
 /// Dicts are only read directly if `_braced` says so, and if that finds what the exported function does.
 #[test]
 fn dict_layout() {
+    use crate::layout::{DICT_ENTRIES, DictObject, SHARED_ENTRIES};
     use crate::object::{DictLayout, Gil, Owed, Owned};
     let _s = Session::new();
     let owed = Owed::new();
@@ -451,27 +452,28 @@ fn dict_layout() {
         let mut gil = Gil::assume(&owed);
         let mut check = |fast: Ptr, d: Ptr| {
             let (fast, d) = (Owned::new(fast).unwrap(), Owned::new(d).unwrap());
-            let r = DictLayout::check(fast.borrow(&gil), d.borrow(&gil)).is_some();
+            let r = DictLayout::check(fast.borrow(&gil), d.borrow(&gil), None);
+            assert!(r.as_ref().is_none_or(|l| !l.reads_shared()));
+            let r = r.is_some();
             gil.discard(fast);
             gil.discard(d);
             r
         };
         let names = || tuple(&[str("list"), str("dict")]);
         let usual = || dict(&[(str("a"), int(1)), (str("b"), str("c")), (str("d"), none())]);
-        assert_eq!(check(names(), usual()), crate::layout::DICT_ENTRIES);
+        assert_eq!(check(names(), usual()), DICT_ENTRIES);
         assert!(!check(tuple(&[]), usual()));
         assert!(!check(tuple(&[str("list"), str("gc"), int(1)]), usual()));
         assert!(!check(str("dict"), usual()));
         assert!(!check(names(), list(&[])));
         assert!(!check(names(), dict(&[])));
         assert!(!check(names(), dict(&[(str("a"), int(1)), (int(1), int(1))])));
-        // one that shares its keys with others, see `is_split`
-        assert!(!check(names(), dict(&["a", "b", "c", "d", "e"].map(|k| (str(k), int(1))))));
+        assert!(!check(names(), attributes()));
         // something in the table differs from what the exported function says
         for what in 0..3 {
             let d = usual();
-            let (other, head) = (usual(), d.cast::<crate::layout::DictObject>());
-            let theirs = other.cast::<crate::layout::DictObject>();
+            let (other, head) = (usual(), d.cast::<DictObject>());
+            let theirs = other.cast::<DictObject>();
             match what {
                 0 => core::mem::swap(&mut (*head).keys, &mut (*theirs).keys),
                 1 => (*head).used = 2,
@@ -485,6 +487,33 @@ fn dict_layout() {
             }
             Py_DecRef(d);
             Py_DecRef(other);
+        }
+        // the same for shared keys
+        let mut check = |d: Ptr| {
+            let (fast, usual, d) = (Owned::new(names()).unwrap(), Owned::new(usual()).unwrap(), Owned::new(d).unwrap());
+            let r = DictLayout::check(fast.borrow(&gil), usual.borrow(&gil), Some(d.borrow(&gil)));
+            assert_eq!(r.is_some(), DICT_ENTRIES);
+            [fast, usual, d].into_iter().for_each(|o| gil.discard(o));
+            r.is_some_and(|l| l.reads_shared())
+        };
+        assert_eq!(check(attributes()), SHARED_ENTRIES);
+        for d in [usual(), dict(&[]), none()] {
+            assert!(!check(d));
+        }
+        for what in 0..3 {
+            let d = attributes();
+            let head = d.cast::<DictObject>();
+            let values = (*head).values.cast_mut();
+            let order = (&raw mut (*values).values).cast::<Ptr>().add((*values).capacity as usize).cast::<u8>();
+            let change = |back: bool| match what {
+                0 => core::mem::swap(&mut *order, &mut *order.add(1)),
+                1 => (*values).size = if back { 5 } else { 4 },
+                _ => (*head).used = if back { 5 } else { 4 },
+            };
+            change(false);
+            assert!(!check(own(d)));
+            change(true);
+            Py_DecRef(d);
         }
     }
 }

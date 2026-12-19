@@ -503,8 +503,43 @@ impl<'q> Ref<'q, host::Dict> {
             if !(*d).values.is_null() || (*keys).kind != KEYS_UNICODE {
                 return None;
             }
+            Some(Self::table(keys))
+        }
+    }
+    /// The same for a dict that shares its keys with others and has only the values for itself.
+    #[inline(always)]
+    pub fn shared(self, layout: &DictLayout) -> Option<host::Shared<'q, PyHost>> {
+        if !SHARED_ENTRIES || !layout.shared {
+            return None;
+        }
+        let d = self.cast::<DictObject>();
+        // SAFETY: as for `entries`, except that the table belongs to several dicts, all of which keep it alive.
+        // Keys are only added behind those that are there, and only by Python code. There is room for `capacity`
+        // values, of which those that have a key are initialised, as the garbage collector visits them all.
+        // Then follow the positions, of which `size` are in use.
+        unsafe {
+            let (keys, v) = ((*d).keys, (*d).values);
+            if v.is_null() || (*keys).kind != KEYS_SHARED {
+                return None;
+            }
+            let keys = Self::table(keys);
+            let values = (&raw const (*v).values).cast::<Option<Ref<'q, Any>>>();
+            let capacity = (*v).capacity as usize;
+            Some(host::Shared {
+                keys,
+                values: slice::from_raw_parts(values, capacity.min(keys.len())),
+                order: slice::from_raw_parts(values.add(capacity).cast(), (*v).size as usize),
+            })
+        }
+    }
+    /// # Safety
+    /// `keys` is the table of a dict that stays as it is for `'q`, with keys that are exactly `str`.
+    #[inline(always)]
+    unsafe fn table(keys: *const DictKeys) -> host::Entries<'q, PyHost> {
+        // SAFETY: see `entries`.
+        unsafe {
             let table = keys.add(1).cast::<u8>().add(1 << (*keys).log2_index_bytes);
-            Some(slice::from_raw_parts(table.cast(), (*keys).entries as usize))
+            slice::from_raw_parts(table.cast(), (*keys).entries as usize)
         }
     }
     #[inline(always)]
@@ -523,22 +558,26 @@ impl<'q> Ref<'q, host::Dict> {
 
 /// Proof that key tables have the layout [`DictKeys`] in the CPython that this runs on. Unlike those of the
 /// other structs, it is private to CPython, so it has to be known for the release and not only for the headers.
-pub struct DictLayout(());
+pub struct DictLayout {
+    /// That of [`DictValues`], too.
+    shared: bool,
+}
 
 impl DictLayout {
     /// `fast` is `_braced.fast_objects`: `_braced` builds dicts with the same layout, so it knows on which releases
     /// that was tested, what the environment says, and whether its test at import has passed. Then "dict" is in
-    /// there. `dict` is any dict of the usual kind, to compare with the exported function.
+    /// there. `dict` is any dict of the usual kind, to compare with the exported function, and `attributes` one that
+    /// shares its keys. If there is none, such dicts are read with that function.
     ///
     /// Who replaces that attribute before this module is imported vouches for the layout, as with the variable
     /// `BRACED_UNTESTED_OBJECTS`.
-    pub fn check(fast: Ref<Any>, dict: Ref<Any>) -> Option<Self> {
+    pub fn check(fast: Ref<Any>, dict: Ref<Any>, attributes: Option<Ref<Any>>) -> Option<Self> {
         let Value::Tuple(names) = fast.value() else { return None };
         let mut names = (0..).map_while(|i| names.get(i));
         if !DICT_ENTRIES || !names.any(|s| matches!(s.value(), Value::Ascii(s) if s.bytes() == b"dict")) {
             return None;
         }
-        let layout = DictLayout(());
+        let layout = DictLayout { shared: true };
         let dict = dict.as_dict()?;
         let mut pos = DictPos::default();
         let mut found = 0;
@@ -550,7 +589,25 @@ impl DictLayout {
             }
             found += 1;
         }
-        (found > 0 && found == dict.len() && dict.next(&mut pos).is_none()).then_some(layout)
+        if found == 0 || found != dict.len() || dict.next(&mut pos).is_some() {
+            return None;
+        }
+        let shared = attributes.and_then(Ref::as_dict).is_some_and(|d| layout.finds_shared(d));
+        Some(DictLayout { shared })
+    }
+
+    pub fn reads_shared(&self) -> bool {
+        self.shared
+    }
+
+    fn finds_shared(&self, dict: Ref<host::Dict>) -> bool {
+        let Some(host::Shared { keys, values, order }) = dict.shared(self) else { return false };
+        let mut pos = DictPos::default();
+        let same = order.iter().enumerate().all(|(n, &i)| {
+            let (Some(&[Some(k), _]), Some(&Some(v))) = (keys.get(i as usize), values.get(i as usize)) else { return false };
+            dict.next(&mut pos).is_some_and(|(k2, v2)| k.0 == k2.0 && v.0 == v2.0 && pos.0 == n as isize + 1)
+        });
+        same && !order.is_empty() && order.len() == dict.len() && dict.next(&mut pos).is_none()
     }
 }
 

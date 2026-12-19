@@ -110,6 +110,7 @@ def test_active_features():
     # dumps reads dicts with the structure that loads writes them with, and is on and off with it
     if braced.dumps.__module__ == "braced._dumps_rs":
         assert braced._dumps_rs.fast_dicts is ("dict" in ACTIVE)
+        assert braced._dumps_rs.fast_attributes is ("dict" in ACTIVE and sys.version_info >= (3, 13))
 
 
 SHOW = "import braced; print(braced._braced.fast_objects)"
@@ -128,7 +129,7 @@ def state(lib, code=STATE, **env):
 def test_kill_switch():
     assert child(SHOW, BRACED_SAFE_OBJECTS="1") == "()"
     if braced.dumps.__module__ == "braced._dumps_rs":
-        assert child("import braced; print(braced._dumps_rs.fast_dicts)", BRACED_SAFE_OBJECTS="1") == "False"
+        assert child("import braced; print(braced._dumps_rs.fast_dicts, braced._dumps_rs.fast_attributes)", BRACED_SAFE_OBJECTS="1") == "False False"
     assert child(SHOW, BRACED_SAFE_OBJECTS="0", BRACED_EXPECT_NO_FAST="") == child(SHOW, BRACED_SAFE_OBJECTS="")
     assert child(SHOW, BRACED_SAFE_OBJECTS="1", BRACED_UNTESTED_OBJECTS="1") == "()"
 
