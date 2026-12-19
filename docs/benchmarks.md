@@ -221,6 +221,7 @@ How to read it:
 - A change may claim what it was made for. A single unexpected "faster" or "slower" somewhere else should be repeated
   before anyone explains it.
 - Differences of one or two percent can come from the placement of code, even if every job agrees. Do not present them as the effect of an algorithm.
+  The build aligns the functions of `dumps` to 32 bytes, because without that such differences reached 7%.
 - Look at the bars of the cases without a difference as well. A bar of 0.90–1.12 does not show that nothing became slower.
 
 ## Reading the results

@@ -19,6 +19,9 @@ PROFILE="${PROFILE:-release}"
 case "${TRIPLE:-$(rustc -vV | sed -n 's/^host: //p')}" in
     x86_64-*) export RUSTFLAGS="${RUSTFLAGS:-} -Ctarget-cpu=x86-64-v2" ;;
 esac
+# The speed of a short loop depends on its address, and that changes with any change elsewhere. With all functions
+# on a multiple of 32, a comparison of two builds shows what the change does, see docs/benchmarks.md.
+export RUSTFLAGS="${RUSTFLAGS:-} -Cllvm-args=-align-all-functions=5"
 # One target directory per ABI, or cargo would rebuild braced-py for every switch. The wheels set
 # BRACED_RUST_TARGET instead: they build each ABI once, and then share the standard library.
 TARGET="${BRACED_RUST_TARGET:-${BUILD:-$ROOT/build}/rust/$TAG}"
