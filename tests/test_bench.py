@@ -101,8 +101,11 @@ def test_interruptions_do_not_shift_the_ratio():
 
 def test_control():
     import stats
-    assert stats.problems(made_up(1, effect=2)) == []
-    assert "itself" in stats.problems(made_up(1, effect=2, control=1.05))[0]
+    good, bad = made_up(1, effect=2), made_up(1, effect=2, control=1.05)
+    assert stats.problems([good]) == []
+    assert "itself" in stats.problems([bad])[0]
+    assert "itself" in stats.problems([bad, made_up(2, control=1.05)])[0]
+    assert stats.problems([bad, good, good]) == []      # jobs have to agree, here as elsewhere
 
 
 def test_merge(tmp_path):
@@ -148,6 +151,19 @@ def test_measurement(tmp_path):
         assert case["ns"].keys() == slots
         assert all(len(v) == 2 and all(len(p) == 2 and min(p) > 0 for p in v) for v in case["ns"].values())
     assert "braced: how many times as fast as base" in p.stdout
+
+
+def test_orders_differ_between_runs(tmp_path):
+    """Or several jobs would agree because they share a bias."""
+    needs.module("orjson")
+    needs.data()
+    seeds = set()
+    for i in range(2):
+        out = tmp_path / f"{i}.json"
+        subprocess.run([sys.executable, BENCH / "bench.py", "--filter", "tiny_doc", "--ops", "loads", "--processes", "2", "--rounds", "1",
+                        "--no-control", "--json", out], capture_output=True, check=True)
+        seeds.add(json.loads(out.read_text())["seed"])
+    assert len(seeds) == 2
 
 
 def test_builds_are_separate(tmp_path):

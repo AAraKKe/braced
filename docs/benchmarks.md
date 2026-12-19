@@ -30,8 +30,9 @@ things are equally fast. It means that this measurement cannot tell.
 
 `dumps` and `dumps_fresh` differ for text that is not ASCII, because a library may store the UTF-8 form of a string
 in the string object and find it there the next time. `dumps_fresh` is what a program sees that builds a response
-and serializes it once. In `dumps`, each library gets its own copy of the objects, so that none profits from what
-another one stored.
+and serializes it once. In `dumps`, each library gets its own copy of the objects of a document that is not pure ASCII, so that
+none profits from what another one stored. For other documents all use the same objects, because where objects are in memory
+can make a larger difference than the library.
 
 ### Documents
 
@@ -78,7 +79,7 @@ Fourteen synthetic documents, generated with a fixed seed, each of which isolate
    library needs about 10 ms, or 4 ms for `dumps_fresh`. That is 100,000 times the resolution of the clock or
    more. All libraries make the same number of calls, so the loop, the number of objects and the work for the garbage
    collector are the same for all.
-3. **Measure.** @P@ fresh processes run one after the other. Each measures every case: one batch of each library to warm up, then @R@
+3. **Measure.** 12 fresh processes run one after the other. Each measures every case: one batch of each library to warm up, then 5
    rounds in which every library runs one batch. The order of the documents, the order of the libraries in each round, the order
    in which they are loaded and the order in which their objects are created are random and differ between processes.
 4. **Garbage collector.** A full collection runs before each batch, outside the timed part. During the batch the
@@ -141,8 +142,11 @@ why a job on its own is called provisional. That three jobs agree on the same wr
 
 A library measured against itself must come out as 1. The second copy goes through everything that the others go through, so its error bar
 shows which differences a run could see at all: the noise floor. If the geometric mean of an operation
-differs from 1 for such a pair, at a level of 99.9 %, something other than the libraries was measured. The tables then
-say so, and `publish.py` refuses the run.
+differs from 1 for such a pair, by the same rule as for any other result, something other than the libraries was measured. The
+tables then say so, and `publish.py` refuses the run. (For a single job the rule is stricter, a level of 99.9 %, because it has six such means.)
+
+The control also shows whether the error bars are honest. In a test with 16 jobs on nine types of processor, 87 of 1728
+intervals of single documents did not contain 1. That is 5.0 %, as it should be for a 95 % interval.
 
 ### The cost of the loop
 
@@ -168,6 +172,7 @@ python bench/bench.py
 | `--ops` | some of `loads,dumps,dumps_fresh` |
 | `--filter` | only documents whose name contains this text |
 | `--processes`, `--rounds` | more processes make the error bars shorter; more rounds do so only if the rounds differ more than the processes |
+| `--seed` | repeats the random orders of an earlier run; they are in its JSON file. By default every run has its own, so that several jobs do not share a bias |
 | `--no-control` | leaves out the control, which saves time |
 | `--json FILE` | writes every single measurement to a file, with the processor, its features and the versions |
 

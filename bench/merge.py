@@ -42,7 +42,7 @@ class Machine:
         self.fast = joined(", ".join(r["libs"][CANDIDATE]["fast_objects"] or ["none"]) for r in runs)     # of loads
         self.versions = {lib: joined(r["libs"][lib]["version"] for r in runs) for lib in (BASELINE, CANDIDATE)}
         self.failures = [f for r in runs for f in r["failures"] if f[0] != OLD]
-        self.problems = [f"job {i + 1}: {p}" for i, r in enumerate(runs) for p in stats.problems(r)]
+        self.problems = stats.problems(runs)
         self.ratios = stats.compare(runs, BASELINE, CANDIDATE)
         self.changes = stats.compare(runs, OLD, CANDIDATE) if all(OLD in r["libs"] for r in runs) else {}
 

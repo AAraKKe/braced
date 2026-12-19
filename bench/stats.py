@@ -115,13 +115,20 @@ def controls(run):
     return {lib: logs(run, lib, lib + CONTROL) for lib in (BASELINE, CANDIDATE) if lib + CONTROL in run["libs"]}
 
 
-def problems(run):
-    """Reasons not to believe a job. A library that is faster than itself over a whole operation means that
-    something else was measured. The level is 99.9 %, because each job has six of these."""
-    out = [f"{lib} against itself, {OPS[op]}, {MEANS[kind]}: {r}" for lib, cases in controls(run).items()
-           for (op, kind), v in cases.items() if kind == "all" and (r := interval(v, T999)).verdict != SAME]
-    if not controls(run):
-        out.append("no control")
+def problems(runs):
+    """Reasons not to believe these jobs. A library that is faster than itself over a whole operation means that
+    something else was measured. Several jobs have to agree on that, as on every other result. For a single one the
+    level is 99.9 %, because it has six of these means."""
+    if not all(controls(run) for run in runs):
+        return ["no control"]
+    out = []
+    for lib in controls(runs[0]):
+        for op in OPS:
+            each = [c[op, "all"] for c in (controls(run).get(lib, {}) for run in runs) if (op, "all") in c]
+            if each:
+                r = span([interval(v, T95 if len(each) > 1 else T999) for v in each])
+                if r.verdict != SAME:
+                    out.append(f"{lib} against itself, {OPS[op]}, {MEANS['all']}: {r}")
     return out
 
 
@@ -152,7 +159,7 @@ def report(run):
              "# " + ", ".join(f"{slot} {v['version']}" for slot, v in run["libs"].items() if CONTROL not in slot),
              f"# {run['processes']} processes, {run['rounds']} rounds in each; in brackets: 95 % confidence interval"]
     lines += [f"!! WRONG RESULT {' '.join(f)}" for f in run["failures"]]
-    lines += [f"!! DO NOT USE THIS RUN: {p}" for p in problems(run) if p != "no control"]
+    lines += [f"!! DO NOT USE THIS RUN: {p}" for p in problems([run]) if p != "no control"]
     pairs = [(OLD, CANDIDATE)] * (OLD in run["libs"])
     pairs += [(BASELINE, slot) for slot in run["libs"] if slot != BASELINE and CONTROL not in slot]
     pairs += [(lib, lib + CONTROL) for lib in controls(run)]

@@ -46,7 +46,7 @@ OPS = ("loads", "dumps", "dumps_fresh")
 # Time of a batch of the fastest library, in ns; the others make the same number of calls. Building
 # the objects for `dumps_fresh` takes many times longer than the batch itself.
 BATCH_NS = {"loads": 10_000_000, "dumps": 10_000_000, "dumps_fresh": 4_000_000}
-PROCESSES = 10
+PROCESSES = 12
 ROUNDS = 5
 
 
@@ -278,9 +278,9 @@ class Slot:
         exec(compile(TIMER, f"<timer of {name}>", "exec"), scope)
         self.repeat, self.each = scope["repeat"], scope["each"]
 
-    def prepare(self, op, raw):
+    def prepare(self, op, raw, shared=None):
         self.raw = raw
-        self.arg = raw if op == "loads" else json.loads(raw) if op == "dumps" else None
+        self.arg = raw if op == "loads" else (shared or json.loads(raw)) if op == "dumps" else None
 
     def batch(self, op, n):
         """Time of n calls, in ns. The collector runs before, and is on during the calls as in a
@@ -341,9 +341,9 @@ def first_child(config, documents):
             "libs": {s.name: {"version": s.version, "fast_objects": s.fast_objects} for s in libs}}
 
 
-def measuring_child(config, documents, seed):
+def measuring_child(config, documents, number):
     """{"op/document": {slot: [ns per call, for each round]}}"""
-    rng = random.Random(seed)
+    rng = random.Random(f"{config['seed']}/{number}")
     # Which library comes first, in memory and in time, is random everywhere.
     libs = [Slot(name, *where) for name, where in rng.sample(list(config["slots"].items()), len(config["slots"]))]
     wrong = {tuple(f[:3]) for f in config["failures"]}
@@ -353,9 +353,16 @@ def measuring_child(config, documents, seed):
     for op, doc in rng.sample(cases, len(cases)):
         n = config["calls"][f"{op}/{doc}"]
         mine = [s for s in libs if (s.name, op, doc) not in wrong]
+        raw = documents[doc]
         rng.shuffle(mine)
+        # Where objects are in memory matters more than most changes to the code. The first copy fills
+        # the gaps that earlier cases left, so that those after it are laid out alike.
+        shared = json.loads(raw) if op == "dumps" else None
+        if not raw.isascii() or b"\\u" in raw:
+            # orjson stores UTF-8 in strings that are not ASCII, and what comes after it must not find that.
+            shared, filler = None, shared
         for s in mine:
-            s.prepare(op, documents[doc])
+            s.prepare(op, raw, shared)
         samples = {s.name: [] for s in mine}
         for i in range(-1, config["rounds"]):       # round -1 is for warming up
             rng.shuffle(mine)
@@ -364,19 +371,20 @@ def measuring_child(config, documents, seed):
                 if i >= 0:
                     samples[s.name].append(float(f"{t / n:.5g}"))
         out[f"{op}/{doc}"] = samples
+        shared = filler = None
         for s in mine:
             s.arg = s.raw = None
     return {"ns": out, "overhead": round(overhead(), 1)}
 
 
-def child(config_file, seed, out):
+def child(config_file, number, out):
     with open(config_file, encoding="utf-8") as f:
         config = json.load(f)
     documents = {}
     for i, doc in enumerate(config["documents"]):
         with open(os.path.join(os.path.dirname(config_file), f"document{i}"), "rb") as f:
             documents[doc] = f.read()
-    result = measuring_child(config, documents, seed) if seed else first_child(config, documents)
+    result = measuring_child(config, documents, number) if number else first_child(config, documents)
     with open(out, "w", encoding="utf-8") as f:
         json.dump(result, f)
 
@@ -393,15 +401,17 @@ def run(args, ops, work):
         with open(os.path.join(work, f"document{i}"), "wb") as f:
             f.write(raw)
     config = {"slots": slots(args.libs.split(","), args.base, not args.no_control, work),
-              "documents": list(documents), "ops": ops, "rounds": args.rounds}
+              "documents": list(documents), "ops": ops, "rounds": args.rounds,
+              # A new one for each run. With the same orders in every job, the jobs would repeat each other's bias.
+              "seed": args.seed if args.seed is not None else random.SystemRandom().getrandbits(32)}
     config_file, out = os.path.join(work, "config.json"), os.path.join(work, "out.json")
 
-    def start(seed):
+    def start(number):
         with open(config_file, "w", encoding="utf-8") as f:
             json.dump(config, f)
         # Text is hashed differently in each process, as it is in normal use.
         env = {k: v for k, v in os.environ.items() if k != "PYTHONHASHSEED"}
-        subprocess.run([sys.executable, os.path.abspath(__file__), "--child", config_file, str(seed), out], env=env, check=True)
+        subprocess.run([sys.executable, os.path.abspath(__file__), "--child", config_file, str(number), out], env=env, check=True)
         with open(out, encoding="utf-8") as f:
             return json.load(f)
 
@@ -412,7 +422,7 @@ def run(args, ops, work):
         parts.append(start(i + 1))
     print("\r" + " " * 30 + "\r", end="", file=sys.stderr)
     return {
-        **machine(), "processes": args.processes, "rounds": args.rounds,
+        **machine(), "processes": args.processes, "rounds": args.rounds, "seed": config["seed"],
         "libs": config["libs"], "failures": config["failures"], "overhead_ns": [p["overhead"] for p in parts],
         "bytes": {k: len(raw) for k, raw in documents.items()},
         # One list per process. A slot that failed has none.
@@ -434,6 +444,7 @@ def main():
     ap.add_argument("--filter", default="", help="only documents with this text in their name")
     ap.add_argument("--processes", type=int, default=PROCESSES)
     ap.add_argument("--rounds", type=int, default=ROUNDS, help="batches of each library in one process")
+    ap.add_argument("--seed", type=int, help="repeats the random orders of a run; by default each run has its own")
     ap.add_argument("--no-control", action="store_true", help="do not measure the libraries against themselves")
     ap.add_argument("--json", metavar="FILE", help="write all measurements to this file")
     args = ap.parse_args()
