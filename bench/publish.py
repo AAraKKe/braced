@@ -93,9 +93,11 @@ def main(src):
          + [f"{r['ops'][op]['mean']:.2f}x" for op in ("loads", "dumps")] for r in shown], 2))
 
     each = {r["machine"]: ratios(files[f"{r['machine']}-{PYTHON}"]) for r in shown}
-    documents = list(dict.fromkeys(d for d, _ in next(iter(each.values()))))
     details = []
     for op, title in OPS.items():
+        documents = [d for d, o in next(iter(each.values())) if o == op]
+        if not documents:
+            continue
         rows = [[f"`{d}`"] + [f"{each[r['machine']][d, op]:.2f}" for r in shown] for d in documents]
         details.append(f"### Each document: {title}, Python {shown[0]['python']}\n\n"
                        + table(["document"] + [MACHINES[r["machine"]] for r in shown], rows, len(shown)))

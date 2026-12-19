@@ -14,7 +14,7 @@ import sys
 from pathlib import Path
 
 LIB, BASE = "braced", "orjson"
-OPS = {"loads": "loads", "dumps": "dumps", "dumps_fresh": "dumps, fresh objects"}
+OPS = {"loads": "loads", "dumps": "dumps", "dumps_fresh": "dumps, fresh objects", "numpy": "dumps, NumPy"}
 
 
 def summarize(path):
@@ -58,6 +58,8 @@ def mark(op, x, y):
         return f'<circle class="{op}" cx="{x:.1f}" cy="{y}" r="5"/>'
     if op == "dumps":
         return f'<rect class="{op}" x="{x - 4.5:.1f}" y="{y - 4.5}" width="9" height="9" rx="1.5"/>'
+    if op == "numpy":
+        return f'<path class="{op}" d="M{x:.1f},{y - 6}l6,10h-12z"/>'
     return f'<path class="{op}" d="M{x:.1f},{y - 6}l6,6l-6,6l-6,-6z"/>'
 
 
@@ -88,15 +90,15 @@ PAGE = """<!DOCTYPE html>
 <title>{lib} against {base}</title>
 <style>
 :root {{ color-scheme: light dark; --bg: #fcfcfb; --ink: #27272a; --dim: #66666e; --grid: #e4e4e7; --one: #85858d;
-  --s1: #1b4ed8; --s2: #0d9488; --s3: #d97706; }}
+  --s1: #1b4ed8; --s2: #0d9488; --s3: #d97706; --s4: #be185d; }}
 @media (prefers-color-scheme: dark) {{ :root {{ --bg: #1a1a19; --ink: #ececee; --dim: #a5a5ad; --grid: #37373b; --one: #85858d;
-  --s1: #3987e5; --s2: #199e70; --s3: #d95926; }} }}
+  --s1: #3987e5; --s2: #199e70; --s3: #d95926; --s4: #e0568f; }} }}
 body {{ background: var(--bg); color: var(--ink); font: 14px/1.5 system-ui, sans-serif; max-width: 1000px; margin: 32px auto; padding: 0 16px; }}
 h1 {{ font-size: 18px; margin: 0; }} p {{ color: var(--dim); margin: 4px 0 16px; }}
 svg {{ display: block; width: 100%; max-width: 860px; }} svg.key {{ width: 14px; height: 14px; }}
 text {{ fill: var(--ink); font-size: 12px; }} text.dim {{ fill: var(--dim); }}
 line.grid {{ stroke: var(--grid); }} line.one {{ stroke: var(--one); }}
-.loads {{ fill: var(--s1); }} .dumps {{ fill: var(--s2); }} .dumps_fresh {{ fill: var(--s3); }}
+.loads {{ fill: var(--s1); }} .dumps {{ fill: var(--s2); }} .dumps_fresh {{ fill: var(--s3); }} .numpy {{ fill: var(--s4); }}
 circle, path, rect.dumps {{ stroke: var(--bg); stroke-width: 2; }}
 .hit {{ fill: transparent; }} .row:hover .hit {{ fill: var(--grid); }}
 .legend {{ display: flex; gap: 18px; flex-wrap: wrap; color: var(--dim); font-size: 12px; margin-bottom: 8px; }}

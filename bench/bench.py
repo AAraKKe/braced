@@ -17,6 +17,8 @@ Method:
     it serializes, so with a shared object every library measured after orjson
     would be handed pre-encoded strings, and repeated calls on one object
     understate the cost of the first call, which is the common real-world case.
+  * `numpy` is `dumps` of the objects in numpy_cases.py with OPT_SERIALIZE_NUMPY. Their
+    output is cross-checked with orjson's. Left out if NumPy is not installed.
 
 Usage:
   python bench/bench.py                       # braced and orjson
@@ -29,6 +31,7 @@ Needs the documents that tools/fetch_test_data.py downloads.
 from __future__ import annotations
 
 import argparse
+import functools
 import gc
 import importlib
 import json
@@ -46,7 +49,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 DATA = os.path.join(HERE, "data")
 
 BASELINE = "orjson"
-OPS = ("loads", "dumps", "dumps_fresh")
+OPS = ("loads", "dumps", "dumps_fresh", "numpy")
 TARGET_BATCH_S = 0.02
 ROUNDS = 25
 
@@ -119,6 +122,36 @@ def load_fixtures():
         raw = json.dumps(obj, ensure_ascii=False, separators=(",", ":")).encode()
         fx[name] = (raw, obj)
     return fx
+
+
+def numpy_cases(libs, only):
+    """{name: (size of the output, {lib: (dumps, object)})}, and errors as from verify()."""
+    try:
+        from numpy_cases import load
+    except ImportError as e:
+        print(f"# skipping the numpy cases: {e}", file=sys.stderr)
+        return {}, []
+    fns = {}
+    for lib in libs:
+        if lib in (BASELINE, "braced"):
+            m = importlib.import_module(lib)
+            fns[lib] = functools.partial(m.dumps, option=m.OPT_SERIALIZE_NUMPY)
+    cases, bad = {}, []
+    for name, obj in load().items():
+        if only not in name:
+            continue
+        want = fns[BASELINE](obj)
+        cases[name] = (len(want), {})
+        for lib, fn in fns.items():
+            try:
+                why = "" if fn(obj) == want else f"result differs from {BASELINE}"
+            except Exception as e:  # noqa: BLE001
+                why = f"{type(e).__name__}: {e}"
+            if why:
+                bad.append((lib, name, "numpy", why))
+            else:
+                cases[name][1][lib] = (fn, obj)
+    return cases, bad
 
 
 # --------------------------------------------------------------------------
@@ -276,11 +309,12 @@ def main():
     libs = load_libs(args.libs.split(","))
     if BASELINE not in libs:
         sys.exit(f"baseline {BASELINE} is not importable")
-    fixtures = {k: v for k, v in load_fixtures().items() if args.filter in k}
-    if not fixtures:
+    fixtures = {k: v for k, v in load_fixtures().items() if args.filter in k} if ops != ["numpy"] else {}
+    arrays, wrong = numpy_cases(libs, args.filter) if "numpy" in ops else ({}, [])
+    if not fixtures and not arrays:
         sys.exit(f"no document has {args.filter!r} in its name")
 
-    bad = verify(libs, fixtures, ops)
+    bad = verify(libs, fixtures, ops) + wrong
     for lib, name, op, why in bad:
         print(f"!! CORRECTNESS {lib} {op} {name}: {why}", file=sys.stderr)
     broken = {(lib, name, op) for lib, name, op, _ in bad}
@@ -294,13 +328,18 @@ def main():
     results = []
     ratios = {(op, lib): [] for op in ops for lib in others}
     for op in ops:
+        if not (arrays if op == "numpy" else fixtures):
+            continue
         hdr = f"{op:<12}{'fixture':<18}{'KB':>8}{BASELINE + ' us':>12}"
         for lib in others:
             hdr += f"{lib + ' us':>15}{'ratio':>7}"
         print(hdr)
-        for name, (raw, obj) in fixtures.items():
-            cases = {}
-            for lib, (loads, dumps, _) in libs.items():
+        for name in arrays if op == "numpy" else fixtures:
+            if op == "numpy":
+                size, cases = arrays[name]
+            else:
+                raw, size, cases = fixtures[name][0], len(fixtures[name][0]), {}
+            for lib, (loads, dumps, _) in libs.items() if op != "numpy" else ():
                 if (lib, name, "loads" if op == "loads" else "dumps") in broken:
                     continue
                 if op == "loads":
@@ -313,7 +352,7 @@ def main():
                 continue
             res = measure_fresh(cases, args.rounds) if op == "dumps_fresh" else measure(cases, args.rounds)
             base = res[BASELINE][0]
-            line = f"{op:<12}{name:<18}{len(raw) / 1024:>8.1f}{base / 1e3:>12.2f}"
+            line = f"{op:<12}{name:<18}{size / 1024:>8.1f}{base / 1e3:>12.2f}"
             for lib in others:
                 if lib in res:
                     ratio = base / res[lib][0]
@@ -323,7 +362,7 @@ def main():
                     line += f"{'FAIL':>15}{'-':>7}"
             print(line, flush=True)
             results.append({
-                "op": op, "fixture": name, "bytes": len(raw),
+                "op": op, "fixture": name, "bytes": size,
                 "ns": {lib: {"min": v[0], "median": v[1]} for lib, v in res.items()},
             })
         foot = f"{op:<12}{'GEOMEAN':<18}{'':>8}{'':>12}"
@@ -331,7 +370,7 @@ def main():
             foot += f"{'':>15}{geomean(ratios[(op, lib)]):>7.2f}"
         print(foot + "\n")
 
-    summary = {f"{op}:{lib}": geomean(v) for (op, lib), v in ratios.items()}
+    summary = {f"{op}:{lib}": geomean(v) for (op, lib), v in ratios.items() if v}
     if args.json:
         os.makedirs(os.path.dirname(os.path.abspath(args.json)), exist_ok=True)
         with open(args.json, "w") as f:
@@ -340,6 +379,7 @@ def main():
                 "python": platform.python_version(), "machine": platform.machine(),
                 "system": platform.system(), "processor": processor(),
                 "libs": {n: v[2] for n, v in libs.items()},
+                "numpy": sys.modules["numpy"].__version__ if arrays else None,
                 "geomean_ratio_vs_orjson": summary,
                 "fast_objects": list(core.fast_objects) if core else None,
                 "correctness_failures": [list(b) for b in bad],
