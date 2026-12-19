@@ -8,6 +8,7 @@ name: release
 on:
   push:
     tags: ["v*"]
+    branches: [release-process]
   workflow_dispatch:
     inputs:
       attest:
