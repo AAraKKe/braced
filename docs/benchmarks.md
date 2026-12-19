@@ -76,8 +76,8 @@ Fourteen synthetic documents, generated with a fixed seed, each of which isolate
 1. **Check.** Each library's results are compared with Python's `json` before anything is timed. A library that
    gives a wrong result for a document is reported and not timed for it, and the program ends with exit status 1.
 2. **Calibrate.** The number of calls in a batch is chosen for each document and operation so that the fastest
-   library needs about 10 ms, or 4 ms for `dumps_fresh`. That is 100,000 times the resolution of the clock or
-   more. All libraries make the same number of calls, so the loop, the number of objects and the work for the garbage
+   library needs about 10 ms, or 4 ms for `dumps_fresh`. Few batches are shorter than that, and the shortest are still more than
+   10,000 times as long as the resolution of the clock. All libraries make the same number of calls, so the loop, the number of objects and the work for the garbage
    collector are the same for all.
 3. **Measure.** 12 fresh processes run one after the other. Each measures every case: one batch of each library to warm up, then 5
    rounds in which every library runs one batch. The order of the documents, the order of the libraries in each round, the order

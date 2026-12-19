@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """Merge bench.py --json results of several machines into tables and a page.
 
-    python bench/merge.py DIR OUT.md OUT.html
+    python bench/merge.py DIR OUT.md OUT.html [MATRIX]
 
 Every bench-NAME-N.json below DIR is one job; jobs with the same NAME are repetitions on the same type
 of machine. Only ratios between libraries of the same job are shown: the absolute times of different
-machines are not comparable. stats.py computes them and decides what is faster.
+machines are not comparable. stats.py computes them and decides what is faster. MATRIX is the job matrix
+of the workflow, to say which jobs gave no result.
 """
 import html
 import json
@@ -25,13 +26,29 @@ def read(src):
     """The machines, each with its jobs and everything that is computed from them."""
     jobs = {}
     for path in sorted(Path(src).rglob("bench-*.json")):
-        name = re.sub(r"-\d$", "", path.stem.removeprefix("bench-"))
+        name = re.sub(r"-\d+$", "", path.stem.removeprefix("bench-"))
         jobs.setdefault(name, []).append(json.loads(path.read_text(encoding="utf-8")))
     return [Machine(name, runs) for name, runs in jobs.items()]
 
 
 def joined(values):
     return " / ".join(dict.fromkeys(values))
+
+
+def mixed(runs):
+    """Why these files are not repetitions of one measurement."""
+    def differs(what):
+        return len({json.dumps(what(r)) for r in runs}) > 1
+    out = []
+    if differs(lambda r: r["commit"]):
+        out.append("jobs of different commits")
+    if differs(lambda r: {lib: v["version"] for lib, v in r["libs"].items()}):
+        out.append("jobs with different libraries")
+    if differs(lambda r: [(c["op"], c["document"], sorted(c["ns"])) for c in r["cases"]]):
+        out.append("jobs that measured different things, so their means cannot be compared")
+    if len({r["seed"] for r in runs}) < len(runs):
+        out.append("the same job twice")
+    return out
 
 
 class Machine:
@@ -42,7 +59,9 @@ class Machine:
         self.fast = joined(", ".join(r["libs"][CANDIDATE]["fast_objects"] or ["none"]) for r in runs)     # of loads
         self.versions = {lib: joined(r["libs"][lib]["version"] for r in runs) for lib in (BASELINE, CANDIDATE)}
         self.failures = [f for r in runs for f in r["failures"] if f[0] != OLD]
-        self.problems = stats.problems(runs)
+        # The base build may lack what a new document needs. That is no error, but has to be said.
+        self.unmeasured = [f[1:] for f in dict.fromkeys(tuple(f) for r in runs for f in r["failures"]) if f[0] == OLD]
+        self.problems = mixed(runs) + stats.problems(runs)
         self.ratios = stats.compare(runs, BASELINE, CANDIDATE)
         self.changes = stats.compare(runs, OLD, CANDIDATE) if all(OLD in r["libs"] for r in runs) else {}
 
@@ -96,7 +115,7 @@ def each(machines, results, op, names=None):
         if (op, doc) not in getattr(m, results):
             return "missing"
         ratio = getattr(m, results)[op, doc][0]
-        return ratio.marked() + stats.DAGGER * any(stats.harness_matters(r, OVER[results], op, doc, ratio) for r in m.runs)
+        return ratio.marked() + stats.DAGGER * any(stats.harness_matters(r, OVER[results], CANDIDATE, op, doc, ratio) for r in m.runs)
     docs = dict.fromkeys(doc for m in machines for o, doc in stats.documents(getattr(m, results)) if o == op)
     return table(["document"] + (names or [m.name for m in machines]),
                  [[f"`{d}`"] + [cell(m, d) for m in machines] for d in docs], len(machines))
@@ -113,12 +132,27 @@ def section(machines, results, title):
     return parts
 
 
-def markdown(machines):
+def missing(machines, matrix):
+    """The jobs of the matrix without a result."""
+    found = {m.name: len(m.runs) for m in machines}
+    planned = {}
+    for job in matrix["include"]:
+        planned.setdefault(f"{job['name']}-cp{job['python']}", []).append(job)
+    return [f"{name}: {len(jobs) - found.get(name, 0)} of {len(jobs)} jobs" for name, jobs in planned.items()
+            if found.get(name, 0) < len(jobs)]
+
+
+def markdown(machines, absent=()):
     parts = []
+    if absent:
+        parts += ["**No result:**", "\n".join(f"- {a}" for a in absent)]
     if any(m.failures for m in machines):
         parts += ["**Wrong results:**", "\n".join(f"- {m.name}: {' '.join(f)}" for m in machines for f in m.failures)]
     if any(m.problems for m in machines):
         parts += ["**The measurement itself is in doubt:**", "\n".join(f"- {m.name}, {p}" for m in machines for p in m.problems)]
+    if any(m.unmeasured for m in machines):
+        parts += ["**Not compared, because the base build has no correct result:**",
+                  "\n".join(f"- {m.name}: {' '.join(f)}" for m in machines for f in m.unmeasured)]
     changed = [m for m in machines if m.changes]
     if changed:
         parts += section(changed, "changes", f"This build of {CANDIDATE} against the base build (base = 1, higher is faster)")
@@ -221,11 +255,11 @@ def page(machines):
     return PAGE.format(title=f"{CANDIDATE} {m.versions[CANDIDATE]} against {BASELINE} {m.versions[BASELINE]}", legend=legend, body="\n".join(body))
 
 
-def main(src, md, page_file):
+def main(src, md, page_file, matrix=None):
     machines = read(src)
     if not machines:
         sys.exit(f"no results in {src}")
-    Path(md).write_text(markdown(machines), encoding="utf-8")
+    Path(md).write_text(markdown(machines, missing(machines, json.loads(matrix)) if matrix else ()), encoding="utf-8")
     Path(page_file).write_text(page(machines), encoding="utf-8")
 
 

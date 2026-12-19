@@ -38,7 +38,7 @@ class Ratio(NamedTuple):
 
     def __str__(self):
         # An end that would be rounded to 1 gets more digits, so that the text agrees with the verdict.
-        digits = next((d for d in (2, 3) if all(v == 1 or round(v, d) != 1 for v in self[1:])), 4)
+        digits = next((d for d in range(2, 9) if all(v == 1 or round(v, d) != 1 for v in self[1:])), 9)
         return f"{self.value:.{digits}f} ({self.low:.{digits}f}–{self.high:.{digits}f})"
 
     def marked(self):
@@ -94,18 +94,19 @@ def documents(results):
 # --------------------------------------------------------------------------
 
 DAGGER = " †"
+NO_CONTROL = "no control"
 HARNESS = ("† The case is so short that the loop of the benchmark and the call itself are a noticeable part of it: more than 5 % "
            "of the time, or more than the difference between the libraries. Both are in the times of both libraries, so "
            "the real ratio is further from 1.")
 
 
-def harness_matters(run, over, op, doc, ratio):
+def harness_matters(run, over, slot, op, doc, ratio):
     """Whether an empty loop takes more than 5 % of the faster one's time, or longer than the
     difference that `ratio` reports."""
     empty = statistics.median(run["overhead_ns"])
     for case in run["cases"]:
-        if (case["op"], case["document"]) == (op, doc) and {over, CANDIDATE} <= case["ns"].keys():
-            a, b = (statistics.median(t for p in case["ns"][slot] for t in p) for slot in (over, CANDIDATE))
+        if (case["op"], case["document"]) == (op, doc) and {over, slot} <= case["ns"].keys():
+            a, b = (statistics.median(t for p in case["ns"][s] for t in p) for s in (over, slot))
             return empty > 0.05 * min(a, b) or ratio.verdict != SAME and empty > abs(a - b)
     return False
 
@@ -119,13 +120,14 @@ def problems(runs):
     """Reasons not to believe these jobs. A library that is faster than itself over a whole operation means that
     something else was measured. Several jobs have to agree on that, as on every other result. For a single one the
     level is 99.9 %, because it has six of these means."""
-    if not all(controls(run) for run in runs):
-        return ["no control"]
     out = []
-    for lib in controls(runs[0]):
+    for lib in (BASELINE, CANDIDATE):
         for op in OPS:
-            each = [c[op, "all"] for c in (controls(run).get(lib, {}) for run in runs) if (op, "all") in c]
-            if each:
+            measured = [run for run in runs if any(case["op"] == op and lib in case["ns"] for case in run["cases"])]
+            each = [controls(run).get(lib, {}).get((op, "all")) for run in measured]
+            if None in each:
+                out.append(f"{NO_CONTROL} for {lib}, {OPS[op]}")
+            elif each:
                 r = span([interval(v, T95 if len(each) > 1 else T999) for v in each])
                 if r.verdict != SAME:
                     out.append(f"{lib} against itself, {OPS[op]}, {MEANS['all']}: {r}")
@@ -159,7 +161,7 @@ def report(run):
              "# " + ", ".join(f"{slot} {v['version']}" for slot, v in run["libs"].items() if CONTROL not in slot),
              f"# {run['processes']} processes, {run['rounds']} rounds in each; in brackets: 95 % confidence interval"]
     lines += [f"!! WRONG RESULT {' '.join(f)}" for f in run["failures"]]
-    lines += [f"!! DO NOT USE THIS RUN: {p}" for p in problems([run]) if p != "no control"]
+    lines += [f"!! DO NOT USE THIS RUN: {p}" for p in problems([run]) if not p.startswith(NO_CONTROL)]
     pairs = [(OLD, CANDIDATE)] * (OLD in run["libs"])
     pairs += [(BASELINE, slot) for slot in run["libs"] if slot != BASELINE and CONTROL not in slot]
     pairs += [(lib, lib + CONTROL) for lib in controls(run)]
@@ -173,7 +175,7 @@ def report(run):
             for (_, doc), r in ((k, r) for k, r in results.items() if k[0] == op):
                 t = times.get((op, doc))
                 lines.append(f"{op:<12}{MEANS.get(doc, doc):<30}" + (f"{t[over] / 1e3:>14.2f}{t[slot] / 1e3:>12.2f}" if t else " " * 26)
-                             + f"   {r}  {r.verdict}" + DAGGER * harness_matters(run, over, op, doc, r))
+                             + f"   {r}  {r.verdict}" + DAGGER * harness_matters(run, over, slot, op, doc, r))
         single = documents(results)
         names = {v: [f"{op} {doc}" for (op, doc), r in single.items() if r.verdict == v] for v in (FASTER, SLOWER, SAME)}
         lines.append("; ".join(f"{v}: {len(n)}" + (f" ({', '.join(n)})" if n and v == SLOWER else "") for v, n in names.items())

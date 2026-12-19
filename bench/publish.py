@@ -14,10 +14,12 @@ import sys
 from pathlib import Path
 
 import merge
-from stats import LEGEND, OPS, HARNESS, DAGGER
+from stats import LEGEND, OPS, HARNESS, DAGGER, REAL, documents
 
 ROOT = Path(__file__).resolve().parent.parent
 PYTHON = "cp315"        # the one in the README
+PYTHONS = ("cp310", PYTHON)
+DOCUMENTS = 18
 JOBS = 3                # for each machine, or the error bars do not show how much runs differ
 MACHINES = {"macos-arm64": "macOS, Apple Silicon", "manylinux-aarch64": "Linux, Arm",
             "manylinux-x86_64": "Linux, x86-64", "macos-x86_64": "macOS, Intel"}
@@ -68,13 +70,36 @@ def replace(file, name, text):
     path.write_text(new, encoding="utf-8")
 
 
-def main(src):
-    machines = merge.read(src)
+def check(machines, sizes):
+    """Only a complete run is published, or what is missing would silently disappear from the tables."""
     for m in machines:
         if m.failures or m.problems:
             sys.exit(f"{m.name}: {m.failures or m.problems}")
         if len(m.runs) < JOBS:
             sys.exit(f"{m.name}: {len(m.runs)} jobs, not {JOBS}. Start ci.yml by hand: see the top of this file")
+        for op in OPS:
+            measured = {doc for o, doc in documents(m.ratios) if o == op}
+            if len(measured) != DOCUMENTS or not measured.issuperset(REAL):
+                sys.exit(f"{m.name}: {len(measured)} documents for {op}, not {DOCUMENTS}")
+    expected = {f"{name}-{python}" for name in MACHINES for python in PYTHONS}
+    if {m.name for m in machines} != expected:
+        sys.exit(f"machines without a result, or unknown ones: {sorted({m.name for m in machines} ^ expected)}")
+    if len({r["commit"] for m in machines for r in m.runs}) > 1:
+        sys.exit("the machines measured different commits")
+    if absent := [key for key in WHEELS if not wheel_size(sizes, key)]:
+        sys.exit(f"sizes.json has no wheel for {absent}")
+
+
+def wheel_size(sizes, key):
+    system, arch = key.split("-")
+    return next((s for s in sizes if f"-{PYTHON}-" in (name := s["ours"]["file"]) and system in name and name.endswith(f"{arch}.whl")), None)
+
+
+def main(src):
+    machines = merge.read(src)
+    sizes = json.loads(next((p.read_text() for p in Path(src).rglob("sizes.json")), "[]"))
+    check(machines, sizes)
+    for m in machines:
         m.machine = m.name.rpartition("-")[0]
     shown = [m for name in MACHINES for m in machines if m.name == f"{name}-{PYTHON}"]
     charts = ROOT / "assets" / "charts"
@@ -86,7 +111,7 @@ def main(src):
         return merge.table(["Machine", "Processor", "`loads`", "`dumps`", "`dumps`, new objects"],
                            [[MACHINES[m.machine], m.processor] + [m.ratios[op, kind][0].marked() for op in OPS] for m in shown], 3)
     replace("README.md", "bench", "\n\n".join([
-        "All 18 documents:", summary("all"), "The four real documents among them:", summary("real"), f"{LEGEND}. In brackets: the error bar."]))
+        f"All {DOCUMENTS} documents:", summary("all"), "The four real documents among them:", summary("real"), f"{LEGEND}. In brackets: the error bar."]))
 
     details = []
     for op, title in OPS.items():
@@ -97,15 +122,10 @@ def main(src):
         [*merge.section(machines, "ratios", "braced against orjson (orjson = 1, higher is faster)"),
          "### Noise: each library against itself", merge.noise(machines), *details]))
 
-    sizes = json.loads(next(Path(src).rglob("sizes.json")).read_text())
     rows = []
     for key, label in WHEELS.items():
-        system, arch = key.split("-")
-        for s in sizes:
-            name = s["ours"]["file"]
-            if f"-{PYTHON}-" in name and system in name and name.endswith(f"{arch}.whl"):
-                rows.append([label] + [f"{s[who][what] / 1000:.0f} KB" for what in ("compressed", "installed")
-                                       for who in ("ours", "other")])
+        s = wheel_size(sizes, key)
+        rows.append([label] + [f"{s[who][what] / 1000:.0f} KB" for what in ("compressed", "installed") for who in ("ours", "other")])
     replace("README.md", "sizes", merge.table(
         ["Wheel", "Download", "orjson", "Installed", "orjson"], rows, 4))
 

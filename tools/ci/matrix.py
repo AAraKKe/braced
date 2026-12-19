@@ -9,6 +9,7 @@ to build wheels for those Pythons only.
 """
 import argparse
 import json
+import re
 import sys
 
 MACHINES = [
@@ -33,6 +34,10 @@ def main():
     ap.add_argument("--jobs", type=int, default=1)      # for each machine and Python
     args = ap.parse_args()
     pythons = args.pythons.split(",")
+    if not all(re.fullmatch(r"3\d\d", p) for p in pythons):
+        ap.error("--pythons takes versions like 310,315")
+    if args.jobs < 1:
+        ap.error("--jobs must be at least 1")
     machines = [dict(m, experimental=m.get("experimental", False)) for m in MACHINES if m["os"] in SYSTEMS[args.platforms]]
     if args.what != "wheels":
         # The runners use glibc, so the musllinux wheels are not measured.

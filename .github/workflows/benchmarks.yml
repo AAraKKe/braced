@@ -68,12 +68,13 @@ jobs:
       - run: python tools/fetch_test_data.py
       - run: python bench/bench.py --json "bench-$NAME-cp$PYTHON-$JOB.json"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}         # a wrong result fails the job, and has to be in the summary
         with:
           name: bench-${{ matrix.name }}-cp${{ matrix.python }}-${{ matrix.job }}
           path: bench-*.json
 
   merge:
-    needs: run
+    needs: [plan, run]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -86,7 +87,9 @@ jobs:
           pattern: bench-*
           path: runs
           merge-multiple: true
-      - run: python3 bench/merge.py runs benchmarks.md benchmarks.html && cat benchmarks.md >> "$GITHUB_STEP_SUMMARY"
+      - env:
+          MATRIX: ${{ needs.plan.outputs.matrix }}
+        run: python3 bench/merge.py runs benchmarks.md benchmarks.html "$MATRIX" && cat benchmarks.md >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: benchmarks
