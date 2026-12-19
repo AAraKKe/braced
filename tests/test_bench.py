@@ -274,6 +274,9 @@ def test_measurement_with_arrays(tmp_path):
     needs.module("orjson")
     needs.numpy()
     needs.data()
+    import braced
+    if braced.dumps.__module__ != "braced._dumps_rs":
+        pytest.skip("Rust dumps not in use")
     import numpy_cases
     import publish
     assert len(numpy_cases.load()) == publish.NUMPY
