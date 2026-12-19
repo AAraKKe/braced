@@ -163,8 +163,8 @@ def test_integers():
 def test_every_byte_after_every_number_of_digits():
     """The end of a number is searched in blocks of digits, so any byte may be next to any digit."""
     r = random.Random(SEED + 5)
-    for n in range(1, 23):
-        digits = str(r.randrange(1, 10)) + "".join(r.choices("0123456789", k=n - 1))
+    numbers = [str(r.randrange(1, 10)) + "".join(r.choices("0123456789", k=n - 1)) for n in range(1, 23)]
+    for digits in (*numbers, *map(str, (2**63 - 1, 2**63, 2**63 + 1, 10**19 - 1, 10**19, 2**64 - 1, 2**64))):
         for sign in ("", "-"):
             for byte in range(256):
                 doc = b"[%s%c1 ]" % ((sign + digits).encode(), byte)
@@ -177,6 +177,15 @@ def test_every_byte_after_every_number_of_digits():
                 except braced.JSONDecodeError:
                     got = None
                 assert repr(got) == repr(want), doc
+                # The same in the middle of a long input; the first run was in a copy of the last bytes.
+                try:
+                    far = braced.loads(doc + b" " * 200)
+                except braced.JSONDecodeError as e:
+                    far = None
+                    with pytest.raises(braced.JSONDecodeError) as near:
+                        braced.loads(doc)
+                    assert (e.msg, e.pos) == (near.value.msg, near.value.pos), doc
+                assert repr(far) == repr(want), doc
 
 
 def test_integers_beyond_64_bits_are_floats():
