@@ -76,6 +76,8 @@ thread_local! {
     static ERROR: Cell<Ptr> = const { Cell::new(null_mut()) };
     pub static SUBINTERPRETER: Cell<bool> = const { Cell::new(false) };
     pub static ON_CACHE: RefCell<Option<Rc<dyn Fn() -> bool>>> = const { RefCell::new(None) };
+    /// `_braced.fast_objects`
+    pub static FAST: RefCell<Vec<&'static str>> = RefCell::new(vec!["list", "dict", "gc"]);
     static ALIVE: RefCell<isize> = const { RefCell::new(0) };
 }
 pub fn alive() -> isize {
@@ -132,7 +134,40 @@ struct FullList {
 #[repr(C)]
 struct FullDict {
     head: DictObject,
+    /// What `PyDict_Next` sees, with nulls where an entry was deleted. The key table has the same.
     entries: Vec<(Ptr, Ptr)>,
+}
+/// Number of bytes of the hash table, which nobody reads.
+const INDEX_BYTES: usize = 8;
+fn table_layout(entries: usize) -> Layout {
+    Layout::from_size_align(size_of::<DictKeys>() + INDEX_BYTES + 16 * entries, 8).unwrap()
+}
+/// A table for `entries`, as long as it says and not a byte longer. In dicts of two entries and more, one has
+/// been deleted.
+unsafe fn dict_table(entries: &[(Ptr, Ptr)]) -> (*const DictKeys, Vec<(Ptr, Ptr)>) {
+    let mut all = entries.to_vec();
+    if all.len() > 1 {
+        all.insert(all.len() % 3, (null_mut(), null_mut()));
+    }
+    unsafe {
+        let exact = entries.iter().all(|e| (*e.0).ty == &raw mut PyUnicode_Type);
+        let keys = alloc(table_layout(all.len())).cast::<DictKeys>();
+        keys.write(DictKeys {
+            refcnt: 1,
+            log2_size: 3,
+            log2_index_bytes: INDEX_BYTES.trailing_zeros() as u8,
+            kind: if exact { KEYS_UNICODE } else { 0 },
+            version: 0,
+            usable: 0,
+            entries: all.len() as isize,
+        });
+        let first = keys.add(1).cast::<u8>().add(INDEX_BYTES).cast::<[Ptr; 2]>();
+        for (i, e) in all.iter().enumerate() {
+            // an entry of the other kind is larger; nobody may look at these
+            first.add(i).write(if exact { [e.0, e.1] } else { [core::ptr::without_provenance_mut(8); 2] });
+        }
+        (keys, all)
+    }
 }
 
 /// An object of `size` bytes, aligned to 8, uninitialised except for its head.
@@ -297,8 +332,12 @@ pub unsafe fn dict(entries: &[(Ptr, Ptr)]) -> Ptr {
 pub unsafe fn dict_of(entries: &[(Ptr, Ptr)], ty: *mut Type) -> Ptr {
     unsafe {
         let o = new(size_of::<FullDict>(), ty).cast::<FullDict>();
+        let (keys, all) = dict_table(entries);
         (&raw mut (*o).head.used).write(entries.len() as isize);
-        (&raw mut (*o).entries).write(entries.to_vec());
+        (&raw mut (*o).head.tag).write(0);
+        (&raw mut (*o).head.keys).write(keys);
+        (&raw mut (*o).head.values).write(null());
+        (&raw mut (*o).entries).write(all);
         o.cast()
     }
 }
@@ -307,9 +346,12 @@ pub unsafe fn dict_of(entries: &[(Ptr, Ptr)], ty: *mut Type) -> Ptr {
 pub unsafe fn dict_set(o: Ptr, entries: &[(Ptr, Ptr)]) {
     unsafe {
         let d = o.cast::<FullDict>();
-        let old = core::mem::replace(&mut (*d).entries, entries.to_vec());
+        let (keys, all) = dict_table(entries);
+        let old_keys = core::mem::replace(&mut (*d).head.keys, keys);
+        let old = core::mem::replace(&mut (*d).entries, all);
         (*d).head.used = entries.len() as isize;
-        for (k, v) in old {
+        dealloc(old_keys.cast_mut().cast(), table_layout(old.len()));
+        for (k, v) in old.into_iter().filter(|e| !e.0.is_null()) {
             Py_DecRef(k);
             Py_DecRef(v);
         }
@@ -414,6 +456,7 @@ pub unsafe fn Py_DecRef(o: Ptr) {
             head + 8 * n
         } else if flags == FLAG_DICT {
             dict_set(o, &[]);
+            dealloc((*o.cast::<DictObject>()).keys.cast_mut().cast(), table_layout(0));
             core::ptr::drop_in_place(&raw mut (*o.cast::<FullDict>()).entries);
             size_of::<FullDict>()
         } else if t == &raw mut PyBytes_Type {
@@ -487,12 +530,12 @@ unsafe fn text(o: Ptr) -> String {
 pub unsafe fn PyDict_Next(d: Ptr, pos: *mut isize, k: *mut Ptr, v: *mut Ptr) -> c_int {
     unsafe {
         let entries = &(*d.cast::<FullDict>()).entries;
-        match entries.get(*pos as usize) {
-            None => 0,
-            Some(e) => {
+        loop {
+            let Some(e) = entries.get(*pos as usize) else { return 0 };
+            *pos += 1;
+            if !e.0.is_null() {
                 (*k, *v) = *e;
-                *pos += 1;
-                1
+                return 1;
             }
         }
     }
@@ -500,7 +543,7 @@ pub unsafe fn PyDict_Next(d: Ptr, pos: *mut isize, k: *mut Ptr, v: *mut Ptr) -> 
 /// Keys that are instances have their `__eq__` called first, as if their hash collided.
 pub unsafe fn PyDict_Contains(d: Ptr, key: Ptr) -> c_int {
     unsafe {
-        let keys: Vec<Ptr> = (*d.cast::<FullDict>()).entries.iter().map(|e| e.0).collect();
+        let keys: Vec<Ptr> = (*d.cast::<FullDict>()).entries.iter().map(|e| e.0).filter(|k| !k.is_null()).collect();
         for k in keys {
             if (*k).ty == &raw mut PyUnicode_Type {
                 if text(k) == text(key) {
@@ -553,7 +596,12 @@ pub unsafe fn PyImport_ImportModule(name: *const c_char) -> Ptr {
         match CStr::from_ptr(name).to_str().unwrap() {
             "braced._braced" => instance(
                 &raw mut OtherType,
-                &[("JSONEncodeError", encode_error), ("Fragment", object(&raw mut FragmentType))],
+                &[
+                    ("JSONEncodeError", encode_error),
+                    ("Fragment", object(&raw mut FragmentType)),
+                    ("fast_objects", Rc::new(|_| tuple(&FAST.with_borrow(|f| f.iter().map(|s| str(s)).collect::<Vec<_>>())))),
+                    ("__dict__", Rc::new(|_| dict(&[(str("a"), str("b")), (str("c"), int(1))]))),
+                ],
             ),
             // the marker can be any object
             "dataclasses" => instance(&raw mut OtherType, &[("_FIELD", object(&raw mut NoneType))]),
@@ -656,6 +704,10 @@ pub unsafe fn PyException_SetCause(e: Ptr, cause: Ptr) {
 }
 pub unsafe fn PyModule_New(_: *const c_char) -> Ptr {
     unsafe { other() }
+}
+pub unsafe fn PyObject_SetAttrString(_: Ptr, _: *const c_char, v: Ptr) -> c_int {
+    unsafe { assert_eq!((*v).ty, &raw mut PyBool_Type) };
+    0
 }
 pub unsafe fn PyModuleDef_Init(def: *mut ModuleDef) -> Ptr {
     def.cast()

@@ -23,6 +23,7 @@ unsafe extern "C" {
     pub static mut PyBytes_Type: Type;
     pub static mut _Py_NoneStruct: Object;
     pub static mut _Py_TrueStruct: Object;
+    pub static mut _Py_FalseStruct: Object;
     pub static mut PyExc_RuntimeError: Ptr;
     pub static mut PyExc_RecursionError: Ptr;
     pub static mut PyExc_SystemError: Ptr;
@@ -70,6 +71,7 @@ unsafe extern "C" {
     pub fn PyException_GetTraceback(e: Ptr) -> Ptr;
     pub fn PyException_SetCause(e: Ptr, cause: Ptr);
     pub fn PyModule_New(name: *const c_char) -> Ptr;
+    pub fn PyObject_SetAttrString(o: Ptr, name: *const c_char, v: Ptr) -> c_int;
     pub fn PyModuleDef_Init(def: *mut ModuleDef) -> Ptr;
     pub fn PyInterpreterState_Get() -> *mut Interpreter;
     pub fn PyInterpreterState_Main() -> *mut Interpreter;

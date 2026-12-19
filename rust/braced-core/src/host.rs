@@ -198,6 +198,10 @@ pub trait Host {
         pos: &mut DictPos,
     ) -> Option<(Self::Ref<'q, Any>, Self::Ref<'q, Any>)>;
 
+    /// The entries as they are now, with `None` where one was deleted; like [`Host::list_items`]. The index
+    /// after an entry is the [`DictPos`] after it. Not for every dict, but those without are read by [`Host::dict_next`].
+    fn dict_entries<'q>(&'q self, dict: &'q Self::Held<Dict>) -> Option<Entries<'q, Self>>;
+
     /// `Ascii` or `Str`.
     fn str_value<'q>(&'q self, r: Self::Ref<'q, Str>) -> Value<'q, Self>;
     /// The same object if it is a string (not a subclass).
@@ -237,6 +241,9 @@ pub trait Host {
     fn enter_native(&mut self) -> Result<(), Self::Error>;
     fn leave_native(&mut self);
 }
+
+/// Keys and values, see [`Host::dict_entries`].
+pub type Entries<'q, H> = &'q [[Option<<H as Host>::Ref<'q, Any>>; 2]];
 
 #[derive(Default)]
 pub struct DictPos(pub isize);

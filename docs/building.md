@@ -185,7 +185,8 @@ On musl, the functions that unwind a Rust panic are linked statically, so that t
 
 `loads` fills new lists and dicts directly only on CPython releases that are listed in `BR_TESTED_RELEASES` in
 [`fastobj.h`](../csrc/loads/fastobj.h). **Both** the release used for the build and the one at run time must be listed.
-A wheel built with an unlisted release works everywhere, with the slower way of building objects.
+A wheel built with an unlisted release works everywhere, with the slower way of building objects. `dumps` reads the
+entries of dicts directly under the same condition.
 
 ```sh
 python -c "import braced; print(braced._braced.fast_objects, dict(braced._braced.fast_objects_off))"

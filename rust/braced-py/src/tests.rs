@@ -441,6 +441,52 @@ fn hostile() {
     }
 }
 
+/// Dicts are only read directly if `_braced` says so, and if that finds what the exported function does.
+#[test]
+fn dict_layout() {
+    use crate::object::{DictLayout, Gil, Owed, Owned};
+    let _s = Session::new();
+    let owed = Owed::new();
+    unsafe {
+        let mut gil = Gil::assume(&owed);
+        let mut check = |fast: Ptr, d: Ptr| {
+            let (fast, d) = (Owned::new(fast).unwrap(), Owned::new(d).unwrap());
+            let r = DictLayout::check(fast.borrow(&gil), d.borrow(&gil)).is_some();
+            gil.discard(fast);
+            gil.discard(d);
+            r
+        };
+        let names = || tuple(&[str("list"), str("dict")]);
+        let usual = || dict(&[(str("a"), int(1)), (str("b"), str("c")), (str("d"), none())]);
+        assert_eq!(check(names(), usual()), crate::layout::DICT_ENTRIES);
+        assert!(!check(tuple(&[]), usual()));
+        assert!(!check(tuple(&[str("list"), str("gc"), int(1)]), usual()));
+        assert!(!check(str("dict"), usual()));
+        assert!(!check(names(), list(&[])));
+        assert!(!check(names(), dict(&[])));
+        assert!(!check(names(), dict(&[(str("a"), int(1)), (int(1), int(1))])));
+        // something in the table differs from what the exported function says
+        for what in 0..3 {
+            let d = usual();
+            let (other, head) = (usual(), d.cast::<crate::layout::DictObject>());
+            let theirs = other.cast::<crate::layout::DictObject>();
+            match what {
+                0 => core::mem::swap(&mut (*head).keys, &mut (*theirs).keys),
+                1 => (*head).used = 2,
+                _ => (*(*head).keys.cast_mut()).entries = 3,
+            }
+            assert!(!check(names(), own(d)));
+            match what {
+                0 => core::mem::swap(&mut (*head).keys, &mut (*theirs).keys),
+                1 => (*head).used = 3,
+                _ => (*(*head).keys.cast_mut()).entries = 4,
+            }
+            Py_DecRef(d);
+            Py_DecRef(other);
+        }
+    }
+}
+
 /// `default` callbacks with a known outcome.
 #[test]
 fn default_frees() {

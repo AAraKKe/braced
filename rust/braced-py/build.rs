@@ -66,6 +66,34 @@ const CONSTANTS: &[(&str, &str)] = &[
     ("MOD_INTERPRETERS", "MOD_INTERPRETERS_VALUE"),
 ];
 
+/// The same for what is in CPython's private headers; written to `layout_dict.rs`.
+const DICT_CONSTANTS: &[(&str, &str)] = &[
+    ("DICT_KEYS", "offsetof(PyDictObject, ma_keys)"),
+    ("DICT_VALUES", "offsetof(PyDictObject, ma_values)"),
+    ("KEYS", "sizeof(PyDictKeysObject)"),
+    ("KEYS_INDICES", "offsetof(PyDictKeysObject, dk_indices)"),
+    ("KEYS_LOG2_INDEX_BYTES", "offsetof(PyDictKeysObject, dk_log2_index_bytes)"),
+    ("KEYS_KIND", "offsetof(PyDictKeysObject, dk_kind)"),
+    ("KEYS_ENTRIES", "offsetof(PyDictKeysObject, dk_nentries)"),
+    ("KIND_UNICODE", "DICT_KEYS_UNICODE"),
+    ("KEYS_ENTRY", "sizeof(PyDictUnicodeEntry)"),
+    ("KEYS_ENTRY_KEY", "offsetof(PyDictUnicodeEntry, me_key)"),
+    ("KEYS_ENTRY_VALUE", "offsetof(PyDictUnicodeEntry, me_value)"),
+    (
+        "KEYS_FIELD_SIZES",
+        "sizeof(((PyDictObject *)0)->ma_keys) << 24 | sizeof(((PyDictKeysObject *)0)->dk_log2_index_bytes) << 16 | \
+         sizeof(((PyDictKeysObject *)0)->dk_kind) << 8 | sizeof(((PyDictKeysObject *)0)->dk_nentries)",
+    ),
+];
+
+const PRIVATE_PRELUDE: &str = r#"
+#define Py_BUILD_CORE_MODULE 1
+#include <stddef.h>
+#include <stdio.h>
+#include <Python.h>
+#include "internal/pycore_dict.h"
+"#;
+
 const PRELUDE: &str = r#"
 #include <stddef.h>
 #include <stdio.h>
@@ -91,6 +119,7 @@ const OLDEST: u32 = 10;
 const NEWEST: u32 = 15;
 
 fn main() {
+    println!("cargo::rustc-check-cfg=cfg(dict_entries)");
     println!("cargo::rerun-if-env-changed=BRACED_PYTHON_INCLUDE");
     println!("cargo::rerun-if-env-changed=BRACED_MIRI_MINOR");
     println!("cargo::rerun-if-env-changed=CC");
@@ -117,30 +146,42 @@ fn main() {
     let include = env::var("BRACED_PYTHON_INCLUDE").expect("set BRACED_PYTHON_INCLUDE, see rust/build.sh");
     let header = fs::read_to_string(format!("{include}/patchlevel.h")).expect("patchlevel.h");
     let minor = header.lines().find_map(|l| l.strip_prefix("#define PY_MINOR_VERSION"));
-    set_version(minor.and_then(|v| v.trim().parse().ok()).expect("PY_MINOR_VERSION"));
+    let minor = minor.and_then(|v| v.trim().parse().ok()).expect("PY_MINOR_VERSION");
+    set_version(minor);
 
     let out = env::var("OUT_DIR").unwrap();
     let out = Path::new(&out);
     let cc = env::var("CC").unwrap_or("cc".into());
 
-    let mut c = format!("{PRELUDE}\nint main(void) {{\n");
-    for (name, expr) in CONSTANTS {
-        c += &format!("printf(\"pub const {name}: usize = %zu;\\n\", (size_t)({expr}));\n");
+    evaluate(&cc, &include, PRELUDE, CONSTANTS, out, "layout_c");
+    // Key tables have this form since 3.11. Without the headers, dicts are read through the API.
+    if minor >= 11 && Path::new(&include).join("internal/pycore_dict.h").exists() {
+        evaluate(&cc, &include, PRIVATE_PRELUDE, DICT_CONSTANTS, out, "layout_dict");
+        println!("cargo::rustc-cfg=dict_entries");
     }
-    c += "return 0; }\n";
-    fs::write(out.join("layout.c"), c).unwrap();
-    let mut cmd = Command::new(&cc);
-    // optimised, so that unused inline functions of the headers disappear
-    cmd.args(["-std=c11", "-O1", "-w", "-I", &include, "-o"]).arg(out.join("layout")).arg(out.join("layout.c"));
-    assert!(cmd.status().is_ok_and(|s| s.success()), "src/layout.rs does not know this Python");
-    let consts = Command::new(out.join("layout")).output().expect("run the layout program").stdout;
-    fs::write(out.join("layout_c.rs"), consts).unwrap();
 
     fs::write(out.join("sys.c"), format!("{PRELUDE}\n{}", declarations())).unwrap();
     let mut cmd = Command::new(&cc);
     cmd.args(["-std=c11", "-fsyntax-only", "-w", "-Werror=incompatible-pointer-types"]);
     cmd.args(["-Werror=int-conversion", "-Werror=implicit-function-declaration", "-I", &include]);
     assert!(cmd.arg(out.join("sys.c")).status().is_ok_and(|s| s.success()), "src/sys.rs does not match Python.h");
+}
+
+/// Writes `name.rs` with the values of `constants`.
+fn evaluate(cc: &str, include: &str, prelude: &str, constants: &[(&str, &str)], out: &Path, name: &str) {
+    let mut c = format!("{prelude}\nint main(void) {{\n");
+    for (name, expr) in constants {
+        c += &format!("printf(\"pub const {name}: usize = %zu;\\n\", (size_t)({expr}));\n");
+    }
+    c += "return 0; }\n";
+    let (source, program) = (out.join(name).with_extension("c"), out.join(name));
+    fs::write(&source, c).unwrap();
+    let mut cmd = Command::new(cc);
+    // optimised, so that unused inline functions of the headers disappear
+    cmd.args(["-std=c11", "-O1", "-w", "-I", include, "-o"]).arg(&program).arg(source);
+    assert!(cmd.status().is_ok_and(|s| s.success()), "src/layout.rs does not know this Python");
+    let consts = Command::new(&program).output().expect("run the layout program").stdout;
+    fs::write(program.with_extension("rs"), consts).unwrap();
 }
 
 fn set_version(minor: u32) {

@@ -77,7 +77,31 @@ pub struct TupleObject {
 pub struct DictObject {
     pub ob: Object,
     pub used: isize,
+    pub tag: u64,
+    pub keys: *const DictKeys,
+    /// Null, unless the dict shares its keys with others and has only the values for itself.
+    pub values: *const c_void,
 }
+/// The private part of a dict, see `object::DictLayout`.
+/// Followed by a hash table of `1 << log2_index_bytes` bytes and the entries in the order of insertion.
+#[repr(C)]
+pub struct DictKeys {
+    pub refcnt: isize,
+    pub log2_size: u8,
+    pub log2_index_bytes: u8,
+    pub kind: u8,
+    pub version: u32,
+    pub usable: isize,
+    pub entries: isize,
+}
+/// The kind with entries of a key and a value, for keys that are exactly `str`. Others have a hash, too.
+pub const KEYS_UNICODE: u8 = 1;
+
+/// Whether the layout of `DictKeys` is known: since 3.11, and if the private headers are there.
+#[cfg(not(miri))]
+pub const DICT_ENTRIES: bool = check::DICT_ENTRIES;
+#[cfg(miri)]
+pub const DICT_ENTRIES: bool = cfg!(py311);
 #[repr(C)]
 pub struct BytesObject {
     pub ob: Var,
@@ -180,6 +204,27 @@ mod check {
     mod c {
         include!(concat!(env!("OUT_DIR"), "/layout_c.rs"));
     }
+    #[cfg(dict_entries)]
+    mod private {
+        use super::super::*;
+        use core::mem::{offset_of, size_of};
+        include!(concat!(env!("OUT_DIR"), "/layout_dict.rs"));
+        const _: () = assert!(
+            offset_of!(DictObject, keys) == DICT_KEYS
+                && offset_of!(DictObject, values) == DICT_VALUES
+                && size_of::<DictKeys>() == KEYS
+                && KEYS == KEYS_INDICES
+                && offset_of!(DictKeys, log2_index_bytes) == KEYS_LOG2_INDEX_BYTES
+                && offset_of!(DictKeys, kind) == KEYS_KIND
+                && offset_of!(DictKeys, entries) == KEYS_ENTRIES
+                && super::super::KEYS_UNICODE as usize == KIND_UNICODE
+                && KEYS_ENTRY == 16
+                && KEYS_ENTRY_KEY == 0
+                && KEYS_ENTRY_VALUE == 8
+                && KEYS_FIELD_SIZES == 0x0801_0108
+        );
+    }
+    pub const DICT_ENTRIES: bool = cfg!(dict_entries);
     macro_rules! same {
         ($($c:ident = $rust:expr;)*) => { $(const _: () = assert!($rust == c::$c, stringify!($c));)* };
     }

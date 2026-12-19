@@ -642,10 +642,12 @@ impl<'b, H: Host> State<'b, '_, H> {
         free = self.sink.byte(free, pre)?;
         let mut c = b'{';
         let mut pos = DictPos::default();
+        // No foreign code runs between leaves, so until then the dict needs no second look.
+        let mut entries = self.host.dict_entries(dict);
         for _ in 0..n {
             let (mut pre, mut colon, nested);
             (pre, colon) = (c, b':');
-            let Some((key, value)) = self.host.dict_next(dict, &mut pos) else { break };
+            let Some((key, value)) = next_entry(self.host, dict, entries, &mut pos) else { break };
             let key = self.host.value(key);
             if !FAST {
                 if class && is_private(self.host, &key) {
@@ -667,6 +669,7 @@ impl<'b, H: Host> State<'b, '_, H> {
                 if self.host.dict_len(dict) != n {
                     return self.sink.fail(Error::DictResized);
                 }
+                entries = self.host.dict_entries(dict);
             }
             c = b',';
         }
@@ -686,8 +689,9 @@ impl<'b, H: Host> State<'b, '_, H> {
         let n = host.dict_len(dict);
         self.entries.try_reserve(n).map_err(|_| Fail)?;
         let mut pos = DictPos::default();
+        let entries = host.dict_entries(dict);
         for _ in 0..n {
-            let Some((key, value)) = host.dict_next(dict, &mut pos) else { break };
+            let Some((key, value)) = next_entry(host, dict, entries, &mut pos) else { break };
             let key = match host.as_str(key) {
                 Some(s) => Key::Str(host.hold(s)),
                 None if any_key => Key::Any(host.hold(key)),
@@ -1087,6 +1091,25 @@ impl<'b, H: Host> State<'b, '_, H> {
         let r = r.and_then(|(free, colon)| self.held(free, &value, colon));
         self.release(value);
         Ok((r?, b','))
+    }
+}
+
+/// The next entry of `dict`; `entries` is what [`Host::dict_entries`] returns for it now.
+#[inline(always)]
+#[allow(clippy::type_complexity)]
+fn next_entry<'q, H: Host>(
+    host: &'q H,
+    dict: &'q H::Held<host::Dict>,
+    entries: Option<host::Entries<'q, H>>,
+    pos: &mut DictPos,
+) -> Option<(H::Ref<'q, Any>, H::Ref<'q, Any>)> {
+    let Some(entries) = entries else { return host.dict_next(dict, pos) };
+    loop {
+        let &[key, value] = entries.get(pos.0 as usize)?;
+        pos.0 += 1;
+        if let (Some(key), Some(value)) = (key, value) {
+            return Some((key, value));
+        }
     }
 }
 

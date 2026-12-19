@@ -85,11 +85,11 @@ The compiler does not check the memory safety of `unsafe` Rust, so its amount an
 
 | Crate | Code lines | `unsafe` blocks | Lines in them | Used for |
 |---|---|---|---|---|
-| `braced-core` | 2160 | 0 | 0 | forbidden by the compiler |
+| `braced-core` | 2182 | 0 | 0 | forbidden by the compiler |
 | `braced-tables` | 654 | 0 | 0 | two `unsafe` attributes that place constant tables |
 | `braced-simd` | 399 | 30 | 75 | NEON instructions |
-| `braced-py` | 1882 | 88 | 230 | CPython: 68 in `object.rs`, 11 in `lib.rs`, 6 in `sys.rs`, 3 in `stack.rs` |
-| Total | 5095 | 118 | 305 | |
+| `braced-py` | 1982 | 90 | 250 | CPython: 69 in `object.rs`, 12 in `lib.rs`, 6 in `sys.rs`, 3 in `stack.rs` |
+| Total | 5217 | 120 | 325 | |
 
 There are also 18 `unsafe fn` and 4 `unsafe impl`. The numbers describe the current source; run the script for
 those of another version. The invariants that the blocks rely on are listed at the top of
@@ -123,11 +123,12 @@ What is **not** guaranteed:
 - **The C half is C.** `loads`, the exceptions and `Fragment` have no compiler-enforced memory safety. They
   rely on a small set of written rules for reading, on tests, on fuzzing and on sanitizers.
 - **Fast objects depend on CPython internals.** On listed releases `loads` writes to private structures of
-  CPython. The list of releases, the check against the headers and the self-test are there to detect a change,
-  but they cannot prove that there is none. `BRACED_SAFE_OBJECTS=1` turns this off at run time.
+  CPython, and `dumps` reads the entries of dicts from them. The list of releases, the check against the headers and
+  the self-test are there to detect a change, but they cannot prove that there is none. `BRACED_SAFE_OBJECTS=1`
+  turns both off at run time.
 - **`dumps` reads CPython's structures on every supported version.** The layouts are compared with the headers
-  during the build and in part at import. Unlike `loads`, `dumps` has no list of tested patch releases and no
-  slower path to fall back to.
+  during the build and in part at import. Except for the entries of dicts, `dumps` has no list of tested patch
+  releases and no slower path to fall back to.
 - **`unsafe` Rust is reviewed, not proven.** One example: `braced-py` delays taking some references and must
   take them before any Python code runs. The borrow checker does not see a forgotten call there.
 - **Sanitizers do not cover the Rust module** in the standard setup, and Miri runs the portable code instead
