@@ -249,6 +249,7 @@ only for the same type with the same `tp_version_tag`. CPython takes this number
 the type or of one of its bases changes, or the bases themselves, and does not give it to a type again. So Python code
 that runs in the middle of a call cannot make an answer wrong. The metaclass is tested each time, because the number stays
 the same when it changes. What belongs to an instance is never remembered, nor is the content of `__dataclass_fields__`.
+Neither are subclasses of `str`, `int`, `list` and `dict`: whether they count as dataclasses depends on the options.
 
 Python 3.10 starts again at the first number after 2<sup>32</sup> of them. That many changes do not happen between two
 objects of one call in practice: they would take minutes.

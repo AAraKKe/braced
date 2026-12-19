@@ -633,6 +633,27 @@ def test_class_that_changes_while_its_fields_are_looked_up():
     assert dumps([d, d, d], default=lambda o: "default") == b'[{"b":1},"default","default"]'
 
 
+@pytest.mark.parametrize("base,value,key", [(str, "k", b'"k"'), (int, 7, b'"7"')])
+def test_dataclass_that_is_a_subclass_of_a_json_type(base, value, key):
+    """With OPT_PASSTHROUGH_SUBCLASS an instance is a dataclass as a value, but a str or an int as a key."""
+
+    @dataclasses.dataclass(eq=False)
+    class Data(base):
+        a: int = 1
+
+        def __new__(cls, *args):
+            return super().__new__(cls, value)
+
+    d = Data()
+    as_value, as_key = b'{"a":1}', b"{" + key + b":0}"
+    for option in (braced.OPT_PASSTHROUGH_SUBCLASS, braced.OPT_PASSTHROUGH_SUBCLASS | braced.OPT_INDENT_2):
+        for doc, parts in [([d, {d: 0}, d, {d: 0}], [as_value, as_key] * 2), ([{d: 0}, d, {d: 0}], [as_key, as_value, as_key])]:
+            out = dumps(doc, option=option | braced.OPT_NON_STR_KEYS)
+            assert json.loads(out) == json.loads(b"[" + b",".join(parts) + b"]")
+    plain = json.dumps(value).encode()
+    assert dumps([d, {d: 0}, d], option=braced.OPT_NON_STR_KEYS) == b"[" + b",".join([plain, as_key, plain]) + b"]"
+
+
 def test_dicts_in_all_forms_without_private_structures():
     code = "import test_dumps_rs as t; t.test_dicts_in_all_forms(); t.test_dataclasses_with_shared_keys()"
     env = {**os.environ, "BRACED_SAFE_OBJECTS": "1", "PYTHONPATH": os.pathsep.join(sys.path)}

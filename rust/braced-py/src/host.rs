@@ -185,7 +185,7 @@ pub struct PyHost {
     known: &'static Known,
     default: Option<Owned<Any>>,
     entered: usize,
-    /// The last type that `classify` found to be a dataclass.
+    /// The last type that `classify` found to be a dataclass, if it would with any flags.
     dataclass: Option<TypeVersion>,
     /// What `fields` found out about the types of this call. Most instances in a document are of the same few
     /// types, and then need few lookups. Filled in by the first one, because most calls have none.
@@ -427,8 +427,9 @@ impl Host for PyHost {
     #[inline(never)]
     fn classify(&mut self, obj: &Owned<Any>, flags: u32) -> Result<Kind<Self>, HostError> {
         let known = self.known;
-        // Another metaclass is the one change of a type that leaves its version as it is.
-        if self.class_of(obj).is_some() && !self.is_enum(obj) {
+        // Another metaclass is the one change of a type that leaves its version as it is. The search for `EnumMeta`
+        // can run Python code, so it comes before the version is compared.
+        if self.classes.is_some() && !self.is_enum(obj) && self.class_of(obj).is_some() {
             return Ok(Kind::Dataclass); // OPT_PASSTHROUGH_DATACLASS is not set, or there would be no class
         }
         let version = obj.borrow(&self.gil).type_of().version();
@@ -467,7 +468,9 @@ impl Host for PyHost {
             return Ok(Kind::Enum);
         }
         if flags & flag::PASSTHROUGH_DATACLASS == 0 && self.type_has(obj, &known.names.dataclass_fields) {
-            self.dataclass = version;
+            // What a subclass of `str` or `int` is depends on the flags, which are others for keys.
+            let always = obj.borrow(&self.gil).subclass().is_none();
+            self.dataclass = if always { version } else { None };
             return Ok(Kind::Dataclass);
         }
         Ok(Kind::Unknown)
