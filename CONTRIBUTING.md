@@ -4,6 +4,8 @@ Bug reports and pull requests are welcome. **Do not report security problems in 
 [SECURITY.md](SECURITY.md) explains how to report them. A crash, a hang, a wrong result or an access outside an object
 counts as a security problem.
 
+The [code of conduct](CODE_OF_CONDUCT.md) applies everywhere in the project.
+
 Useful reading: [docs/architecture.md](docs/architecture.md) for the structure,
 [docs/security.md](docs/security.md) for the rules the code has to keep, [docs/building.md](docs/building.md) for all
 build switches.
@@ -106,6 +108,35 @@ Run code that may crash the interpreter, such as a reproducer or a test of broke
 that may crash belongs in a child process of its own, so that a crash is an exit status and not the end of the test run.
 The tests in [`tests/security`](tests/security) have helpers for that.
 
+## What runs on GitHub
+
+| Workflow | When | What |
+|---|---|---|
+| [`ci`](.github/workflows/ci.yml) | pull requests, pushes to `main`, by hand | all tests, sanitizers, Miri, short fuzzing, wheels for every platform and their sizes; not for pull requests: speed |
+| [`fuzz`](.github/workflows/fuzz.yml) | every week, by hand | long fuzzing |
+| [`audit`](.github/workflows/audit.yml) | every week, by hand | the workflow files, against lists of known problems |
+| [`release`](.github/workflows/release.yml) | tags `v*`, by hand as a dry run | [a release](.github/RELEASING.md) as a draft |
+| [`publish`](.github/workflows/publish.yml) | by hand, by the maintainer | upload of a release to PyPI |
+
+**Pull requests.** A pull request from a fork runs the complete `ci`, with a token that can only read and without secrets. The
+job `ok` sums it up and has to pass. For your first pull request, the maintainer has to start it. Nothing a pull request builds is
+used anywhere else.
+
+**In your fork.** GitHub keeps workflows off in a new fork until you enable them on its Actions tab. After that, `ci` needs no settings,
+variables or secrets, and runs on free machines only. It starts for pushes to the `main` of your fork and for pull requests
+within it. To test another branch before you open a pull request, choose **Run workflow** on the page of `ci`, or:
+
+```sh
+gh workflow run ci.yml --repo YOU/braced --ref YOUR-BRANCH -f platforms=linux      # or none, linux-macos, all
+```
+
+The weekly workflows stay off in a fork unless you enable each one. `release` ignores tags there, and `publish` can do nothing without
+the environment and the project on PyPI that only this repository has.
+
+**Locked packages.** CI installs the Python packages for the build and the tests from `tools/ci/requirements-*.txt`, with exact versions and
+checksums. If you change a group in `pyproject.toml`, run `make locks` (it needs [`uv`](https://docs.astral.sh/uv/)) and commit the result; CI fails
+otherwise.
+
 ## What a change must come with
 
 For every change:
@@ -113,6 +144,7 @@ For every change:
 - A test that fails without it.
 - `make test` and orjson's test suite pass.
 - One subject per pull request. Update the documentation if behaviour, options or switches change.
+- An entry under "Unreleased" in [CHANGELOG.md](CHANGELOG.md) if users will notice the change. Do not change the version number.
 
 ### `loads` and the other C code (`csrc/`)
 

@@ -162,7 +162,8 @@ The sdist contains everything needed to build the package, and braced's tests. T
 orjson's test suite and the benchmark documents, which `tools/fetch_test_data.py` downloads with `git`. The harness in
 `verify/` and the documentation are not in it either.
 
-The version number is in `pyproject.toml` and nowhere else; `setup.py` passes it to the compiler.
+The version number is in `pyproject.toml` and nowhere else; `setup.py` passes it to the compiler. Before a release it is
+the number of the version in development, so a build from Git has no mark of its own.
 
 Released wheels are built with [cibuildwheel](https://cibuildwheel.pypa.io), configured in `pyproject.toml`:
 
@@ -178,6 +179,9 @@ structures that it does not cover. After the build,
 - [`tools/test_installed.py`](../tools/test_installed.py) runs the test suite and orjson's suite against the
   installed wheel, and
 - [`tools/check_wheel.py`](../tools/check_wheel.py) checks its contents.
+
+CI builds and tests them with the exact versions of `setuptools`, `pytest` and the other Python packages in
+`tools/ci/requirements-*.txt`. How a release is made from these wheels, and how to verify one, is in [releases.md](releases.md).
 
 On musl, the functions that unwind a Rust panic are linked statically, so that the wheel needs no `libgcc_s`.
 

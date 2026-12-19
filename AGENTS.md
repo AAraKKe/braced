@@ -73,7 +73,8 @@ generator. Do not turn off a check to gain speed.
   also run the fuzzing harness.
 - For a claim about speed, include the output of `bench/bench.py` from before and after, and name the processor and the Python version.
 - Say what you ran and what you did not run. Do not report a check as passed if you did not see it pass.
-- One subject per pull request. Update the documentation if behaviour, options or switches change.
+- One subject per pull request. Update the documentation if behaviour, options or switches change, and list what users will
+  notice under "Unreleased" in `CHANGELOG.md`.
 
 ## Security problems
 
