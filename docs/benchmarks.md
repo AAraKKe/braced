@@ -98,8 +98,8 @@ Above 1 the library is faster than orjson, below 1 it is slower; 2 means half th
 
 - In one process, the ratio of a case is the **median** over the rounds of the ratio of the two batches of the same round. Batches
   of the same round run right after each other, so a machine that becomes slower for a while affects both. The median ignores
-  rounds in which something interrupted one of them. The fastest batch, which is often used instead, depends on short
-  moments in which the processor runs at a higher frequency, and is biased if one library needs longer batches than the other.
+  rounds in which something interrupted one of them. Other choices, among them the fastest batch, gave nearly the same results
+  in a trial with 16 jobs.
 - In one job, it is the geometric mean over the processes.
 - For several jobs, it is the geometric mean over the jobs.
 
