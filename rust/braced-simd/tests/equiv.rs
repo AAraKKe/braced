@@ -53,6 +53,7 @@ fn bytes() {
         let one: [u8; 16] = core::array::from_fn(|k| if k == n % 17 { 0xff } else { 0 });
         assert_eq!((A::load(&one).any(), B::load(&one).any()), (n % 17 < 16, n % 17 < 16));
         assert_eq!(A::load(&one).nibbles(), B::load(&one).nibbles());
+        assert_eq!((A::load(&one).bits(), B::load(&one).bits()), ((1u32 << n % 17) as u16, (1u32 << n % 17) as u16));
         assert_eq!(p.low_half(), q.low_half());
         assert_eq!(p.high_half(), q.high_half());
         assert_eq!(a(p.lookup(A::load(&i))), b(q.lookup(B::load(&i))));

@@ -129,6 +129,10 @@ fn utf8_long<'b, M: Memory>(out: &mut Out<'b, M>, mut free: Free<'b>, s: &[u8], 
     *end = b'"';
     let clean = copy_clean(d, s);
     match s.last_chunk() {
+        Some(last) if clean < n && n <= 32 => match s.first_chunk() {
+            Some(first) => escaped_two(out, &mut free[2..], first, last, n),
+            None => Err(Fail),
+        },
         Some(last) if clean < n => escaped_tail(out, &mut free[2 + clean..], &s[clean..], last),
         _ => Ok(&mut free[size..]),
     }
@@ -155,11 +159,11 @@ fn copy_ends<const N: usize>(d: &mut [u8], s: &[u8]) -> Option<bool> {
     Some(!a.or(b).any())
 }
 
-/// The first escape in the first and the last `N <= 32` bytes, which together are all of `s`.
+/// The first escape in the first and the last 32 bytes, which together are all of `s`.
 #[inline(always)]
-fn find_in_ends<const N: usize>(s: &[u8]) -> usize {
-    let (Some(a), Some(b)) = (s.first_chunk::<N>(), s.last_chunk::<N>()) else { return 0 };
-    (mask(a) | mask(b) << (s.len() - N & 63)).trailing_zeros() as usize
+fn find_in_ends(s: &[u8]) -> usize {
+    let (Some(a), Some(b)) = (s.first_chunk::<32>(), s.last_chunk::<32>()) else { return 0 };
+    (mask(a) | mask(b) << (s.len() - 32 & 63)).trailing_zeros() as usize
 }
 
 /// One bit for each of up to 64 bytes: whether it needs an escape.
@@ -168,16 +172,17 @@ fn mask(s: &[u8]) -> u64 {
     s.as_chunks().0.iter().rev().fold(0, |m, s| m << 16 | U8x16::load(s).escapes().bits() as u64)
 }
 
-/// Copies `s` to `d` (same length, more than 16) up to the first byte that needs an escape, and
-/// returns how many bytes that are. What is in the rest of `d` is arbitrary.
+/// Copies `s` to `d` (same length, more than 16) and returns how many bytes are known to need no escape:
+/// all, or those before the first that does, or 0. What is in the rest of `d` is arbitrary.
 #[inline(always)]
 fn copy_clean(d: &mut [u8], s: &[u8]) -> usize {
     let n = s.len();
     if n <= 32 {
-        return if copy_ends::<16>(d, s) == Some(true) { n } else { find_in_ends::<16>(s) };
+        // Not worth a search: at most one of two blocks would be saved.
+        return if copy_ends::<16>(d, s) == Some(true) { n } else { 0 };
     }
     if n <= 64 {
-        return if copy_ends::<32>(d, s) == Some(true) { n } else { find_in_ends::<32>(s) };
+        return if copy_ends::<32>(d, s) == Some(true) { n } else { find_in_ends(s) };
     }
     let mut done = 0;
     for (d, s) in d.as_chunks_mut::<64>().0.iter_mut().zip(s.as_chunks().0) {
@@ -191,22 +196,20 @@ fn copy_clean(d: &mut [u8], s: &[u8]) -> usize {
 }
 
 /// A string of `n <= 16` bytes, in `v`, with escapes.
+#[cold] // Most strings are clean, so those get the straight path in the loops that call this.
 #[inline(never)]
 fn escaped<'b, M: Memory>(out: &mut Out<'b, M>, free: Free<'b>, v: U8x16, n: usize, pre: u8) -> Step<'b> {
     Ok(token!(out, free, 2 + ESCAPED + 1, |t| {
         let [p, q, t @ ..] = t;
         *p = pre;
         *q = b'"';
-        let end = t.first_chunk_mut().map_or(0, |d| escape_block(d, v, n));
+        let end = t.first_chunk_mut().map_or(0, |d| escape_block(d, v, n, v.escapes().bits()));
         t[end] = b'"';
         end + 3
     }))
 }
 
 /// Copies whole blocks of 16 bytes up to the first one that needs an escape, and returns their length.
-///
-/// Not the exact position as in [`copy_clean`]: with that, the next load would have to wait for the result
-/// of the search, which takes longer than the search.
 #[inline(always)]
 fn copy_blocks(d: &mut [u8], s: &[u8]) -> usize {
     let mut done = 0;
@@ -225,46 +228,75 @@ fn copy_blocks(d: &mut [u8], s: &[u8]) -> usize {
     done
 }
 
-/// Writes `s`, which begins with a byte that needs an escape and is the end of a string of more than
-/// 16 bytes, and the closing quote. `last` are the last bytes of that string.
+/// Writes `s`, the end of a string of more than 16 bytes, and the closing quote. `last` are the last bytes
+/// of that string.
+///
+/// It goes from block to block of 16 bytes, not from escape to escape: with that, the next load would have to
+/// wait for the search of the escape, which takes longer than all the rest.
 #[inline(never)]
 fn escaped_tail<'b, M: Memory>(out: &mut Out<'b, M>, mut free: Free<'b>, mut s: &[u8], last: &[u8; 16]) -> Step<'b> {
-    // Escapes tend to be close to each other, so the 16 bytes from the first one on are done in one go.
     while let Some((b, rest)) = s.split_first_chunk() {
-        free = token!(out, free, ESCAPED, |t| escape_block(t, U8x16::load(b), 16));
-        // Clean text needs no more space than it has itself.
-        if free.len() < rest.len() {
-            free = out.grow(free, rest.len())?;
+        let v = U8x16::load(b);
+        let bad = v.escapes().bits();
+        if bad != 0 {
+            free = token!(out, free, ESCAPED, |t| escape_block(t, v, 16, bad));
+            s = rest;
+            continue;
         }
-        let clean = copy_blocks(free, rest);
-        (free, s) = (&mut free[clean..], &rest[clean..]);
+        // Clean text needs no more space than it has itself.
+        if free.len() < s.len() {
+            free = out.grow(free, s.len())?;
+        }
+        let Some((d, after)) = free.split_first_chunk_mut() else { return Err(Fail) };
+        v.store(d);
+        let clean = copy_blocks(after, rest);
+        (free, s) = (&mut after[clean..], &rest[clean..]);
     }
     let n = s.len();
     let v = U8x16::load(last).lookup(shift(16 - n));
     Ok(token!(out, free, ESCAPED + 1, |t| {
-        let end = t.first_chunk_mut().map_or(0, |d| escape_block(d, v, n));
+        let end = t.first_chunk_mut().map_or(0, |d| escape_rest(d, v, n));
         t[end] = b'"';
         end + 1
     }))
 }
 
+/// The same for a whole string of 17 to 32 bytes.
+#[inline(never)]
+fn escaped_two<'b, M: Memory>(out: &mut Out<'b, M>, free: Free<'b>, first: &[u8; 16], last: &[u8; 16], n: usize) -> Step<'b> {
+    Ok(token!(out, free, 2 * ESCAPED + 1, |t| {
+        let v = U8x16::load(first);
+        let mut end = t.first_chunk_mut().map_or(0, |d| escape_block(d, v, 16, v.escapes().bits()));
+        let v = U8x16::load(last).lookup(shift(32 - n & 15));
+        end += t[end..].first_chunk_mut().map_or(0, |d| escape_rest(d, v, n - 16));
+        t[end] = b'"';
+        end + 1
+    }))
+}
+
+/// The last bytes of a string that has escapes. Usually there are none in them, so that is worth a branch.
+#[inline(always)]
+fn escape_rest(t: &mut [u8; ESCAPED], v: U8x16, n: usize) -> usize {
+    let bad = v.escapes().bits() & ((1u32 << n) - 1) as u16;
+    if bad != 0 {
+        return escape_block(t, v, n, bad);
+    }
+    if let Some(d) = t.first_chunk_mut() {
+        v.store(d);
+    }
+    n
+}
+
 /// 16 escapes of 6 bytes, plus the slack of the last store.
 const ESCAPED: usize = 16 * 6 + 16;
 
-/// The first `n` of the 16 bytes in `v`, with escapes.
+/// The first `n` of the 16 bytes in `v`, with escapes. `bad` are the bits of those that need one.
 ///
-/// Where the escapes are cannot be predicted, so there is no branch on it. A clean block is worth one,
-/// because most of a long text is clean.
+/// Where the escapes are cannot be predicted, so there is no branch on it.
 #[inline(always)]
-fn escape_block(t: &mut [u8; ESCAPED], v: U8x16, n: usize) -> usize {
+fn escape_block(t: &mut [u8; ESCAPED], v: U8x16, n: usize, bad: u16) -> usize {
     let ours = ((1u32 << n) - 1) as u16;
-    let bad = v.escapes().bits() & ours;
-    if bad == 0 {
-        if let Some(d) = t.first_chunk_mut() {
-            v.store(d);
-        }
-        return n;
-    }
+    let bad = bad & ours;
     // What comes after the backslash, or the byte itself. The low lanes give the index only for control characters.
     let letters = U8x16::load(&LETTERS.0).lookup_or(v, v);
     if letters.controls().bits() & ours != 0 {
