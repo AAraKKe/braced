@@ -66,23 +66,25 @@ const CONSTANTS: &[(&str, &str)] = &[
     ("MOD_INTERPRETERS", "MOD_INTERPRETERS_VALUE"),
 ];
 
-/// The same for what is in CPython's private headers; written to `layout_dict.rs`.
-const DICT_CONSTANTS: &[(&str, &str)] = &[
-    ("DICT_KEYS", "offsetof(PyDictObject, ma_keys)"),
-    ("DICT_VALUES", "offsetof(PyDictObject, ma_values)"),
-    ("KEYS", "sizeof(PyDictKeysObject)"),
-    ("KEYS_INDICES", "offsetof(PyDictKeysObject, dk_indices)"),
-    ("KEYS_LOG2_INDEX_BYTES", "offsetof(PyDictKeysObject, dk_log2_index_bytes)"),
-    ("KEYS_KIND", "offsetof(PyDictKeysObject, dk_kind)"),
-    ("KEYS_ENTRIES", "offsetof(PyDictKeysObject, dk_nentries)"),
-    ("KIND_UNICODE", "DICT_KEYS_UNICODE"),
-    ("KEYS_ENTRY", "sizeof(PyDictUnicodeEntry)"),
-    ("KEYS_ENTRY_KEY", "offsetof(PyDictUnicodeEntry, me_key)"),
-    ("KEYS_ENTRY_VALUE", "offsetof(PyDictUnicodeEntry, me_value)"),
+/// The same for what is in CPython's private headers; written to `layout_dict.rs`. These can change in any release,
+/// so here is what `layout.rs` expects. Where the headers differ, dicts are read through the API.
+const DICT_CONSTANTS: &[(&str, &str, usize)] = &[
+    ("DICT_KEYS", "offsetof(PyDictObject, ma_keys)", 32),
+    ("DICT_VALUES", "offsetof(PyDictObject, ma_values)", 40),
+    ("KEYS", "sizeof(PyDictKeysObject)", 32),
+    ("KEYS_INDICES", "offsetof(PyDictKeysObject, dk_indices)", 32),
+    ("KEYS_LOG2_INDEX_BYTES", "offsetof(PyDictKeysObject, dk_log2_index_bytes)", 9),
+    ("KEYS_KIND", "offsetof(PyDictKeysObject, dk_kind)", 10),
+    ("KEYS_ENTRIES", "offsetof(PyDictKeysObject, dk_nentries)", 24),
+    ("KIND_UNICODE", "DICT_KEYS_UNICODE", 1),
+    ("KEYS_ENTRY", "sizeof(PyDictUnicodeEntry)", 16),
+    ("KEYS_ENTRY_KEY", "offsetof(PyDictUnicodeEntry, me_key)", 0),
+    ("KEYS_ENTRY_VALUE", "offsetof(PyDictUnicodeEntry, me_value)", 8),
     (
         "KEYS_FIELD_SIZES",
         "sizeof(((PyDictObject *)0)->ma_keys) << 24 | sizeof(((PyDictKeysObject *)0)->dk_log2_index_bytes) << 16 | \
          sizeof(((PyDictKeysObject *)0)->dk_kind) << 8 | sizeof(((PyDictKeysObject *)0)->dk_nentries)",
+        0x0801_0108,
     ),
 ];
 
@@ -153,11 +155,17 @@ fn main() {
     let out = Path::new(&out);
     let cc = env::var("CC").unwrap_or("cc".into());
 
-    evaluate(&cc, &include, PRELUDE, CONSTANTS, out, "layout_c");
-    // Key tables have this form since 3.11. Without the headers, dicts are read through the API.
-    if minor >= 11 && Path::new(&include).join("internal/pycore_dict.h").exists() {
-        evaluate(&cc, &include, PRIVATE_PRELUDE, DICT_CONSTANTS, out, "layout_dict");
-        println!("cargo::rustc-cfg=dict_entries");
+    let found = evaluate(&cc, &include, PRELUDE, CONSTANTS.iter().copied(), out, "layout_c");
+    assert!(found.is_some(), "src/layout.rs does not know this Python");
+    // Key tables have this form since 3.11.
+    if minor >= 11 {
+        let constants = DICT_CONSTANTS.iter().map(|&(name, expr, _)| (name, expr));
+        let found = evaluate(&cc, &include, PRIVATE_PRELUDE, constants, out, "layout_dict");
+        if found.is_some_and(|v| v.iter().copied().eq(DICT_CONSTANTS.iter().map(|c| c.2))) {
+            println!("cargo::rustc-cfg=dict_entries");
+        } else {
+            println!("cargo::warning=this Python has other key tables: dumps reads dicts with PyDict_Next");
+        }
     }
 
     fs::write(out.join("sys.c"), format!("{PRELUDE}\n{}", declarations())).unwrap();
@@ -167,11 +175,20 @@ fn main() {
     assert!(cmd.arg(out.join("sys.c")).status().is_ok_and(|s| s.success()), "src/sys.rs does not match Python.h");
 }
 
-/// Writes `name.rs` with the values of `constants`.
-fn evaluate(cc: &str, include: &str, prelude: &str, constants: &[(&str, &str)], out: &Path, name: &str) {
+/// Writes `name.rs` with the values of `constants`, and returns them. `None` if the headers do not have all of them.
+fn evaluate<'a>(
+    cc: &str,
+    include: &str,
+    prelude: &str,
+    constants: impl Iterator<Item = (&'a str, &'a str)>,
+    out: &Path,
+    name: &str,
+) -> Option<Vec<usize>> {
     let mut c = format!("{prelude}\nint main(void) {{\n");
+    let mut names = Vec::new();
     for (name, expr) in constants {
-        c += &format!("printf(\"pub const {name}: usize = %zu;\\n\", (size_t)({expr}));\n");
+        c += &format!("printf(\"%zu\\n\", (size_t)({expr}));\n");
+        names.push(name);
     }
     c += "return 0; }\n";
     let (source, program) = (out.join(name).with_extension("c"), out.join(name));
@@ -179,9 +196,15 @@ fn evaluate(cc: &str, include: &str, prelude: &str, constants: &[(&str, &str)], 
     let mut cmd = Command::new(cc);
     // optimised, so that unused inline functions of the headers disappear
     cmd.args(["-std=c11", "-O1", "-w", "-I", include, "-o"]).arg(&program).arg(source);
-    assert!(cmd.status().is_ok_and(|s| s.success()), "src/layout.rs does not know this Python");
-    let consts = Command::new(&program).output().expect("run the layout program").stdout;
-    fs::write(program.with_extension("rs"), consts).unwrap();
+    if !cmd.status().expect("run the C compiler").success() {
+        return None;
+    }
+    let printed = Command::new(&program).output().expect("run the layout program").stdout;
+    let values: Vec<usize> = String::from_utf8(printed).unwrap().lines().map(|v| v.parse().unwrap()).collect();
+    assert_eq!(values.len(), names.len());
+    let line = |(name, v): (&&str, &usize)| format!("pub const {name}: usize = {v};\n");
+    fs::write(program.with_extension("rs"), names.iter().zip(&values).map(line).collect::<String>()).unwrap();
+    Some(values)
 }
 
 fn set_version(minor: u32) {

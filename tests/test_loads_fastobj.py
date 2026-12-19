@@ -115,7 +115,9 @@ def test_active_features():
 SHOW = "import braced; print(braced._braced.fast_objects)"
 STATE = ("import json, braced; j = braced._braced; print(json.dumps([j.fast_objects, dict(j.fast_objects_off)]));"
          "d = [{'a': [i], 'b': {'c': i}} for i in range(200)];"
-         "assert all(braced.loads(json.dumps(d)) == d for _ in range(5))")
+         "assert all(braced.loads(json.dumps(d)) == d for _ in range(5));"
+         "r = getattr(braced, '_dumps_rs', None); assert r is None or r.fast_dicts is ('dict' in j.fast_objects);"
+         "assert json.loads(braced.dumps(d)) == d")
 
 
 def state(lib, code=STATE, **env):

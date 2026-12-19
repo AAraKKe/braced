@@ -454,6 +454,7 @@ def makers():
         return vars(o)
     yield shared
     yield lambda t: (lambda d: (d.pop("zero"), d)[1])({"zero": 1, **{k: t if k == "b" else [k] for k in KEYS}})
+    yield lambda t: (lambda d: (d.pop(0), d)[1])({0: 1, **{k: t if k == "b" else [k] for k in KEYS}})  # the other kind
 results = []
 for n in (2, 3, 5, 6, 11, 30, 200):
     KEYS = [chr(97 + i) if i < 26 else "k%d" % i for i in range(n)]
@@ -471,6 +472,12 @@ for n in (2, 3, 5, 6, 11, 30, 200):
                 elif act in (rebuilt, larger_and_back) and make.__name__ != "shared" and n < 200:
                     assert type(r) is bytes and json.loads(r)[0]["a"] == ["a"], (act, r)
                 else: assert type(r) in (bytes, JSONEncodeError), (act, r)
+            # the same from further inside, where an inner dict is open as well
+            d = make({"x": 1, "y": [{"z": X(), "zz": 2}]})
+            inner = d["b"]
+            r = outcome([d, 1], default=lambda o: (act(d), inner.clear(), act(d)) and None)
+            results.append(repr(r))
+            assert type(r) in (bytes, JSONEncodeError, RuntimeError)
 # The positions in the table are those of the exported function, so without access to it all is the same.
 import os, subprocess, zlib
 results = zlib.crc32("".join(results).encode())

@@ -465,6 +465,8 @@ fn dict_layout() {
         assert!(!check(names(), list(&[])));
         assert!(!check(names(), dict(&[])));
         assert!(!check(names(), dict(&[(str("a"), int(1)), (int(1), int(1))])));
+        // one that shares its keys with others, see `is_split`
+        assert!(!check(names(), dict(&["a", "b", "c", "d", "e"].map(|k| (str(k), int(1))))));
         // something in the table differs from what the exported function says
         for what in 0..3 {
             let d = usual();

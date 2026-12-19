@@ -154,6 +154,17 @@ pub enum Fields<H: Host + ?Sized> {
 /// }
 /// ```
 ///
+/// And for the entries of a dict:
+///
+/// ```compile_fail,E0502
+/// use braced_core::host::{Any, Dict, Host};
+/// fn bad<H: Host>(host: &mut H, dict: &H::Held<Dict>, arg: &H::Held<Any>) {
+///     for _ in host.dict_entries(dict).into_iter().flatten() {
+///         let _ = host.call_default(arg);     // may run `dict.clear()`
+///     }
+/// }
+/// ```
+///
 /// Treating one kind of object as another is a type error:
 ///
 /// ```compile_fail,E0308

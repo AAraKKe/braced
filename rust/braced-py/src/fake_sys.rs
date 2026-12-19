@@ -137,10 +137,19 @@ struct FullDict {
     /// What `PyDict_Next` sees, with nulls where an entry was deleted. The key table has the same.
     entries: Vec<(Ptr, Ptr)>,
 }
-/// Number of bytes of the hash table, which nobody reads.
-const INDEX_BYTES: usize = 8;
+/// Number of bytes of the hash table, which nobody reads. In CPython it depends on the number of entries, too.
+fn index_bytes(entries: usize) -> usize {
+    8 << (entries % 3)
+}
 fn table_layout(entries: usize) -> Layout {
-    Layout::from_size_align(size_of::<DictKeys>() + INDEX_BYTES + 16 * entries, 8).unwrap()
+    Layout::from_size_align(size_of::<DictKeys>() + index_bytes(entries) + 16 * entries, 8).unwrap()
+}
+/// Whether such a dict shares its keys with others. Its values are then somewhere else.
+fn is_split(entries: &[(Ptr, Ptr)]) -> bool {
+    entries.len() % 6 == 5
+}
+fn separate_values(entries: &[(Ptr, Ptr)]) -> *const c_void {
+    if is_split(entries) { core::ptr::without_provenance(8) } else { null() }
 }
 /// A table for `entries`, as long as it says and not a byte longer. In dicts of two entries and more, one has
 /// been deleted.
@@ -150,18 +159,18 @@ unsafe fn dict_table(entries: &[(Ptr, Ptr)]) -> (*const DictKeys, Vec<(Ptr, Ptr)
         all.insert(all.len() % 3, (null_mut(), null_mut()));
     }
     unsafe {
-        let exact = entries.iter().all(|e| (*e.0).ty == &raw mut PyUnicode_Type);
+        let exact = entries.iter().all(|e| (*e.0).ty == &raw mut PyUnicode_Type) && !is_split(entries);
         let keys = alloc(table_layout(all.len())).cast::<DictKeys>();
         keys.write(DictKeys {
             refcnt: 1,
             log2_size: 3,
-            log2_index_bytes: INDEX_BYTES.trailing_zeros() as u8,
-            kind: if exact { KEYS_UNICODE } else { 0 },
+            log2_index_bytes: index_bytes(all.len()).trailing_zeros() as u8,
+            kind: if exact { KEYS_UNICODE } else { 2 * is_split(entries) as u8 },
             version: 0,
             usable: 0,
             entries: all.len() as isize,
         });
-        let first = keys.add(1).cast::<u8>().add(INDEX_BYTES).cast::<[Ptr; 2]>();
+        let first = keys.add(1).cast::<u8>().add(index_bytes(all.len())).cast::<[Ptr; 2]>();
         for (i, e) in all.iter().enumerate() {
             // an entry of the other kind is larger; nobody may look at these
             first.add(i).write(if exact { [e.0, e.1] } else { [core::ptr::without_provenance_mut(8); 2] });
@@ -336,7 +345,7 @@ pub unsafe fn dict_of(entries: &[(Ptr, Ptr)], ty: *mut Type) -> Ptr {
         (&raw mut (*o).head.used).write(entries.len() as isize);
         (&raw mut (*o).head.tag).write(0);
         (&raw mut (*o).head.keys).write(keys);
-        (&raw mut (*o).head.values).write(null());
+        (&raw mut (*o).head.values).write(separate_values(entries).cast());
         (&raw mut (*o).entries).write(all);
         o.cast()
     }
@@ -350,6 +359,7 @@ pub unsafe fn dict_set(o: Ptr, entries: &[(Ptr, Ptr)]) {
         let old_keys = core::mem::replace(&mut (*d).head.keys, keys);
         let old = core::mem::replace(&mut (*d).entries, all);
         (*d).head.used = entries.len() as isize;
+        (*d).head.values = separate_values(entries).cast();
         dealloc(old_keys.cast_mut().cast(), table_layout(old.len()));
         for (k, v) in old.into_iter().filter(|e| !e.0.is_null()) {
             Py_DecRef(k);

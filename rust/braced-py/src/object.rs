@@ -494,10 +494,10 @@ impl<'q> Ref<'q, host::Dict> {
     #[inline(always)]
     pub fn entries(self, _: &DictLayout) -> Option<host::Entries<'q, PyHost>> {
         let d = self.cast::<DictObject>();
-        // SAFETY: R1, R3, and `DictLayout` for the key table. A dict always has one, which belongs to it alone if
-        // it has no separate values, and which only Python code can change. All `entries` of its entries are
-        // initialised, and are two pointers each, null or a reference of the dict. `Ref` is transparent around
-        // a `NonNull`, for which `None` is null.
+        // SAFETY: R1, R3, and `DictLayout` for the key table. A dict always has one. If it has no separate values,
+        // the table is its own, which only Python code can change, or the one that all empty dicts share, which
+        // nobody can. All `entries` of its entries are initialised, and are two pointers each, null or a
+        // reference of the dict. `Ref` is transparent around a `NonNull`, for which `None` is null.
         unsafe {
             let keys = (*d).keys;
             if !(*d).values.is_null() || (*keys).kind != KEYS_UNICODE {
@@ -529,6 +529,9 @@ impl DictLayout {
     /// `fast` is `_braced.fast_objects`: `_braced` builds dicts with the same layout, so it knows on which releases
     /// that was tested, what the environment says, and whether its test at import has passed. Then "dict" is in
     /// there. `dict` is any dict of the usual kind, to compare with the exported function.
+    ///
+    /// Who replaces that attribute before this module is imported vouches for the layout, as with the variable
+    /// `BRACED_UNTESTED_OBJECTS`.
     pub fn check(fast: Ref<Any>, dict: Ref<Any>) -> Option<Self> {
         let Value::Tuple(names) = fast.value() else { return None };
         let mut names = (0..).map_while(|i| names.get(i));
