@@ -2,7 +2,7 @@
 use crate::Aligned;
 use core::mem::ManuallyDrop;
 use crate::float::{MAX_FLOAT, float, put_float, put_float32};
-use crate::host::{self, Any, AsciiStr, DictPos, Fields, Host, Kind, Number, Refusal, Scalar, Text, Units, Value, Zone};
+use crate::host::{self, Any, AsciiStr, DictPos, Fields, Host, Kind, Number, Numpy, Refusal, Scalar, Text, Units, Value, Zone};
 use crate::int::{MAX_INT, int, put_i64};
 use crate::out::{Fail, Free, Out, Step, Storage, token};
 use crate::string::{self, Unit};
@@ -870,7 +870,7 @@ impl<'b, H: Host> State<'b, '_, H> {
                             self.release(h);
                             return self.sink.fail(Error::KeyKind);
                         }
-                        Kind::Dataclass | Kind::Fragment | Kind::Unknown | Kind::Scalar(_) | Kind::Array(..) => return self.sink.fail(Error::KeyKind),
+                        Kind::Dataclass | Kind::Fragment | Kind::Unknown | Kind::Numpy => return self.sink.fail(Error::KeyKind),
                         kind => {
                             let text = self.short(key, kind)?;
                             return self.push_text(text.unquoted());
@@ -965,13 +965,27 @@ impl<'b, H: Host> State<'b, '_, H> {
 
     /* Everything that is not an exact basic type. */
 
-    #[inline(never)]
+    /// Two functions, so that nobody without the flag for NumPy pays for it.
+    #[inline(always)]
     fn other(&mut self, free: Free<'b>, obj: &H::Held<Any>, pre: u8) -> Step<'b> {
-        if self.sink.flags & flag::SERIALIZE_NUMPY != 0
-            && let Some(v) = self.host.scalar(self.host.borrow(obj))
-        {
-            return self.sink.scalar(free, v, pre);
+        if self.sink.flags & flag::SERIALIZE_NUMPY != 0 {
+            self.scalar_or_classified(free, obj, pre)
+        } else {
+            self.classified(free, obj, pre)
         }
+    }
+
+    /// Most NumPy scalars do not need to be classified.
+    #[inline(never)]
+    fn scalar_or_classified(&mut self, free: Free<'b>, obj: &H::Held<Any>, pre: u8) -> Step<'b> {
+        match self.host.scalar(self.host.borrow(obj)) {
+            Some(v) => self.sink.scalar(free, v, pre),
+            None => self.classified(free, obj, pre),
+        }
+    }
+
+    #[inline(never)]
+    fn classified(&mut self, free: Free<'b>, obj: &H::Held<Any>, pre: u8) -> Step<'b> {
         let kind = self.host.classify(obj, self.sink.flags);
         match self.sink.check(kind)? {
             Kind::Str(h) => {
@@ -1015,15 +1029,7 @@ impl<'b, H: Host> State<'b, '_, H> {
                 r
             }
             Kind::Unknown => self.unknown(free, obj, pre),
-            Kind::Scalar(v) => self.sink.scalar(free, v, pre),
-            Kind::Array(h, units) => {
-                let r = self.array(free, obj, &h, units.as_ref(), pre);
-                if let Some(units) = units {
-                    self.release(units.dtype);
-                }
-                self.release(h);
-                r
-            }
+            Kind::Numpy => self.numpy(free, obj, pre),
             kind => {
                 let text = self.short(obj, kind)?;
                 self.sink.short(free, &text, pre)
@@ -1032,6 +1038,22 @@ impl<'b, H: Host> State<'b, '_, H> {
     }
 
     #[inline(never)]
+    fn numpy(&mut self, free: Free<'b>, obj: &H::Held<Any>, pre: u8) -> Step<'b> {
+        let found = self.host.numpy(obj);
+        match self.sink.check(found)? {
+            Numpy::Scalar(v) => self.sink.scalar(free, v, pre),
+            Numpy::Array(h, units) => {
+                let r = self.array(free, obj, &h, units.as_ref(), pre);
+                if let Some(units) = units {
+                    self.release(units.dtype);
+                }
+                self.release(h);
+                r
+            }
+            Numpy::No => self.classified(free, obj, pre),
+        }
+    }
+
     fn array(
         &mut self,
         free: Free<'b>,

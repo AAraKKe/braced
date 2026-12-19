@@ -67,10 +67,18 @@ pub enum Kind<H: Host + ?Sized> {
     Fragment,
     Unknown,
 
-    /* NumPy objects, only with the flag for them. */
+    /// Only with the flag for NumPy objects. See [`Host::numpy`], which keeps what that takes out of
+    /// here: a larger `Kind` makes every object slower that needs one.
+    Numpy,
+}
+
+/// What a [`Kind::Numpy`] is.
+pub enum Numpy<H: Host + ?Sized> {
     Scalar(Scalar),
     /// With units if its elements are [`Dtype::Moment`]. See [`Host::array`].
     Array(H::Held<Array>, Option<Units<H>>),
+    /// Something else after all. `classify` knows that from now on.
+    No,
 }
 
 /// The value of a NumPy scalar.
@@ -305,7 +313,7 @@ pub trait Host {
     fn as_str<'q>(&'q self, r: Self::Ref<'q, Any>) -> Option<Self::Ref<'q, Str>>;
     /// The contents of `bytes`, or of a string (no subclasses).
     fn raw<'q>(&'q self, r: Self::Ref<'q, Any>) -> Option<Text<'q>>;
-    /// The value of a NumPy scalar. `None` for other objects, and for some scalars until `classify` has
+    /// The value of a NumPy scalar. `None` for other objects, and for some scalars until `numpy` has
     /// seen one of their type.
     fn scalar<'q>(&'q self, r: Self::Ref<'q, Any>) -> Option<Scalar>;
     /// `dtype`: that of the [`Units`], if the elements are [`Dtype::Moment`]. An array that has another
@@ -327,6 +335,7 @@ pub trait Host {
     fn cache_utf8(&mut self, s: &Self::Held<Str>);
     /// What a [`Value::Other`] is, under the `PASSTHROUGH_*` and `SERIALIZE_NUMPY` bits of `flags`.
     fn classify(&mut self, obj: &Self::Held<Any>, flags: u32) -> Result<Kind<Self>, Self::Error>;
+    fn numpy(&mut self, obj: &Self::Held<Any>) -> Result<Numpy<Self>, Self::Error>;
     fn call_default(&mut self, obj: &Self::Held<Any>) -> Result<Self::Held<Any>, Self::Error>;
     /// Of a [`Kind::Enum`].
     fn enum_value(&mut self, obj: &Self::Held<Any>) -> Result<Self::Held<Any>, Self::Error>;

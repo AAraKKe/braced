@@ -774,7 +774,7 @@ fn numpy_arrays() {
             (numbers(&[150], &[8], &many), row(&many)),
             (numbers(&[2, 75], &[600, 8], &many), format!("[{},{}]", row(&many[..75]), row(&many[75..]))),
             (numbers(&[0], &[8], &[]), "[]".into()),
-            (numbers(&[2, 0, 1 << 50], &[0, 0, 0], &[]), "[[],[]]".into()),
+            (numbers(&[2, 0, isize::MAX / 2], &[0, 0, 0], &[]), "[[],[]]".into()),
             (array(&[6], &[1], descr("|b1", 0), &[0, 1, 2, 0, 255, 0]), "[false,true,true,false,true,false]".into()),
             (array(&[3], &[1], descr("|u1", 2), &[0, 1, 255]), "[0,1,255]".into()),
             (array(&[2], &[2], descr("<f2", 23), &[0, 0x3c, 0, 0x7e].map(|b: u8| b)), "[1.0,null]".into()),

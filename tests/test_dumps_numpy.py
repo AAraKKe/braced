@@ -234,6 +234,10 @@ def test_shapes():
                     assert json.loads(out) == b.tolist()
     if V2:
         assert both(np.zeros((1,) * 64, "i1")) == b"[" * 64 + b"0" + b"]" * 64
+        for shape in ((2,) + (1,) * 63, (2,) * 3 + (1,) * 61, (1,) * 63 + (2,), (1,) * 60 + (2, 1, 2, 1)):
+            for dtype in ("i1", "bool", "f8", "M8[s]"):
+                for option in (0, OPT_INDENT_2):
+                    both(np.ones(shape, dtype), option)
 
 
 def test_indent():
@@ -397,6 +401,40 @@ def test_large_arrays():
         assert both(a) == json.dumps(a.tolist(), separators=(",", ":")).encode()
         assert both(a > 0) == json.dumps((a > 0).tolist(), separators=(",", ":")).encode()
         both(a / 1000)
+
+
+@pytest.mark.parametrize("dtype", ["bool", *INTS, *FLOATS, "M8[ms]"])
+def test_rows_and_blocks(dtype):
+    """Elements are read in blocks of 64, which rows begin and end anywhere in."""
+    rng = np.random.default_rng(SEED)
+    for rows in (1, 2, 3, 63, 64, 65):
+        for columns in (1, 2, 3, 4, 5, 31, 32, 33, 63, 64, 65, 127, 128, 129):
+            a = rng.integers(0, 100, (rows, columns)).astype(dtype)
+            out = both(a)
+            if dtype[0] != "M":
+                assert json.loads(out) == a.tolist()
+
+
+def test_arrays_without_elements():
+    """The text is limited, not the number of elements."""
+    message = "numpy array without elements is too large to serialize"
+    ones = 63 if V2 else 31
+    for shape in [(2**40, 0), (2**31, 2**20, 0), (10**7 * 3, 0), (10**6,) + (1,) * (ones - 1) + (0,), (2**50, 0, 5)]:
+        a = np.empty(shape, "i1")
+        for option in (0, OPT_INDENT_2):
+            assert error(a, option) == error([a], option) == error(a, option, default=list) == message
+    # the limit is 64 MiB and counts the indentation, too
+    assert len(dumps(np.empty((2**26 // 3 - 2, 0)))) == 2**26 // 3 * 3 - 5
+    assert error(np.empty((2**26 // 3 + 1, 0))) == message
+    nested = np.empty((4096, 1, 1, 0))
+    for _ in range(250):
+        nested = [nested]
+    assert len(dumps(nested)) == 4096 * 7 + 1 + 500
+    assert len(dumps(np.empty((2, 0, 2**40)), OPT_INDENT_2)) == len(json.dumps([[], []], indent=2))
+    deep = np.empty((2**16, 1, 1, 0))
+    for _ in range(200):
+        deep = [deep]
+    assert error(deep, OPT_INDENT_2) == message
 
 
 # --------------------------------------------------------------------------

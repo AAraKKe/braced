@@ -53,8 +53,8 @@ for one token, and a later write is not checked.
   is too short. A token never depends on what an earlier one left over. If a size were computed too small, the
   result would be a Rust panic, reported as `SystemError`, and not a write outside the buffer.
 - Closing brackets are tokens like any other. Nesting is limited to 254 levels.
-- The elements of NumPy arrays are written by the same code in the same way: each number, and each row of short ones, asks
-  for the space it needs at most.
+- The elements of NumPy arrays are written by the same code in the same way: each number, date or group of four bools
+  asks for the space that it needs at most.
 
 ### Key confusion (111182)
 
@@ -110,11 +110,11 @@ The compiler does not check the memory safety of `unsafe` Rust, so its amount an
 
 | Crate | Code lines | `unsafe` blocks | Lines in them | Used for |
 |---|---|---|---|---|
-| `braced-core` | 3038 | 0 | 0 | forbidden by the compiler |
+| `braced-core` | 3062 | 0 | 0 | forbidden by the compiler |
 | `braced-tables` | 654 | 0 | 0 | two `unsafe` attributes that place constant tables |
 | `braced-simd` | 651 | 31 | 79 | NEON and SSE instructions |
-| `braced-py` | 2441 | 110 | 277 | CPython: 68 in `object.rs`, 11 in `lib.rs`, 7 in `sys.rs`, 3 in `stack.rs`; NumPy: 21 in `object/numpy.rs` |
-| Total | 6784 | 141 | 356 | |
+| `braced-py` | 2446 | 111 | 278 | CPython: 68 in `object.rs`, 11 in `lib.rs`, 7 in `sys.rs`, 3 in `stack.rs`; NumPy: 22 in `object/numpy.rs` |
+| Total | 6813 | 142 | 357 | |
 
 There are also 23 `unsafe fn` and 4 `unsafe impl`. The numbers describe the current source; run the script for
 those of another version. The invariants that the blocks rely on are listed at the top of

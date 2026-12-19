@@ -113,19 +113,20 @@ With `OPT_SERIALIZE_NUMPY`, `dumps` writes these objects of NumPy 1 and 2. Witho
 | `float32`, `float16` | shortest form that reads back as the same `float32`; `nan` and infinities become `null` |
 | `datetime64` | RFC 3339 string |
 
-The types below the first are supported as scalars and as the data type of an array. They include the names that depend on
-the platform, such as `numpy.intp` and `numpy.longlong`.
+The types below the first are supported as scalars and as the data type of an array. `numpy.intp`, `numpy.intc` and similar
+names are mostly other names for them. Where NumPy has a separate type, for example `numpy.longlong` next to a `numpy.int64` of the same
+size, arrays of it are supported, and scalars go to `default`.
 
 - **Arrays** must be C contiguous, have at least one dimension and the byte order of the machine. braced reads their memory
   directly and makes no Python objects of the elements.
 - **Other arrays** go to `default`: those that are not contiguous, those without dimensions, those of another data type
-  (strings, objects, records, complex numbers, `timedelta64`, `longdouble` where it is not a `float64`), and subclasses of
+  (strings, objects, records, complex numbers, `timedelta64`, `longdouble` where it is larger than a `float64`), and subclasses of
   `ndarray`. `default=lambda o: o.tolist()` writes many of them. Arrays in the other byte order are an error in any
   case.
 - **`datetime64`** has no time zone. `OPT_NAIVE_UTC`, `OPT_UTC_Z` and `OPT_OMIT_MICROSECONDS` apply as they do to a
   `datetime.datetime`. Digits after the microseconds are dropped. Units from years to nanoseconds work, with multiples such as
-  `datetime64[15m]`; smaller units are an error. Years 0 to 9999 can be written; `NaT` and values outside that range are an error, also if there is a
-  `default`.
+  `datetime64[15m]`; smaller units are an error. Years 0 to 9999 can be written, with nanoseconds only 1677 to 2262, the range of 64 bits. `NaT` and
+  values outside of these are an error, also if there is a `default`.
 - **Keys** of dicts cannot be NumPy scalars, not even with `OPT_NON_STR_KEYS`.
 - **Arrays without elements** are written as the lists that they correspond to. One whose empty brackets would
   take more than 64 MiB is an error: an array of shape `(10**9, 0)` has no data but a text of 3 GB.

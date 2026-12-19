@@ -7,7 +7,7 @@ use crate::object::{Ascii, BytesMemory, DateTimeTypes, Exc, Gil, Moment, Once, O
 use core::ffi::CStr;
 use braced_core::flag;
 use braced_core::host::{self, Any, Array, ArrayView, Dict, DictPos, Dtype, Fields, Host, Kind, List, Refusal, Scalar, Str, Text};
-use braced_core::host::{Tuple, Units};
+use braced_core::host::{Numpy, Tuple, Units};
 use braced_core::time::Unit;
 
 /// What the module needs from others, looked up when it is imported or on first use.
@@ -242,53 +242,6 @@ impl PyHost {
         }
         r
     }
-
-    /// `None` if it is nothing that NumPy made and braced supports.
-    fn numpy(&mut self, obj: &Owned<Any>) -> Result<Option<Kind<Self>>, HostError> {
-        let types = &self.known.numpy;
-        if let Found::New(class) = types.find(&self.gil, obj.borrow(&self.gil))
-            && types.verify(&mut self.gil, obj, class).is_none()
-        {
-            return Err(self.unsupported(obj));
-        }
-        let array = match types.find(&self.gil, obj.borrow(&self.gil)) {
-            Found::Scalar(v) => return Ok(Some(Kind::Scalar(v))),
-            Found::Array(a) => a,
-            Found::No | Found::New(_) => return Ok(None),
-        };
-        // Arrays that are refused are found out again when they are to be written.
-        if !matches!(array.view(), Ok(v) if v.dtype == Dtype::Moment) {
-            return Ok(Some(Kind::Array(self.gil.hold(array), None)));
-        }
-        // The fields with the units differ between NumPy 1 and 2. The text is the same.
-        let dtype = self.attr(obj, &self.known.names.dtype)?;
-        let Some(text) = self.gil.get_attr(&dtype, &self.known.names.str) else {
-            let e = self.unsupported(obj);
-            self.gil.discard(dtype);
-            return Err(e);
-        };
-        let units = match text.borrow(&self.gil).as_str().map(Ref::text) {
-            Some(Text::Utf8(s)) => units(s),
-            _ => None,
-        };
-        self.gil.discard(text);
-        let units = match units {
-            Some((unit, multiple)) => Some(Units { unit, multiple, dtype }),
-            None => {
-                self.gil.discard(dtype);
-                None
-            }
-        };
-        match types.find(&self.gil, obj.borrow(&self.gil)) {
-            Found::Array(a) => Ok(Some(Kind::Array(self.gil.hold(a), units))),
-            _ => {
-                if let Some(units) = units {
-                    self.gil.discard(units.dtype);
-                }
-                Ok(None)
-            }
-        }
-    }
 }
 
 /// Those in `dtype.str` of a `datetime64`, such as `<M8[25s]`.
@@ -424,11 +377,6 @@ impl Host for PyHost {
     #[inline(never)]
     fn classify(&mut self, obj: &Owned<Any>, flags: u32) -> Result<Kind<Self>, HostError> {
         let known = self.known;
-        if flags & flag::SERIALIZE_NUMPY != 0
-            && let Some(kind) = self.numpy(obj)?
-        {
-            return Ok(kind);
-        }
         let is_uuid = |gil: &Gil, uuid: &Owned<Any>| obj.borrow(gil).type_of().is(uuid);
 
         if let Some(types) = known.datetime(&mut self.gil)
@@ -445,6 +393,11 @@ impl Host for PyHost {
             && is_uuid(&self.gil, uuid)
         {
             return Ok(Kind::Uuid);
+        }
+        if flags & flag::SERIALIZE_NUMPY != 0
+            && !matches!(known.numpy.find(&self.gil, obj.borrow(&self.gil)), Found::No)
+        {
+            return Ok(Kind::Numpy);
         }
         let r = obj.borrow(&self.gil);
         if r.type_of().is(&known.fragment) {
@@ -469,6 +422,53 @@ impl Host for PyHost {
             return Ok(Kind::Dataclass);
         }
         Ok(Kind::Unknown)
+    }
+
+    #[inline(never)]
+    fn numpy(&mut self, obj: &Owned<Any>) -> Result<Numpy<Self>, HostError> {
+        let types = &self.known.numpy;
+        if let Found::New(class) = types.find(&self.gil, obj.borrow(&self.gil))
+            && types.verify(&mut self.gil, obj, class).is_none()
+        {
+            return Err(self.unsupported(obj));
+        }
+        let array = match types.find(&self.gil, obj.borrow(&self.gil)) {
+            Found::Scalar(v) => return Ok(Numpy::Scalar(v)),
+            Found::Array(a) => a,
+            Found::No | Found::New(_) => return Ok(Numpy::No),
+        };
+        // Arrays that are refused are found out again when they are to be written.
+        if !matches!(array.view(), Ok(v) if v.dtype == Dtype::Moment) {
+            return Ok(Numpy::Array(self.gil.hold(array), None));
+        }
+        // The fields with the units differ between NumPy 1 and 2. The text is the same.
+        let dtype = self.attr(obj, &self.known.names.dtype)?;
+        let Some(text) = self.gil.get_attr(&dtype, &self.known.names.str) else {
+            let e = self.unsupported(obj);
+            self.gil.discard(dtype);
+            return Err(e);
+        };
+        let units = match text.borrow(&self.gil).as_str().map(Ref::text) {
+            Some(Text::Utf8(s)) => units(s),
+            _ => None,
+        };
+        self.gil.discard(text);
+        let units = match units {
+            Some((unit, multiple)) => Some(Units { unit, multiple, dtype }),
+            None => {
+                self.gil.discard(dtype);
+                None
+            }
+        };
+        match types.find(&self.gil, obj.borrow(&self.gil)) {
+            Found::Array(a) => Ok(Numpy::Array(self.gil.hold(a), units)),
+            _ => {
+                if let Some(units) = units {
+                    self.gil.discard(units.dtype);
+                }
+                Ok(Numpy::No)
+            }
+        }
     }
 
     #[cold]

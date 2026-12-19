@@ -253,7 +253,12 @@ class Cycle:
     def __del__(self): self.f()
 warnings.simplefilter("ignore")
 old = gc.get_threshold()
-results = set()
+results, changed = set(), 0
+def texts(dtype):  # what the elements can be written as with this data type
+    a = np.array([1, 2, 3]).view(dtype)
+    try: return dump([a, None])
+    except JSONEncodeError as e: return str(e)
+before = texts("M8[25s]")
 for i in range(3000):
     a = np.array([1, 2, 3]).astype("M8[25s]")
     def change():
@@ -261,11 +266,16 @@ for i in range(3000):
         except Exception: pass
     Cycle(change)
     gc.set_threshold(1 + i % 7)
-    try: results.add(dump([a, X()], default=lambda o: None))
-    except JSONEncodeError as e: results.add(str(e))
+    try: out = dump([a, X()], default=lambda o: None)
+    except JSONEncodeError as e: out = str(e)
     finally: gc.set_threshold(*old)
-first = b'["1970-01-01T00:00:25","1970-01-01T00:00:50","1970-01-01T00:01:15"]'
-assert b"[" + first + b",null]" in results
+    after = texts(a.dtype)
+    # DTYPE: the type changed between its units and the elements
+    assert out in (before, after, DTYPE), (out, a.dtype)
+    results.add(out)
+    changed += after != before
+assert before == b'[["1970-01-01T00:00:25","1970-01-01T00:00:50","1970-01-01T00:01:15"],null]'
+assert before in results and len(results) > 3 and changed > 1000, (results, changed)
 """,
     "writers": """
 # NumPy writes without the GIL. The output has some value for each element.
@@ -321,6 +331,29 @@ with tempfile.NamedTemporaryFile() as f:
     del a
 """,
     "moments": """
+# in integers: NumPy's own conversions overflow, and what they do then depends on the version
+import datetime
+SECONDS = {"W": 7 * 86400, "D": 86400, "h": 3600, "m": 60, "s": 1}
+PARTS = {"ms": 10**3, "us": 10**6, "ns": 10**9}
+def want(v, unit):
+    if v == NAT: return None
+    if unit in "YM":
+        year, month = (v, 0) if unit == "Y" else divmod(v, 12)
+        return "%04d-%02d-01T00:00:00" % (year + 1970, month + 1) if 0 <= year + 1970 <= 9999 else None
+    if unit == "ns" and not -2**63 < v < 2**63: return None
+    micros = v * SECONDS[unit] * 10**6 if unit in SECONDS else v * 10**6 // PARTS[unit]
+    # 400 years later, for year 0
+    try: t = datetime.datetime(2370, 1, 1) + datetime.timedelta(days=micros // 86400_000000, microseconds=micros % 86400_000000)
+    except OverflowError:
+        if micros < 0: return None
+        t, year = datetime.datetime(1970, 1, 1), 1970
+        try: t += datetime.timedelta(days=micros // 86400_000000, microseconds=micros % 86400_000000)
+        except OverflowError: return None
+        return t.isoformat()
+    return "%04d" % (t.year - 400) + t.isoformat()[4:] if t.year >= 400 else None
+NAT = -2**63
+assert want(-(2**63 - 1), "ns") == "1677-09-21T00:12:43.145224" and want(0, "D") == "1970-01-01T00:00:00"
+assert want(-719528, "D") == "0000-01-01T00:00:00" and want(-719529, "D") is None and want(2932897, "D") is None
 edge = 2**63 - 1
 for unit in ("Y", "M", "W", "D", "h", "m", "s", "ms", "us", "ns"):
     for multiple in (1, 2, 25, 1000, 10**9, 2**31 - 1):
@@ -337,10 +370,8 @@ for unit in ("Y", "M", "W", "D", "h", "m", "s", "ms", "us", "ns"):
                     while isinstance(out, list): out = out[0]
                     got.append(out)
             assert len(set(got)) == 1
-            if got[0]:
-                try: text = str(a.astype("M8[us]")[0])
-                except OverflowError: continue      # on the way: the result fits
-                assert 19 <= len(got[0]) <= 26 and text[:19] == got[0][:19], (dtype, v, got[0], text)
+            text = want(v * multiple if v != NAT else v, unit)
+            assert got[0] == text, (dtype, v, got[0], text)
 for multiple in ("0s", "-1s", "-2147483648D"):  # accepted by some versions of NumPy
     try: dtype = np.dtype("M8[%s]" % multiple); a = np.zeros(1, "i8").view(dtype); docs = [a, a[0]]
     except (TypeError, ValueError): continue
@@ -422,6 +453,7 @@ docs = [(np.array([1, 2]), b"[1,2]"), (np.array([1]).astype("M8[25s]"), b'["1970
 injected = 0
 for once in (0, 1):
     for doc, want in docs:
+        before = sys.getrefcount(doc), sys.getrefcount(doc.dtype), sys.getrefcount(type(doc))
         for k in range(400):
             result, exc, failures = lib.oom_call(braced.dumps, (doc,), {"option": N}, k, once)
             if failures == 0: break
@@ -429,6 +461,7 @@ for once in (0, 1):
             assert result == want or isinstance(exc, (MemoryError, JSONEncodeError)), (result, exc)
             del exc, result
         else: raise AssertionError("never ran out of failure points")
+        assert (sys.getrefcount(doc), sys.getrefcount(doc.dtype), sys.getrefcount(type(doc))) == before, (doc, before)
         try: assert dump(doc) == want
         except JSONEncodeError as e: assert str(e) == want, e
 assert injected > 20, injected

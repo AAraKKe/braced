@@ -98,14 +98,16 @@ fn load_f32(dtype: Dtype, from: impl Elements, first: usize, to: &mut [f32]) {
 pub fn widen(bits: u16) -> f32 {
     let sign = (bits as u32 & 0x8000) << 16;
     let rest = bits as u32 & 0x7fff;
-    // Exponent and fraction move up to where they are in an f32. Infinity and NaN need the largest
-    // exponent there, the others the difference between the biases, which the multiplication adds.
-    let abs = if rest >= 0x7c00 {
-        f32::from_bits(rest << 13 | 0x7f80_0000)
+    let abs = if rest < 0x400 {
+        // Subnormal here, but not as an f32. No step may have a subnormal result or operand: other
+        // code in the process may have told the processor to take those for 0.
+        (rest as f32 * f32::from_bits((127 - 24) << 23)).to_bits()
     } else {
-        f32::from_bits(rest << 13) * f32::from_bits((127 + 127 - 15) << 23)
+        // Exponent and fraction move up to where they are in an f32. The exponent grows by the
+        // difference between the biases. Infinity and NaN need the largest one, twice as far away.
+        (rest << 13) + if rest < 0x7c00 { (127 - 15) << 23 } else { (2 * (127 - 15)) << 23 }
     };
-    f32::from_bits(abs.to_bits() | sign)
+    f32::from_bits(abs | sign)
 }
 
 /// Four elements of type bool, each after a comma, and the length of the text. The number of an
@@ -208,10 +210,15 @@ impl<'b, H: Host> Sink<'b, H> {
     /// An array that consists of empty lists, as many as an array of the given shape has elements.
     #[inline(never)]
     fn empty_array(&mut self, free: Free<'b>, shape: &[usize], pre: u8) -> Step<'b> {
-        let line = if self.pretty() { 2 * (self.depth as usize + shape.len()) + 4 } else { 3 };
-        match shape.iter().try_fold(line, |size, &n| size.checked_mul(n)) {
-            Some(size) if size <= MAX_EMPTY || shape.is_empty() => {}
-            _ => return self.fail(Error::EmptyArray),
+        // the length of the text, from the inside out, with a comma after each item
+        let size = shape.iter().enumerate().rev().try_fold(2usize, |item, (i, &n)| {
+            let depth = self.depth as usize + i;
+            // the line break and the indentation before an item and before the closing bracket
+            let (line, end) = if self.pretty() { (2 * depth + 3, 2 * depth + 1) } else { (0, 0) };
+            item.checked_add(line + 1)?.checked_mul(n)?.checked_add(end + 2)
+        });
+        if size.is_none_or(|size| size > MAX_EMPTY) {
+            return self.fail(Error::EmptyArray);
         }
         self.nested(free, shape, pre, |s, free, _, pre| s.empty(free, pre, *b"[]"))
     }

@@ -108,6 +108,9 @@ impl Types {
     /// The value of a scalar of a type that is known.
     #[inline(always)]
     pub fn scalar(&self, gil: &Gil, o: Ref<Any>) -> Option<Scalar> {
+        if o.type_of().flags() & FLAG_HEAPTYPE != 0 {
+            return None; // made by Python code, like most other types that get here
+        }
         let address = o.ty().addr();
         for slot in &self.0 {
             match slot.get(gil) {
@@ -168,8 +171,10 @@ impl Types {
             _ if !probe.borrow(gil).type_of().is(ty) => Some(false),
             Class::Array => gil.probe_array(&probe),
             // SAFETY: the type has the size that this needs, see `Class::fits`.
+            Class::Scalar(Dtype::Bool) => Some(unsafe { (*probe.borrow(gil).cast::<ScalarObject<u8>>()).value } == 1),
+            // SAFETY: as above.
             Class::Scalar(dtype) => Some(match unsafe { probe.borrow(gil).scalar(dtype) } {
-                Scalar::Bool(v) => v,
+                Scalar::Bool(_) => false, // see above
                 Scalar::Int(v) => v == PROBE,
                 Scalar::Big(v) => v == PROBE as u64,
                 Scalar::Float(v) => v == PROBE as f64,
@@ -195,7 +200,7 @@ impl<'q> Ref<'q, TypeObject> {
     fn class(self) -> Option<Class> {
         // SAFETY: R1, R3; the name is a NUL-terminated string that lives as long as the type.
         let (name, size) = unsafe { (CStr::from_ptr((*self.cast::<Type>()).name), (*self.cast::<Type>()).basicsize) };
-        Class::named(name.to_bytes()).filter(|c| c.fits(size as usize))
+        Class::named(name.to_bytes()).filter(|c| usize::try_from(size).is_ok_and(|size| c.fits(size)))
     }
 }
 
@@ -235,7 +240,7 @@ impl Gil {
         let at = self.settle();
         // SAFETY: attached, R2. This runs no Python code but for making an exception, which is null.
         let interface = unsafe { PyCapsule_GetPointer(capsule.ptr(&at), null()) }.cast::<ArrayInterface>();
-        let r = (!interface.is_null()).then(|| {
+        let r = (!interface.is_null() && interface.is_aligned()).then(|| {
             // SAFETY: a capsule without a name from `__array_struct__` of a static type holds a
             // `PyArrayInterface`, whose first member is 2. It lives as long as the capsule.
             let i = unsafe { &*interface };
