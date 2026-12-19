@@ -281,6 +281,23 @@ static BR_NOINLINE PyObject *parse_key(br_ctx *c, const uint8_t *s, br_key_entry
     return k;
 }
 
+/* Like parse_key, without the cache if the key is plain ASCII. For objects with more keys than
+ * the cache has slots: each key would drive out another that is as unlikely to come again. */
+static BR_NOINLINE PyObject *parse_key_uncached(br_ctx *c, const uint8_t *s, br_key_entry **pe)
+{
+    BR_CHECK(c->lim - s >= BR_KEY_MAX + 16);
+    const uint8_t *q = br_skip_plain(s, s + BR_KEY_MAX + 1);
+    if (BR_UNLIKELY(*q != '"' || q == s || q - s > BR_KEY_MAX)) {
+        return parse_key(c, s, pe);
+    }
+    c->p = q + 1;
+    PyObject *k = br_str_ascii(s, (size_t)(q - s));
+    if (BR_UNLIKELY(k != NULL && PyObject_Hash(k) == -1)) { /* fills the hash cache */
+        Py_CLEAR(k);
+    }
+    return k;
+}
+
 /* ---- errors ------------------------------------------------------------- */
 
 /* A literal or value did not match at p. A proper prefix of a literal cut off by the
@@ -611,7 +628,9 @@ dict_key: /* p at the first byte of a key, BR_MARGIN readable */
             p += pred->len + 1; /* leaves >= 62 of the BR_MARGIN bytes readable */
         }
         else {
-            k = parse_key(c, p, &ke);
+            /* the stack has a key and a value for each entry */
+            const ptrdiff_t on_stack = sp - (stack + frames[depth - 1].base);
+            k = BR_UNLIKELY(on_stack > 2 * BR_KEY_SLOTS) ? parse_key_uncached(c, p, &ke) : parse_key(c, p, &ke);
             if (BR_UNLIKELY(k == NULL)) goto fail;
             p = c->p;
             ENSURE();

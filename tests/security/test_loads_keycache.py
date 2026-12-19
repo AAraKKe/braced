@@ -6,6 +6,7 @@ Real collisions are impractical to produce for a seeded hash, so these tests bui
 variant in which every string hashes to the same slot (and tag).
 """
 
+import json
 import os
 import random
 import subprocess
@@ -111,6 +112,31 @@ def test_keys_survive_eviction():
         r.shuffle(keys)
         doc = "{" + ",".join('"%s":["%s"]' % (k, k[:15]) for k in keys) + "}"
         assert exact(braced.loads(doc)) == exact(std_loads(doc))
+
+
+def json_object(pairs, ascii):
+    return "{" + ",".join(json.dumps(k, ensure_ascii=ascii) + ":" + json.dumps(v) for k, v in pairs) + "}"
+
+
+def test_objects_with_more_keys_than_slots():
+    """From there on, keys are not looked up in the cache."""
+    r = random.Random(13)
+    special = ["", "é", "é" * 40, 'q"\\', "x" * 63, "x" * 64, "x" * 65, "k1", "k2047", "k2048", "k2049", "\u2028", "\x7f"]
+    for n in (2047, 2048, 2049, 2050, 5000):
+        keys = ["k%d" % i for i in range(n)]
+        pairs = [(k, i) for i, k in enumerate(keys)]
+        for ascii in (True, False):
+            # the same keys again: the last value counts, and the first position
+            doc = json_object(pairs + [(k, "again") for k in special + r.sample(keys, 50)] + pairs[:3], ascii)
+            for text in (doc, "[%s,%s,%s]" % (doc, '{"k1":{"k1":1}}', doc)):
+                assert exact(braced.loads(text)) == exact(std_loads(text))
+    wide = json_object(pairs, True)
+    for end in ("", '"', '"a', '"a"', '"a":', '"a\\', '"a\n":1}', '"\\x":1}', '"a":1,}', ',"a":1}', "'a':1}"):
+        with pytest.raises(braced.JSONDecodeError) as e:
+            braced.loads(wide[:-1] + "," + end)
+        with pytest.raises(braced.JSONDecodeError) as short:
+            braced.loads('{"k":0,' + end)
+        assert (e.value.msg, e.value.pos - len(wide)) == (short.value.msg, short.value.pos - 7)
 
 
 def test_wrong_predictions_are_harmless():

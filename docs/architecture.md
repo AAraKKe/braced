@@ -100,7 +100,7 @@ Objects in JSON documents repeat the same keys, and creating a `str` is expensiv
 
 | Cache | Holds |
 |---|---|
-| Keys | up to 2048 keys of at most 64 bytes |
+| Keys | up to 2048 keys of at most 64 bytes. Once an object has more keys than that, the rest of them go around the cache |
 | Strings | up to 1024 ASCII values of 1 to 15 bytes, stored when seen a second time |
 | Integers | recently seen small integers |
 | Shapes | sequences of keys, see below |
