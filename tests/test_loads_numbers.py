@@ -3,6 +3,7 @@
 Quick by default; `BRACED_NUM_N=10000000 pytest tests/test_loads_numbers.py` goes long.
 """
 
+import json
 import os
 import random
 import struct
@@ -157,6 +158,25 @@ def test_integers():
                 assert type(got) is int and got == x
                 assert braced.loads("[%d,%d]" % (x, x)) == [x, x]
                 assert braced.loads('{"k":%d}' % x) == {"k": x}
+
+
+def test_every_byte_after_every_number_of_digits():
+    """The end of a number is searched in blocks of digits, so any byte may be next to any digit."""
+    r = random.Random(SEED + 5)
+    for n in range(1, 23):
+        digits = str(r.randrange(1, 10)) + "".join(r.choices("0123456789", k=n - 1))
+        for sign in ("", "-"):
+            for byte in range(256):
+                doc = b"[%s%c1 ]" % ((sign + digits).encode(), byte)
+                try:
+                    want = [x if type(x) is not int or -2**63 <= x < 2**64 else float(x) for x in json.loads(doc)]
+                except ValueError:
+                    want = None
+                try:
+                    got = braced.loads(doc)
+                except braced.JSONDecodeError:
+                    got = None
+                assert repr(got) == repr(want), doc
 
 
 def test_integers_beyond_64_bits_are_floats():

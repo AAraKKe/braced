@@ -227,7 +227,9 @@ BR_INLINE PyObject *br_number(br_ctx *c, const uint8_t *p, const uint8_t **pp)
     }
     s++;
     /* Short ints one digit at a time (their lengths predict well, and a branch does not
-     * make the next token wait for a count), the rest of a long one in one block. */
+     * make the next token wait for a count), the rest of a long one in blocks of 8. Not
+     * br_digits16: how many digits CPython needs for the int is a branch on the value that
+     * is often predicted wrongly, and the value is there much later from vector code. */
     if ((d = (unsigned)*s - '0') <= 9) {
         if (BR_UNLIKELY(w == 0)) {
             return br_fail(c, BR_E_LEADING_ZERO, first);
@@ -240,8 +242,11 @@ BR_INLINE PyObject *br_number(br_ctx *c, const uint8_t *p, const uint8_t **pp)
             if ((d = (unsigned)*s - '0') <= 9) {
                 w = w * 10 + d;
                 s++;
-                if (br_nondigits(br_load64(s)) == 0) {
-                    s += br_digits16(s, &w);
+                const uint64_t v = br_load64(s);
+                if (br_nondigits(v) == 0) {
+                    w = w * 100000000ULL + br_parse8(v);
+                    s += 8;
+                    s += br_digits8(s, &w);
                     if (BR_UNLIKELY(s - first > 19)) { /* w may have wrapped */
                         goto slow;
                     }
