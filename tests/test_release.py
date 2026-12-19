@@ -1,0 +1,175 @@
+"""tools/release.py, which decides what a release contains and whether it may be made."""
+import datetime
+import hashlib
+import importlib.util
+import re
+
+import pytest
+
+import needs
+
+spec = importlib.util.spec_from_file_location("release", needs.ROOT / "tools" / "release.py")
+release = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(release)
+
+URL = release.URL
+TODAY = datetime.date(2027, 2, 3)
+
+
+def project(version):
+    return f'[project]\nname = "braced"\nversion = "{version}"\n'
+
+
+def changelog(*sections, unreleased="", links=None):
+    """`sections` are (version, date, body), newest first."""
+    text = f"# Changelog\n\n## [Unreleased]\n\n{unreleased}\n\n"
+    text += "".join(f"## [{v}] - {date}\n\n{body}\n\n" for v, date, body in sections)
+    return text + (release.links([s[0] for s in sections]) if links is None else links) + "\n"
+
+
+ONE = ("0.1.0", "2027-01-02", "- First.")
+TWO = ("0.2.0", "2027-01-09", "- Second.")
+
+
+def test_this_repository():
+    release.check(*[(needs.ROOT / name).read_text(encoding="utf-8") for name in ("pyproject.toml", "CHANGELOG.md")])
+
+
+def test_links():
+    assert release.links([]) == f"[Unreleased]: {URL}/commits/main"
+    assert release.links(["0.2.0", "0.1.0"]).split("\n") == [
+        f"[Unreleased]: {URL}/compare/v0.2.0...main",
+        f"[0.2.0]: {URL}/compare/v0.1.0...v0.2.0",
+        f"[0.1.0]: {URL}/releases/tag/v0.1.0",
+    ]
+
+
+@pytest.mark.parametrize("version, text, done", [
+    ("0.1.0", changelog(unreleased="- New."), False),               # before the first release
+    ("0.1.0", changelog(), False),
+    ("0.1.0", changelog(ONE), True),                                # the released commit
+    ("0.1.1", changelog(ONE), False),
+    ("0.10.0", changelog(TWO, ONE, unreleased="- New."), False),
+])
+def test_check_accepts(version, text, done):
+    assert release.check(project(version), text) == (version, done)
+
+
+@pytest.mark.parametrize("version, text, message", [
+    ("0.1", changelog(), "not of the form"),
+    ("0.1.0rc1", changelog(), "not of the form"),
+    ("0.1.0.dev0", changelog(), "not of the form"),                 # orjson's tests want digits only
+    ("0.01.0", changelog(), "not of the form"),
+    ("0.1.9", changelog(TWO, ONE), "already in"),
+    ("0.1.0", changelog(ONE, unreleased="- New."), "next version"), # forgotten after a release
+    ("0.2.0", changelog(ONE, TWO), "falling order"),
+    ("0.1.0", changelog(ONE, ONE), "falling order"),
+    ("0.1.0", changelog(("0.1.0", "soon", "- First.")), "YYYY-MM-DD"),
+    ("0.1.0", changelog(("0.1.0", "2027-01-02", "")), "is empty"),
+    ("0.1.0", changelog(ONE, links=f"[Unreleased]: {URL}/commits/main"), "must end with these links"),
+    ("0.1.0", changelog(ONE).replace("[Unreleased]\n", "[0.2.0] - 2027-01-09\n", 1), "first section"),
+    ("0.1.0", "# Changelog\n", "no sections"),
+])
+def test_check_rejects(version, text, message):
+    with pytest.raises(SystemExit, match=message):
+        release.check(project(version), text)
+
+
+def test_date_must_exist():
+    with pytest.raises(ValueError):
+        release.check(project("0.1.0"), changelog(("0.1.0", "2027-02-30", "- First.")))
+
+
+def test_tag():
+    assert release.check(project("0.2.0"), changelog(TWO, ONE), "v0.2.0") == ("0.2.0", True)
+    for version, text, tag in [
+        ("0.2.0", changelog(TWO, ONE), "v0.1.0"),
+        ("0.2.0", changelog(TWO, ONE), "0.2.0"),
+        ("0.2.0", changelog(TWO, ONE), "v0.2.0rc1"),
+        ("0.2.0", changelog(TWO, ONE), ""),
+        ("0.3.0", changelog(TWO, ONE), "v0.3.0"),                   # still in development
+    ]:
+        with pytest.raises(SystemExit, match="needs the version"):
+            release.check(project(version), text, tag)
+
+
+def test_two_releases():
+    files = project("0.1.0"), changelog(unreleased="### Added\n\n- First.")
+    files = release.prepare(*files, "0.1.0", TODAY)
+    assert files == (project("0.1.0"), changelog(("0.1.0", TODAY, "### Added\n\n- First.")).replace("\n\n\n\n", "\n\n"))
+    release.check(*files, "v0.1.0")
+
+    pyproject, text = release.after(*files, "0.2.0")
+    assert (pyproject, text) == (project("0.2.0"), files[1])
+    text = text.replace("## [Unreleased]\n", "## [Unreleased]\n\n- Second.\n")
+    assert release.check(pyproject, text) == ("0.2.0", False)
+    # What was planned as 0.2.0 may become a patch release.
+    pyproject, text = release.prepare(pyproject, text, "0.1.1", TODAY)
+    release.check(pyproject, text, "v0.1.1")
+    assert re.findall(r"^## .*|^- .*", text, re.M) == [
+        "## [Unreleased]", f"## [0.1.1] - {TODAY}", "- Second.", f"## [0.1.0] - {TODAY}", "- First."]
+
+
+def test_prepare_and_after_refuse():
+    for version, text, new in [
+        ("0.1.0", changelog(), "0.1.0"),                                     # nothing to release
+        ("0.1.0", changelog(ONE), "0.2.0"),                                  # the same, after a release
+        ("0.2.0", changelog(ONE, unreleased="- New."), "0.1.0"),             # released before
+        ("0.2.0", changelog(ONE, unreleased="- New."), "0.2"),
+    ]:
+        with pytest.raises(SystemExit):
+            release.prepare(project(version), text, new, TODAY)
+    for new in ("0.1.0", "0.0.9", "0.2.0.dev0"):
+        with pytest.raises(SystemExit):
+            release.after(project("0.1.0"), changelog(ONE), new)
+
+
+def test_notes():
+    body = "See [a](docs/a.md#b), [c](https://example.org/x) and [d](#e)."
+    text = changelog(("0.1.0", "2027-01-02", body), unreleased="- Later.")
+    out = release.notes(project("0.1.0"), text.replace("- Later.", ""))
+    assert out.startswith(f"See [a]({URL}/blob/v0.1.0/docs/a.md#b), [c](https://example.org/x) and [d](#e).\n")
+    assert "[0.1.0]:" not in out
+    assert release.notes(project("0.1.1"), text).startswith("- Later.\n")
+
+
+MACHINES = [{"name": "linux", "experimental": False}, {"name": "macos", "experimental": False}, {"name": "new", "experimental": True}]
+
+
+def artifacts(root, names):
+    for name in names:
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_bytes(name.encode())
+    return root
+
+
+COMPLETE = ["sdist/braced-0.1.0.tar.gz", "wheels-linux/braced-0.1.0-cp310-cp310-manylinux_2_28_x86_64.whl",
+            "wheels-linux/braced-0.1.0-cp39-cp39-manylinux_2_28_x86_64.whl", "wheels-macos/braced-0.1.0-cp310-cp310-macosx_11_0_arm64.whl"]
+
+
+def test_bundle(tmp_path):
+    new = "wheels-new/braced-0.1.0-cp310-cp310-win_amd64.whl"
+    table = release.bundle("0.1.0", MACHINES, artifacts(tmp_path / "in", [*COMPLETE, new]), tmp_path / "out")
+    assert "| linux | 3.9, 3.10 |" in table and "| new | left out" in table
+    sums = (tmp_path / "out" / "SHA256SUMS").read_text()
+    assert sums == "".join(f"{hashlib.sha256(n.encode()).hexdigest()}  {n.split('/')[1]}\n" for n in sorted(COMPLETE, key=lambda n: n.split("/")[1]))
+    assert {p.name for p in (tmp_path / "out").iterdir()} == {"SHA256SUMS", *(n.split("/")[1] for n in COMPLETE)}
+
+
+@pytest.mark.parametrize("names", [
+    COMPLETE[1:],                                                                       # no sdist
+    COMPLETE[:-1],                                                                      # a machine without wheels
+    [*COMPLETE, "sdist/other.tar.gz"],
+    [*COMPLETE, "wheels-linux/braced-0.1.1-cp311-cp311-manylinux_2_28_x86_64.whl"],     # another version
+    [*COMPLETE, "wheels-linux/braced-0x1.0-cp311-cp311-manylinux_2_28_x86_64.whl"],
+    [*COMPLETE, "wheels-linux/braced-0.1.0-cp311-cp310-manylinux_2_28_x86_64.whl"],
+    [*COMPLETE, "wheels-linux/braced-0.1.0-cp310-cp310-macosx_11_0_arm64.whl"],         # twice
+    [*COMPLETE, "wheels-linux/readme.txt"],
+])
+def test_bundle_rejects(tmp_path, names):
+    with pytest.raises(SystemExit):
+        release.bundle("0.1.0", MACHINES, artifacts(tmp_path / "in", names), tmp_path / "out")
+
+
+def test_machines_are_those_of_the_matrix():
+    assert {"manylinux-x86_64", "macos-arm64"} <= {m["name"] for m in release.machines() if not m["experimental"]}
