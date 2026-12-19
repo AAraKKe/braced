@@ -1,0 +1,152 @@
+# Builds a release from a tag vX.Y.Z and leaves it as a draft on GitHub. Publishing the draft, and then
+# the upload to PyPI (publish.yml), are separate steps by the maintainer: .github/RELEASING.md.
+#
+# Started by hand it is a dry run: the same build from any branch, without a tag and without a release.
+# The files are then in the artifact `release` of the run.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      attest:
+        description: Attest the files of this dry run (leaves a permanent public record)
+        type: boolean
+        default: false
+
+permissions: {}
+
+# Nothing that another run left behind may get into a release.
+cache-mode: none
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash # with pipefail, which the default is without
+
+jobs:
+  check:
+    # A tag that is pushed to a fork, for example by `git push --tags`, starts nothing there.
+    if: github.event_name == 'workflow_dispatch' || !github.event.repository.fork
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read # to check out the code, and to read the tag
+      actions: read # to look up the run of ci
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - run: python3 tools/release.py check
+      - name: The tag is that of the version in pyproject.toml and in the changelog
+        if: github.event_name == 'push'
+        run: python3 tools/release.py check --tag "$GITHUB_REF_NAME"
+      - name: The commit is on the default branch
+        if: github.event_name == 'push'
+        env:
+          BRANCH: ${{ github.event.repository.default_branch }}
+        run: git merge-base --is-ancestor HEAD "refs/remotes/origin/$BRANCH"
+      - name: The tag is signed, and GitHub can verify the signature
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          read -r type sha <<< "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$GITHUB_REF_NAME" --jq '.object.type + " " + .object.sha')"
+          if [ "$type" != tag ] || [ "$(gh api "repos/$GITHUB_REPOSITORY/git/tags/$sha" --jq .verification.verified)" != true ]; then
+            echo "::error::$GITHUB_REF_NAME is not a signed tag (git tag -s)"
+            exit 1
+          fi
+      - name: ci passed for this commit on the default branch
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          runs="repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs"
+          passed=$(gh api --method GET "$runs" -f branch="$BRANCH" -f event=push -f status=success -f head_sha="$(git rev-parse HEAD)" --jq .total_count)
+          if [ "$passed" = 0 ]; then
+            echo "::error::No successful run of ci for this commit on $BRANCH. If it is still running, wait for it and run this job again."
+            exit 1
+          fi
+
+  build:
+    needs: check
+    uses: ./.github/workflows/wheels.yml
+    permissions:
+      contents: read # to check out the code
+
+  bundle:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read # to check out the code
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: "{wheels-*,sdist}"
+          path: artifacts
+      - name: Collect the files, their checksums and the release notes
+        run: |
+          mkdir release
+          python3 tools/release.py bundle artifacts release/files | tee wheels.md
+          python3 tools/release.py notes > release/notes.md
+          { cat wheels.md; echo; echo '```'; cat release/files/SHA256SUMS; echo '```'; echo; cat release/notes.md; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release
+          path: release
+          if-no-files-found: error
+          overwrite: true
+
+  # The next two jobs have tokens that can do something. They run no code of this repository.
+  attest:
+    needs: bundle
+    if: github.event_name == 'push' || inputs.attest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      id-token: write # to sign as this workflow
+      attestations: write # to store the attestation
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: release
+      - name: Attest that this workflow built the files from this commit
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: release/files/*
+
+  draft:
+    needs: attest
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write # to create the draft
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: release
+      - name: There is no release for this tag yet, not even a draft
+        run: |
+          tags=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[].tag_name')
+          if grep -Fxq -- "$GITHUB_REF_NAME" <<< "$tags"; then
+            echo "::error::There is a release for $GITHUB_REF_NAME. If it is a draft, delete it and run this job again."
+            exit 1
+          fi
+      - name: Create the draft
+        run: gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "braced ${GITHUB_REF_NAME#v}" --notes-file release/notes.md release/files/*
