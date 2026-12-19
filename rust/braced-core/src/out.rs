@@ -49,7 +49,7 @@ type Segments<B> = Option<Box<[Segment<B>; MORE]>>;
 pub const SCALE: usize = if cfg!(miri) { 32 } else { 1 };
 /// Size of the first segment, which is kept between calls.
 pub const FIRST: usize = 16 * 1024 / SCALE;
-/// Least sizes of the next two.
+/// Least sizes of the next two, if there is no guess for the second.
 const SECOND: usize = 128 * 1024 / SCALE;
 const THIRD: usize = 1024 * 1024 / SCALE;
 
@@ -73,7 +73,7 @@ pub enum Output<'a, B> {
 
 impl<M: Memory> Storage<M> {
     /// `scratch` is reused as the first segment; its contents are irrelevant. `expect` is a guess
-    /// of the size of an output that does not fit there.
+    /// of the size of an output that does not fit there, or 0.
     #[inline]
     pub fn new(scratch: Option<Scratch>, memory: M, expect: usize) -> Self {
         Storage { first: scratch.unwrap_or_else(Self::scratch), used: 0, memory, expect, more: None }
@@ -166,7 +166,9 @@ impl<'b, M: Memory> Out<'b, M> {
         let mut least = THIRD;
         if let Some(slot) = self.more.take() {
             self.spare = slot.insert(Box::new([const { Segment::EMPTY }; MORE])).iter_mut();
-            least = SECOND.max(self.expect);
+            // Not more than expected: some allocators get large blocks from the system each time
+            // (macOS on x86-64 from 128 KB), and touching new pages costs more than the output.
+            least = if self.expect == 0 { SECOND } else { self.expect };
             total = total.saturating_sub(1); // the first byte is not part of the output
         }
         let segment = self.spare.next().ok_or(Fail)?;

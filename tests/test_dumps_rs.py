@@ -381,3 +381,13 @@ def test_random_documents_like_orjson():
         assert dumps(doc, option=option | CACHE, default=default) == ours
         assert dumps(doc, option=option, default=default) == ours
         assert orjson.dumps(doc, option=option, default=default) == ours
+
+
+def test_output_of_changing_size():
+    """The size of one output is the guess for the next, so it must not matter if it is wrong."""
+    kb = 1 << 10
+    sizes = [100, 17 * kb, 20 * kb, 300 * kb, 18 * kb, 1100 * kb, 16 * kb, 60 * kb, 59 * kb, 70 * kb, 3000 * kb, 17 * kb, 5]
+    for n in sizes + sizes[::-1]:
+        # one long string, and many short ones
+        for obj in ("x" * n, ["y" * 30, 1.5, "é"] * (n // 40 + 1)):
+            assert braced.dumps(obj) == json.dumps(obj, ensure_ascii=False, separators=(",", ":")).encode()
