@@ -71,6 +71,9 @@ struct State<'b, 'h, H: Host> {
 /// Options that `FAST` code does not look at.
 const SLOW: u32 = flag::INDENT_2 | flag::STRICT_INTEGER;
 
+/// Options with which a dict is not written in its own order or with its own keys.
+const BY_ENTRIES: u32 = flag::SORT_KEYS | flag::NON_STR_KEYS;
+
 /// Where a leaf is written: in the fast loops, which have their own copies of what is frequent
 /// there, or anywhere else. Long strings are mostly values in dicts, and floats are in lists.
 const LIST: u8 = 0;
@@ -94,6 +97,61 @@ enum Nested<H: Host> {
     Tuple(H::Held<host::Tuple>),
     Dict(H::Held<host::Dict>),
     Other(H::Held<Any>),
+}
+
+/// A container that [`State::deep`] is writing.
+enum Open<H: Host> {
+    List(H::Held<host::List>),
+    Dict(H::Held<host::Dict>),
+}
+impl<H: Host> Open<H> {
+    #[inline(always)]
+    fn brackets(&self) -> [u8; 2] {
+        match self {
+            Open::List(_) => *b"[]",
+            Open::Dict(_) => *b"{}",
+        }
+    }
+}
+
+/// Levels in one call of [`State::deep`]. A power of two.
+const LEVELS: usize = 16;
+
+/// Open containers from which on [`State::deep`] takes over. One less than a multiple of 16.
+const DEEP: u32 = 31;
+
+/// The containers around the one that [`State::deep`] is writing.
+///
+/// In separate arrays, so that all is stored and loaded in single words. Loading several with one
+/// instruction right after they were stored one by one has to wait until they are in the cache.
+struct Outer<H: Host> {
+    lists: [Option<H::Held<host::List>>; LEVELS],
+    dicts: [Option<H::Held<host::Dict>>; LEVELS],
+    /// Elements at the beginning, how many of them are written, and the position in a dict.
+    state: [(usize, usize, isize); LEVELS],
+}
+impl<H: Host> Outer<H> {
+    #[inline(always)]
+    fn new() -> Self {
+        Outer { lists: [const { None }; LEVELS], dicts: [const { None }; LEVELS], state: [(0, 0, 0); LEVELS] }
+    }
+    #[inline(always)]
+    fn push(&mut self, i: usize, open: Open<H>, n: usize, done: usize, at: isize) {
+        let i = i & (LEVELS - 1);
+        self.state[i] = (n, done, at);
+        match open {
+            Open::List(h) => self.lists[i] = Some(h),
+            Open::Dict(h) => self.dicts[i] = Some(h),
+        }
+    }
+    #[inline(always)]
+    fn pop(&mut self, i: usize) -> Option<Open<H>> {
+        let i = i & (LEVELS - 1);
+        match self.lists[i].take() {
+            Some(h) => Some(Open::List(h)),
+            None => self.dicts[i].take().map(Open::Dict),
+        }
+    }
 }
 
 enum Sequence<'a, H: Host> {
@@ -450,7 +508,7 @@ impl<'b, H: Host> State<'b, '_, H> {
                 r
             }
             Nested::Dict(h) => {
-                let r = if self.sink.flags & (flag::SORT_KEYS | flag::NON_STR_KEYS) != 0 {
+                let r = if self.sink.flags & BY_ENTRIES != 0 {
                     self.dict_by_entries(free, &h, pre)
                 } else {
                     self.dict::<FAST>(free, &h, pre, false)
@@ -551,10 +609,21 @@ impl<'b, H: Host> State<'b, '_, H> {
         }
     }
 
+    /// Whether to go on with [`State::deep`]. The first half is the rare case of `enter`, so this
+    /// is no additional branch.
+    #[inline(always)]
+    fn is_deep(&self) -> bool {
+        self.sink.depth & 15 == 15 && self.sink.depth >= DEEP
+    }
+
     /// At most the initial number of elements is written, so a callback that keeps appending
     /// cannot loop forever; a list that shrinks ends early. Without the options in [`SLOW`].
     #[inline(never)]
     fn fast_list(&mut self, mut free: Free<'b>, list: &H::Held<host::List>, pre: u8) -> Step<'b> {
+        if self.is_deep() {
+            let list = self.host.hold(self.host.borrow(list));
+            return self.deep(free, Open::List(list), pre);
+        }
         let n = self.host.list_len(list);
         self.enter()?;
         if n == 0 {
@@ -584,6 +653,147 @@ impl<'b, H: Host> State<'b, '_, H> {
                 }
             };
             free = self.descend::<true>(free, v, pre)?;
+        }
+    }
+
+    /// Writes a container from level [`DEEP`] on, with the options of `FAST` code.
+    ///
+    /// Processors predict where a function returns to with a small stack of their own. Beyond its
+    /// size, about 50 calls, each return is a misprediction, which costs more than everything
+    /// else that one level needs. So this takes another call only after [`LEVELS`] levels. For
+    /// the levels before, recursion is faster.
+    #[inline(never)]
+    fn deep(&mut self, mut free: Free<'b>, mut open: Open<H>, mut pre: u8) -> Step<'b> {
+        let mut outer = Outer::<H>::new();
+        let mut height = 0;
+        // Only left after an error.
+        'open: loop {
+            macro_rules! check {
+                ($step:expr) => {
+                    match $step {
+                        Ok(v) => v,
+                        Err(Fail) => break 'open,
+                    }
+                };
+            }
+            check!(self.enter());
+            let mut n = self.open_len(&open);
+            let (mut done, mut at) = (0, 0);
+            let mut c = open.brackets()[0];
+            if n == 0 {
+                free = check!(self.sink.empty(free, pre, open.brackets()));
+            } else {
+                free = check!(self.sink.byte(free, pre));
+            }
+            loop {
+                let nested = match &open {
+                    Open::List(list) => {
+                        // No foreign code runs between leaves, so until then the list needs no second look.
+                        let items = self.host.list_items(list);
+                        let items = items.get(..n).unwrap_or(items);
+                        loop {
+                            let Some(&Some(item)) = items.get(done) else { break None };
+                            pre = c;
+                            let nested;
+                            (free, nested) = check!(Self::start::<LIST>(&self.host, &mut self.sink, free, item, c));
+                            done += 1;
+                            c = b',';
+                            if nested.is_some() {
+                                break nested;
+                            }
+                        }
+                    }
+                    Open::Dict(dict) => {
+                        let mut pos = DictPos(at);
+                        loop {
+                            if done == n {
+                                break None;
+                            }
+                            let Some((key, value)) = self.host.dict_next(dict, &mut pos) else { break None };
+                            let nested;
+                            free = check!(self.sink.key(&self.host, free, self.host.value(key), c));
+                            (free, nested) = check!(Self::start::<DICT>(&self.host, &mut self.sink, free, value, b':'));
+                            done += 1;
+                            c = b',';
+                            if nested.is_some() {
+                                (pre, at) = (b':', pos.0);
+                                break nested;
+                            }
+                        }
+                    }
+                };
+                match nested {
+                    Some(v) => {
+                        let inner = match v {
+                            Nested::List(h) => Open::List(h),
+                            Nested::Dict(h) if self.sink.flags & BY_ENTRIES == 0 => Open::Dict(h),
+                            v => {
+                                free = check!(self.descend_any(free, v, pre));
+                                check!(self.same_size(&open, n));
+                                continue;
+                            }
+                        };
+                        if height < LEVELS {
+                            outer.push(height, core::mem::replace(&mut open, inner), n, done, at);
+                            height += 1;
+                            continue 'open;
+                        }
+                        free = check!(self.deep(free, inner, pre));
+                        check!(self.same_size(&open, n));
+                    }
+                    None => {
+                        self.leave();
+                        if n != 0 {
+                            let [_, end] = open.brackets();
+                            free = check!(if c == b',' { self.sink.byte(free, end) } else { self.sink.close(free, c, end) });
+                        }
+                        let up = if height == 0 { None } else { outer.pop(height - 1) };
+                        let Some(up) = up else {
+                            self.release_open(open);
+                            return Ok(free);
+                        };
+                        height -= 1;
+                        let closed;
+                        (closed, (n, done, at)) = (core::mem::replace(&mut open, up), outer.state[height & (LEVELS - 1)]);
+                        self.release_open(closed);
+                        check!(self.same_size(&open, n));
+                        c = b',';
+                    }
+                }
+            }
+        }
+        self.release_open(open);
+        while height > 0 {
+            height -= 1;
+            if let Some(open) = outer.pop(height) {
+                self.release_open(open);
+            }
+        }
+        Err(Fail)
+    }
+
+    #[inline(always)]
+    fn open_len(&self, open: &Open<H>) -> usize {
+        match open {
+            Open::List(h) => self.host.list_len(h),
+            Open::Dict(h) => self.host.dict_len(h),
+        }
+    }
+
+    /// After foreign code may have run: whether an open dict has the size it had.
+    #[inline(always)]
+    fn same_size(&mut self, open: &Open<H>, n: usize) -> Result<(), Fail> {
+        match open {
+            Open::Dict(h) if self.host.dict_len(h) != n => self.sink.fail(Error::DictResized),
+            _ => Ok(()),
+        }
+    }
+
+    #[inline(always)]
+    fn release_open(&mut self, open: Open<H>) {
+        match open {
+            Open::List(h) => self.host.release(h),
+            Open::Dict(h) => self.host.release(h),
         }
     }
 
@@ -633,6 +843,10 @@ impl<'b, H: Host> State<'b, '_, H> {
         pre: u8,
         class: bool,
     ) -> Step<'b> {
+        if FAST && self.is_deep() {
+            let dict = self.host.hold(self.host.borrow(dict));
+            return self.deep(free, Open::Dict(dict), pre);
+        }
         let n = self.host.dict_len(dict);
         self.enter()?;
         if n == 0 {

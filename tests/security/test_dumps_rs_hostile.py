@@ -431,6 +431,35 @@ before = sys.getrefcount(leaf), sys.getrefcount(K.A), sys.getrefcount("z")
 for _ in range(200): once()
 assert (sys.getrefcount(leaf), sys.getrefcount(K.A), sys.getrefcount("z")) == before
 """,
+    "error_at_every_depth_releases_everything": """
+leaf, text = object(), "".join(["not ", "shared"])
+shapes = [lambda d, i: [text, d, text], lambda d, i: {text: 1, "k%d" % i: d, "z": text}]
+def build(depth, shape):
+    d = leaf
+    for i in range(depth): d = shapes[shape if shape < 2 else i % 2](d, i)
+    return d
+docs = [build(depth, shape) for depth in (1, 15, 16, 17, 31, 32, 33, 47, 48, 49, 63, 64, 65, 100, 254, 255, 256) for shape in range(3)]
+def fail(o): raise ValueError
+def once():
+    for d in docs:
+        raises(JSONEncodeError, dumps, d)
+        raises(JSONEncodeError, dumps, d, default=fail)
+        outcome(d, default=lambda o: 1)
+once()
+def counts(): return [sys.getrefcount(leaf), sys.getrefcount(text)] + [sys.getrefcount(d) for d in docs]
+before = counts()
+for _ in range(20): once()
+assert counts() == before
+# a dict at every depth that changes its size while what is in it is written
+for depth in range(1, 250, 3):
+    for at in {0, depth // 2, depth - 1}:
+        d, opened = X(), []
+        for i in range(depth):
+            d = {"k": d, "l": 1} if i == at else [d, 1]
+            opened.append(d)
+        e = raises(RuntimeError, dumps, d, default=lambda o: opened[at].update(m=2))
+        assert "changed size" in str(e)
+""",
     "callbacks_under_other_threads": """
 stop = False
 shared = {"list": list(range(50)), "dict": {str(i): [i] for i in range(50)}}
@@ -472,7 +501,7 @@ def build(t, depth, shape):
         chain.append([[o, after], {"k": o, "l": after}, (o, after)][shape if shape < 3 else i % 3])
     return chain
 for trigger in TRIGGERS:
-    for depth in (1, 2, 15, 16, 17, 33, 120):
+    for depth in (1, 2, 15, 16, 17, 31, 32, 33, 34, 47, 48, 49, 50, 120, 251):
         for shape in range(4):
             chain = []
             def act():

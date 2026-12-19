@@ -200,6 +200,28 @@ def test_sort_large_dicts():
                     assert dumps(d, option=braced.OPT_SORT_KEYS) == dumps(want)
 
 
+def test_nesting_at_every_depth():
+    """Deep containers are written by other code than shallow ones. Lists, dicts and tuples in
+    every order around the limits, with elements before, after and instead of the nested one."""
+    rng = random.Random(1)
+    wraps = [
+        lambda d: [d], lambda d: {"k": d}, lambda d: [1, d], lambda d: [d, "a", []], lambda d: {"a": {}, "k": d},
+        lambda d: {"k": d, "l": 2.5}, lambda d: [[], [d], {}], lambda d: {"k": d, "\u65e5\n": [None]}, lambda d: (d, 1),
+    ]
+    for depth in [*range(120), *range(240, 250)]:
+        for kinds in (wraps[:1], wraps[1:2], wraps[:2], wraps[:-1], wraps):
+            for leaf in (1, "x", [], {}, [1, 2], {"a": 1, "b": [2]}):
+                doc = leaf
+                for _ in range(depth):
+                    doc = rng.choice(kinds)(doc)
+                try:
+                    got = dumps(doc)
+                except braced.JSONEncodeError:
+                    assert depth > 120  # some kinds add two levels
+                    continue
+                assert got == json.dumps(doc, separators=(",", ":"), ensure_ascii=False).encode()
+
+
 def test_indent_at_any_depth():
     for n in range(1, 60):
         for make in (lambda v: [v, 1], lambda v: (v, 1), lambda v: {"a": v, "b": 1}):

@@ -236,6 +236,10 @@ the stack pointer with the end of the thread's stack and raises `RecursionError`
 ([`stack.rs`](../rust/braced-py/src/stack.rs)). A Rust panic, which would be a bug in braced, is caught and
 becomes `SystemError`.
 
+Containers are written by recursion, which is fastest for usual documents. Processors predict returns with a
+small stack of their own, and beyond about 50 nested calls every return is mispredicted. So from level 31 on
+open containers are kept in an array, with a function call only every 16 levels.
+
 ## Build variants
 
 | Variant | Purpose | How |
