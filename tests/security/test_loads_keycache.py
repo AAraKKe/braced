@@ -137,6 +137,29 @@ def test_objects_with_more_keys_than_slots():
         with pytest.raises(braced.JSONDecodeError) as short:
             braced.loads('{"k":0,' + end)
         assert (e.value.msg, e.value.pos - len(wide)) == (short.value.msg, short.value.pos - 7)
+    # at the longest keys that are cached, with the end of the input near and far
+    for n in (1, 63, 64, 65, 66):
+        for after in ('"', "\x01", "\\x", '":x', '"', ""):
+            for rest in ("", " " * 200):
+                end = "k" * n + after + rest
+                with pytest.raises(braced.JSONDecodeError) as e:
+                    braced.loads(wide[:-1] + ',"' + end)
+                with pytest.raises(braced.JSONDecodeError) as short:
+                    braced.loads('{"k":0,"' + end)
+                assert (e.value.msg, e.value.pos - len(wide)) == (short.value.msg, short.value.pos - 7)
+
+
+def test_only_the_keys_of_the_object_itself_count():
+    """An object inside a large one, or after many items of a list, has few keys and shares them."""
+    small = '{"shared_1":{"shared_2":1},"shared_2":[{"shared_1":2}]}'
+    many = ",".join('"k%d":%d' % (i, i) for i in range(5000))
+    for doc in ("{%s,%s}" % (many, '"a":%s,"b":%s' % (small, small)), "[%s,%s]" % (",".join(map(str, range(9000))), ",".join([small] * 5)),
+                '{%s,"in":{%s,"a":%s},"b":%s}' % (many, many, small, small)):
+        got = braced.loads(doc)
+        assert exact(got) == exact(std_loads(doc))
+        inner = got[9000:] if type(got) is list else [got["b"]] * 2 if "in" in got else [got["a"], got["b"]]
+        first, second = (next(iter(d)) for d in inner[:2])
+        assert first == "shared_1" and first is second
 
 
 def test_wrong_predictions_are_harmless():

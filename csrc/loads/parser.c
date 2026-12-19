@@ -630,7 +630,7 @@ dict_key: /* p at the first byte of a key, BR_MARGIN readable */
         else {
             /* the stack has a key and a value for each entry */
             const ptrdiff_t on_stack = sp - (stack + frames[depth - 1].base);
-            k = BR_UNLIKELY(on_stack > 2 * BR_KEY_SLOTS) ? parse_key_uncached(c, p, &ke) : parse_key(c, p, &ke);
+            k = BR_UNLIKELY(on_stack >= 2 * BR_KEY_SLOTS) ? parse_key_uncached(c, p, &ke) : parse_key(c, p, &ke);
             if (BR_UNLIKELY(k == NULL)) goto fail;
             p = c->p;
             ENSURE();
