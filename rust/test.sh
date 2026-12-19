@@ -6,13 +6,17 @@
 set -e
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 PY="${PY:-python3}"
-export BRACED_PYTHON_INCLUDE="$("$PY" -c 'import sysconfig; print(sysconfig.get_config_var("INCLUDEPY"))')"
+export BRACED_PYTHON_LIBS="$("$PY" -c 'import os, sys; sys.stdout.write(os.path.join(sys.base_exec_prefix, "libs"))')"  # for Windows
+export BRACED_PYTHON_INCLUDE="$("$PY" -c 'import sys, sysconfig; sys.stdout.write(sysconfig.get_config_var("INCLUDEPY"))')"
+case "$(uname -s)" in     # the compiler that setup.py uses, which may not be on the PATH
+    MINGW* | MSYS* | CYGWIN*) CC="$(cd "$ROOT/rust" && "$PY" -c 'import sys, build; sys.stdout.write(build.clang_cl())')"; export CC ;;
+esac
 BR_ROOT="$ROOT"; . "$ROOT/tools/rustenv.sh"
 TARGET="${BUILD:-$ROOT/build}/rust/test"
 case "$TARGET" in /*) ;; *) TARGET="$PWD/$TARGET" ;; esac
 export CARGO_TARGET_DIR="$TARGET"
 cd "$ROOT/rust"
-case "$(rustc -vV | sed -n 's/^host: //p')" in     # as in build.sh
+case "$(rustc -vV | sed -n 's/^host: //p')" in     # as in build.py
     x86_64-*) export RUSTFLAGS="${RUSTFLAGS:-} -Ctarget-cpu=x86-64-v2" ;;
 esac
 export RUST_MIN_STACK=67108864   # 254 nested levels of unoptimised frames
