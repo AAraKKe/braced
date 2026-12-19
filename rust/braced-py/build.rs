@@ -88,18 +88,19 @@ const DICT_CONSTANTS: &[(&str, &str, usize)] = &[
     ),
 ];
 
+/// `Python.h` is first, because it asks the C library for types that the private headers need.
 const PRIVATE_PRELUDE: &str = r#"
 #define Py_BUILD_CORE_MODULE 1
+#include <Python.h>
 #include <stddef.h>
 #include <stdio.h>
-#include <Python.h>
 #include "internal/pycore_dict.h"
 "#;
 
 const PRELUDE: &str = r#"
+#include <Python.h>
 #include <stddef.h>
 #include <stdio.h>
-#include <Python.h>
 #include <datetime.h>
 #ifdef Py_GIL_DISABLED
 #error "builds without the GIL are not supported"
@@ -196,7 +197,11 @@ fn evaluate<'a>(
     let mut cmd = Command::new(cc);
     // optimised, so that unused inline functions of the headers disappear
     cmd.args(["-std=c11", "-O1", "-w", "-I", include, "-o"]).arg(&program).arg(source);
-    if !cmd.status().expect("run the C compiler").success() {
+    let compiled = cmd.output().expect("run the C compiler");
+    if !compiled.status.success() {
+        // cargo shows warnings, but not what a build script prints, unless it fails
+        let messages = String::from_utf8_lossy(&compiled.stderr);
+        messages.lines().filter(|l| l.contains("error")).take(5).for_each(|l| println!("cargo::warning={l}"));
         return None;
     }
     let printed = Command::new(&program).output().expect("run the layout program").stdout;
