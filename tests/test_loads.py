@@ -219,6 +219,14 @@ def _like_json(doc):
     for _, v in variants(doc):
         got = outcome(braced.loads, v)[0]
         assert got is ERR if want is ERR else got == exact(want), doc
+    if want is ERR and b'"' in doc:
+        # With this in front, the string is read by the general code. The error must be the same one.
+        at = doc.index(b'"') + 1
+        with pytest.raises(braced.JSONDecodeError) as e:
+            braced.loads(doc)
+        with pytest.raises(braced.JSONDecodeError) as general:
+            braced.loads(doc[:at] + rb"\u0041" + doc[at:])
+        assert (e.value.msg, e.value.pos) == (general.value.msg, general.value.pos - 6 * (general.value.pos > at)), doc
 
 
 def test_escapes_at_every_place_of_a_block():
@@ -243,6 +251,26 @@ def test_special_bytes_around_the_end_of_a_short_string():
             _like_json(b'["\\t' + b"a" * length + b'",' + special + b"]")
             _like_json(b'["\\t' + b"a" * length + b'","' + special + b'"]')
             _like_json(b'["\\t' + b"a" * length + special + b",1]")  # valid if this were the end
+
+
+def test_runs_of_backslashes_from_the_first_escape_on():
+    for first in (1, 2, 3, 4, 5, 6, 31, 32, 33, 61, 62, 63, 64, 65, 66, 127, 128):
+        for second in (0, 1, 2, 3, 4, 5):
+            for end in ('"', 'n"', 'n\\""', '"d"', "\x01\"", '\x80"', 'é"', "", 'u0041"', 'x"'):
+                text = '"' + "\\" * first + ("a" + "\\" * second) * (second > 0) + end
+                for doc in (text, '{%s:1,"k":[%s]}' % (text, text)):
+                    _like_json(doc.encode())
+
+
+@pytest.mark.parametrize("length", [0, 5, 14, 15, 16, 17, 40, 47, 48, 60, 61, 62, 63])
+def test_escapes_at_every_distance_from_the_end_of_the_input(length):
+    """The block that is searched must fit into what is left."""
+    for before in (0, 80, 130):
+        for middle in (b"", rb"\t", rb"\\"):
+            text = b'["' + b"a" * before + rb"\n" + b"b" * (length - length // 3) + middle + b"c" * (length // 3) + b'"'
+            for pad in range(0, 150):
+                doc = bytearray(text + b" " * pad + b"]")
+                assert exact(braced.loads(doc)) == exact(std_loads(doc)), doc
 
 
 def test_repeated_import_is_harmless():
