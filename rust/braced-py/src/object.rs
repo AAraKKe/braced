@@ -334,7 +334,13 @@ impl Ref<'_, Int> {
     fn size(self) -> (usize, i64) {
         // SAFETY: R1, R3.
         let tag = unsafe { (*self.cast::<Long>()).tag };
-        if cfg!(py312) { (tag as usize >> 3, 1 - (tag & 3) as i64) } else { (tag.unsigned_abs(), tag.signum() as i64) }
+        if cfg!(py312) {
+            return (tag as usize >> 3, 1 - (tag & 3) as i64);
+        }
+        // Up to one digit, this is the sign itself. `signum` would be computed in 8-bit registers on x86-64,
+        // where each int has to wait for what was in them before.
+        let n = tag.unsigned_abs();
+        (n, if n <= 1 { tag as i64 } else { tag as i64 >> 63 | 1 })
     }
     /// `i < n`, the number of digits.
     #[inline(always)]
