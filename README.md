@@ -28,14 +28,14 @@
 </p>
 
 <p align="center">
-  <sub>Speed relative to orjson 3.13.0 on GitHub's CI machines (CPython 3.15, 18 test documents, geometric mean: Apple Silicon Mac 1.72x <code>loads</code> / 1.84x <code>dumps</code>, Linux Arm 1.52x / 1.34x, Linux x86-64 1.62x / 1.15x).</sub>
+  <sub>Speed relative to orjson 3.13.0 on GitHub's CI machines (CPython 3.15, 18 test documents, geometric mean: Apple Silicon Mac 1.79x <code>loads</code> / 1.84x <code>dumps</code>, Linux Arm 1.52x / 1.34x, Linux x86-64 1.65x / 1.13x, Intel Mac 1.53x / 1.30x).</sub>
 </p>
 
 ## Why braced
 
 `braced` started as an experiment after memory-safety bugs were published in `orjson` 3.13.0 without a fixed release. The goal was to see how much faster and safer an `orjson`-compatible JSON library could be.
 
-It implements `braced.loads` in C and `braced.dumps` in Rust, with the serialiser's core logic written in safe Rust. On CPython 3.15 across three CI machines, `braced` averages **1.52x to 1.72x** the speed of `orjson` 3.13.0 for `loads` and **1.15x to 1.84x** for `dumps`, while passing `orjson`'s test suite (excluding NumPy) alongside its own tests.
+It implements `braced.loads` in C and `braced.dumps` in Rust, with the serialiser's core logic written in safe Rust. On CPython 3.15 across four CI machines, `braced` averages **1.52x to 1.79x** the speed of `orjson` 3.13.0 for `loads` and **1.13x to 1.84x** for `dumps`, while passing `orjson`'s test suite (excluding NumPy) alongside its own tests.
 
 The API and option flags match `orjson`; intentional differences are listed in [docs/compatibility.md](docs/compatibility.md). The name means both "what sits between braces" and "braced with C and Rust".
 
@@ -72,31 +72,32 @@ Replacing `import orjson` with `import braced as orjson` covers the shared API; 
 Benchmarks compare `braced` against `orjson` 3.13.0 on GitHub's CI machines across 18 test documents (geometric mean). On CPython 3.15:
 
 <!-- bench:start -->
-| Machine | `loads` | `dumps` |
-| --- | --: | --: |
-| macOS, Apple Silicon | 1.72x | 1.84x |
-| Linux, Arm | 1.52x | 1.34x |
-| Linux, x86-64 | 1.62x | 1.15x |
+| Machine | Processor | `loads` | `dumps` |
+| --- | --- | --: | --: |
+| macOS, Apple Silicon | Apple M1 (Virtual) | 1.79x | 1.84x |
+| Linux, Arm | Neoverse-N2 | 1.52x | 1.34x |
+| Linux, x86-64 | INTEL(R) XEON(R) PLATINUM 8573C | 1.65x | 1.13x |
+| macOS, Intel | Intel(R) Core(TM) i7-8700B CPU @ 3.20GHz | 1.53x | 1.30x |
 <!-- bench:end -->
 
 A few details behind the averages:
 
-- **Real documents:** Across `twitter`, `github`, `citm_catalog`, and `canada` on all three machines, `loads` is **1.20x to 2.35x** and `dumps` is **1.00x to 1.94x**.
-- **Linux x86-64 variance:** The `dumps` figure depends on the processor GitHub assigns; the same code gave **1.15x** and **1.33x** in two runs.
-- **Older Python versions:** Gains are smaller on CPython 3.10, averaging **1.30x to 1.43x** for `loads` and **1.13x to 1.43x** for `dumps`.
-- **Intel Macs:** Wheels build and pass the tests, though speeds have not yet been measured with the current code.
+- **Real documents:** Across `twitter`, `github`, `citm_catalog`, and `canada` on all four machines, `loads` is **1.22x to 2.52x**. `dumps` is **0.94x to 2.14x**, except for `github` on the Intel Mac, which is slower at **0.57x**.
+- **Linux x86-64 variance:** The `dumps` figure depends on the processor GitHub assigns; the same code gave **1.13x**, **1.15x** and **1.33x** in three runs. Single documents vary more than the average.
+- **Older Python versions:** Gains are smaller on CPython 3.10, averaging **1.25x to 1.46x** for `loads` and **1.10x to 1.47x** for `dumps`.
+- **One run:** Every figure comes from a single CI run of one commit, and each machine was measured once. Differences of a few percent are within the variation between runs.
 
-Download sizes are slightly larger than `orjson`'s on every platform except Intel Macs, where `braced` is smaller (140 KB against 223 KB). Installed size is smaller everywhere except Linux Arm (488 KB against 338 KB), where much of the difference is empty alignment padding for systems with 64 KB memory pages; that padding uses disk space, not memory.
+Download sizes are slightly larger than `orjson`'s on every platform except Intel Macs, where `braced` is smaller (140 KB against 223 KB). Installed size is smaller everywhere except Linux Arm (489 KB against 338 KB), where much of the difference is empty alignment padding for systems with 64 KB memory pages; that padding uses disk space, not memory.
 
 <!-- sizes:start -->
 | Wheel | Download | orjson | Installed | orjson |
 | --- | --: | --: | --: | --: |
-| macOS, Apple Silicon | 132 KB | 124 KB | 287 KB | 351 KB |
-| Linux, Arm | 136 KB | 129 KB | 488 KB | 338 KB |
-| Linux, x86-64 | 140 KB | 130 KB | 272 KB | 337 KB |
-| macOS, Intel | 140 KB | 223 KB | 269 KB | 646 KB |
-| Alpine Linux, Arm | 152 KB | 135 KB | 356 KB | 363 KB |
-| Alpine Linux, x86-64 | 157 KB | 127 KB | 315 KB | 335 KB |
+| macOS, Apple Silicon | 132 KB | 124 KB | 289 KB | 351 KB |
+| Linux, Arm | 137 KB | 129 KB | 489 KB | 338 KB |
+| Linux, x86-64 | 141 KB | 130 KB | 273 KB | 337 KB |
+| macOS, Intel | 140 KB | 223 KB | 270 KB | 646 KB |
+| Alpine Linux, Arm | 153 KB | 135 KB | 357 KB | 363 KB |
+| Alpine Linux, x86-64 | 158 KB | 127 KB | 316 KB | 335 KB |
 <!-- sizes:end -->
 
 See [docs/benchmarks.md](docs/benchmarks.md) for the benchmark method, fixtures, and full per-document numbers.
@@ -107,14 +108,16 @@ These are the clearest cases where `orjson` 3.13.0 is still faster. Below 1x mea
 
 | Case | Where | Speed |
 |---|---|--:|
-| `dumps` of the same non-ASCII strings again and again | all machines | 0.31x to 0.47x |
-| `dumps` of long lists of `true`, `false` and `null` | Linux x86-64 | 0.51x |
-| `dumps` of strings full of characters that need escaping | Linux x86-64 | 0.88x |
-| `dumps` of deeply nested new objects | Linux Arm | 0.88x |
+| `dumps` of the same non-ASCII strings again and again | all machines | 0.33x to 0.49x |
+| `dumps` of the `github` document | macOS Intel | 0.57x to 0.59x |
+| `dumps` of strings full of characters that need escaping | Linux x86-64, macOS Intel | 0.72x to 0.90x |
+| `dumps` of deeply nested objects | Linux Arm, macOS Intel | 0.79x to 0.87x |
+| `dumps` of floats | Linux x86-64 | 0.81x to 0.95x |
+| `dumps` of long ASCII strings | Linux x86-64 | 0.89x |
 | `loads` of large integers, escaped strings, or one object with 20,000 keys | Linux Arm | 0.92x to 0.95x |
-| `loads` on **Python 3.10** of deeply nested or float-heavy data | depends on the machine | 0.61x to 0.69x |
+| `loads` on **Python 3.10** of deeply nested data, floats or many short lists of numbers | depends on the machine | 0.57x to 0.74x |
 
-The first row is a deliberate choice. `orjson` leaves a UTF-8 copy inside each Python string it writes, which makes the next time faster but holds memory for as long as the string lives. `braced` only does that if you pass `braced.OPT_CACHE_UTF8`. The first time a non-ASCII string is written, `braced` is **2.1x to 2.6x faster**.
+The first row is a deliberate choice. `orjson` leaves a UTF-8 copy inside each Python string it writes, which makes the next time faster but holds memory for as long as the string lives. `braced` only does that if you pass `braced.OPT_CACHE_UTF8`. The first time a non-ASCII string is written, `braced` is **2.1x to 2.7x faster**.
 
 ## Safety
 
@@ -139,7 +142,6 @@ See [docs/security.md](docs/security.md) for the threat model, verification deta
 
 - **Windows:** the main missing piece. There will be no release without it.
 - **Wheels on PyPI:** installation is from Git source only.
-- **Intel Mac benchmarks:** speeds have not yet been measured with the current code.
 
 **Not planned for the first release**
 
