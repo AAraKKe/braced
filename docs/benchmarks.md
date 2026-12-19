@@ -142,79 +142,81 @@ braced was slower than orjson for these:
 
 | machine | processor | Python | fast objects | loads | worst file | dumps | worst file | dumps, fresh objects | worst file |
 |---|---|---|---|---|---|---|---|---|---|
-| manylinux-aarch64-cp310 | not recorded | 3.10.22 | list | 1.30 | 0.61 deep_nesting | 1.38 | 0.36 str_nonascii | 1.35 | 0.88 deep_nesting |
-| manylinux-aarch64-cp315 | not recorded | 3.15.2 | list, dict, gc | 1.52 | 0.92 str_escapes | 1.34 | 0.39 str_nonascii | 1.36 | 0.88 deep_nesting |
-| manylinux-x86_64-cp310 | not recorded | 3.10.22 | list | 1.30 | 0.66 canada | 1.13 | 0.33 str_nonascii | 1.12 | 0.82 bools_nulls |
-| manylinux-x86_64-cp315 | not recorded | 3.15.2 | list, dict, gc | 1.62 | 1.00 wide_dict | 1.15 | 0.31 str_nonascii | 1.17 | 0.53 bools_nulls |
-| macos-arm64-cp310 | not recorded | 3.10.11 | none | 1.43 | 0.69 canada | 1.43 | 0.53 str_nonascii | 1.46 | 0.69 deep_nesting |
-| macos-arm64-cp315 | not recorded | 3.15.2 | list, dict, gc | 1.72 | 1.05 wide_dict | 1.84 | 0.47 str_nonascii | 1.98 | 1.06 tiny_doc |
+| macos-arm64-cp310 | Apple M1 (Virtual) | 3.10.11 | none | 1.46 | 0.74 canada | 1.47 | 0.56 str_nonascii | 1.48 | 0.73 deep_nesting |
+| macos-arm64-cp315 | Apple M1 (Virtual) | 3.15.3 | list, dict, gc | 1.79 | 1.18 floats_short | 1.84 | 0.47 str_nonascii | 1.83 | 0.87 citm_catalog |
+| macos-x86_64-cp310 | Intel(R) Core(TM) i7-8700B CPU @ 3.20GHz | 3.10.22 | none | 1.44 | 0.92 wide_dict | 1.30 | 0.56 github | 1.24 | 0.58 github |
+| macos-x86_64-cp315 | Intel(R) Core(TM) i7-8700B CPU @ 3.20GHz | 3.15.3 | list, dict, gc | 1.53 | 0.98 wide_dict | 1.30 | 0.49 str_nonascii | 1.25 | 0.59 github |
+| manylinux-aarch64-cp310 | Neoverse-N2 | 3.10.22 | list | 1.25 | 0.64 canada | 1.37 | 0.39 str_nonascii | 1.36 | 0.85 deep_nesting |
+| manylinux-aarch64-cp315 | Neoverse-N2 | 3.15.3 | list, dict, gc | 1.52 | 0.92 str_escapes | 1.34 | 0.39 str_nonascii | 1.35 | 0.87 deep_nesting |
+| manylinux-x86_64-cp310 | Intel(R) Xeon(R) 6975P-C | 3.10.22 | list | 1.42 | 0.57 deep_nesting | 1.10 | 0.35 str_nonascii | 1.09 | 0.79 ints_small |
+| manylinux-x86_64-cp315 | INTEL(R) XEON(R) PLATINUM 8573C | 3.15.2 | list, dict, gc | 1.65 | 1.00 wide_dict | 1.13 | 0.33 str_nonascii | 1.17 | 0.81 canada |
 
-### Each document: loads, Python 3.15.2
+### Each document: loads, Python 3.15.3
 
-| document | macOS, Apple Silicon | Linux, Arm | Linux, x86-64 |
-| --- | --: | --: | --: |
-| `twitter` | 2.18 | 2.17 | 2.10 |
-| `github` | 1.71 | 1.82 | 1.94 |
-| `citm_catalog` | 2.35 | 1.89 | 1.94 |
-| `canada` | 1.58 | 1.20 | 1.30 |
-| `small_dicts` | 2.18 | 2.20 | 2.25 |
-| `tiny_doc` | 1.85 | 1.99 | 1.99 |
-| `ints_small` | 1.58 | 1.48 | 1.50 |
-| `ints_large` | 1.37 | 0.95 | 1.11 |
-| `floats` | 1.13 | 1.00 | 1.09 |
-| `floats_short` | 1.28 | 1.08 | 1.07 |
-| `bools_nulls` | 1.75 | 1.41 | 1.63 |
-| `str_ascii_short` | 2.82 | 3.04 | 4.16 |
-| `str_ascii_long` | 3.49 | 2.86 | 3.10 |
-| `str_nonascii` | 1.24 | 1.18 | 1.19 |
-| `str_escapes` | 1.32 | 0.92 | 1.02 |
-| `deep_nesting` | 1.83 | 1.55 | 1.60 |
-| `nested_num_lists` | 1.76 | 1.55 | 1.65 |
-| `wide_dict` | 1.05 | 0.95 | 1.00 |
+| document | macOS, Apple Silicon | Linux, Arm | Linux, x86-64 | macOS, Intel |
+| --- | --: | --: | --: | --: |
+| `twitter` | 2.47 | 2.17 | 2.01 | 1.99 |
+| `github` | 1.79 | 1.78 | 1.86 | 1.75 |
+| `citm_catalog` | 2.52 | 1.90 | 2.01 | 1.95 |
+| `canada` | 1.54 | 1.22 | 1.39 | 1.34 |
+| `small_dicts` | 2.51 | 2.21 | 2.31 | 2.07 |
+| `tiny_doc` | 1.84 | 1.99 | 2.02 | 1.74 |
+| `ints_small` | 1.51 | 1.46 | 1.47 | 1.01 |
+| `ints_large` | 1.32 | 0.95 | 1.15 | 1.24 |
+| `floats` | 1.29 | 1.00 | 1.16 | 1.09 |
+| `floats_short` | 1.18 | 1.09 | 1.09 | 1.03 |
+| `bools_nulls` | 1.71 | 1.41 | 1.63 | 1.25 |
+| `str_ascii_short` | 3.26 | 3.26 | 3.56 | 4.30 |
+| `str_ascii_long` | 3.70 | 2.86 | 3.55 | 2.15 |
+| `str_nonascii` | 1.21 | 1.19 | 1.26 | 1.14 |
+| `str_escapes` | 1.41 | 0.92 | 1.18 | 1.81 |
+| `deep_nesting` | 1.95 | 1.56 | 1.74 | 1.44 |
+| `nested_num_lists` | 1.76 | 1.50 | 1.50 | 1.34 |
+| `wide_dict` | 1.22 | 0.95 | 1.00 | 0.98 |
 
-### Each document: dumps, Python 3.15.2
+### Each document: dumps, Python 3.15.3
 
-| document | macOS, Apple Silicon | Linux, Arm | Linux, x86-64 |
-| --- | --: | --: | --: |
-| `twitter` | 1.38 | 1.32 | 1.00 |
-| `github` | 1.63 | 1.45 | 1.20 |
-| `citm_catalog` | 1.52 | 1.37 | 1.31 |
-| `canada` | 1.94 | 1.27 | 1.42 |
-| `small_dicts` | 2.13 | 1.52 | 1.50 |
-| `tiny_doc` | 1.07 | 1.18 | 1.13 |
-| `ints_small` | 2.09 | 1.56 | 1.28 |
-| `ints_large` | 1.85 | 1.48 | 1.61 |
-| `floats` | 3.45 | 1.31 | 1.40 |
-| `floats_short` | 2.45 | 1.36 | 1.03 |
-| `bools_nulls` | 2.40 | 1.13 | 0.51 |
-| `str_ascii_short` | 4.13 | 3.77 | 1.88 |
-| `str_ascii_long` | 3.03 | 1.40 | 1.21 |
-| `str_nonascii` | 0.47 | 0.39 | 0.31 |
-| `str_escapes` | 1.16 | 1.09 | 0.88 |
-| `deep_nesting` | 1.19 | 1.07 | 1.26 |
-| `nested_num_lists` | 2.70 | 1.88 | 2.31 |
-| `wide_dict` | 2.30 | 1.56 | 1.26 |
+| document | macOS, Apple Silicon | Linux, Arm | Linux, x86-64 | macOS, Intel |
+| --- | --: | --: | --: | --: |
+| `twitter` | 1.48 | 1.29 | 1.12 | 1.13 |
+| `github` | 1.58 | 1.45 | 1.15 | 0.57 |
+| `citm_catalog` | 1.64 | 1.35 | 1.20 | 1.16 |
+| `canada` | 2.14 | 1.29 | 0.94 | 1.32 |
+| `small_dicts` | 1.74 | 1.50 | 1.36 | 1.44 |
+| `tiny_doc` | 1.10 | 1.17 | 1.21 | 1.08 |
+| `ints_small` | 2.25 | 1.56 | 1.78 | 1.45 |
+| `ints_large` | 1.77 | 1.48 | 2.05 | 2.32 |
+| `floats` | 3.33 | 1.32 | 0.88 | 1.74 |
+| `floats_short` | 3.54 | 1.36 | 0.95 | 1.63 |
+| `bools_nulls` | 2.48 | 1.13 | 1.04 | 1.06 |
+| `str_ascii_short` | 4.51 | 3.74 | 1.20 | 3.50 |
+| `str_ascii_long` | 1.34 | 1.50 | 0.89 | 2.17 |
+| `str_nonascii` | 0.47 | 0.39 | 0.33 | 0.49 |
+| `str_escapes` | 1.17 | 1.09 | 0.89 | 0.85 |
+| `deep_nesting` | 1.34 | 1.10 | 1.21 | 0.85 |
+| `nested_num_lists` | 2.76 | 1.86 | 2.63 | 1.97 |
+| `wide_dict` | 2.51 | 1.56 | 1.18 | 1.42 |
 
-### Each document: dumps, fresh objects, Python 3.15.2
+### Each document: dumps, fresh objects, Python 3.15.3
 
-| document | macOS, Apple Silicon | Linux, Arm | Linux, x86-64 |
-| --- | --: | --: | --: |
-| `twitter` | 1.93 | 1.46 | 1.32 |
-| `github` | 1.73 | 1.36 | 1.04 |
-| `citm_catalog` | 1.38 | 1.12 | 0.97 |
-| `canada` | 1.50 | 1.13 | 1.15 |
-| `small_dicts` | 1.92 | 1.32 | 1.18 |
-| `tiny_doc` | 1.06 | 1.17 | 1.05 |
-| `ints_small` | 2.09 | 1.63 | 1.26 |
-| `ints_large` | 1.94 | 1.44 | 1.54 |
-| `floats` | 3.30 | 1.23 | 1.37 |
-| `floats_short` | 2.52 | 1.29 | 0.99 |
-| `bools_nulls` | 2.44 | 1.13 | 0.53 |
-| `str_ascii_short` | 3.10 | 2.56 | 1.18 |
-| `str_ascii_long` | 3.82 | 1.39 | 1.31 |
-| `str_nonascii` | 2.54 | 2.13 | 2.59 |
-| `str_escapes` | 1.12 | 1.08 | 0.89 |
-| `deep_nesting` | 1.12 | 0.88 | 0.99 |
-| `nested_num_lists` | 2.31 | 1.71 | 1.89 |
-| `wide_dict` | 2.09 | 1.27 | 0.96 |
+| document | macOS, Apple Silicon | Linux, Arm | Linux, x86-64 | macOS, Intel |
+| --- | --: | --: | --: | --: |
+| `twitter` | 2.09 | 1.46 | 1.32 | 1.51 |
+| `github` | 1.44 | 1.34 | 1.11 | 0.59 |
+| `citm_catalog` | 0.87 | 1.11 | 0.94 | 0.99 |
+| `canada` | 1.60 | 1.11 | 0.81 | 0.93 |
+| `small_dicts` | 1.49 | 1.34 | 1.09 | 1.21 |
+| `tiny_doc` | 1.08 | 1.16 | 1.03 | 1.07 |
+| `ints_small` | 2.10 | 1.65 | 1.74 | 1.25 |
+| `ints_large` | 1.92 | 1.43 | 1.99 | 2.09 |
+| `floats` | 3.13 | 1.23 | 0.84 | 1.44 |
+| `floats_short` | 2.41 | 1.27 | 0.91 | 1.47 |
+| `bools_nulls` | 2.48 | 1.13 | 1.07 | 0.87 |
+| `str_ascii_short` | 3.36 | 2.57 | 1.00 | 2.32 |
+| `str_ascii_long` | 1.99 | 1.37 | 0.98 | 1.53 |
+| `str_nonascii` | 2.72 | 2.12 | 2.37 | 2.57 |
+| `str_escapes` | 1.16 | 1.07 | 0.90 | 0.72 |
+| `deep_nesting` | 1.01 | 0.87 | 0.96 | 0.79 |
+| `nested_num_lists` | 2.38 | 1.71 | 2.63 | 1.81 |
+| `wide_dict` | 2.17 | 1.25 | 0.98 | 1.22 |
 <!-- results:end -->
