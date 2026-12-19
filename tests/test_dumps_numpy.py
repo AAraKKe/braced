@@ -403,6 +403,23 @@ def test_large_arrays():
         both(a / 1000)
 
 
+@pytest.mark.parametrize("dtype", ["i8", "u8"])
+def test_small_and_large_integers(dtype):
+    """Arrays are written in blocks, and the first number of a block decides how."""
+    info = np.iinfo(dtype)
+    edges = {0, info.min, info.max, *(sign * (b + d) for sign in (1, -1) for d in (-1, 0, 1)
+             for b in (*(10**k for k in range(20)), 2**31, 2**32, 2**53, 2**63))}
+    edges = sorted(v for v in edges if info.min <= v <= info.max)
+    small = [v for v in edges if abs(v) < 2**53]
+    large = [v for v in edges if abs(v) >= 2**53]
+    for first in (*small, *large):
+        for rest in (small, large, edges):
+            values = [first, *rest, *rest][:64]
+            values += values[::-1]
+            assert dumps(np.array(values, dtype)) == json.dumps(values, separators=(",", ":")).encode()
+            assert json.loads(dumps(np.array(values, dtype), braced.OPT_INDENT_2)) == values
+
+
 @pytest.mark.parametrize("dtype", ["bool", *INTS, *FLOATS, "M8[ms]"])
 def test_rows_and_blocks(dtype):
     """Elements are read in blocks of 64, which rows begin and end anywhere in."""

@@ -1,9 +1,11 @@
 //! NumPy arrays. Their elements are copied to the stack in blocks and written from there, see
 //! [`Elements`].
+use core::cell::Cell;
+
 use crate::Aligned;
 use crate::float::{MAX_FLOAT, put_float, put_float32};
 use crate::host::{ArrayView, Dtype, Elements, Host, MAX_DIMENSIONS};
-use crate::int::{put_i64, put_u64};
+use crate::int::{put_i64, put_u64, put_u64_large};
 use crate::out::{Fail, Free, Step, put, token};
 use crate::time::{Ticks, Unit};
 use crate::write::{Error, MAX_DEPTH, Sink, flag};
@@ -19,7 +21,16 @@ const MAX_EMPTY: usize = 1 << 26;
 trait Number64: Copy + Default {
     /// Writes at `t[at..]`, at most `MAX_FLOAT` bytes; returns the position after the number.
     fn put(self, t: &mut [u8], at: usize) -> usize;
-    fn strict(self) -> bool;
+    /// Whether a JavaScript number holds it, if it is an integer.
+    #[inline(always)]
+    fn strict(self) -> bool {
+        true
+    }
+    /// The same as `put`, but quicker if the number is not `strict`.
+    #[inline(always)]
+    fn put_large(self, t: &mut [u8], at: usize) -> usize {
+        self.put(t, at)
+    }
 }
 impl Number64 for i64 {
     #[inline(always)]
@@ -29,6 +40,11 @@ impl Number64 for i64 {
     #[inline(always)]
     fn strict(self) -> bool {
         self.unsigned_abs() < 1 << 53
+    }
+    #[inline(always)]
+    fn put_large(self, t: &mut [u8], at: usize) -> usize {
+        t[at] = b'-';
+        put_u64_large(t, at + (self < 0) as usize, self.unsigned_abs())
     }
 }
 impl Number64 for u64 {
@@ -40,25 +56,21 @@ impl Number64 for u64 {
     fn strict(self) -> bool {
         self < 1 << 53
     }
+    #[inline(always)]
+    fn put_large(self, t: &mut [u8], at: usize) -> usize {
+        put_u64_large(t, at, self)
+    }
 }
 impl Number64 for f64 {
     #[inline(always)]
     fn put(self, t: &mut [u8], at: usize) -> usize {
         put_float(t, at, self)
     }
-    #[inline(always)]
-    fn strict(self) -> bool {
-        true
-    }
 }
 impl Number64 for f32 {
     #[inline(always)]
     fn put(self, t: &mut [u8], at: usize) -> usize {
         put_float32(t, at, self)
-    }
-    #[inline(always)]
-    fn strict(self) -> bool {
-        true
     }
 }
 
@@ -325,9 +337,19 @@ impl<'b, H: Host> Sink<'b, H> {
         load: impl Fn(usize, &mut [T]),
     ) -> Step<'b> {
         let strict = self.flags & flag::STRICT_INTEGER != 0;
+        // Two loops, one of them quicker for large numbers. Both write all numbers correctly, so that it is
+        // enough to look at the first one of a block.
+        let large = Cell::new(false);
+        let load = |first, to: &mut [T]| {
+            load(first, to);
+            large.set(to.first().is_some_and(|v| !v.strict()));
+        };
         self.blocks::<_, LINES>(free, shape, pre, load, |s, mut free, values, mut c| {
             if strict && !values.iter().all(|v| v.strict()) {
                 return s.fail(Error::IntRange53);
+            }
+            if large.get() {
+                return s.large_numbers::<_, LINES>(free, values, c);
             }
             for &v in values {
                 if LINES {
@@ -341,6 +363,22 @@ impl<'b, H: Host> Sink<'b, H> {
             }
             Ok(free)
         })
+    }
+
+    /// The loop of `rows` for large numbers.
+    #[inline(never)]
+    fn large_numbers<T: Number64, const LINES: bool>(&mut self, mut free: Free<'b>, values: &[T], mut c: u8) -> Step<'b> {
+        for &v in values {
+            if LINES {
+                (free, c) = self.item(free, c)?;
+            }
+            free = token!(self.out, free, 1 + MAX_FLOAT, |t| {
+                t[0] = c;
+                v.put_large(t, 1)
+            });
+            c = b',';
+        }
+        Ok(free)
     }
 
     /// `write` writes some elements of one row, with the given byte in front of the first.
