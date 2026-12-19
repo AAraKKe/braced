@@ -2,7 +2,7 @@
 //! [`Elements`].
 use crate::Aligned;
 use crate::float::{MAX_FLOAT, put_float, put_float32};
-use crate::host::{ArrayView, Dtype, Elements, Host, MAX_DIMENSIONS, Number};
+use crate::host::{ArrayView, Dtype, Elements, Host, MAX_DIMENSIONS};
 use crate::int::{put_i64, put_u64};
 use crate::out::{Fail, Free, Step, put, token};
 use crate::time::{Ticks, Unit};
@@ -180,7 +180,8 @@ impl<'b, H: Host> Sink<'b, H> {
             return self.fail(Error::Depth);
         }
         if let Some(i) = empty {
-            return self.empty_array(free, &shape[..i], pre);
+            let shape = &shape[..i];
+            return if self.pretty() { self.empty_array::<true>(free, shape, pre) } else { self.empty_array::<false>(free, shape, pre) };
         }
         let moments = match (view.dtype, units) {
             (Dtype::Moment, Some((unit, multiple))) => {
@@ -191,151 +192,132 @@ impl<'b, H: Host> Sink<'b, H> {
             _ => None,
         };
         if self.pretty() {
-            return self.nested(free, shape, pre, |s, free, i, pre| s.element(free, view, &moments, i, pre));
+            self.elements::<true>(free, view, &moments, pre)
+        } else {
+            self.elements::<false>(free, view, &moments, pre)
         }
-        let (dtype, from) = (view.dtype, view.elements);
+    }
+
+    /// `LINES`: with indentation. The loops are compiled for both, because even a test that always
+    /// gives the same result takes a tenth of the time of short rows.
+    #[inline(always)]
+    fn elements<const LINES: bool>(&mut self, free: Free<'b>, view: &ArrayView<H>, moments: &Option<Moments>, pre: u8) -> Step<'b> {
+        let (dtype, shape, from) = (view.dtype, view.shape, view.elements);
         match dtype {
-            Dtype::Bool => self.bools(free, view, pre),
-            Dtype::U64 => self.rows(free, shape, pre, |i, to| load(from, i, to, u64::from_ne_bytes)),
-            Dtype::F64 => self.rows(free, shape, pre, |i, to| load(from, i, to, f64::from_ne_bytes)),
-            Dtype::F32 | Dtype::F16 => self.rows(free, shape, pre, |i, to| load_f32(dtype, from, i, to)),
+            Dtype::Bool => self.bools::<LINES>(free, view, pre),
+            Dtype::U64 => self.rows::<_, LINES>(free, shape, pre, |i, to| load(from, i, to, u64::from_ne_bytes)),
+            Dtype::F64 => self.rows::<_, LINES>(free, shape, pre, |i, to| load(from, i, to, f64::from_ne_bytes)),
+            Dtype::F32 | Dtype::F16 => self.rows::<_, LINES>(free, shape, pre, |i, to| load_f32(dtype, from, i, to)),
             Dtype::Moment => match moments {
-                Some(m) => self.moment_rows(free, view, &m, pre),
+                Some(m) => self.moment_rows::<LINES>(free, view, m, pre),
                 None => Err(Fail),
             },
-            _ => self.rows(free, shape, pre, |i, to| load_i64(dtype, from, i, to)),
+            _ => self.rows::<_, LINES>(free, shape, pre, |i, to| load_i64(dtype, from, i, to)),
         }
     }
 
     /// An array that consists of empty lists, as many as an array of the given shape has elements.
     #[inline(never)]
-    fn empty_array(&mut self, free: Free<'b>, shape: &[usize], pre: u8) -> Step<'b> {
+    fn empty_array<const LINES: bool>(&mut self, free: Free<'b>, shape: &[usize], pre: u8) -> Step<'b> {
         // the length of the text, from the inside out, with a comma after each item
         let size = shape.iter().enumerate().rev().try_fold(2usize, |item, (i, &n)| {
             let depth = self.depth as usize + i;
             // the line break and the indentation before an item and before the closing bracket
-            let (line, end) = if self.pretty() { (2 * depth + 3, 2 * depth + 1) } else { (0, 0) };
+            let (line, end) = if LINES { (2 * depth + 3, 2 * depth + 1) } else { (0, 0) };
             item.checked_add(line + 1)?.checked_mul(n)?.checked_add(end + 2)
         });
         if size.is_none_or(|size| size > MAX_EMPTY) {
             return self.fail(Error::EmptyArray);
         }
-        self.nested(free, shape, pre, |s, free, _, pre| s.empty(free, pre, *b"[]"))
-    }
-
-    /// Goes through an array of any shape without a 0, with or without indentation. `element` writes the
-    /// one with the given number.
-    #[inline(always)]
-    fn nested(
-        &mut self,
-        mut free: Free<'b>,
-        shape: &[usize],
-        mut pre: u8,
-        mut element: impl FnMut(&mut Self, Free<'b>, usize, u8) -> Step<'b>,
-    ) -> Step<'b> {
-        let mut position = Position { outer: shape, index: [0; MAX_DIMENSIONS] };
-        let (mut closed, mut number) = (shape.len(), 0);
-        loop {
-            for _ in 0..closed {
-                free = self.byte(free, pre)?;
-                self.depth += 1;
-                (free, pre) = self.item(free, b'[')?;
+        let (outer, n) = match shape.split_last() {
+            Some((&n, outer)) => (outer, n),
+            None => return self.empty(free, pre, *b"[]"),
+        };
+        let mut position = Position { outer, index: [0; MAX_DIMENSIONS] };
+        let mut free = self.open::<LINES>(free, outer.len(), pre)?;
+        for _ in 0..outer.iter().product() {
+            let mut c = b'[';
+            for _ in 0..n {
+                let pre;
+                (free, pre) = self.item(free, c)?;
+                free = self.empty(free, pre, *b"[]")?;
+                c = b',';
             }
-            free = element(self, free, number, pre)?;
-            number += 1;
-            closed = position.advance();
-            for _ in 0..closed {
-                self.depth -= 1;
-                free = self.close(free, b',', b']')?;
-            }
-            if closed == shape.len() {
-                return Ok(free);
-            }
-            (free, pre) = self.item(free, b',')?;
+            free = self.next_row::<LINES>(free, &mut position)?;
         }
+        Ok(free)
     }
 
-    /// For [`Sink::nested`].
-    #[inline(never)]
-    fn element(&mut self, free: Free<'b>, view: &ArrayView<H>, moments: &Option<Moments>, i: usize, pre: u8) -> Step<'b> {
-        let (dtype, from) = (view.dtype, view.elements);
-        match dtype {
-            Dtype::Bool => {
-                let mut v = [0];
-                from.read(i, &mut v);
-                self.constant(free, 1 + (v[0] == 0) as u8, pre)
-            }
-            Dtype::U64 => {
-                let mut v = [0];
-                load(from, i, &mut v, u64::from_ne_bytes);
-                self.number(free, Number::Big(v[0]), pre)
-            }
-            Dtype::F64 => {
-                let mut v = [0.0];
-                load(from, i, &mut v, f64::from_ne_bytes);
-                self.float(free, v[0], pre)
-            }
-            Dtype::F32 | Dtype::F16 => {
-                let mut v = [0.0];
-                load_f32(dtype, from, i, &mut v);
-                self.float32(free, v[0], pre)
-            }
-            Dtype::Moment => {
-                let mut v = [0];
-                load(from, i, &mut v, i64::from_ne_bytes);
-                match moments {
-                    Some(m) => self.moment(free, m, v[0], pre),
-                    None => Err(Fail),
-                }
-            }
-            _ => {
-                let mut v = [0];
-                load_i64(dtype, from, i, &mut v);
-                self.number(free, Number::Int(v[0]), pre)
-            }
-        }
-    }
-
-    /* Without indentation. An element writes the comma or bracket in front of it. */
+    /* An element writes the comma or bracket in front of it, or, with indentation, the end of that line
+     * and the beginning of its own. */
 
     /// `pre` and the brackets of the outer dimensions.
     #[inline(always)]
-    fn open(&mut self, free: Free<'b>, outer: usize, pre: u8) -> Step<'b> {
+    fn open<const LINES: bool>(&mut self, free: Free<'b>, outer: usize, pre: u8) -> Step<'b> {
+        if LINES {
+            return self.open_lines(free, outer, pre);
+        }
         Ok(token!(self.out, free, 1 + MAX_DIMENSIONS, |t| {
             *t = [b'['; 1 + MAX_DIMENSIONS];
             t[0] = pre;
             1 + outer
         }))
     }
+    #[inline(never)]
+    fn open_lines(&mut self, mut free: Free<'b>, outer: usize, mut pre: u8) -> Step<'b> {
+        for _ in 0..outer {
+            free = self.byte(free, pre)?;
+            self.depth += 1;
+            (free, pre) = self.item(free, b'[')?;
+        }
+        self.depth += 1;
+        self.byte(free, pre)
+    }
 
     /// Ends a row and begins the next one, up to its own bracket. After the last one, ends the array.
     #[inline(always)]
-    fn next_row(&mut self, free: Free<'b>, position: &mut Position) -> Step<'b> {
+    fn next_row<const LINES: bool>(&mut self, free: Free<'b>, position: &mut Position) -> Step<'b> {
         let ended = position.advance();
+        if LINES {
+            return self.next_lines(free, ended, ended != position.outer.len());
+        }
         if ended == 0 && !position.outer.is_empty() {
             return Ok(token!(self.out, free, 2, |t| {
                 *t = *b"],";
                 2
             }));
         }
-        self.next_rows(free, ended, ended == position.outer.len())
+        self.next_rows(free, ended, ended != position.outer.len())
     }
     #[inline(never)]
-    fn next_rows(&mut self, free: Free<'b>, ended: usize, last: bool) -> Step<'b> {
+    fn next_rows(&mut self, free: Free<'b>, ended: usize, more: bool) -> Step<'b> {
         Ok(token!(self.out, free, 2 * MAX_DIMENSIONS + 2, |t| {
             *t = [b'['; 2 * MAX_DIMENSIONS + 2];
             t[..ended + 1].fill(b']');
-            if last {
-                ended + 1
-            } else {
+            if more {
                 t[ended + 1] = b',';
                 2 * ended + 2
+            } else {
+                ended + 1
             }
         }))
     }
+    #[inline(never)]
+    fn next_lines(&mut self, mut free: Free<'b>, ended: usize, more: bool) -> Step<'b> {
+        for _ in 0..=ended {
+            self.depth -= 1;
+            free = self.close(free, b',', b']')?;
+        }
+        if more {
+            let pre;
+            (free, pre) = self.item(free, b',')?;
+            free = self.open_lines(free, ended, pre)?;
+        }
+        Ok(free)
+    }
 
     #[inline(never)]
-    fn rows<T: Number64>(
+    fn rows<T: Number64, const LINES: bool>(
         &mut self,
         free: Free<'b>,
         shape: &[usize],
@@ -343,11 +325,14 @@ impl<'b, H: Host> Sink<'b, H> {
         load: impl Fn(usize, &mut [T]),
     ) -> Step<'b> {
         let strict = self.flags & flag::STRICT_INTEGER != 0;
-        self.blocks(free, shape, pre, load, |s, mut free, values, mut c| {
+        self.blocks::<_, LINES>(free, shape, pre, load, |s, mut free, values, mut c| {
             if strict && !values.iter().all(|v| v.strict()) {
                 return s.fail(Error::IntRange53);
             }
             for &v in values {
+                if LINES {
+                    (free, c) = s.item(free, c)?;
+                }
                 free = token!(s.out, free, 1 + MAX_FLOAT, |t| {
                     t[0] = c;
                     v.put(t, 1)
@@ -360,7 +345,7 @@ impl<'b, H: Host> Sink<'b, H> {
 
     /// `write` writes some elements of one row, with the given byte in front of the first.
     #[inline(always)]
-    fn blocks<T: Copy + Default>(
+    fn blocks<T: Copy + Default, const LINES: bool>(
         &mut self,
         mut free: Free<'b>,
         shape: &[usize],
@@ -371,7 +356,7 @@ impl<'b, H: Host> Sink<'b, H> {
         let Some((&columns, outer)) = shape.split_last() else { return Err(Fail) };
         let mut position = Position { outer, index: [0; MAX_DIMENSIONS] };
         let total: usize = shape.iter().product(); // fits, see `ArrayView`
-        free = self.open(free, outer.len(), pre)?;
+        free = self.open::<LINES>(free, outer.len(), pre)?;
         let mut block = [T::default(); BLOCK];
         let (mut first, mut left, mut c) = (0, columns, b'[');
         while first < total {
@@ -386,7 +371,7 @@ impl<'b, H: Host> Sink<'b, H> {
                 left -= now.len();
                 block = rest;
                 if left == 0 {
-                    free = self.next_row(free, &mut position)?;
+                    free = self.next_row::<LINES>(free, &mut position)?;
                     (left, c) = (columns, b'[');
                 }
             }
@@ -395,10 +380,11 @@ impl<'b, H: Host> Sink<'b, H> {
     }
 
     #[inline(never)]
-    fn bools(&mut self, free: Free<'b>, view: &ArrayView<H>, pre: u8) -> Step<'b> {
+    fn bools<const LINES: bool>(&mut self, free: Free<'b>, view: &ArrayView<H>, pre: u8) -> Step<'b> {
         let from = view.elements;
-        self.blocks(free, view.shape, pre, |i, to| from.read(i, to), |s, mut free, values, mut c| {
-            let (fours, rest) = values.as_chunks::<4>();
+        self.blocks::<_, LINES>(free, view.shape, pre, |i, to| from.read(i, to), |s, mut free, values, mut c| {
+            // with indentation one by one
+            let (fours, rest) = if LINES { (&[][..], values) } else { values.as_chunks::<4>() };
             for &four in fours {
                 // one bit of each byte that is not 0
                 let x = u32::from_le_bytes(four);
@@ -412,6 +398,7 @@ impl<'b, H: Host> Sink<'b, H> {
                 c = b',';
             }
             for &v in rest {
+                (free, c) = s.item(free, c)?;
                 free = token!(s.out, free, 6, |t| {
                     *t = if v != 0 { *b",true " } else { *b",false" };
                     t[0] = c;
@@ -424,11 +411,12 @@ impl<'b, H: Host> Sink<'b, H> {
     }
 
     #[inline(never)]
-    fn moment_rows(&mut self, free: Free<'b>, view: &ArrayView<H>, m: &Moments, pre: u8) -> Step<'b> {
+    fn moment_rows<const LINES: bool>(&mut self, free: Free<'b>, view: &ArrayView<H>, m: &Moments, pre: u8) -> Step<'b> {
         let from = view.elements;
         let load = |i, to: &mut [i64]| load(from, i, to, i64::from_ne_bytes);
-        self.blocks(free, view.shape, pre, load, |s, mut free, values, mut c| {
+        self.blocks::<_, LINES>(free, view.shape, pre, load, |s, mut free, values, mut c| {
             for &v in values {
+                (free, c) = s.item(free, c)?;
                 free = s.moment(free, m, v, c)?;
                 c = b',';
             }
