@@ -210,6 +210,41 @@ def test_outcome_helper_distinguishes_types():
     assert outcome(braced.loads, "x")[0] is ERR
 
 
+def _like_json(doc):
+    try:
+        want = std_loads(doc)
+        json.dumps(want, ensure_ascii=False).encode()  # `json` takes surrogates without a partner
+    except ValueError:
+        want = ERR
+    for _, v in variants(doc):
+        got = outcome(braced.loads, v)[0]
+        assert got is ERR if want is ERR else got == exact(want), doc
+
+
+def test_escapes_at_every_place_of_a_block():
+    """64 bytes from the first escape on are looked at together, and runs of backslashes by their position there."""
+    for before in (0, 1, 15, 16, 17, 40):
+        for at in (*range(0, 8), *range(26, 36), *range(56, 72)):
+            for run in (1, 2, 3, 4, 5, 8, 31, 32, 33, 62, 63, 64, 65):
+                # an odd run escapes the quote, which is then not the end
+                text = "a" * before + r"\n" + "b" * at + "\\" * run
+                for end in ('"', 'n"', 'nc\\"d"', '"d"', 'x"', ""):
+                    _like_json(('"' + text + end).encode())
+                _like_json(('["' + text + 'n",1,"' + text + 't\\\\"]').encode())
+
+
+def test_special_bytes_around_the_end_of_a_short_string():
+    """What is after the end must not matter, and what is before it always must."""
+    for length in (*range(0, 20), *range(45, 70)):
+        for special in (b"\x01", b"\x1f", b"\x7f", b"\x80", b"\xff", "é".encode(), b"\\u0041", b"\\ud800", b"\\x", b"\\/", b"\n"):
+            for doc in (b'["\\t%s%s%s"]', b'["\\t%s%s%s\\\\"]'):
+                for at in {0, length // 2, length}:
+                    _like_json(doc % (b"a" * at, special, b"b" * (length - at)))
+            _like_json(b'["\\t' + b"a" * length + b'",' + special + b"]")
+            _like_json(b'["\\t' + b"a" * length + b'","' + special + b'"]')
+            _like_json(b'["\\t' + b"a" * length + special + b",1]")  # valid if this were the end
+
+
 def test_repeated_import_is_harmless():
     import importlib
     import braced._braced as core
