@@ -410,14 +410,16 @@ def test_small_and_large_integers(dtype):
     edges = {0, info.min, info.max, *(sign * (b + d) for sign in (1, -1) for d in (-1, 0, 1)
              for b in (*(10**k for k in range(20)), 2**31, 2**32, 2**53, 2**63))}
     edges = sorted(v for v in edges if info.min <= v <= info.max)
-    small = [v for v in edges if abs(v) < 2**53]
-    large = [v for v in edges if abs(v) >= 2**53]
-    for first in (*small, *large):
-        for rest in (small, large, edges):
-            values = [first, *rest, *rest][:64]
-            values += values[::-1]
-            assert dumps(np.array(values, dtype)) == json.dumps(values, separators=(",", ":")).encode()
-            assert json.loads(dumps(np.array(values, dtype), braced.OPT_INDENT_2)) == values
+    edges += edges[:-len(edges) % 63]         # all of them follow each first number
+    for first in (0, 7, 2**53 - 1, 2**53, info.min, info.max, 10**16 - 1, 10**16, 10**18):
+        blocks = [[first, *edges[i:i + 63]] for i in range(0, len(edges), 63)]
+        values = sum(blocks, [])
+        assert len(values) == 64 * len(blocks)
+        assert dumps(np.array(values, dtype)) == json.dumps(values, separators=(",", ":")).encode()
+        for shape in ((-1,), (-1, 64), (-1, 16), (-1, 2)):
+            array = np.array(values, dtype).reshape(shape)
+            assert both(array, OPT_INDENT_2) == json.dumps(array.tolist(), indent=2).encode()
+            assert both(array) == json.dumps(array.tolist(), separators=(",", ":")).encode()
 
 
 @pytest.mark.parametrize("dtype", ["bool", *INTS, *FLOATS, "M8[ms]"])

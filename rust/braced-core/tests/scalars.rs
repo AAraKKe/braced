@@ -21,6 +21,8 @@ fn ints() {
         let mut t = [0xaa; MAX_INT];
         let n = put_u64(&mut t, 0, v);
         assert_eq!(&t[..n], v.to_string().as_bytes());
+        let n = put_u64_large(&mut t, 0, v);
+        assert_eq!(&t[..n], v.to_string().as_bytes());
         let n = put_i64(&mut t, 0, v as i64);
         assert_eq!(&t[..n], (v as i64).to_string().as_bytes());
     };

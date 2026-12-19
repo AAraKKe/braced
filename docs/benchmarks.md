@@ -68,7 +68,7 @@ Twenty-four cases with NumPy objects ([`numpy_cases.py`](../bench/numpy_cases.py
 |---|---|
 | `np_f64`, `np_f32`, `np_f16` | random numbers from 0 to 1 in rows of 100; the first has the form of the arrays in orjson's README |
 | `np_f64_short` | floats with two decimals |
-| `np_i64`, `np_i32`, `np_i16`, `np_u64`, `np_u8` | integers from the whole range of the type |
+| `np_i64`, `np_i32`, `np_i16`, `np_u64`, `np_u8` | integers from the whole range of the type; `np_i64` from half of it, −2^62 to 2^62 |
 | `np_i64_small` | integers below 1000 |
 | `np_bool`, `np_datetime` | bools, and `datetime64[us]` in one dimension |
 | `np_f64_points`, `np_i64_points` | 50,000 rows of two floats, or of three small integers |

@@ -27,7 +27,7 @@ use braced_tables::Aligned;
 #[doc(hidden)]
 pub mod testing {
     pub use crate::float::{MAX_FLOAT, put_f32, put_f64};
-    pub use crate::int::{MAX_INT, put_i64, put_u64};
+    pub use crate::int::{MAX_INT, put_i64, put_u64, put_u64_large};
     pub use crate::out::{Fail, Free, Memory, Out, Output, Step};
     pub use crate::string::utf8 as w_str;
     use crate::out::token;
