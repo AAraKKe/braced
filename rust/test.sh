@@ -9,7 +9,7 @@ PY="${PY:-python3}"
 export BRACED_PYTHON_LIBS="$("$PY" -c 'import os, sys; sys.stdout.write(os.path.join(sys.base_exec_prefix, "libs"))')"  # for Windows
 export BRACED_PYTHON_INCLUDE="$("$PY" -c 'import sys, sysconfig; sys.stdout.write(sysconfig.get_config_var("INCLUDEPY"))')"
 case "$(uname -s)" in     # the compiler that setup.py uses, which may not be on the PATH
-    MINGW* | MSYS* | CYGWIN*) CC="$(cd "$ROOT/rust" && "$PY" -c 'import sys, build; sys.stdout.write(build.clang_cl())')"; export CC ;;
+    MINGW* | MSYS* | CYGWIN*) CC="$("$PY" -c 'import sys; sys.path.insert(0, sys.argv[1]); import build; sys.stdout.write(build.clang_cl())' "$ROOT/rust")"; export CC ;;
 esac
 BR_ROOT="$ROOT"; . "$ROOT/tools/rustenv.sh"
 TARGET="${BUILD:-$ROOT/build}/rust/test"
