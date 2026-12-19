@@ -41,6 +41,8 @@ Changelog = "https://github.com/AAraKKe/braced/blob/main/CHANGELOG.md"
 [dependency-groups]
 # setuptools: some tests build variants of the C module. psutil: for orjson's tests of memory use.
 test = ["pytest", "pytest-xdist", "setuptools>=77", "orjson==3.13.0", "psutil", "python-dateutil", "pytz", "tzdata"]
+# What CI builds the wheels and the sdist with. CI installs both groups from the locks in tools/ci/ (`make locks`).
+build = ["build", "setuptools>=77"]
 
 [tool.setuptools.packages.find]
 where = ["src"]
@@ -61,6 +63,10 @@ archs = "auto64"
 # rust/small.toml rebuilds Rust's standard library with unstable flags, hence one exact version.
 environment = { BRACED_RUST_STD = "private", BRACED_RUST_TARGET = "/tmp/braced-rust", RUSTUP_TOOLCHAIN = "1.100.1" }
 before-all = "rustup toolchain install 1.100.1 --profile minimal --component rust-src"
+# Exact versions with hashes, for the build and for the tests, which run between the builds.
+build-frontend = { name = "build", args = ["--no-isolation"] }
+before-build = "python -m pip install --require-hashes -r {project}/tools/ci/requirements-build.txt"
+before-test = "python -m pip install --require-hashes -r {project}/tools/ci/requirements-test.txt"
 test-groups = ["test"]
 test-command = "python {project}/tools/test_installed.py"
 
