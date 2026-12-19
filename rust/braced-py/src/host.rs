@@ -1,6 +1,7 @@
 //! The Python object graph as `braced_core` sees it. No `unsafe`.
 #![forbid(unsafe_code)]
 use crate::dumps::TOO_DEEP;
+use crate::layout::DICT_ENTRIES;
 use crate::stack;
 use crate::object::{DictLayout, Ascii, BytesMemory, DateTimeTypes, Exc, Gil, Moment, Once, Owned, Ref, Subclass};
 use core::ffi::CStr;
@@ -303,6 +304,9 @@ impl Host for PyHost {
     }
     #[inline(always)]
     fn dict_entries<'q>(&'q self, dict: &'q Owned<Dict>) -> Option<host::Entries<'q, Self>> {
+        if !DICT_ENTRIES {
+            return None; // known to the compiler, unlike the rest
+        }
         dict.borrow(&self.gil).entries(self.known.dict_layout.as_ref()?)
     }
     #[inline(always)]
