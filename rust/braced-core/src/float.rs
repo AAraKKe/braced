@@ -7,6 +7,7 @@
 use crate::int::put1_3;
 use crate::out::put;
 use crate::Aligned;
+use core::hint::select_unpredictable;
 use braced_simd::U8x16;
 use braced_tables::POW10;
 
@@ -162,7 +163,8 @@ pub fn put_f64(t: &mut [u8], at: usize, value: f64) -> usize {
     let last = if d.has_last { d.last as u64 & 15 } else { 0 };
     let digits = U8x16::digits16(d.sig);
     let trailing = (digits.nonzero().nibbles() | 1).leading_zeros() as usize >> 2;
-    let n = if d.has_last { 17 } else { 16 - trailing } - lead;
+    // About every fourth double needs a 17th digit, and nothing tells which.
+    let n = select_unpredictable(d.has_last, 17, 16 - trailing) - lead;
     let digits = digits.or(U8x16::splat(b'0'));
 
     let fixed = (-5..=15).contains(&e);
