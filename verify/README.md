@@ -24,6 +24,13 @@ that this Python imports: the one on `PYTHONPATH`, else the installed one, else 
 | `--lib json` | test the standard library instead of braced: a check of the harness, which must find nothing |
 | `--keep-old-findings` | do not empty the folder of findings first |
 
+CI runs the harness for every change and, for longer, every week, always without `--ref`. The harness's comparison with
+orjson is run locally, not in CI, because orjson is outside this project's control:
+
+```sh
+python verify/run_all.py --ref orjson --seconds 300 --seed 1
+```
+
 ## Suites
 
 | Suite | Contents |

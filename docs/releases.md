@@ -55,7 +55,8 @@ gh attestation verify braced-X.Y.Z-cp314-cp314-manylinux_2_28_x86_64.whl --repo 
     --signer-workflow AAraKKe/braced/.github/workflows/release.yml --source-ref refs/tags/vX.Y.Z
 ```
 
-`--source-ref` is important: test runs of the workflow can make attestations as well, for a branch instead of a tag.
+`--source-ref` is important: test runs of the workflow can make attestations as well, but only for a branch. One for a tag
+`vX.Y.Z` comes from the run that the tag started, after it had checked the tag, its signature and the tests of the commit.
 
 The attestation proves where a file was built, not that the code is free of errors. A checksum alone only shows that a
 download is complete, because whoever can replace a file can replace `SHA256SUMS`, too.
@@ -64,9 +65,10 @@ download is complete, because whoever can replace a file can replace `SHA256SUMS
 
 Fixed for a given commit: the version of Rust, the checksum of its installer on Linux, the version of
 [cibuildwheel](https://cibuildwheel.pypa.io) with the digests of its Linux images, and the Python packages used in the build and the tests,
-with their checksums ([`tools/ci/`](../tools/ci)). Some tools that cibuildwheel itself installs, such as `virtualenv` and `delocate`, have
-a fixed version but no checksum. The dates of the files in a wheel are that of the commit. No cache is used, so nothing
-from another run can get into a release.
+with their checksums ([`tools/ci/`](../tools/ci)). That includes what pip needs to build a package that has no wheel for a
+platform: it refuses a build dependency that is not in the list or has another checksum. Some tools that cibuildwheel itself
+installs, such as `virtualenv` and `delocate`, have a fixed version but no checksum. The dates of the files in a wheel are that of the
+commit. No cache is used, so nothing from another run can get into a release.
 
 Not fixed: the machines that GitHub provides, and with them the compiler and SDK on macOS.
 

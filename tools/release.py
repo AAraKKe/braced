@@ -38,9 +38,9 @@ def read_version(pyproject):
 
 
 def with_version(pyproject, version):
-    new = VERSION_LINE.sub(lambda _: f'version = "{version}"', pyproject, count=1)
-    read_version(new)
-    return new
+    if not re.fullmatch(NUMBER, version):
+        raise SystemExit(f"the version {version!r} is not of the form X.Y.Z")
+    return VERSION_LINE.sub(f'version = "{version}"', pyproject, count=1)
 
 
 def pythons(pyproject):
@@ -153,7 +153,7 @@ def bundle(version, expected, machines, artifacts, out):
     files, table = {sdist[0]: artifacts / "sdist" / sdist[0]}, ["| Machine | CPython |", "|---|---|"]
     for machine in machines:
         name = machine["name"]
-        if machine["experimental"]:
+        if machine.get("experimental"):
             table.append(f"| {name} | left out: experimental |")
             continue
         found = []

@@ -62,7 +62,8 @@ tag and the attestations.
 
 **If it fails:**
 
-- For a reason that has nothing to do with the code, such as the network: "Re-run failed jobs". If the job `draft` stopped halfway, delete the
+- For a reason that has nothing to do with the code, such as the network: "Re-run failed jobs". Do not start the workflow by hand on the
+  tag; it refuses that. If the job `draft` stopped halfway, delete the
   incomplete draft first.
 - Because of the code or a workflow: the tag stays, without a release. Fix the problem, and release the next patch version. In
   its section of the changelog, say that the one before was not published.

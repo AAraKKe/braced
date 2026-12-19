@@ -58,8 +58,9 @@ markers = ["slow: takes long, or measures time or memory; run with `-m slow`"]
 addopts = "-m 'not slow'"
 
 [tool.cibuildwheel]
+# The versions of a release; tools/release.py reads them here, too. Free-threaded builds (cp3??t) are
+# not supported. CI sets `skip`, see wheels.yml.
 build = "cp310-* cp311-* cp312-* cp313-* cp314-* cp315-*"
-skip = "cp3??t-*"          # free-threaded builds are not supported
 archs = "auto64"
 # rust/small.toml rebuilds Rust's standard library with unstable flags, hence one exact version.
 environment = { BRACED_RUST_STD = "private", BRACED_RUST_TARGET = "/tmp/braced-rust", RUSTUP_TOOLCHAIN = "1.100.1" }

@@ -49,7 +49,7 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ matrix.python }}
-      - run: python -m pip install --require-hashes -r tools/ci/requirements-test.txt
+      - run: python -m pip install --build-constraint tools/ci/requirements-build.txt --require-hashes -r tools/ci/requirements-test.txt
       - name: The lock has all that the group `test` asks for (if not, run `make locks`)
         run: python -m pip install --no-index --group test
       - name: Build, then the tests
@@ -69,7 +69,7 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.14"
-      - run: python -m pip install --require-hashes -r tools/ci/requirements-test.txt
+      - run: python -m pip install --build-constraint tools/ci/requirements-build.txt --require-hashes -r tools/ci/requirements-test.txt
       - name: Build, then the tests that take long
         run: make test-slow PY=python ARGS=-rs
 
@@ -131,7 +131,7 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.14"
-      - run: python -m pip install --require-hashes -r tools/ci/requirements-test.txt
+      - run: python -m pip install --build-constraint tools/ci/requirements-build.txt --require-hashes -r tools/ci/requirements-test.txt
       - name: Build, then the tests
         run: make test-asan PY=python ARGS="-rs -n auto"
       - name: Fuzzing
@@ -155,16 +155,14 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.14"
-      - run: python -m pip install --require-hashes -r tools/ci/requirements-test.txt
+      - run: python -m pip install --build-constraint tools/ci/requirements-build.txt --require-hashes -r tools/ci/requirements-test.txt
       - run: make build data PY=python
       - name: Under Valgrind, for the Rust code as well
         run: |
           sudo apt-get -qq update && sudo apt-get -qq install -y valgrind
           PY=python tools/ci/valgrind.sh "$GITHUB_RUN_NUMBER"
-      - name: Compared with json
+      - name: The harness
         run: python verify/run_all.py --seconds 120 --seed "$GITHUB_RUN_NUMBER"
-      - name: Compared with orjson as well
-        run: python verify/run_all.py --ref orjson --seconds 60 --seed "$GITHUB_RUN_NUMBER"
 
   workflows:
     # The workflow files themselves: syntax, and the usual security mistakes.

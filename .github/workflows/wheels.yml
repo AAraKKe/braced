@@ -55,8 +55,9 @@ jobs:
         shell: bash
       - uses: pypa/cibuildwheel@c00fd09edf27d24e38c7ca523f71e198115bee93 # v4.4.0
         env:
-          # Narrows the list in pyproject.toml down to this job's C library.
-          CIBW_BUILD: ${{ matrix.build }}
+          # The other C library. The versions of Python are in pyproject.toml; CIBW_BUILD would replace
+          # that list, not narrow it.
+          CIBW_SKIP: ${{ matrix.skip }}
       - name: Check the contents
         run: python -c "import glob, subprocess, sys; sys.exit(subprocess.call([sys.executable, 'tools/check_wheel.py', *glob.glob('wheelhouse/*.whl')]))"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

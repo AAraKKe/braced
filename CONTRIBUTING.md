@@ -96,7 +96,11 @@ make test-asan PYASAN=.venv-asan/bin/python
 ```sh
 make build
 python verify/run_all.py --seconds 300 --seed 1
+python verify/run_all.py --seconds 300 --seed 1 --ref orjson
 ```
+
+The last one, the comparison with orjson, is run locally, not in CI, because orjson is outside this project's control. Run it after a
+change to the results of `loads` or `dumps`.
 
 Use a new seed for each long run. The exit status is not 0 if something was found; programs that show the findings again are
 written to `build/fuzz-findings/`. With `--asan` the harness uses the sanitizer build from `make asan`; on macOS, start it

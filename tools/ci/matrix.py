@@ -10,14 +10,14 @@ import sys
 
 MACHINES = [
     # The Rust module is not cross-compiled, so each architecture has its own machine.
-    {"name": "manylinux-x86_64", "runner": "ubuntu-24.04", "os": "linux", "build": "*-manylinux_*"},
-    {"name": "manylinux-aarch64", "runner": "ubuntu-24.04-arm", "os": "linux", "build": "*-manylinux_*"},
-    {"name": "musllinux-x86_64", "runner": "ubuntu-24.04", "os": "linux", "build": "*-musllinux_*"},
-    {"name": "musllinux-aarch64", "runner": "ubuntu-24.04-arm", "os": "linux", "build": "*-musllinux_*"},
-    {"name": "macos-arm64", "runner": "macos-15", "os": "macos", "build": "*"},
-    {"name": "macos-x86_64", "runner": "macos-15-intel", "os": "macos", "build": "*"},
+    {"name": "manylinux-x86_64", "runner": "ubuntu-24.04", "os": "linux", "skip": "*-musllinux_*"},
+    {"name": "manylinux-aarch64", "runner": "ubuntu-24.04-arm", "os": "linux", "skip": "*-musllinux_*"},
+    {"name": "musllinux-x86_64", "runner": "ubuntu-24.04", "os": "linux", "skip": "*-manylinux_*"},
+    {"name": "musllinux-aarch64", "runner": "ubuntu-24.04-arm", "os": "linux", "skip": "*-manylinux_*"},
+    {"name": "macos-arm64", "runner": "macos-15", "os": "macos"},
+    {"name": "macos-x86_64", "runner": "macos-15-intel", "os": "macos"},
     # Not ported yet: the job is allowed to fail.
-    {"name": "windows-x86_64", "runner": "windows-2025", "os": "windows", "build": "*", "experimental": True},
+    {"name": "windows-x86_64", "runner": "windows-2025", "os": "windows", "experimental": True},
 ]
 SYSTEMS = {"linux": {"linux"}, "linux-macos": {"linux", "macos"}, "all": {"linux", "macos", "windows"}}
 # The oldest and the newest supported CPython.

@@ -16,6 +16,10 @@ URL = release.URL
 TODAY = datetime.date(2027, 2, 3)
 
 
+def workflow(name):
+    return (needs.ROOT / ".github" / "workflows" / name).read_text(encoding="utf-8")
+
+
 def project(version):
     return f'[project]\nname = "braced"\nversion = "{version}"\n'
 
@@ -119,9 +123,17 @@ def test_prepare_and_after_refuse():
     ]:
         with pytest.raises(SystemExit):
             release.prepare(project(version), text, new, TODAY)
-    for new in ("0.1.0", "0.0.9", "0.2.0.dev0", r"\g<0>"):
-        with pytest.raises(SystemExit):
+    for new in ("0.1.0", "0.0.9"):
+        with pytest.raises(SystemExit, match="already in"):
             release.after(project("0.1.0"), changelog(ONE), new)
+
+
+@pytest.mark.parametrize("new", ["", "0.2", "0.2.0.dev0", "0.2.0\n", r"\g<0>", '0.2.0"\ndescription = "x'])
+def test_only_a_version_is_written(new):
+    with pytest.raises(SystemExit, match="not of the form"):
+        release.after(project("0.1.0"), changelog(ONE), new)
+    with pytest.raises(SystemExit, match="not of the form"):
+        release.prepare(project("0.1.0"), changelog(unreleased="- New."), new, TODAY)
 
 
 def test_notes():
@@ -181,6 +193,19 @@ def test_pythons_are_those_of_pyproject():
     assert release.pythons(text) == sorted(map(int, classifiers))
 
 
+def test_wheels_yml_builds_those_pythons():
+    """CIBW_BUILD would replace the list in pyproject.toml."""
+    assert "CIBW_BUILD:" not in workflow("wheels.yml")
+
+
+def test_publish_yml_takes_the_same_tags():
+    text = workflow("publish.yml")
+    number = re.search(r"^ +number='(.+?)'", text, re.M)[1]
+    pattern = re.search(r'"\$GITHUB_REF_NAME" =~ (\S+) ', text)[1].replace("$number", number)
+    for tag in ("v0.1.0", "v10.20.30", "v0.1", "v0.1.0.1", "v01.0.0", "v0.1.0rc1", "0.1.0", "xv0.1.0", "v0x1x0", "latest"):
+        assert bool(re.search(pattern, tag)) == bool(re.fullmatch("v" + release.NUMBER, tag)), tag
+
+
 def test_command_line(capsys, monkeypatch, tmp_path):
     for name in ("pyproject.toml", "CHANGELOG.md"):
         (tmp_path / name).write_text({"pyproject.toml": project("0.1.0")}.get(name) or changelog(unreleased="- First."), encoding="utf-8")
@@ -199,4 +224,4 @@ def test_command_line(capsys, monkeypatch, tmp_path):
 
 
 def test_machines_are_those_of_the_matrix():
-    assert {"manylinux-x86_64", "macos-arm64"} <= {m["name"] for m in release.machines() if not m["experimental"]}
+    assert {"manylinux-x86_64", "macos-arm64"} <= {m["name"] for m in release.machines() if not m.get("experimental")}
