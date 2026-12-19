@@ -64,7 +64,8 @@ download is complete, because whoever can replace a file can replace `SHA256SUMS
 
 Fixed for a given commit: the version of Rust, the checksum of its installer on Linux, the version of
 [cibuildwheel](https://cibuildwheel.pypa.io) with the digests of its Linux images, and the Python packages used in the build and the tests,
-with their checksums ([`tools/ci/`](../tools/ci)). The dates of the files in a wheel are that of the commit. No cache is used, so nothing
+with their checksums ([`tools/ci/`](../tools/ci)). Some tools that cibuildwheel itself installs, such as `virtualenv` and `delocate`, have
+a fixed version but no checksum. The dates of the files in a wheel are that of the commit. No cache is used, so nothing
 from another run can get into a release.
 
 Not fixed: the machines that GitHub provides, and with them the compiler and SDK on macOS.

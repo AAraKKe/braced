@@ -119,7 +119,7 @@ def test_prepare_and_after_refuse():
     ]:
         with pytest.raises(SystemExit):
             release.prepare(project(version), text, new, TODAY)
-    for new in ("0.1.0", "0.0.9", "0.2.0.dev0"):
+    for new in ("0.1.0", "0.0.9", "0.2.0.dev0", r"\g<0>"):
         with pytest.raises(SystemExit):
             release.after(project("0.1.0"), changelog(ONE), new)
 
@@ -144,12 +144,13 @@ def artifacts(root, names):
 
 
 COMPLETE = ["sdist/braced-0.1.0.tar.gz", "wheels-linux/braced-0.1.0-cp310-cp310-manylinux_2_28_x86_64.whl",
-            "wheels-linux/braced-0.1.0-cp39-cp39-manylinux_2_28_x86_64.whl", "wheels-macos/braced-0.1.0-cp310-cp310-macosx_11_0_arm64.whl"]
+            "wheels-linux/braced-0.1.0-cp39-cp39-manylinux_2_28_x86_64.whl", "wheels-macos/braced-0.1.0-cp310-cp310-macosx_11_0_arm64.whl",
+            "wheels-macos/braced-0.1.0-cp39-cp39-macosx_11_0_arm64.whl"]
 
 
 def test_bundle(tmp_path):
     new = "wheels-new/braced-0.1.0-cp310-cp310-win_amd64.whl"
-    table = release.bundle("0.1.0", MACHINES, artifacts(tmp_path / "in", [*COMPLETE, new]), tmp_path / "out")
+    table = release.bundle("0.1.0", [9, 10], MACHINES, artifacts(tmp_path / "in", [*COMPLETE, new]), tmp_path / "out")
     assert "| linux | 3.9, 3.10 |" in table and "| new | left out" in table
     sums = (tmp_path / "out" / "SHA256SUMS").read_text()
     assert sums == "".join(f"{hashlib.sha256(n.encode()).hexdigest()}  {n.split('/')[1]}\n" for n in sorted(COMPLETE, key=lambda n: n.split("/")[1]))
@@ -158,7 +159,10 @@ def test_bundle(tmp_path):
 
 @pytest.mark.parametrize("names", [
     COMPLETE[1:],                                                                       # no sdist
-    COMPLETE[:-1],                                                                      # a machine without wheels
+    COMPLETE[:-2],                                                                      # a machine without wheels
+    COMPLETE[:-1],                                                                      # a version is missing
+    [*COMPLETE, "wheels-macos/braced-0.1.0-cp311-cp311-macosx_11_0_arm64.whl"],         # a version too many
+    [*COMPLETE, "wheels-macos/braced-0.1.0-cp310-cp310-macosx_15_0_arm64.whl"],         # a version twice
     [*COMPLETE, "sdist/other.tar.gz"],
     [*COMPLETE, "wheels-linux/braced-0.1.1-cp311-cp311-manylinux_2_28_x86_64.whl"],     # another version
     [*COMPLETE, "wheels-linux/braced-0x1.0-cp311-cp311-manylinux_2_28_x86_64.whl"],
@@ -168,7 +172,30 @@ def test_bundle(tmp_path):
 ])
 def test_bundle_rejects(tmp_path, names):
     with pytest.raises(SystemExit):
-        release.bundle("0.1.0", MACHINES, artifacts(tmp_path / "in", names), tmp_path / "out")
+        release.bundle("0.1.0", [9, 10], MACHINES, artifacts(tmp_path / "in", names), tmp_path / "out")
+
+
+def test_pythons_are_those_of_pyproject():
+    text = (needs.ROOT / "pyproject.toml").read_text(encoding="utf-8")
+    classifiers = re.findall(r'"Programming Language :: Python :: 3\.(\d+)"', text)
+    assert release.pythons(text) == sorted(map(int, classifiers))
+
+
+def test_command_line(capsys, monkeypatch, tmp_path):
+    for name in ("pyproject.toml", "CHANGELOG.md"):
+        (tmp_path / name).write_text({"pyproject.toml": project("0.1.0")}.get(name) or changelog(unreleased="- First."), encoding="utf-8")
+    monkeypatch.setattr(release, "ROOT", tmp_path)
+
+    def run(*args):
+        monkeypatch.setattr("sys.argv", ["release.py", *args])
+        release.main()
+        return capsys.readouterr().out
+
+    assert run("check") == "0.1.0 is in development\n"
+    run("prepare", "0.1.0")
+    assert "has its section" in run("check", "--tag", "v0.1.0") and run("notes").startswith("- First.\n")
+    run("next", "0.2.0")
+    assert run("check") == "0.2.0 is in development\n"
 
 
 def test_machines_are_those_of_the_matrix():

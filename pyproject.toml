@@ -68,7 +68,6 @@ before-all = "rustup toolchain install 1.100.1 --profile minimal --component rus
 build-frontend = { name = "build", args = ["--no-isolation"] }
 before-build = "python -m pip install --require-hashes -r {project}/tools/ci/requirements-build.txt"
 before-test = "python -m pip install --build-constraint {project}/tools/ci/requirements-build.txt --require-hashes -r {project}/tools/ci/requirements-test.txt"
-test-groups = ["test"]
 test-command = "python {project}/tools/test_installed.py"
 
 # Rust supports Intel Macs from macOS 10.12; these two Pythons would ask for 10.9. Newer ones ask

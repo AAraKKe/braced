@@ -37,6 +37,18 @@ def read_version(pyproject):
     return version
 
 
+def with_version(pyproject, version):
+    new = VERSION_LINE.sub(lambda _: f'version = "{version}"', pyproject, count=1)
+    read_version(new)
+    return new
+
+
+def pythons(pyproject):
+    """The minor versions of CPython that cibuildwheel is told to build for, in pyproject.toml."""
+    build = re.search(r'^build = "(.+)"$', pyproject, re.M)[1]
+    return sorted(int(re.fullmatch(r"cp3(\d+)-\*", pattern)[1]) for pattern in build.split())
+
+
 def split(changelog):
     """The changelog as (text above the sections, [(heading, body)], link definitions)."""
     head, *rest = re.split(r"^## ", changelog, flags=re.M)
@@ -104,14 +116,14 @@ def prepare(pyproject, changelog, version, today):
         raise SystemExit("there is nothing to release: no change is listed under Unreleased in CHANGELOG.md")
     sections[:1] = [("[Unreleased]", ""), (f"[{version}] - {today}", sections[0][1])]
     text = "\n\n".join(f"## {title}\n\n{body}".strip() for title, body in sections)
-    new = VERSION_LINE.sub(f'version = "{version}"', pyproject, count=1), f"{head}{text}\n\n{links(released(sections))}\n"
+    new = with_version(pyproject, version), f"{head}{text}\n\n{links(released(sections))}\n"
     check(*new, "v" + version)
     return new
 
 
 def after(pyproject, changelog, version):
     """Both files after a release, when `version` is what comes next."""
-    new = VERSION_LINE.sub(f'version = "{version}"', pyproject, count=1), changelog
+    new = with_version(pyproject, version), changelog
     if check(*new)[1]:
         raise SystemExit(f"{version} is already in CHANGELOG.md")
     return new
@@ -131,9 +143,10 @@ def machines():
     return json.loads(out.split("=", 1)[1])["include"]
 
 
-def bundle(version, machines, artifacts, out):
+def bundle(version, expected, machines, artifacts, out):
     """Copies the sdist and the wheels of all supported machines to `out` and writes SHA256SUMS.
-    `artifacts` has one folder for each artifact of wheels.yml. Returns a table of the wheels."""
+    `artifacts` has one folder for each artifact of wheels.yml. Each machine must have one wheel for
+    each minor version in `expected`. Returns a table of the wheels."""
     sdist = [p.name for p in (artifacts / "sdist").glob("*")]
     if sdist != [f"braced-{version}.tar.gz"]:
         raise SystemExit(f"expected the sdist braced-{version}.tar.gz, found {sdist}")
@@ -143,17 +156,16 @@ def bundle(version, machines, artifacts, out):
         if machine["experimental"]:
             table.append(f"| {name} | left out: experimental |")
             continue
-        wheels = sorted((artifacts / f"wheels-{name}").glob("*"))
-        if not wheels:
-            raise SystemExit(f"there are no wheels for {name}")
-        pythons = []
-        for wheel in wheels:
+        found = []
+        for wheel in (artifacts / f"wheels-{name}").glob("*"):
             match = re.fullmatch(rf"braced-{re.escape(version)}-cp3(\d+)-cp3\1-[a-z0-9_.]+\.whl", wheel.name)
             if not match or wheel.name in files:
                 raise SystemExit(f"{name}: unexpected file {wheel.name}")
             files[wheel.name] = wheel
-            pythons.append(int(match[1]))
-        table.append(f"| {name} | {', '.join(f'3.{p}' for p in sorted(pythons))} |")
+            found.append(int(match[1]))
+        if sorted(found) != expected:
+            raise SystemExit(f"{name}: expected wheels for CPython 3.{expected}, found 3.{sorted(found)}")
+        table.append(f"| {name} | {', '.join(f'3.{minor}' for minor in expected)} |")
     out.mkdir(parents=True)
     sums = []
     for name, path in sorted(files.items()):
@@ -186,7 +198,7 @@ def main():
     elif args.command == "notes":
         print(notes(*texts), end="")
     else:
-        print(bundle(read_version(texts[0]), machines(), args.artifacts, args.out))
+        print(bundle(read_version(texts[0]), pythons(texts[0]), machines(), args.artifacts, args.out))
 
 
 if __name__ == "__main__":
