@@ -5,6 +5,7 @@ import collections
 import dataclasses
 import datetime
 import enum
+import itertools
 import json
 import random
 import sys
@@ -224,6 +225,19 @@ def test_text_of_every_width_everywhere():
             for o in (0, braced.OPT_SORT_KEYS):
                 with pytest.raises(braced.JSONEncodeError, match="surrogates"):
                     dumps(v, option=o)
+
+
+def test_every_kind_next_to_every_other():
+    """The loops over lists and dicts decide for each value what it is; nothing is left over from the one before."""
+    kinds = [None, True, False, 0, 1, -1, 2**63, 0.0, 1.5, "", "a", "\u00e9", [], {}, (), [None], {"k": True}, (False,)]
+    for option in (0, braced.OPT_INDENT_2):
+        indent, separators = (2, (",", ": ")) if option else (None, (",", ":"))
+        for a, b in itertools.product(kinds, repeat=2):
+            for doc in ([a, b, a], {"x": a, "y": b, "z": a}, (b, a)):
+                want = json.dumps(doc, indent=indent, separators=separators, ensure_ascii=False).encode()
+                assert dumps(doc, option=option) == want, doc
+        constants = random.Random(1).choices([None, True, False], k=5000)
+        assert dumps(constants, option=option) == json.dumps(constants, indent=indent, separators=separators).encode()
 
 
 def test_strict_integer():

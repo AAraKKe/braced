@@ -31,7 +31,7 @@ pub enum Value<'q, H: Host + ?Sized + 'q> {
     Ascii(H::Ascii<'q>),
     Int(i64),
     /// 0: null, 1: true, 2: false.
-    Const(u8),
+    Const(u32),
     Float(f64),
     /// An empty container, as JSON. (Containers below may be empty, too.)
     Empty([u8; 2]),
