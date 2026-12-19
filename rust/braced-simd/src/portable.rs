@@ -45,6 +45,10 @@ impl U8x16 {
         Self(self.0.map(|b| mask(b < 0x20 || b == b'"' || b == b'\\')))
     }
     #[inline(always)]
+    pub fn controls(self) -> Self {
+        Self(self.0.map(|b| mask(b < 0x20)))
+    }
+    #[inline(always)]
     pub fn high(self) -> Self {
         Self(self.0.map(|b| mask(b >= 0x80)))
     }
@@ -55,6 +59,10 @@ impl U8x16 {
     #[inline(always)]
     pub fn any(self) -> bool {
         self.0 != [0; 16]
+    }
+    #[inline(always)]
+    pub fn bits(self) -> u16 {
+        self.0.iter().enumerate().fold(0, |m, (i, &b)| m | ((b & 1) as u16) << i)
     }
     #[inline(always)]
     pub fn nibbles(self) -> u64 {

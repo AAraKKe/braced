@@ -35,6 +35,7 @@ fn bytes() {
         assert_eq!(a(A::load(&v).escapes()), b(B::load(&v).escapes()));
         assert_eq!(a(A::load(&v).escapes())[0] == 0xff, c < 0x20 || c == b'"' || c == b'\\');
         assert_eq!(a(A::load(&v).high())[0] == 0xff, c >= 0x80);
+        assert_eq!(a(A::load(&v).controls())[0] == 0xff, c < 0x20);
     }
     for n in 0..N {
         let range = [0x0f, 0x3f, 0xff][n % 3];
@@ -45,7 +46,10 @@ fn bytes() {
         assert_eq!(a(p.escapes()), b(q.escapes()));
         assert_eq!(a(p.high()), b(q.high()));
         assert_eq!(a(p.nonzero()), b(q.nonzero()));
+        assert_eq!(a(p.controls()), b(q.controls()));
         assert_eq!(p.high().nibbles(), q.high().nibbles());
+        assert_eq!(p.high().bits(), q.high().bits());
+        assert_eq!(p.high().bits(), (0..16).fold(0, |m, i| m | ((x[i] >= 0x80) as u16) << i));
         let one: [u8; 16] = core::array::from_fn(|k| if k == n % 17 { 0xff } else { 0 });
         assert_eq!((A::load(&one).any(), B::load(&one).any()), (n % 17 < 16, n % 17 < 16));
         assert_eq!(A::load(&one).nibbles(), B::load(&one).nibbles());
