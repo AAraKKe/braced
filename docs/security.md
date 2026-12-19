@@ -85,11 +85,11 @@ The compiler does not check the memory safety of `unsafe` Rust, so its amount an
 
 | Crate | Code lines | `unsafe` blocks | Lines in them | Used for |
 |---|---|---|---|---|
-| `braced-core` | 2216 | 0 | 0 | forbidden by the compiler |
+| `braced-core` | 2209 | 0 | 0 | forbidden by the compiler |
 | `braced-tables` | 654 | 0 | 0 | two `unsafe` attributes that place constant tables |
 | `braced-simd` | 651 | 31 | 79 | NEON and SSE instructions |
-| `braced-py` | 2147 | 94 | 271 | CPython: 73 in `object.rs`, 12 in `lib.rs`, 6 in `sys.rs`, 3 in `stack.rs` |
-| Total | 5668 | 125 | 350 | |
+| `braced-py` | 2255 | 96 | 285 | CPython: 75 in `object.rs`, 12 in `lib.rs`, 6 in `sys.rs`, 3 in `stack.rs` |
+| Total | 5769 | 127 | 364 | |
 
 There are also 20 `unsafe fn` and 4 `unsafe impl`. The numbers describe the current source; run the script for
 those of another version. The invariants that the blocks rely on are listed at the top of

@@ -5,11 +5,12 @@
 #![allow(non_upper_case_globals, non_snake_case, static_mut_refs)]
 use crate::layout::*;
 use core::ffi::{CStr, c_char, c_int, c_void};
-use core::mem::offset_of;
+use core::mem::{MaybeUninit, offset_of};
 use core::ptr::{null, null_mut};
 use std::alloc::{Layout, alloc, dealloc};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 pub type Ptr = *mut Object;
 
@@ -163,31 +164,41 @@ fn index_bytes(entries: usize) -> usize {
 fn table_layout(entries: usize) -> Layout {
     Layout::from_size_align(size_of::<DictKeys>() + index_bytes(entries) + 16 * entries, 8).unwrap()
 }
-/// Whether such a dict shares its keys with others. Its values are then somewhere else.
+/// While this is set, all dicts that can share their keys do.
+pub static SHARE_KEYS: AtomicBool = AtomicBool::new(false);
+/// Whether such a dict shares its keys with others. Its values are then somewhere else. As in CPython, the keys are
+/// `str` and there are at most 30.
 fn is_split(entries: &[(Ptr, Ptr)]) -> bool {
-    entries.len() % 6 == 5
+    let share = entries.len() % 6 == 5 || !entries.is_empty() && SHARE_KEYS.load(Ordering::Relaxed);
+    share && entries.len() <= 30 && entries.iter().all(|e| unsafe { (*e.0).ty == &raw mut PyUnicode_Type })
+}
+/// Room for values, more than the table has keys.
+fn capacity(entries: usize) -> usize {
+    entries + 3
 }
 /// Where the key of entry `i` is: not in the order of insertion, as if another instance had got its attributes in
 /// another order. With an entry that this dict does not have.
 fn shared_position(i: usize, entries: usize) -> usize {
     (i + 2) % (entries + 1)
 }
-fn values_layout(entries: usize) -> Layout {
-    Layout::from_size_align(size_of::<DictValues>() + 9 * entries, 8).unwrap()
+/// The type has room for one value already.
+fn values_layout(capacity: usize) -> Layout {
+    Layout::from_size_align(size_of::<DictValues>() + 9 * capacity - 8, 8).unwrap()
 }
-/// For one more than there are entries.
 unsafe fn separate_values(entries: &[(Ptr, Ptr)]) -> *const DictValues {
     if !is_split(entries) {
         return null();
     }
     let n = entries.len();
     unsafe {
-        let v = alloc(values_layout(n)).cast::<DictValues>();
+        let v = alloc(values_layout(capacity(n))).cast::<DictValues>();
         let null = null_mut::<Object>();
-        v.write(DictValues { capacity: n as u8 + 1, size: n as u8, embedded: 0, valid: 1, values: [null] });
+        v.write(DictValues { capacity: capacity(n) as u8, size: n as u8, embedded: 0, valid: 0, values: [null] });
+        // Outside an object, CPython does not set it.
+        (&raw mut (*v).valid).cast::<MaybeUninit<u8>>().write(MaybeUninit::uninit());
         let values = (&raw mut (*v).values).cast::<Ptr>();
-        let order = values.add(n + 1).cast::<u8>();
-        (0..=n).for_each(|i| values.add(i).write(null));
+        let order = values.add(capacity(n)).cast::<u8>();
+        (0..capacity(n)).for_each(|i| values.add(i).write(null));
         for (i, e) in entries.iter().enumerate() {
             values.add(shared_position(i, n)).write(e.1);
             order.add(i).write(shared_position(i, n) as u8);
@@ -198,7 +209,7 @@ unsafe fn separate_values(entries: &[(Ptr, Ptr)]) -> *const DictValues {
 unsafe fn free_values(v: *const DictValues) {
     unsafe {
         if !v.is_null() {
-            dealloc(v.cast_mut().cast(), values_layout((*v).size as usize));
+            dealloc(v.cast_mut().cast(), values_layout((*v).capacity as usize));
         }
     }
 }

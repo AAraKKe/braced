@@ -137,15 +137,15 @@ impl Known {
         };
         let (encode_error, fragment) = (get(c"JSONEncodeError")?, get(c"Fragment")?);
         let (fast, dict) = (get(c"fast_objects")?, get(c"__dict__")?);
-        // Usually an instance of a class written in Python, with attributes that were set and deleted.
-        let spec = get(c"__spec__")?;
-        let name = gil.intern(c"__dict__")?;
-        let attributes = gil.get_attr(&spec, &name);
+        // Usually an instance of a class written in Python. Without one, only dicts with keys of their own are read
+        // directly.
+        let spec = get(c"__spec__");
+        let attributes = spec.as_ref().and_then(|spec| gil.get_attr(spec, &names.dict));
         if attributes.is_none() {
             gil.clear_error();
         }
         let dict_layout = DictLayout::check(fast.borrow(gil), dict.borrow(gil), attributes.as_ref().map(|d| d.borrow(gil)));
-        [Some(fast), Some(dict), Some(spec), Some(name), attributes].into_iter().flatten().for_each(|v| gil.discard(v));
+        [Some(fast), Some(dict), spec, attributes].into_iter().flatten().for_each(|v| gil.discard(v));
         gil.discard(module);
         let uuid = Lazy::new(gil, c"uuid", c"UUID")?;
         let enum_meta = Lazy::new(gil, c"enum", c"EnumMeta")?;

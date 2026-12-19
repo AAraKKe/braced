@@ -125,9 +125,21 @@ unsafe fn end_dataclass_type() {
     }
 }
 
+/// The dicts made from now on share their keys, or not. The lock of the `Session` protects it.
+fn share_keys(on: bool) {
+    SHARE_KEYS.store(on, Ordering::Relaxed);
+}
+
 #[test]
 fn values() {
-    let _s = Session::new();
+    for share in [false, true] {
+        let _s = Session::new();
+        share_keys(share);
+        one_of_each();
+        share_keys(false);
+    }
+}
+fn one_of_each() {
     // SAFETY: the fake interpreter in `fake_sys.rs`, here and below.
     unsafe {
         let long = "x".repeat(100);
@@ -250,7 +262,8 @@ fn keys() {
 fn dataclasses() {
     let _s = Session::new();
     unsafe {
-        for slots in [false, true] {
+        for (slots, share) in [(false, false), (false, true), (true, false), (true, true)] {
+            share_keys(share);
             let fields = dataclass_type(slots);
             let o = instance(
                 &raw mut DataclassType,
@@ -269,6 +282,30 @@ fn dataclasses() {
             Py_DecRef(o);
             end_dataclass_type();
         }
+        share_keys(false);
+    }
+}
+
+#[test]
+fn shared_keys() {
+    let _s = Session::new();
+    unsafe {
+        share_keys(true);
+        for n in [1, 2, 5, 29, 30, 31] {
+            let names: Vec<String> = (0..n).map(|i| format!("k{:02}", i * 7 % 31)).collect();
+            let o = dict(&names.iter().map(|k| (str(k), list(&[str(k)]))).collect::<Vec<_>>());
+            let text = |names: &[String]| {
+                let items: Vec<String> = names.iter().map(|k| format!("\"{k}\":[\"{k}\"]")).collect();
+                format!("{{{}}}", items.join(","))
+            };
+            assert_eq!(dumps(o, None, 0).unwrap(), text(&names));
+            assert_eq!(dumps(o, None, flag::NON_STR_KEYS).unwrap(), text(&names));
+            let mut sorted = names.clone();
+            sorted.sort();
+            assert_eq!(dumps(o, None, flag::SORT_KEYS).unwrap(), text(&sorted));
+            Py_DecRef(o);
+        }
+        share_keys(false);
     }
 }
 
@@ -395,6 +432,12 @@ unsafe fn triggers(act: Rc<dyn Fn()>) -> Vec<Ptr> {
 /// Every kind of callback frees what is being serialised, in every kind of container.
 #[test]
 fn hostile() {
+    // Whether the dicts share their keys, and whether those do that the callbacks make.
+    for share in [(false, false), (true, true), (true, false)] {
+        hostile_callbacks(share);
+    }
+}
+fn hostile_callbacks((share, share_new): (bool, bool)) {
     let _s = Session::new();
     unsafe {
         dataclass_type(false);
@@ -411,6 +454,7 @@ fn hostile() {
                     let t = target.clone();
                     let act: Rc<dyn Fn()> = Rc::new(move || {
                         let o = t.get();
+                        share_keys(share_new);
                         match shape {
                             0 => list_clear(o),
                             1 => list_truncate(o, 2),
@@ -418,6 +462,7 @@ fn hostile() {
                             _ => dict_set(o, &[(str("new"), str("1")), (str("new2"), str("2")), (str("new3"), int(3))]),
                         }
                     });
+                    share_keys(share);
                     let mut all = triggers(act);
                     let t = all.swap_remove(i);
                     all.iter().for_each(|&o| {
@@ -447,6 +492,7 @@ fn hostile() {
                 }
             }
         }
+        share_keys(false);
         Py_DecRef(default);
         end_dataclass_type();
     }
