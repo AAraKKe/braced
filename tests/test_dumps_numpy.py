@@ -1,0 +1,474 @@
+"""NumPy objects in `dumps`, with OPT_SERIALIZE_NUMPY: fixed output, and random arrays compared with
+orjson, with Python's json on `tolist()`, and with NumPy's own texts.
+
+Environment variables:
+  BRACED_NUMPY_ARRAYS=N   number of random arrays per dtype (default 60)
+  BRACED_NUMPY_SEED=N     base seed (default 1)
+"""
+
+import dataclasses
+import datetime
+import enum
+import json
+import math
+import os
+import subprocess
+import sys
+
+import pytest
+
+import needs
+
+import braced
+from braced import OPT_INDENT_2, OPT_NAIVE_UTC, OPT_NON_STR_KEYS, OPT_OMIT_MICROSECONDS, OPT_UTC_Z
+from braced import OPT_SERIALIZE_NUMPY as NUMPY
+
+np = needs.numpy()
+orjson = needs.module("orjson")
+
+pytestmark = pytest.mark.skipif(braced.dumps.__module__ != "braced._dumps_rs", reason="Rust dumps not in use")
+
+ARRAYS = int(os.environ.get("BRACED_NUMPY_ARRAYS", "60"))
+SEED = int(os.environ.get("BRACED_NUMPY_SEED", "1"))
+
+INTS = ["int8", "int16", "int32", "int64", "uint8", "uint16", "uint32", "uint64"]
+FLOATS = ["float16", "float32", "float64"]
+SCALARS = [*INTS, "intp", "uintp", *FLOATS]
+V2 = np.lib.NumpyVersion(np.__version__) >= "2.0.0"
+
+
+def dumps(o, option=0, **kw):
+    return braced.dumps(o, option=option | NUMPY, **kw)
+
+
+def both(o, option=0):
+    """The output, which is the same for orjson."""
+    out = dumps(o, option)
+    assert out == orjson.dumps(o, option=option | NUMPY)
+    return out
+
+
+def error(o, option=0, **kw):
+    with pytest.raises(braced.JSONEncodeError) as e:
+        dumps(o, option, **kw)
+    return str(e.value)
+
+
+# --------------------------------------------------------------------------
+# scalars
+# --------------------------------------------------------------------------
+
+@pytest.mark.parametrize("name", [*INTS, "intp", "uintp"])
+def test_integers(name):
+    t = getattr(np, name)
+    i = np.iinfo(t)
+    values = sorted({v for b in range(i.bits + 1) for v in (2**b - 1, 2**b, 1 - 2**b, -(2**b)) if i.min <= v <= i.max}
+                    | {v for d in range(20) for v in (10**d - 1, 10**d, -(10**d)) if i.min <= v <= i.max})
+    text = json.dumps(values, separators=(",", ":")).encode()
+    assert both([t(v) for v in values]) == text
+    assert both(np.array(values, t)) == text
+    for v in values:
+        assert dumps(t(v)) == str(v).encode()
+
+
+@pytest.mark.parametrize("name", FLOATS)
+def test_floats(name):
+    t = getattr(np, name)
+    i = np.finfo(t)
+    values = [0.0, 1.0, 1.5, 100.0, 1 / 3, math.pi, i.max, i.tiny, i.eps, 0.1, 1e-5, 6e-5, 12345.678]
+    values += [2.0**e for e in range(i.minexp - i.nmant, i.maxexp)]
+    values = [t(s * v) for v in values for s in (1, -1)]
+    out = both(np.array(values))
+    assert both(values) == out
+    assert [t(v) for v in braced.loads(out)] == values
+    assert both(np.array([np.nan, np.inf, -np.inf, 0.0, -0.0], t)) == b"[null,null,null,0.0,-0.0]"
+    assert both([t("nan"), t("inf"), t("-inf"), t(-0.0)]) == b"[null,null,null,-0.0]"
+
+
+def test_float32_is_shortest_for_its_type():
+    # not what the same number is as a double
+    assert both(np.float32(0.1)) == b"0.1"
+    assert both(np.float32(3.4028235e38)) == b"3.4028235e+38"
+    assert both(np.float32(1e-45)) == b"1e-45"
+    assert both(np.float16(0.1)) == b"0.099975586"
+    # fixed notation for exponents from -6 to 12
+    values = [f"{d}e{e}" for d in ("1", "1.5", "1.2345678", "9.999999") for e in range(-9, 16)]
+    both(np.array(values, "f4"))
+    assert both(np.array(["1e-6", "1.5e-6", "1e-7", "1e12", "1e13"], "f4")) == \
+        b"[0.000001,0.0000015,1e-7,1000000000000.0,1e+13]"
+
+
+def test_every_float16():
+    a = np.arange(65536, dtype="u2").view("f2")
+    out = both(a)
+    back = np.array([np.nan if v is None else v for v in braced.loads(out)], "f2")
+    finite = np.isfinite(a)
+    assert (back[finite].view("u2") == a[finite].view("u2")).all()
+
+
+def test_bool():
+    assert both([np.bool_(True), np.bool_(False)]) == b"[true,false]"
+    for n in range(20):
+        a = np.arange(n) % 3 == 1
+        assert both(a) == json.dumps(a.tolist(), separators=(",", ":")).encode()
+    # anything but 0 is true
+    assert both(np.frombuffer(bytes([0, 1, 2, 128, 255]), bool)) == b"[false,true,true,true,true]"
+
+
+def test_names_for_c_types():
+    """The integer types of C are more than there are sizes; arrays of all of them work."""
+    for c in "bBhHiIlLqQ":
+        a = np.array([0, 100], c)
+        assert dumps(a) == b"[0,100]"
+    for c in "efd":
+        assert dumps(np.array([0, 0.5], c)) == b"[0.0,0.5]"
+    # long double, where that is a double
+    a = np.array([0, 0.5], "g")
+    if a.itemsize == 8:
+        assert dumps(a) == b"[0.0,0.5]"
+    else:
+        assert error(a) == "unsupported datatype in numpy array"
+
+
+# --------------------------------------------------------------------------
+# datetime64
+# --------------------------------------------------------------------------
+
+UNITS = ["Y", "M", "W", "D", "h", "m", "s", "ms", "us", "ns"]
+
+
+def isoformat(v):
+    """What braced should write for a datetime64 within the range of Python's datetime."""
+    d = v.astype("M8[us]").item()
+    return d.isoformat()
+
+
+@pytest.mark.parametrize("unit", UNITS)
+def test_datetime_units(unit):
+    rng = np.random.default_rng(SEED)
+    low = np.datetime64("0001-01-07" if unit != "ns" else "1677-09-22", unit).astype("i8")
+    high = np.datetime64("9999-12-31" if unit != "ns" else "2262-04-11", unit).astype("i8")
+    ticks = np.concatenate([rng.integers(low, high, 300, endpoint=True), np.arange(-40, 40), [low, high]])
+    a = ticks.astype(f"M8[{unit}]")
+    want = [isoformat(v) for v in a]
+    assert braced.loads(dumps(a)) == want
+    assert braced.loads(dumps(list(a))) == want
+    assert braced.loads(dumps(a, OPT_NAIVE_UTC | OPT_UTC_Z)) == [w + "Z" for w in want]
+
+
+def test_datetime_options():
+    v = np.datetime64("2021-01-01T10:20:30.172576789")
+    text = b"2021-01-01T10:20:30"
+    for option, want in [
+        (0, b".172576"), (OPT_UTC_Z, b".172576"), (OPT_OMIT_MICROSECONDS, b""),
+        (OPT_NAIVE_UTC, b".172576+00:00"), (OPT_NAIVE_UTC | OPT_UTC_Z, b".172576Z"),
+        (OPT_NAIVE_UTC | OPT_UTC_Z | OPT_OMIT_MICROSECONDS, b"Z"), (braced.OPT_PASSTHROUGH_DATETIME, b".172576"),
+    ]:
+        assert both(v, option) == b'"%s%s"' % (text, want)
+        assert both(np.array([v, v]), option) == b'["%s%s","%s%s"]' % (text, want, text, want)
+
+
+def test_datetime_multiples():
+    """datetime64[7D] counts weeks."""
+    for unit, n in [("7D", 3), ("25s", 100), ("15m", -7), ("2Y", 10), ("3M", -5), ("100ns", 12345), ("10ms", -1)]:
+        a = np.array([0, n], "i8").astype(f"M8[{unit}]")
+        assert braced.loads(dumps(a)) == [isoformat(v) for v in a]
+        assert braced.loads(dumps(list(a))) == [isoformat(v) for v in a]
+
+
+def test_datetime_limits():
+    assert both(np.datetime64("0000-01-01")) == b'"0000-01-01T00:00:00"'
+    assert dumps(np.array(["9999-12-31T23:59:59.999999"], "M8[us]")) == b'["9999-12-31T23:59:59.999999"]'
+    for v, message in [
+        (np.datetime64(-1971, "Y"), "unrepresentable numpy.datetime64: -1971 years"),
+        (np.datetime64(8030, "Y"), "unrepresentable numpy.datetime64: 8030 years"),
+        (np.datetime64(96360, "M"), "unrepresentable numpy.datetime64: 96360 months"),
+        (np.datetime64(2**40, "D"), f"unrepresentable numpy.datetime64: {2**40} days"),
+        (np.datetime64(2**63 - 1, "s"), f"unrepresentable numpy.datetime64: {2**63 - 1} seconds"),
+        (np.datetime64(2**63 - 1, "us"), f"unrepresentable numpy.datetime64: {2**63 - 1} microseconds"),
+        (np.datetime64(1, "ps"), "unsupported numpy.datetime64 unit: picoseconds"),
+        (np.datetime64(1, "fs"), "unsupported numpy.datetime64 unit: femtoseconds"),
+        (np.datetime64(1, "as"), "unsupported numpy.datetime64 unit: attoseconds"),
+        (np.datetime64("NaT", "s"), "unrepresentable numpy.datetime64: -9223372036854775808 seconds"),
+        (np.datetime64("NaT"), "unsupported numpy.datetime64 unit: NaT"),
+    ]:
+        for o in (v, np.array([v]), np.array([v] * 100), {"a": [v]}):
+            assert error(o) == message
+            with pytest.raises(orjson.JSONEncodeError) as e:
+                orjson.dumps(o, option=NUMPY)
+            assert str(e.value) == message
+        # also with a `default`
+        assert error(v, default=str) == error([v], default=str) == message
+    for unit in UNITS:
+        for ticks in (-2**63, -2**63 + 1, 2**63 - 1):  # the first one is NaT
+            if unit == "ns" and ticks != -2**63:
+                continue  # representable
+            assert error(np.array([ticks]).astype(f"M8[{unit}]")).startswith(f"unrepresentable numpy.datetime64: {ticks} ")
+
+
+def test_datetime_errors_do_not_go_to_default():
+    """`tolist()`, which `default` often is, makes plain numbers of nanoseconds."""
+    a = np.array(["2000", "2021", "NaT"] + ["2022"] * 200, "M8[ns]")
+    called = []
+    for o in (a, [1, a, 2]):
+        assert error(o, default=called.append) == "unrepresentable numpy.datetime64: -9223372036854775808 nanoseconds"
+    assert error(a[2:3].astype("M8[ps]"), default=called.append) == "unsupported numpy.datetime64 unit: picoseconds"
+    # without elements, there is no problem with the unit
+    assert both(np.empty((2, 0), "M8[ps]")) == b"[[],[]]"
+    assert not called
+
+
+# --------------------------------------------------------------------------
+# arrays
+# --------------------------------------------------------------------------
+
+def test_shapes():
+    for shape in [(1,), (3,), (64,), (65,), (1, 1), (2, 3), (3, 1), (1, 3), (2, 3, 4), (2, 1, 3, 1), (4,) * 4,
+                  (0,), (0, 4, 2), (4, 0, 2), (2, 4, 0), (2, 0), (0, 0), (1,) * 32]:
+        a = np.arange(math.prod(shape)).reshape(shape)
+        for dtype in ("i8", "u1", "f8", "f4", "bool", "M8[D]"):
+            b = a.astype(dtype)
+            for option in (0, OPT_INDENT_2, braced.OPT_APPEND_NEWLINE):
+                out = both(b, option)
+                if dtype[0] != "M":
+                    assert json.loads(out) == b.tolist()
+    if V2:
+        assert both(np.zeros((1,) * 64, "i1")) == b"[" * 64 + b"0" + b"]" * 64
+
+
+def test_indent():
+    a = np.arange(4).reshape(2, 2)
+    want = {"a": [a.tolist(), 1], "b": {"c": a.tolist()}, "d": [], "e": [[], []]}
+    doc = {"a": [a, np.int8(1)], "b": {"c": a}, "d": np.empty(0), "e": np.empty((2, 0))}
+    assert both(doc, OPT_INDENT_2) == json.dumps(want, indent=2).encode()
+    assert both(doc) == json.dumps(want, separators=(",", ":")).encode()
+
+
+def test_zero_dimensions():
+    a = np.array(5)
+    assert error(a) == "numpy array has no dimensions; use ndarray.item() in default"
+    assert dumps(a, default=lambda o: o.item()) == b"5"
+
+
+def test_layouts():
+    a = np.arange(24).reshape(4, 6)
+    message = "numpy array is not C contiguous; use ndarray.tolist() in default"
+    for b in (np.asfortranarray(a), a.T, a[:, ::2], a[::2], a[::-1], a[:, ::-1], np.arange(5)[::-1], np.arange(6)[::2],
+              np.broadcast_to(np.arange(3), (2, 3)), np.broadcast_to(np.int64(1), (5,))):
+        assert error(b) == message
+        assert dumps(b, default=lambda o: o.tolist()) == braced.dumps(b.tolist())
+    # strides do not matter in dimensions of 1, and are not used if there are no elements
+    for b in (a[1:3], a[1], a[:1], a[:1, :3], np.arange(10)[::10], np.broadcast_to(np.arange(3), (1, 3)), a[:0, ::2],
+              np.asfortranarray(np.arange(3)), a[:, :0].T):
+        assert both(b) == braced.dumps(b.tolist())
+
+
+def test_views_and_memory_of_others():
+    a = np.arange(1000)
+    assert dumps(a[500:].reshape(5, 100)) == braced.dumps(a[500:].reshape(5, 100).tolist())
+    a.setflags(write=False)
+    assert both(a) == braced.dumps(a.tolist())
+    # not aligned
+    for dtype in ("i8", "i4", "u2", "f8", "f4", "M8[s]"):
+        want = np.arange(100).astype(dtype)
+        b = np.frombuffer(b"\0" + want.tobytes(), dtype, offset=1)
+        assert not b.flags.aligned and both(b) == dumps(want)
+
+
+def test_byte_order():
+    other = ">" if sys.byteorder == "little" else "<"
+    for dtype in ("i2", "u4", "i8", "f2", "f4", "f8", "M8[s]"):
+        a = np.array([1, 2]).astype(other + dtype)
+        assert error(a) == "numpy array is not native-endianness"
+        # also with a default, like orjson
+        assert error(a, default=str) == "numpy array is not native-endianness"
+        assert dumps(a.astype(dtype)) == dumps(np.array([1, 2]).astype(dtype))
+    assert both(np.array([1], other + "i1")) == b"[1]"
+
+
+@pytest.mark.parametrize("dtype", ["S3", "U3", "O", "V4", "c8", "c16", "m8[s]", [("a", "i4")], [("a", "i4"), ("b", "f8")]])
+def test_unsupported_dtypes(dtype):
+    a = np.zeros(2, dtype)
+    assert error(a) == "unsupported datatype in numpy array"
+    assert dumps(a, default=lambda o: type(o).__name__) == b'"ndarray"'
+    assert dumps([a, 1], default=lambda o: [2]) == b"[[2],1]"
+
+
+def test_string_dtype():
+    if not V2:
+        pytest.skip("NumPy 2")
+    assert error(np.array(["a"], np.dtypes.StringDType())) == "unsupported datatype in numpy array"
+
+
+def test_subclasses_go_to_default():
+    class Array(np.ndarray):
+        pass
+
+    class Int(np.int64):
+        pass
+
+    class Float(np.float64):
+        pass
+
+    a = np.arange(3)
+    for o, name in [(a.view(Array), "Array"), (np.ma.array([1, 2], mask=[0, 1]), "MaskedArray"),
+                    (a.view(np.recarray), "recarray"), (np.asmatrix(a), "matrix"), (Int(1), "Int"), (Float(1), "Float")]:
+        for option in (0, braced.OPT_PASSTHROUGH_SUBCLASS):
+            assert error(o, option).startswith("Type is not JSON serializable: ") and name in error(o, option)
+            assert dumps(o, option, default=lambda o: "d") == b'"d"'
+
+
+def test_other_scalars_go_to_default():
+    for o in (np.complex64(1), np.bytes_(b"a"), np.void(b"abc"), np.timedelta64(1, "s"), np.dtype("i4"), np.int64):
+        assert error(o).startswith("Type is not JSON serializable: ")
+        assert dumps(o, default=lambda o: "d") == b'"d"'
+    # a str, with or without the option
+    assert dumps(np.str_("é")) == braced.dumps(np.str_("é")) == '"é"'.encode()
+
+
+def test_without_the_option():
+    for o in [np.arange(3), np.datetime64("2021"), np.bool_(True), *(getattr(np, n)(1) for n in SCALARS)]:
+        with pytest.raises(braced.JSONEncodeError, match="^Type is not JSON serializable: numpy\\."):
+            braced.dumps(o)
+        assert braced.dumps(o, default=lambda o: "d") == b'"d"'
+
+
+def test_in_other_objects():
+    @dataclasses.dataclass
+    class D:
+        a: object
+
+    class E(enum.Enum):
+        A = np.int64(3)
+        B = np.float32(0.1)
+
+    a = np.arange(3)
+    assert both([D(a), E.A, E.B, (a, [a])]) == b'[{"a":[0,1,2]},3,0.1,[[0,1,2],[[0,1,2]]]]'
+    assert dumps(1j, default=lambda o: a) == b"[0,1,2]"
+    assert both({"b": a, "a": np.int8(1)}, braced.OPT_SORT_KEYS) == b'{"a":1,"b":[0,1,2]}'
+    moments = [datetime.date(2020, 1, 1), datetime.time(1)]
+    assert dumps([a, *moments]) == b'[[0,1,2],"2020-01-01","01:00:00"]'
+
+
+def test_not_as_keys():
+    for k in (np.datetime64("2021"), np.bool_(True), *(getattr(np, n)(1) for n in SCALARS)):
+        assert error({k: 1}) == "Dict key must be str"
+        assert error({k: 1}, OPT_NON_STR_KEYS) == "Dict key must a type serializable with OPT_NON_STR_KEYS"
+
+
+def test_passthrough_subclass_does_not_apply():
+    # float64 is a subclass of float
+    assert both([np.float64(1.5), np.int8(1)], braced.OPT_PASSTHROUGH_SUBCLASS) == b"[1.5,1]"
+
+
+def test_strict_integer():
+    strict = braced.OPT_STRICT_INTEGER
+    limit = 2**53 - 1
+    for t in (np.int64, np.uint64):
+        assert dumps(t(limit), strict) == str(limit).encode()
+        assert dumps(np.array([1, limit], t), strict) == b"[1,%d]" % limit
+        for option in (strict, strict | OPT_INDENT_2):
+            assert error(t(limit + 1), option) == "Integer exceeds 53-bit range"
+            assert error(np.array([1] * 100 + [limit + 1], t), option) == "Integer exceeds 53-bit range"
+    assert dumps(np.int64(-limit), strict) == b"-%d" % limit
+    assert error(np.int64(-limit - 1), strict) == error(np.array([-(2**63)]), strict) == "Integer exceeds 53-bit range"
+
+
+def test_depth():
+    """Each dimension is a level."""
+    a = np.zeros((1,) * 4, "i1")
+
+    def nest(o, n):
+        for _ in range(n):
+            o = [o]
+        return o
+
+    assert dumps(nest(a, 250)) == b"[" * 254 + b"0" + b"]" * 254
+    assert dumps(nest(np.int8(0), 254)) == b"[" * 254 + b"0" + b"]" * 254
+    for o in (nest(a, 251), nest(np.empty((1, 1, 1, 0)), 251), nest(a, 254)):
+        assert error(o) == "Recursion limit reached"
+
+
+def test_large_arrays():
+    """Larger than the first segments of the output, with rows that end anywhere in a block."""
+    rng = np.random.default_rng(SEED)
+    for columns in (1, 2, 63, 64, 65, 100, 1000):
+        a = rng.integers(-2**31, 2**31, (200_000 // columns, columns))
+        assert both(a) == json.dumps(a.tolist(), separators=(",", ":")).encode()
+        assert both(a > 0) == json.dumps((a > 0).tolist(), separators=(",", ":")).encode()
+        both(a / 1000)
+
+
+# --------------------------------------------------------------------------
+# random arrays
+# --------------------------------------------------------------------------
+
+def random_shape(rng):
+    shape = tuple(int(n) for n in rng.integers(1, 9, rng.integers(1, 6)))
+    k = rng.random()
+    if k < 0.1:
+        return shape + (0,) if k < 0.05 else (0,) + shape
+    return shape + (int(rng.integers(1, 300)),) if k > 0.7 and len(shape) < 4 else shape
+
+
+def random_array(rng, dtype, shape):
+    dtype = np.dtype(dtype)
+    n = math.prod(shape)
+    raw = rng.bytes(n * dtype.itemsize)
+    a = np.frombuffer(raw, dtype) if dtype.kind != "b" else np.frombuffer(raw, "u1") > 127
+    k = rng.random()
+    if dtype.kind in "iu" and n:
+        i = np.iinfo(dtype)
+        if k < 0.6:
+            a = a >> rng.integers(0, i.bits, n).astype(dtype)  # all lengths
+        edges = np.array([i.min, i.min + 1, 0, 1, 9, 10, 99, 100, i.max - 1, i.max], dtype)
+        a = np.where(rng.random(n) < 0.1, rng.choice(edges, n), a)
+    elif dtype.kind == "f" and n and k < 0.6:
+        a = np.round(rng.uniform(-1000, 1000, n), int(rng.integers(0, 5))).astype(dtype)
+    return a.reshape(shape)
+
+
+@pytest.mark.parametrize("dtype", ["bool", *INTS, *FLOATS])
+def test_random_arrays(dtype):
+    rng = np.random.default_rng([SEED, *dtype.encode()])
+    for _ in range(ARRAYS):
+        a = random_array(rng, dtype, random_shape(rng))
+        for option in (0, OPT_INDENT_2):
+            out = both(a, option)
+            if a.dtype.kind != "f":
+                assert json.loads(out) == a.tolist()
+        if dtype == "float64" and np.isfinite(a).all():
+            assert json.loads(out) == a.tolist()
+        doc = {"a": a, "b": [a, 1, list(a.ravel()[:50])]}
+        both(doc)
+
+
+def test_random_datetimes():
+    rng = np.random.default_rng(SEED)
+    for unit, span in [("D", 700_000), ("s", 6 * 10**10), ("ms", 6 * 10**13), ("us", 6 * 10**16), ("ns", 2**63 - 1)]:
+        for _ in range(ARRAYS):
+            shape = random_shape(rng)
+            a = rng.integers(-span, span, shape).astype(f"M8[{unit}]")
+            for option in (0, OPT_NAIVE_UTC, OPT_OMIT_MICROSECONDS | OPT_NAIVE_UTC | OPT_UTC_Z, OPT_INDENT_2):
+                both(a, option)
+
+
+# --------------------------------------------------------------------------
+# NumPy is not needed
+# --------------------------------------------------------------------------
+
+def test_numpy_is_not_imported():
+    code = """if True:
+        import sys
+        sys.modules["numpy"] = None         # makes `import numpy` fail
+        import braced, enum
+        O = braced.OPT_SERIALIZE_NUMPY
+        class C: pass
+        class E(enum.Enum): A = 1
+        assert braced.dumps([1, "a", 1.5, E.A], option=O) == b'[1,"a",1.5,1]'
+        assert braced.dumps(C(), default=lambda o: 1, option=O) == b"1"
+        try: braced.dumps(C(), option=O)
+        except braced.JSONEncodeError as e: assert str(e) == "Type is not JSON serializable: C"
+        assert [m for m in sys.modules if m.startswith("numpy")] == ["numpy"]
+        """
+    subprocess.run([sys.executable, "-c", code], check=True)

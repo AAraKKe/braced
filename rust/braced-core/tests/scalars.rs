@@ -78,6 +78,50 @@ fn floats() {
     }
 }
 
+fn check_f32(v: f32) {
+    if !v.is_finite() {
+        return;
+    }
+    let mut t = [0xaa; MAX_FLOAT];
+    let n = put_f32(&mut t, 0, v);
+    let s = core::str::from_utf8(&t[..n]).unwrap();
+    assert_eq!(s.parse::<f32>().unwrap().to_bits(), v.to_bits(), "{s}");
+    if v == 0.0 {
+        return;
+    }
+    let ((ours, at), std) = (digits(s), digits(&format!("{v:e}")));
+    if (&ours, at) != (&std.0, std.1) {
+        let exact = digits(&format!("{v:.200e}")).0;
+        assert_eq!((exact, ours.len()), (format!("{ours}5"), std.0.len()), "{s}");
+        assert!(ours.as_bytes().last().unwrap() % 2 == 0, "{s}");
+    }
+    let first = at + ours.len() as i32 - 1;
+    assert_eq!(s.contains('e'), !(-6..=12).contains(&first), "{s}");
+}
+
+#[test]
+fn floats32() {
+    for v in [0.0, 0.1, 1.0, 1e-45, f32::MAX, f32::MIN_POSITIVE, 1e12, 1e13, 1e-6, 1e-7, 16_777_216.0, 8_388_608.5] {
+        check_f32(v);
+        check_f32(-v);
+    }
+    for e in 0..255u32 {
+        (0..3).for_each(|d| check_f32(f32::from_bits((e << 23 | d).wrapping_sub(1))));
+    }
+    let mut r = Rng(5);
+    for _ in 0..N {
+        check_f32(f32::from_bits(r.next() as u32));
+        check_f32((r.next() % 100_000) as f32 / 100.0);
+    }
+}
+
+/// Takes minutes: `cargo test --release floats32_all -- --ignored`
+#[test]
+#[ignore]
+fn floats32_all() {
+    (0..0x7f80_0000).for_each(|bits| check_f32(f32::from_bits(bits)));
+}
+
 fn naive(s: &str) -> Vec<u8> {
     let mut o = String::from("\"");
     for c in s.chars() {

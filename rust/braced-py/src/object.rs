@@ -1,4 +1,5 @@
-//! Safe, typed access to Python objects. All reads of object memory are in this file.
+//! Safe, typed access to Python objects. All reads of object memory are in this file and in
+//! `object/numpy.rs`.
 //!
 //! [`Gil`] is the proof that foreign code can only run when we say so. A [`Ref<'q, K>`](Ref)
 //! exists only within a shared borrow of it; whatever can run Python code takes it by `&mut`.
@@ -22,6 +23,8 @@
 //!
 //! From R1: list items, dict entries and string buffers reached from a `Ref<'q, _>` stay put and
 //! alive for `'q`, because only Python code could change or free them.
+pub mod numpy;
+
 use crate::host::PyHost;
 use crate::layout::*;
 use crate::sys::*;

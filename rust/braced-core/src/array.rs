@@ -1,0 +1,493 @@
+//! NumPy arrays. Their elements are copied to the stack in blocks and written from there, see
+//! [`Elements`].
+use crate::Aligned;
+use crate::float::{MAX_FLOAT, put_float, put_float32};
+use crate::host::{ArrayView, Dtype, Elements, Host, MAX_DIMENSIONS, Number};
+use crate::int::{put_i64, put_u64};
+use crate::out::{Fail, Free, Step, put, token};
+use crate::time::{Ticks, Unit};
+use crate::write::{Error, MAX_DEPTH, Sink, flag};
+
+/// Elements per block.
+const BLOCK: usize = 64;
+
+/// An array of shape `(2**40, 0)` has no elements and takes no memory, but its text is 2^40 times `[]`.
+/// The text of such arrays must not be longer than this.
+const MAX_EMPTY: usize = 1 << 26;
+
+/// What elements are widened to. One loop for each of these.
+trait Number64: Copy + Default {
+    /// Writes at `t[at..]`, at most `MAX_FLOAT` bytes; returns the position after the number.
+    fn put(self, t: &mut [u8], at: usize) -> usize;
+    fn strict(self) -> bool;
+}
+impl Number64 for i64 {
+    #[inline(always)]
+    fn put(self, t: &mut [u8], at: usize) -> usize {
+        put_i64(t, at, self)
+    }
+    #[inline(always)]
+    fn strict(self) -> bool {
+        self.unsigned_abs() < 1 << 53
+    }
+}
+impl Number64 for u64 {
+    #[inline(always)]
+    fn put(self, t: &mut [u8], at: usize) -> usize {
+        put_u64(t, at, self)
+    }
+    #[inline(always)]
+    fn strict(self) -> bool {
+        self < 1 << 53
+    }
+}
+impl Number64 for f64 {
+    #[inline(always)]
+    fn put(self, t: &mut [u8], at: usize) -> usize {
+        put_float(t, at, self)
+    }
+    #[inline(always)]
+    fn strict(self) -> bool {
+        true
+    }
+}
+impl Number64 for f32 {
+    #[inline(always)]
+    fn put(self, t: &mut [u8], at: usize) -> usize {
+        put_float32(t, at, self)
+    }
+    #[inline(always)]
+    fn strict(self) -> bool {
+        true
+    }
+}
+
+/// Copies the elements from the one with the number `first` on, at most [`BLOCK`], and converts them.
+#[inline(always)]
+fn load<T, const SIZE: usize>(from: impl Elements, first: usize, to: &mut [T], convert: impl Fn([u8; SIZE]) -> T) {
+    let mut raw = [[0; SIZE]; BLOCK];
+    let raw = &mut raw[..to.len()];
+    from.read(first * SIZE, raw.as_flattened_mut());
+    for (to, raw) in to.iter_mut().zip(raw) {
+        *to = convert(*raw);
+    }
+}
+
+/// For signed integers, and unsigned ones of less than 64 bits.
+fn load_i64(dtype: Dtype, from: impl Elements, first: usize, to: &mut [i64]) {
+    match dtype {
+        Dtype::I8 => load(from, first, to, |b| i8::from_ne_bytes(b) as i64),
+        Dtype::U8 => load(from, first, to, |b| u8::from_ne_bytes(b) as i64),
+        Dtype::I16 => load(from, first, to, |b| i16::from_ne_bytes(b) as i64),
+        Dtype::U16 => load(from, first, to, |b| u16::from_ne_bytes(b) as i64),
+        Dtype::I32 => load(from, first, to, |b| i32::from_ne_bytes(b) as i64),
+        Dtype::U32 => load(from, first, to, |b| u32::from_ne_bytes(b) as i64),
+        _ => load(from, first, to, i64::from_ne_bytes),
+    }
+}
+
+fn load_f32(dtype: Dtype, from: impl Elements, first: usize, to: &mut [f32]) {
+    match dtype {
+        Dtype::F16 => load(from, first, to, |b| widen(u16::from_ne_bytes(b))),
+        _ => load(from, first, to, f32::from_ne_bytes),
+    }
+}
+
+/// The value of a `float16`.
+#[inline(always)]
+pub fn widen(bits: u16) -> f32 {
+    let sign = (bits as u32 & 0x8000) << 16;
+    let rest = bits as u32 & 0x7fff;
+    // Exponent and fraction move up to where they are in an f32. Infinity and NaN need the largest
+    // exponent there, the others the difference between the biases, which the multiplication adds.
+    let abs = if rest >= 0x7c00 {
+        f32::from_bits(rest << 13 | 0x7f80_0000)
+    } else {
+        f32::from_bits(rest << 13) * f32::from_bits((127 + 127 - 15) << 23)
+    };
+    f32::from_bits(abs.to_bits() | sign)
+}
+
+/// Four elements of type bool, each after a comma, and the length of the text. The number of an
+/// entry has a bit for each element, the lowest for the first.
+static BOOLS: Aligned<[([u8; 24], usize); 16]> = Aligned({
+    let mut t = [([0; 24], 0); 16];
+    let mut i = 0;
+    while i < 16 {
+        let (text, len) = &mut t[i];
+        let mut bit = 0;
+        while bit < 4 {
+            let word: &[u8] = if i >> bit & 1 != 0 { b",true" } else { b",false" };
+            let mut k = 0;
+            while k < word.len() {
+                text[*len] = word[k];
+                *len += 1;
+                k += 1;
+            }
+            bit += 1;
+        }
+        i += 1;
+    }
+    t
+});
+
+/// How `datetime64` elements are written.
+pub struct Moments {
+    ticks: Ticks,
+    multiple: i32,
+    micros: bool,
+    /// The end: an offset, if there is one, and the quote.
+    end: [u8; 8],
+    end_len: usize,
+}
+
+/// Where the traversal is, in the dimensions before the last one.
+struct Position<'q> {
+    outer: &'q [usize],
+    index: [usize; MAX_DIMENSIONS],
+}
+impl Position<'_> {
+    /// After a row: how many of the outer dimensions end with it.
+    #[inline(always)]
+    fn advance(&mut self) -> usize {
+        for (ended, (i, &n)) in self.index[..self.outer.len()].iter_mut().zip(self.outer).rev().enumerate() {
+            *i += 1;
+            if *i < n {
+                return ended;
+            }
+            *i = 0;
+        }
+        self.outer.len()
+    }
+}
+
+impl<'b, H: Host> Sink<'b, H> {
+    /// `units`: for [`Dtype::Moment`].
+    pub fn array(
+        &mut self,
+        free: Free<'b>,
+        view: &ArrayView<H>,
+        units: Option<(Unit, i32)>,
+        pre: u8,
+    ) -> Step<'b> {
+        let shape = view.shape;
+        // an empty dimension ends the nesting
+        let empty = shape.iter().position(|&n| n == 0);
+        let levels = empty.map_or(shape.len(), |i| i + 1);
+        if levels > MAX_DIMENSIONS.min((MAX_DEPTH - self.depth) as usize) {
+            return self.fail(Error::Depth);
+        }
+        if let Some(i) = empty {
+            return self.empty_array(free, &shape[..i], pre);
+        }
+        let moments = match (view.dtype, units) {
+            (Dtype::Moment, Some((unit, multiple))) => {
+                let Some(ticks) = Ticks::new(unit, multiple) else { return self.fail(Error::Unit(unit)) };
+                Some(self.moments(ticks, multiple))
+            }
+            (Dtype::Moment, None) => return Err(Fail), // the host makes sure that this does not happen
+            _ => None,
+        };
+        if self.pretty() {
+            return self.nested(free, shape, pre, |s, free, i, pre| s.element(free, view, &moments, i, pre));
+        }
+        let (dtype, from) = (view.dtype, view.elements);
+        match dtype {
+            Dtype::Bool => self.bools(free, view, pre),
+            Dtype::U64 => self.rows(free, shape, pre, |i, to| load(from, i, to, u64::from_ne_bytes)),
+            Dtype::F64 => self.rows(free, shape, pre, |i, to| load(from, i, to, f64::from_ne_bytes)),
+            Dtype::F32 | Dtype::F16 => self.rows(free, shape, pre, |i, to| load_f32(dtype, from, i, to)),
+            Dtype::Moment => match moments {
+                Some(m) => self.moment_rows(free, view, &m, pre),
+                None => Err(Fail),
+            },
+            _ => self.rows(free, shape, pre, |i, to| load_i64(dtype, from, i, to)),
+        }
+    }
+
+    /// An array that consists of empty lists, as many as an array of the given shape has elements.
+    #[inline(never)]
+    fn empty_array(&mut self, free: Free<'b>, shape: &[usize], pre: u8) -> Step<'b> {
+        let line = if self.pretty() { 2 * (self.depth as usize + shape.len()) + 4 } else { 3 };
+        match shape.iter().try_fold(line, |size, &n| size.checked_mul(n)) {
+            Some(size) if size <= MAX_EMPTY || shape.is_empty() => {}
+            _ => return self.fail(Error::EmptyArray),
+        }
+        self.nested(free, shape, pre, |s, free, _, pre| s.empty(free, pre, *b"[]"))
+    }
+
+    /// Goes through an array of any shape without a 0, with or without indentation. `element` writes the
+    /// one with the given number.
+    #[inline(always)]
+    fn nested(
+        &mut self,
+        mut free: Free<'b>,
+        shape: &[usize],
+        mut pre: u8,
+        mut element: impl FnMut(&mut Self, Free<'b>, usize, u8) -> Step<'b>,
+    ) -> Step<'b> {
+        let mut position = Position { outer: shape, index: [0; MAX_DIMENSIONS] };
+        let (mut closed, mut number) = (shape.len(), 0);
+        loop {
+            for _ in 0..closed {
+                free = self.byte(free, pre)?;
+                self.depth += 1;
+                (free, pre) = self.item(free, b'[')?;
+            }
+            free = element(self, free, number, pre)?;
+            number += 1;
+            closed = position.advance();
+            for _ in 0..closed {
+                self.depth -= 1;
+                free = self.close(free, b',', b']')?;
+            }
+            if closed == shape.len() {
+                return Ok(free);
+            }
+            (free, pre) = self.item(free, b',')?;
+        }
+    }
+
+    /// For [`Sink::nested`].
+    #[inline(never)]
+    fn element(&mut self, free: Free<'b>, view: &ArrayView<H>, moments: &Option<Moments>, i: usize, pre: u8) -> Step<'b> {
+        let (dtype, from) = (view.dtype, view.elements);
+        match dtype {
+            Dtype::Bool => {
+                let mut v = [0];
+                from.read(i, &mut v);
+                self.constant(free, 1 + (v[0] == 0) as u8, pre)
+            }
+            Dtype::U64 => {
+                let mut v = [0];
+                load(from, i, &mut v, u64::from_ne_bytes);
+                self.number(free, Number::Big(v[0]), pre)
+            }
+            Dtype::F64 => {
+                let mut v = [0.0];
+                load(from, i, &mut v, f64::from_ne_bytes);
+                self.float(free, v[0], pre)
+            }
+            Dtype::F32 | Dtype::F16 => {
+                let mut v = [0.0];
+                load_f32(dtype, from, i, &mut v);
+                self.float32(free, v[0], pre)
+            }
+            Dtype::Moment => {
+                let mut v = [0];
+                load(from, i, &mut v, i64::from_ne_bytes);
+                match moments {
+                    Some(m) => self.moment(free, m, v[0], pre),
+                    None => Err(Fail),
+                }
+            }
+            _ => {
+                let mut v = [0];
+                load_i64(dtype, from, i, &mut v);
+                self.number(free, Number::Int(v[0]), pre)
+            }
+        }
+    }
+
+    /* Without indentation. An element writes the comma or bracket in front of it. */
+
+    /// `pre` and the brackets of the outer dimensions.
+    #[inline(always)]
+    fn open(&mut self, free: Free<'b>, outer: usize, pre: u8) -> Step<'b> {
+        Ok(token!(self.out, free, 1 + MAX_DIMENSIONS, |t| {
+            *t = [b'['; 1 + MAX_DIMENSIONS];
+            t[0] = pre;
+            1 + outer
+        }))
+    }
+
+    /// Ends a row and begins the next one, up to its own bracket. After the last one, ends the array.
+    #[inline(always)]
+    fn next_row(&mut self, free: Free<'b>, position: &mut Position) -> Step<'b> {
+        let ended = position.advance();
+        if ended == 0 && !position.outer.is_empty() {
+            return Ok(token!(self.out, free, 2, |t| {
+                *t = *b"],";
+                2
+            }));
+        }
+        self.next_rows(free, ended, ended == position.outer.len())
+    }
+    #[inline(never)]
+    fn next_rows(&mut self, free: Free<'b>, ended: usize, last: bool) -> Step<'b> {
+        Ok(token!(self.out, free, 2 * MAX_DIMENSIONS + 2, |t| {
+            *t = [b'['; 2 * MAX_DIMENSIONS + 2];
+            t[..ended + 1].fill(b']');
+            if last {
+                ended + 1
+            } else {
+                t[ended + 1] = b',';
+                2 * ended + 2
+            }
+        }))
+    }
+
+    #[inline(never)]
+    fn rows<T: Number64>(
+        &mut self,
+        free: Free<'b>,
+        shape: &[usize],
+        pre: u8,
+        load: impl Fn(usize, &mut [T]),
+    ) -> Step<'b> {
+        let strict = self.flags & flag::STRICT_INTEGER != 0;
+        self.blocks(free, shape, pre, load, |s, mut free, values, mut c| {
+            if strict && !values.iter().all(|v| v.strict()) {
+                return s.fail(Error::IntRange53);
+            }
+            for &v in values {
+                free = token!(s.out, free, 1 + MAX_FLOAT, |t| {
+                    t[0] = c;
+                    v.put(t, 1)
+                });
+                c = b',';
+            }
+            Ok(free)
+        })
+    }
+
+    /// `write` writes some elements of one row, with the given byte in front of the first.
+    #[inline(always)]
+    fn blocks<T: Copy + Default>(
+        &mut self,
+        mut free: Free<'b>,
+        shape: &[usize],
+        pre: u8,
+        load: impl Fn(usize, &mut [T]),
+        write: impl Fn(&mut Self, Free<'b>, &[T], u8) -> Step<'b>,
+    ) -> Step<'b> {
+        let Some((&columns, outer)) = shape.split_last() else { return Err(Fail) };
+        let mut position = Position { outer, index: [0; MAX_DIMENSIONS] };
+        let total: usize = shape.iter().product(); // fits, see `ArrayView`
+        free = self.open(free, outer.len(), pre)?;
+        let mut block = [T::default(); BLOCK];
+        let (mut first, mut left, mut c) = (0, columns, b'[');
+        while first < total {
+            let block = &mut block[..BLOCK.min(total - first)];
+            load(first, block);
+            first += block.len();
+            let mut block = &*block;
+            while !block.is_empty() {
+                let (now, rest) = block.split_at(left.min(block.len()));
+                free = write(self, free, now, c)?;
+                c = b',';
+                left -= now.len();
+                block = rest;
+                if left == 0 {
+                    free = self.next_row(free, &mut position)?;
+                    (left, c) = (columns, b'[');
+                }
+            }
+        }
+        Ok(free)
+    }
+
+    #[inline(never)]
+    fn bools(&mut self, free: Free<'b>, view: &ArrayView<H>, pre: u8) -> Step<'b> {
+        let from = view.elements;
+        self.blocks(free, view.shape, pre, |i, to| from.read(i, to), |s, mut free, values, mut c| {
+            let (fours, rest) = values.as_chunks::<4>();
+            for &four in fours {
+                // one bit of each byte that is not 0
+                let x = u32::from_le_bytes(four);
+                let x = ((x & 0x7f7f_7f7f) + 0x7f7f_7f7f | x) >> 7 & 0x0101_0101;
+                let &(text, len) = &BOOLS[(x.wrapping_mul(0x0102_0408) >> 24) as usize & 15];
+                free = token!(s.out, free, 24, |t| {
+                    *t = text;
+                    t[0] = c;
+                    len
+                });
+                c = b',';
+            }
+            for &v in rest {
+                free = token!(s.out, free, 6, |t| {
+                    *t = if v != 0 { *b",true " } else { *b",false" };
+                    t[0] = c;
+                    5 + (v == 0) as usize
+                });
+                c = b',';
+            }
+            Ok(free)
+        })
+    }
+
+    #[inline(never)]
+    fn moment_rows(&mut self, free: Free<'b>, view: &ArrayView<H>, m: &Moments, pre: u8) -> Step<'b> {
+        let from = view.elements;
+        let load = |i, to: &mut [i64]| load(from, i, to, i64::from_ne_bytes);
+        self.blocks(free, view.shape, pre, load, |s, mut free, values, mut c| {
+            for &v in values {
+                free = s.moment(free, m, v, c)?;
+                c = b',';
+            }
+            Ok(free)
+        })
+    }
+
+    pub fn moments(&self, ticks: Ticks, multiple: i32) -> Moments {
+        let (end, end_len) = match self.flags & (flag::NAIVE_UTC | flag::UTC_Z) {
+            flag::NAIVE_UTC => (*b"+00:00\" ", 7),
+            0 | flag::UTC_Z => (*b"\"       ", 1),
+            _ => (*b"Z\"      ", 2),
+        };
+        Moments { ticks, multiple, micros: self.flags & flag::OMIT_MICROSECONDS == 0, end, end_len }
+    }
+
+    #[inline(always)]
+    pub fn moment(&mut self, free: Free<'b>, m: &Moments, v: i64, pre: u8) -> Step<'b> {
+        let Some((date, time)) = m.ticks.moment(v) else {
+            return self.fail(Error::Moment(v, m.ticks.unit, m.multiple));
+        };
+        Ok(token!(self.out, free, 1 + 20 + 7 + 8, |t| {
+            t[0] = pre;
+            put(t, 1, date.quoted());
+            put(t, 12, time.text());
+            let mut at = 21;
+            if m.micros && time.micros != 0 {
+                put(t, at, time.fraction());
+                at += 7;
+            }
+            put(t, at, m.end);
+            at + m.end_len
+        }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// All of them, against the definition.
+    #[test]
+    fn float16() {
+        for bits in 0..=u16::MAX {
+            let (sign, exp, frac) = (bits >> 15, (bits >> 10 & 31) as i32, (bits & 1023) as f64);
+            let abs = match exp {
+                0 => frac * 2f64.powi(-24),
+                31 if frac == 0.0 => f64::INFINITY,
+                31 => f64::NAN,
+                e => (1024.0 + frac) * 2f64.powi(e - 25),
+            };
+            let want = if sign == 1 { -abs } else { abs } as f32;
+            let got = widen(bits);
+            assert!(got.is_nan() && want.is_nan() || got.to_bits() == want.to_bits(), "{bits:#x}");
+        }
+    }
+
+    #[test]
+    fn bools() {
+        for i in 0..16usize {
+            let four: [u8; 4] = core::array::from_fn(|k| (i >> k & 1) as u8 * [1, 2, 128, 255][k]);
+            let x = u32::from_le_bytes(four);
+            let x = ((x & 0x7f7f_7f7f) + 0x7f7f_7f7f | x) >> 7 & 0x0101_0101;
+            assert_eq!((x.wrapping_mul(0x0102_0408) >> 24) as usize & 15, i);
+            let want: String = four.map(|v| format!(",{}", v != 0)).concat();
+            assert_eq!(&BOOLS[i].0[..BOOLS[i].1], want.as_bytes());
+        }
+    }
+}

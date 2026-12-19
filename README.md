@@ -35,7 +35,7 @@
 
 `braced` started as an experiment after memory-safety bugs were published in `orjson` 3.13.0 without a fixed release. The goal was to see how much faster and safer an `orjson`-compatible JSON library could be.
 
-It implements `braced.loads` in C and `braced.dumps` in Rust, with the serialiser's core logic written in safe Rust. On CPython 3.15 across four CI machines, `braced` averages **1.52x to 1.79x** the speed of `orjson` 3.13.0 for `loads` and **1.13x to 1.84x** for `dumps`, while passing `orjson`'s test suite (excluding NumPy) alongside its own tests.
+It implements `braced.loads` in C and `braced.dumps` in Rust, with the serialiser's core logic written in safe Rust. On CPython 3.15 across four CI machines, `braced` averages **1.52x to 1.79x** the speed of `orjson` 3.13.0 for `loads` and **1.13x to 1.84x** for `dumps`, while passing `orjson`'s test suite alongside its own tests.
 
 The API and option flags match `orjson`; intentional differences are listed in [docs/compatibility.md](docs/compatibility.md). The name means both "what sits between braces" and "braced with C and Rust".
 
@@ -124,7 +124,7 @@ The first row is a deliberate choice. `orjson` leaves a UTF-8 copy inside each P
 Five memory-safety problems in `orjson` 3.13.0 have been published: `CVE-2026-111186`, `CVE-2026-111182`, `CVE-2026-111189`, and the two in CERT/CC note [VU#691395](https://kb.cert.org/vuls/id/691395). `braced` is designed to exclude these classes of bug; [docs/security.md](docs/security.md) explains how for each one and describes the limits of the design.
 
 - **Confined `unsafe` in `dumps`:** `braced-core`, which holds the serialiser's logic, forbids `unsafe` Rust at compile time. `unsafe` blocks are confined to two other crates: the one that talks to CPython, and the vector instructions. `loads` is written in C.
-- **Compatibility and unit tests:** `orjson`'s own test suite passes (aside from NumPy and three name checks; see [docs/compatibility.md](docs/compatibility.md)), alongside `braced`'s own unit, differential, and allocation-failure tests.
+- **Compatibility and unit tests:** `orjson`'s own test suite passes (aside from three name checks; see [docs/compatibility.md](docs/compatibility.md)), alongside `braced`'s own unit, differential, and allocation-failure tests.
 - **Hostile inputs and fuzzing:** Dedicated suites test hostile inputs and hostile objects, such as callbacks that mutate containers during serialisation. A four-suite fuzzing harness runs in CI on every change and in a longer weekly job, treating crashes, hangs, and wrong results as failures.
 - **Sanitizers and Miri:** The C module is tested with AddressSanitizer and UBSan. The `unsafe` Rust code that talks to CPython is tested under Miri against a simulated CPython (using the portable path rather than SIMD).
 
@@ -146,7 +146,6 @@ See [docs/security.md](docs/security.md) for the threat model, verification deta
 **Not planned for the first release**
 
 - **Free-threaded Python** (`t` builds) and **subinterpreters** (importing outside the main interpreter raises `ImportError`).
-- **NumPy array serialisation** (`OPT_SERIALIZE_NUMPY` is accepted for API compatibility, with no effect; see [docs/compatibility.md](docs/compatibility.md)).
 
 ## Documentation
 

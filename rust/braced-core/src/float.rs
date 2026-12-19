@@ -155,6 +155,12 @@ pub fn put_f64(t: &mut [u8], at: usize, value: f64) -> usize {
         Decimal::unpack(decimal_subnormal(sig))
     };
 
+    put_decimal(t, at, d, -5, 15)
+}
+
+/// Writes `d` in fixed notation if its exponent is in `min..=max`. `min >= -6`, `max <= 15`
+#[inline(always)]
+fn put_decimal(t: &mut [u8], at: usize, d: Decimal, min: i32, max: i32) -> usize {
     // The number is D[0].D[1]D[2]... * 10^e, where D is the 16 digits of sig without the leading
     // zero (if sig has only 15), followed by the last digit.
     let lead = (d.sig < THRESHOLD) as usize;
@@ -165,7 +171,7 @@ pub fn put_f64(t: &mut [u8], at: usize, value: f64) -> usize {
     let n = if d.has_last { 17 } else { 16 - trailing } - lead;
     let digits = digits.or(U8x16::splat(b'0'));
 
-    let fixed = (-5..=15).contains(&e);
+    let fixed = (min..=max).contains(&e);
     if fixed && e < 0 {
         return put_small(t, at, digits, b'0' + last as u8, n, lead, (1 - e) as usize);
     }
@@ -207,6 +213,70 @@ fn put_small(t: &mut [u8], at: usize, digits: U8x16, last: u8, n: usize, lead: u
     at + skip + n
 }
 
+/// Shortest decimal of a finite `c * 2^q`, `0 < c < 2^24`: `(digits, exponent)`. Schubfach (Raffaello
+/// Giulietti, "The Schubfach way to render doubles"), with the 128-bit powers rounded up to 64 bits.
+/// `closer`: a power of two, whose lower neighbour is half as far away as the upper one.
+#[inline(always)]
+fn decimal_f32(c: u32, q: i32, closer: bool) -> (u32, i32) {
+    let k = (q * 1_262_611 - if closer { 524_031 } else { 0 }) >> 22; // floor(log10) of the width
+    let h = q + ((-k * 1_741_647) >> 19) + 1;
+    let [hi, lo] = POW10[(-k - POW10_MIN) as usize];
+    let pow = hi + (lo != 0) as u64;
+    // pow * x / 2^64, whose lowest bit also tells whether there is a fraction
+    let round_to_odd = |x: u32| {
+        let (hi, lo) = mul(pow, (x as u64) << (h & 31));
+        hi as u32 | (lo >> 32 > 1) as u32
+    };
+    let odd = c & 1; // the ends of the interval belong to it if `c` is even
+    let low = round_to_odd(4 * c - 2 + closer as u32) + odd;
+    let mid = round_to_odd(4 * c);
+    let high = round_to_odd(4 * c + 2) - odd;
+
+    let s = mid / 4;
+    let (down, up) = (low <= 4 * s, 4 * s + 4 <= high);
+    let nearest = (mid > 4 * s + 2) | (mid == 4 * s + 2) & (s & 1 != 0);
+    let long = s + ((down != up) & up | (down == up) & nearest) as u32;
+    // one digit less, if exactly one of the neighbours is in the interval
+    let s10 = s / 10;
+    let (down, up) = (low <= 40 * s10, 40 * s10 + 40 <= high);
+    let short = (s >= 10) & (down != up);
+    // a branch here would be wrong half of the time
+    let mask = (short as u32).wrapping_neg();
+    (long ^ (long ^ (s10 + up as u32)) & mask, k + short as i32)
+}
+
+/// Writes a finite `value` at `t[at..]`, touching at most [`MAX_FLOAT`] bytes. Like orjson, with fixed
+/// notation for decimal exponents -6..=12.
+#[inline(always)]
+pub fn put_f32(t: &mut [u8], at: usize, value: f32) -> usize {
+    let bits = value.to_bits();
+    let sig = bits & 0x7f_ffff;
+    let raw_exp = (bits >> 23 & 0xff) as i32;
+    t[at] = b'-';
+    let at = at + (bits >> 31) as usize;
+    if bits << 1 == 0 {
+        put(t, at, *b"0.0");
+        return at + 3;
+    }
+    let (c, q) = if raw_exp != 0 { (sig | 1 << 23, raw_exp - 150) } else { (sig, -149) };
+    let (digits, exp) = decimal_f32(c, q, sig == 0 && raw_exp > 1);
+    let n = digits.ilog10() as usize & 15;
+    // as 16 digits; `exp` of a `Decimal` is that of the digit after them
+    let sig = digits as u64 * TENS[15 - n];
+    let exp = exp - (16 - n as i32);
+    put_decimal(t, at, Decimal { sig, exp, last: 0, has_last: false }, -6, 12)
+}
+
+static TENS: [u64; 16] = {
+    let mut t = [1; 16];
+    let mut i = 1;
+    while i < 16 {
+        t[i] = 10 * t[i - 1];
+        i += 1;
+    }
+    t
+};
+
 #[inline(always)]
 pub fn put_float(t: &mut [u8], at: usize, v: f64) -> usize {
     if v.is_finite() {
@@ -217,7 +287,17 @@ pub fn put_float(t: &mut [u8], at: usize, v: f64) -> usize {
     }
 }
 
-/// The one copy of the above for where a call does not matter.
+#[inline(always)]
+pub fn put_float32(t: &mut [u8], at: usize, v: f32) -> usize {
+    if v.is_finite() {
+        put_f32(t, at, v)
+    } else {
+        t[at..at + 4].copy_from_slice(b"null");
+        at + 4
+    }
+}
+
+/// The one copy of `put_float` for where a call does not matter.
 #[inline(never)]
 pub fn float(t: &mut [u8; MAX_FLOAT], v: f64) -> usize {
     put_float(t, 0, v)

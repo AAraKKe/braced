@@ -4,11 +4,12 @@ A test whose need is missing is skipped. With BRACED_REQUIRE_ALL=1, which CI set
 so that a test does not stop running without anyone noticing. Tests that are for some Python
 versions or platforms only are skipped in both cases, with the usual marks.
 
-Except for `module`, call these inside of a test or a fixture.
+Except for `module` and `numpy`, call these inside of a test or a fixture.
 """
 
 import importlib
 import os
+import platform
 import shutil
 import sys
 import sysconfig
@@ -33,6 +34,13 @@ def module(name):
     except ImportError:
         pass
     missing(f"the module {name} (pip install --group test)")
+
+
+def numpy():
+    """NumPy. Skipped in any case where it has no wheels, see the group `test` in pyproject.toml."""
+    if platform.machine() not in ("x86_64", "aarch64", "arm64", "AMD64"):
+        pytest.skip("NumPy has no wheels for this platform", allow_module_level=True)
+    return module("numpy")
 
 
 def data():

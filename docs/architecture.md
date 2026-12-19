@@ -170,7 +170,7 @@ Four crates separate the logic from the code that touches Python:
 | [`braced-core`](../rust/braced-core) | traversal, options, strings, numbers, dates, output buffer | `#![forbid(unsafe_code)]` |
 | [`braced-tables`](../rust/braced-tables) | constant tables | denied, except for the attribute that places two tables in a section |
 | [`braced-simd`](../rust/braced-simd) | a 16-byte vector type with a safe interface: NEON or portable | the NEON code, and one block in `lib.rs` |
-| [`braced-py`](../rust/braced-py) | the extension module: everything that touches CPython | in four files |
+| [`braced-py`](../rust/braced-py) | the extension module: everything that touches CPython | in five files |
 
 ```mermaid
 flowchart TD
@@ -221,6 +221,17 @@ Holding a reference to each open container would mean writing to the header of e
 document. `braced-py` notes such references instead, and takes them only before something that can run Python
 code. Most documents never need them. The step that takes them, `Gil::settle`, is in
 [`object.rs`](../rust/braced-py/src/object.rs) together with the other invariants of the `unsafe` code.
+
+### NumPy
+
+NumPy is neither needed to build braced nor imported by it. With `OPT_SERIALIZE_NUMPY`, an object whose type is not one of
+Python's is compared with the NumPy types seen so far; a new one is verified first
+([how](security.md#numpy-arrays)). Without the option none of this happens.
+
+The `Host` trait describes an array as a data type, a shape and `Elements`, which copies blocks of values out of the array.
+[`array.rs`](../rust/braced-core/src/array.rs) in `braced-core` turns them into text: one loop for each data type, short rows
+in one piece, and no Python object for any element. NumPy's structures, which are part of its stable C interface, are known only to
+[`object/numpy.rs`](../rust/braced-py/src/object/numpy.rs) and `layout.rs` in `braced-py`.
 
 ### Checking CPython's layouts
 

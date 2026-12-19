@@ -57,7 +57,7 @@ def main():
     totals = {}
     for crate in CRATES:
         rows = []
-        for path in sorted((ROOT / crate / "src").glob("*.rs")):
+        for path in sorted((ROOT / crate / "src").rglob("*.rs")):
             if path.name not in TESTS:
                 rows.append(count(path))
                 show(str(path.relative_to(ROOT)), rows[-1])

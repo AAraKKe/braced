@@ -6,6 +6,7 @@
 //! foreign code. See [`Host`] for the rule and a program that the compiler rejects.
 #![forbid(unsafe_code)]
 
+mod array;
 mod float;
 pub mod host;
 mod int;
@@ -14,6 +15,7 @@ mod string;
 pub mod time;
 mod write;
 
+pub use array::widen;
 pub use host::{AsciiStr, Host, Value};
 pub use braced_simd::{U8x16, tail};
 pub use out::{FIRST, Memory, Output, SCALE, Scratch, Storage};
@@ -24,7 +26,7 @@ use braced_tables::Aligned;
 /// For tests and comparison builds.
 #[doc(hidden)]
 pub mod testing {
-    pub use crate::float::{MAX_FLOAT, put_f64};
+    pub use crate::float::{MAX_FLOAT, put_f32, put_f64};
     pub use crate::int::{MAX_INT, put_i64, put_u64};
     pub use crate::out::{Fail, Free, Memory, Out, Output, Step};
     pub use crate::string::utf8 as w_str;
