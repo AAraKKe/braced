@@ -21,7 +21,7 @@ np = needs.numpy()
 pytestmark = pytest.mark.skipif(braced.dumps.__module__ != "braced._dumps_rs", reason="Rust dumps not in use")
 
 TOOLS = """
-import ctypes, json, types, warnings
+import ctypes, datetime, json, types, warnings
 import numpy as np
 from braced import *
 assert braced.dumps.__module__ == "braced._dumps_rs"
@@ -450,19 +450,26 @@ warnings.simplefilter("ignore")
 docs = [(np.array([1, 2]), b"[1,2]"), (np.array([1]).astype("M8[25s]"), b'["1970-01-01T00:00:25"]'), (np.int64(5), b"5"),
         (np.datetime64(0, "s"), b'"1970-01-01T00:00:00"'), (np.arange(20000), dump(list(range(20000)))),
         (np.arange(4)[::2], LAYOUT), (np.zeros(1, "M8[ps]"), "unsupported numpy.datetime64 unit: picoseconds")]
+docs = [(doc, want, N) for doc, want in docs]
+# the output grows while the array, and the type of its elements, are held
+moments = np.arange(3000).astype("M8[25s]")
+texts = [(datetime.datetime(1970, 1, 1) + datetime.timedelta(seconds=25 * i)).isoformat() for i in range(3000)]
+numbers = np.arange(6000).reshape(60, 50, 2)
+for option in (N, N | braced.OPT_INDENT_2):
+    docs += [(moments, braced.dumps(texts, option=option), option), (numbers, braced.dumps(numbers.tolist(), option=option), option)]
 injected = 0
 for once in (0, 1):
-    for doc, want in docs:
+    for doc, want, option in docs:
         before = sys.getrefcount(doc), sys.getrefcount(doc.dtype), sys.getrefcount(type(doc))
         for k in range(400):
-            result, exc, failures = lib.oom_call(braced.dumps, (doc,), {"option": N}, k, once)
+            result, exc, failures = lib.oom_call(braced.dumps, (doc,), {"option": option}, k, once)
             if failures == 0: break
             injected += 1
             assert result == want or isinstance(exc, (MemoryError, JSONEncodeError)), (result, exc)
             del exc, result
         else: raise AssertionError("never ran out of failure points")
         assert (sys.getrefcount(doc), sys.getrefcount(doc.dtype), sys.getrefcount(type(doc))) == before, (doc, before)
-        try: assert dump(doc) == want
+        try: assert braced.dumps(doc, option=option) == want
         except JSONEncodeError as e: assert str(e) == want, e
 assert injected > 20, injected
 """)
