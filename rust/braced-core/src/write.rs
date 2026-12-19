@@ -1046,8 +1046,8 @@ impl<'b, H: Host> State<'b, '_, H> {
                 self.release(dict);
                 r
             }
-            Fields::Class(dict) => {
-                let r = self.class_fields(free, obj, &dict, pre);
+            Fields::Class(dict, tested) => {
+                let r = self.class_fields(free, obj, &dict, tested, pre);
                 self.release(dict);
                 r
             }
@@ -1059,6 +1059,7 @@ impl<'b, H: Host> State<'b, '_, H> {
         mut free: Free<'b>,
         obj: &H::Held<Any>,
         fields: &H::Held<host::Dict>,
+        tested: bool,
         pre: u8,
     ) -> Step<'b> {
         self.enter()?;
@@ -1073,7 +1074,7 @@ impl<'b, H: Host> State<'b, '_, H> {
         for i in first..self.entries.len() {
             let Some(Entry { key, value: field, .. }) = self.entries.get_mut(i).and_then(Option::take) else { break };
             let r = match &key {
-                Key::Str(name) => self.class_field(free, obj, name, &field, c),
+                Key::Str(name) => self.class_field(free, obj, name, (!tested).then_some(&field), c),
                 _ => self.sink.fail(Error::KeyType),
             };
             self.release_key(key);
@@ -1082,23 +1083,32 @@ impl<'b, H: Host> State<'b, '_, H> {
         }
         self.entries.truncate(first);
         self.leave();
+        if !tested {
+            self.host.fields_tested(obj);
+        }
         self.sink.close(free, c, b'}')
     }
 
-    /// Returns the separator before the next field.
+    /// Tests `field` if there is one. Returns the separator before the next field.
     fn class_field(
         &mut self,
         free: Free<'b>,
         obj: &H::Held<Any>,
         name: &H::Held<host::Str>,
-        field: &H::Held<Any>,
+        field: Option<&H::Held<Any>>,
         c: u8,
     ) -> Result<(Free<'b>, u8), Fail> {
         if first_unit(self.host.text(self.host.borrow(name))) == Some(b'_' as u32) {
             return Ok((free, c));
         }
-        let value = self.host.field_value(obj, name, field);
-        let Some(value) = self.sink.check(value)? else { return Ok((free, c)) };
+        if let Some(field) = field {
+            let regular = self.host.is_field(obj, field);
+            if !self.sink.check(regular)? {
+                return Ok((free, c));
+            }
+        }
+        let value = self.host.field_value(obj, name);
+        let value = self.sink.check(value)?;
         let r = self.sink.item(free, c);
         let r = r.and_then(|(free, pre)| self.held_text(free, name, pre));
         let r = r.and_then(|free| self.sink.colon(free));

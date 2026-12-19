@@ -22,6 +22,10 @@ const fn ty(name: &'static CStr, flags: usize, meta: *mut Type) -> Type {
         flags,
         to_dict: [null(); 11],
         dict: null_mut(),
+        to_dict_offset: [null(); 2],
+        dict_offset: 0,
+        to_version: [null(); 11],
+        version: 0,
     }
 }
 macro_rules! types {

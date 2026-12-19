@@ -29,6 +29,7 @@ use core::cell::{Cell, UnsafeCell};
 use core::ffi::CStr;
 use core::marker::PhantomData;
 use core::mem::ManuallyDrop;
+use core::num::NonZeroU32;
 use core::ops::{Deref, DerefMut};
 use core::ptr::{NonNull, null, null_mut};
 use core::slice;
@@ -210,6 +211,34 @@ impl<'q> Ref<'q, TypeObject> {
     pub fn dict(self) -> Option<Ref<'q, host::Dict>> {
         // SAFETY: R1, R3: null or a dict that lives as long as the type.
         unsafe { Ref::new((*self.cast::<Type>()).dict).map(Ref::kind) }
+    }
+    /// Whether instances have a `__dict__` of their own. Without one they can still have such an attribute.
+    pub fn gives_dict(self) -> bool {
+        // SAFETY: R1, R3.
+        unsafe { (*self.cast::<Type>()).dict_offset != 0 }
+    }
+    /// Stays the same only as long as nothing in the type and its bases changes.
+    #[inline(always)]
+    pub fn version(self) -> Option<TypeVersion> {
+        // SAFETY: R1, R3.
+        let version = NonZeroU32::new(unsafe { (*self.cast::<Type>()).version })?;
+        Some(TypeVersion { ty: self.0.as_ptr().addr(), version })
+    }
+}
+
+/// To recognise a type and the state in which it was. Does not keep it alive: another type at the same address
+/// has another version.
+#[derive(Clone, Copy, PartialEq)]
+pub struct TypeVersion {
+    ty: usize,
+    version: NonZeroU32,
+}
+
+impl TypeVersion {
+    /// Differs for most types that differ.
+    #[inline(always)]
+    pub fn slot(self) -> usize {
+        self.version.get() as usize
     }
 }
 

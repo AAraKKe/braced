@@ -3,7 +3,7 @@
 use crate::dumps::TOO_DEEP;
 use crate::layout::DICT_ENTRIES;
 use crate::stack;
-use crate::object::{DictLayout, Ascii, BytesMemory, DateTimeTypes, Exc, Gil, Moment, Once, Owned, Ref, Subclass};
+use crate::object::{DictLayout, Ascii, BytesMemory, DateTimeTypes, Exc, Gil, Moment, Once, Owned, Ref, Subclass, TypeVersion};
 use core::ffi::CStr;
 use braced_core::flag;
 use braced_core::host::{self, Any, Dict, DictPos, Fields, Host, Kind, List, Str, Text, Tuple};
@@ -174,12 +174,31 @@ pub struct PyHost {
     known: &'static Known,
     default: Option<Owned<Any>>,
     entered: usize,
+    /// The last type that `classify` found to be a dataclass.
+    dataclass: Option<TypeVersion>,
+    /// What `fields` found out about the types of this call. Most instances in a document are of the same few
+    /// types, and then need few lookups. Filled in by the first one, because most calls have none.
+    classes: Option<[Option<(TypeVersion, Class)>; CLASSES]>,
+}
+
+const CLASSES: usize = 4;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Class {
+    /// Instances are written from their `__dict__`.
+    WithDict,
+    /// Instances are written by `__dataclass_fields__`.
+    ByField,
+    /// `ByField`, and at least one entry is no regular field.
+    Mixed,
+    /// `ByField`, and every entry that is not private is a regular field.
+    Regular,
 }
 
 impl PyHost {
     #[inline(always)]
     pub fn new(gil: Gil, known: &'static Known) -> Self {
-        PyHost { gil, known, default: None, entered: 0 }
+        PyHost { gil, known, default: None, entered: 0, dataclass: None, classes: None }
     }
     /// Runs `f` with this host, and `default` if there is one. Used in place: moving a host that
     /// was just filled in field by field takes longer than writing a small document.
@@ -222,6 +241,35 @@ impl PyHost {
         let r = self.gil.contains(&dict, name);
         self.gil.discard(dict);
         r
+    }
+
+    /// What is known about the type of `obj` as it is now.
+    #[inline(always)]
+    fn class_of(&self, obj: &Owned<Any>) -> Option<Class> {
+        let classes = self.classes.as_ref()?;
+        let version = obj.borrow(&self.gil).type_of().version()?;
+        let (v, class) = classes[version.slot() % CLASSES]?;
+        (v == version).then_some(class)
+    }
+    /// Only if the type is still as `classify` saw it: everything that Python code could have changed since then
+    /// gives it another version.
+    fn learn(&mut self, obj: &Owned<Any>, class: Class) {
+        let version = obj.borrow(&self.gil).type_of().version();
+        if let Some(v) = version
+            && version == self.dataclass
+        {
+            self.classes.get_or_insert([None; CLASSES])[v.slot() % CLASSES] = Some((v, class));
+        }
+    }
+    /// Replaces `ByField`.
+    fn tested(&mut self, obj: &Owned<Any>, class: Class) {
+        if let Some(v) = obj.borrow(&self.gil).type_of().version()
+            && let Some(classes) = &mut self.classes
+            && let slot = &mut classes[v.slot() % CLASSES]
+            && *slot == Some((v, Class::ByField))
+        {
+            *slot = Some((v, class));
+        }
     }
 
     /// The result of `utcoffset`, if it was called.
@@ -347,6 +395,10 @@ impl Host for PyHost {
     #[inline(never)]
     fn classify(&mut self, obj: &Owned<Any>, flags: u32) -> Result<Kind<Self>, HostError> {
         let known = self.known;
+        if self.class_of(obj).is_some() {
+            return Ok(Kind::Dataclass); // OPT_PASSTHROUGH_DATACLASS is not set, or there would be no class
+        }
+        let version = obj.borrow(&self.gil).type_of().version();
         let is_uuid = |gil: &Gil, uuid: &Owned<Any>| obj.borrow(gil).type_of().is(uuid);
 
         if let Some(types) = known.datetime(&mut self.gil)
@@ -384,6 +436,7 @@ impl Host for PyHost {
             return Ok(Kind::Enum);
         }
         if flags & flag::PASSTHROUGH_DATACLASS == 0 && self.type_has(obj, &known.names.dataclass_fields) {
+            self.dataclass = version;
             return Ok(Kind::Dataclass);
         }
         Ok(Kind::Unknown)
@@ -432,31 +485,37 @@ impl Host for PyHost {
 
     fn fields(&mut self, obj: &Owned<Any>) -> Result<Fields<Self>, HostError> {
         let names = &self.known.names;
-        match self.gil.get_attr(obj, &names.dict) {
-            None => self.gil.clear_error(), // no __dict__
+        // To ask first saves the AttributeError.
+        let none = !obj.borrow(&self.gil).type_of().gives_dict() && !self.gil.has_attr(obj, &names.dict);
+        match if none { None } else { self.gil.get_attr(obj, &names.dict) } {
+            None if none => {}
+            None => self.gil.clear_error(),
             Some(dict) => {
                 let typed = dict.borrow(&self.gil).as_dict().map(Ref::to_owned);
                 self.gil.discard(dict);
                 if let Some(d) = typed {
+                    if self.class_of(obj) == Some(Class::WithDict) {
+                        return Ok(Fields::Instance(d));
+                    }
                     if !self.type_has(obj, &names.slots) {
+                        self.learn(obj, Class::WithDict);
                         return Ok(Fields::Instance(d));
                     }
                     self.gil.discard(d);
                 }
             }
         }
+        let class = self.class_of(obj);
+        if class.is_none() {
+            self.learn(obj, Class::ByField);
+        }
         let dict = self.attr(obj, &names.dataclass_fields)?;
         let typed = dict.borrow(&self.gil).as_dict().map(Ref::to_owned);
         self.gil.discard(dict);
-        typed.map(Fields::Class).ok_or_else(|| self.unsupported(obj))
+        typed.map(|d| Fields::Class(d, class == Some(Class::Regular))).ok_or_else(|| self.unsupported(obj))
     }
 
-    fn field_value(
-        &mut self,
-        obj: &Owned<Any>,
-        name: &Owned<Str>,
-        field: &Owned<Any>,
-    ) -> Result<Option<Owned<Any>>, HostError> {
+    fn is_field(&mut self, obj: &Owned<Any>, field: &Owned<Any>) -> Result<bool, HostError> {
         let known = self.known;
         if known.regular_field.get(&self.gil).is_none() {
             let module = self.gil.import(c"dataclasses").ok_or_else(|| self.unsupported(obj))?;
@@ -473,10 +532,21 @@ impl Host for PyHost {
         let regular = known.regular_field.get(&self.gil).is_some_and(|r| ty.borrow(&self.gil).is(r));
         self.gil.discard(ty);
         if !regular {
-            return Ok(None);
+            self.tested(obj, Class::Mixed);
         }
+        Ok(regular)
+    }
+
+    /// `ByField` is there only if it was set for this object: one of the same type inside it would have
+    /// replaced it at its own end.
+    fn fields_tested(&mut self, obj: &Owned<Any>) {
+        self.tested(obj, Class::Regular);
+    }
+
+    #[inline(always)]
+    fn field_value(&mut self, obj: &Owned<Any>, name: &Owned<Str>) -> Result<Owned<Any>, HostError> {
         match self.gil.get_attr(obj, name) {
-            Some(v) => Ok(Some(v)),
+            Some(v) => Ok(v),
             None => Err(self.unsupported(obj)),
         }
     }

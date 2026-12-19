@@ -94,8 +94,8 @@ pub enum Zone {
 pub enum Fields<H: Host + ?Sized> {
     /// The instance's `__dict__`.
     Instance(H::Held<Dict>),
-    /// The class's `__dataclass_fields__`; see [`Host::field_value`].
-    Class(H::Held<Dict>),
+    /// The class's `__dataclass_fields__`, and whether all of them are known to pass [`Host::is_field`].
+    Class(H::Held<Dict>, bool),
 }
 
 /// Access to the objects being serialised.
@@ -242,14 +242,12 @@ pub trait Host {
     fn fragment(&mut self, obj: &Self::Held<Any>) -> Result<Self::Held<Any>, Self::Error>;
     /// Of a [`Kind::Dataclass`].
     fn fields(&mut self, obj: &Self::Held<Any>) -> Result<Fields<Self>, Self::Error>;
-    /// The attribute `name` of `obj`, if the entry `field` of [`Fields::Class`] describes a
-    /// regular field.
-    fn field_value(
-        &mut self,
-        obj: &Self::Held<Any>,
-        name: &Self::Held<Str>,
-        field: &Self::Held<Any>,
-    ) -> Result<Option<Self::Held<Any>>, Self::Error>;
+    /// Whether the entry `field` of [`Fields::Class`] describes a regular field of `obj`.
+    fn is_field(&mut self, obj: &Self::Held<Any>, field: &Self::Held<Any>) -> Result<bool, Self::Error>;
+    /// All entries that [`Fields::Class`] gave for `obj` were tested or did not need it.
+    fn fields_tested(&mut self, obj: &Self::Held<Any>);
+    /// The attribute `name` of `obj`.
+    fn field_value(&mut self, obj: &Self::Held<Any>, name: &Self::Held<Str>) -> Result<Self::Held<Any>, Self::Error>;
     /// Accounts for 16 more levels of native recursion.
     fn enter_native(&mut self) -> Result<(), Self::Error>;
     fn leave_native(&mut self);

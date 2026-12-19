@@ -25,6 +25,11 @@ pub struct Type {
     pub flags: usize,
     pub to_dict: [*const c_void; 11],
     pub dict: *mut Object,
+    pub to_dict_offset: [*const c_void; 2],
+    pub dict_offset: isize,
+    pub to_version: [*const c_void; 11],
+    /// 0 after every change of the type or one of its bases. CPython gives a number only once.
+    pub version: u32,
 }
 #[repr(C)]
 pub struct Float {
@@ -269,6 +274,9 @@ mod check {
         TYPE_FLAGS = offset_of!(Type, flags);
         TYPE_FLAGS_SIZE = 8;
         TYPE_DICT = offset_of!(Type, dict);
+        TYPE_DICT_OFFSET = offset_of!(Type, dict_offset);
+        TYPE_VERSION = offset_of!(Type, version);
+        TYPE_VERSION_SIZE = 4;
         FLAG_LONG = FLAG_LONG;
         FLAG_LIST = FLAG_LIST;
         FLAG_STR = FLAG_STR;

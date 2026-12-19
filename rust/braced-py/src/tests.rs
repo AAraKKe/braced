@@ -3,7 +3,9 @@ use crate::sys::*;
 use crate::{PyInit__dumps_rs, create, py_dumps};
 use core::ptr::null_mut;
 use braced_core::{FIRST, SCALE, flag};
+use std::cell::Cell;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
 /// Calls `dumps` as CPython would; `Err` is the message of the exception.
@@ -103,12 +105,15 @@ unsafe fn dataclass_type(slots: bool) -> Ptr {
         if slots {
             entries.push((str("__slots__"), none()));
         }
+        static VERSIONS: AtomicU32 = AtomicU32::new(1);
+        DataclassType.version = VERSIONS.fetch_add(1, Ordering::Relaxed);
         DataclassType.dict = dict(&entries);
         fields
     }
 }
 unsafe fn end_dataclass_type() {
     unsafe {
+        DataclassType.version = 0;
         Py_DecRef(DataclassType.dict);
         DataclassType.dict = null_mut();
     }
@@ -567,6 +572,39 @@ fn default_frees() {
 }
 
 /// A key in a class namespace compares equal to nothing and clears the list on the way.
+/// What was found out about the type must not outlive the type's change in the middle of the call.
+#[test]
+fn class_changes_after_an_instance() {
+    let _s = Session::new();
+    unsafe {
+        for slots in [false, true] {
+            let fields = dataclass_type(slots);
+            let o = instance(
+                &raw mut DataclassType,
+                &[
+                    getter("__dict__", || dict(&[(str("a"), str("from the dict"))])),
+                    getter("__dataclass_fields__", move || own(fields)),
+                    getter("a", || str("the field")),
+                    getter("é", || int(2)),
+                ],
+            );
+            let root = list(&[o, own(o), own(o), other(), own(o), own(o)]);
+            let calls = Cell::new(0);
+            let f = function(move |_| {
+                calls.set(calls.get() + 1);
+                if calls.get() == 1 {
+                    end_dataclass_type();
+                }
+                int(calls.get())
+            });
+            let one = if slots { r#"{"a":"the field","é":2}"# } else { r#"{"a":"from the dict"}"# };
+            assert_eq!(dumps(root, Some(f), 0).unwrap(), format!("[{one},{one},{one},1,2,3]"));
+            Py_DecRef(f);
+            Py_DecRef(root);
+        }
+    }
+}
+
 #[test]
 fn namespace_lookup_frees() {
     let _s = Session::new();

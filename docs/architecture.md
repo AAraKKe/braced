@@ -240,6 +240,15 @@ in which they were added. Since 3.13 these are read directly, too, with a second
 `braced._dumps_rs.fast_attributes` says whether that is on. Before 3.13 they are read with `PyDict_Next`. The `__dict__`
 of a dataclass instance goes through the same loop as any dict, with an additional test for private names.
 
+### Dataclasses
+
+To find out that an object is a dataclass instance, and whether its `__dict__` or the fields of its class decide what is
+written, takes several lookups. `dumps` remembers the answer for a few types until the end of the call. An answer counts
+only for the same type with the same `tp_version_tag`. CPython takes this number away from a type when the type or one of
+its bases changes, and does not give it to a type again, so Python code that runs in the middle of a call cannot make an
+answer wrong. Attributes of the instances are never remembered. Of the fields, `dumps` remembers only that all of them are
+regular ones, and not `ClassVar` or `InitVar`.
+
 ### Depth, stack and panics
 
 Containers may nest 254 levels deep. Before callbacks and at intervals during the descent, the code compares
