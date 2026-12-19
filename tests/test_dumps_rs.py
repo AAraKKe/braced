@@ -206,20 +206,32 @@ def test_nesting_at_every_depth():
     rng = random.Random(1)
     wraps = [
         lambda d: [d], lambda d: {"k": d}, lambda d: [1, d], lambda d: [d, "a", []], lambda d: {"a": {}, "k": d},
-        lambda d: {"k": d, "l": 2.5}, lambda d: [[], [d], {}], lambda d: {"k": d, "\u65e5\n": [None]}, lambda d: (d, 1),
+        lambda d: {"z": 2.5, "k": d}, lambda d: [[], [d], {}], lambda d: {"k": d, "\u65e5\n": [None]}, lambda d: (d, 1),
     ]
-    for depth in [*range(120), *range(240, 250)]:
+    class L(list):
+        pass
+
+    class D(dict):
+        pass
+
+    def depth_of(o):
+        children = o.values() if isinstance(o, dict) else o if isinstance(o, (list, tuple)) else None
+        return 0 if children is None else 1 + max(map(depth_of, children), default=0)
+
+    for depth in [*range(120), *range(240, 256)]:
         for kinds in (wraps[:1], wraps[1:2], wraps[:2], wraps[:-1], wraps):
-            for leaf in (1, "x", [], {}, [1, 2], {"a": 1, "b": [2]}):
+            for leaf in (1, "x", [], {}, L(), D(), [1, 2], {"a": 1, "b": [2]}):
                 doc = leaf
                 for _ in range(depth):
                     doc = rng.choice(kinds)(doc)
-                try:
-                    got = dumps(doc)
-                except braced.JSONEncodeError:
-                    assert depth > 120  # some kinds add two levels
-                    continue
-                assert got == json.dumps(doc, separators=(",", ":"), ensure_ascii=False).encode()
+                for option in (0, braced.OPT_SORT_KEYS, braced.OPT_NON_STR_KEYS):
+                    if depth > 120 and depth_of(doc) > 254:
+                        with pytest.raises(braced.JSONEncodeError, match="Recursion limit reached"):
+                            dumps(doc, option=option)
+                        continue
+                    sort = option == braced.OPT_SORT_KEYS
+                    want = json.dumps(doc, separators=(",", ":"), ensure_ascii=False, sort_keys=sort).encode()
+                    assert dumps(doc, option=option) == want
 
 
 def test_indent_at_any_depth():

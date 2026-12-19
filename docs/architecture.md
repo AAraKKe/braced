@@ -238,7 +238,7 @@ becomes `SystemError`.
 
 Containers are written by recursion, which is fastest for usual documents. Processors predict returns with a
 small stack of their own, and beyond about 50 nested calls every return is mispredicted. So from level 31 on
-open containers are kept in an array, with a function call only every 16 levels.
+open containers are kept in an array, with a function call only every 17 levels.
 
 ## Build variants
 

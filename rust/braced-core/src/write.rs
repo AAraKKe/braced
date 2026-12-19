@@ -114,7 +114,7 @@ impl<H: Host> Open<H> {
     }
 }
 
-/// Levels in one call of [`State::deep`]. A power of two.
+/// Containers that one call of [`State::deep`] keeps besides the one it is writing. A power of two.
 const LEVELS: usize = 16;
 
 /// Open containers from which on [`State::deep`] takes over. One less than a multiple of 16.
@@ -660,8 +660,8 @@ impl<'b, H: Host> State<'b, '_, H> {
     ///
     /// Processors predict where a function returns to with a small stack of their own. Beyond its
     /// size, about 50 calls, each return is a misprediction, which costs more than everything
-    /// else that one level needs. So this takes another call only after [`LEVELS`] levels. For
-    /// the levels before, recursion is faster.
+    /// else that one level needs. So one call is for [`LEVELS`] + 1 levels here. For the
+    /// levels before [`DEEP`], recursion is faster.
     #[inline(never)]
     fn deep(&mut self, mut free: Free<'b>, mut open: Open<H>, mut pre: u8) -> Step<'b> {
         let mut outer = Outer::<H>::new();

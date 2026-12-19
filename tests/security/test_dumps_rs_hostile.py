@@ -432,33 +432,91 @@ for _ in range(200): once()
 assert (sys.getrefcount(leaf), sys.getrefcount(K.A), sys.getrefcount("z")) == before
 """,
     "error_at_every_depth_releases_everything": """
-leaf, text = object(), "".join(["not ", "shared"])
+text = "".join(["not ", "shared"])
+class L(list): pass
+class D(dict): pass
 shapes = [lambda d, i: [text, d, text], lambda d, i: {text: 1, "k%d" % i: d, "z": text}]
-def build(depth, shape):
-    d = leaf
-    for i in range(depth): d = shapes[shape if shape < 2 else i % 2](d, i)
-    return d
-docs = [build(depth, shape) for depth in (1, 15, 16, 17, 31, 32, 33, 47, 48, 49, 63, 64, 65, 100, 254, 255, 256) for shape in range(3)]
+def build(d, depth, shape):
+    chain = [d]
+    for i in range(depth): chain.append(shapes[shape if shape < 2 else i % 2](chain[-1], i))
+    return chain
 def fail(o): raise ValueError
+def counts():
+    gc.collect()  # an exception and the frame that keeps it
+    return [sys.getrefcount(text)] + [sys.getrefcount(o) for chain in chains for o in chain]
+DEPTHS = (1, 15, 16, 17, 30, 31, 32, 33, 47, 48, 49, 50, 64, 65, 66, 67, 100, 252, 253, 254, 255, 256)
+leaves = [object(), {5: 1}, {"a": 1, 5: 1}, "\\ud800", {"\\ud800": 1}, 1 << 70, ["\\u65e5", 1 << 70], L(), D(), [L()], {"k": D()}]
+chains = [build(leaf, depth, shape) for leaf in leaves for depth in DEPTHS for shape in range(3)]
+options = (0, OPT_CACHE_UTF8, OPT_SORT_KEYS, OPT_NON_STR_KEYS)
 def once():
-    for d in docs:
-        raises(JSONEncodeError, dumps, d)
-        raises(JSONEncodeError, dumps, d, default=fail)
-        outcome(d, default=lambda o: 1)
+    for chain in chains:
+        for option in options:
+            a = outcome(chain[-1], option=option); outcome(chain[-1], option=option, default=fail)
+            outcome(chain[-1], option=option, default=lambda o: 1)
+            b = outcome(tuple(chain[-1:]), option=option)  # one level more
+            if type(a) is bytes and type(b) is bytes: assert b == b"[" + a + b"]"
 once()
-def counts(): return [sys.getrefcount(leaf), sys.getrefcount(text)] + [sys.getrefcount(d) for d in docs]
 before = counts()
-for _ in range(20): once()
+for _ in range(2): once()
 assert counts() == before
-# a dict at every depth that changes its size while what is in it is written
-for depth in range(1, 250, 3):
-    for at in {0, depth // 2, depth - 1}:
-        d, opened = X(), []
-        for i in range(depth):
-            d = {"k": d, "l": 1} if i == at else [d, 1]
-            opened.append(d)
-        e = raises(RuntimeError, dumps, d, default=lambda o: opened[at].update(m=2))
-        assert "changed size" in str(e)
+# no stack left in the middle of the document
+def low():
+    for chain in chains[-3 * len(DEPTHS):]:
+        assert type(outcome(chain[-1])) in (bytes, RecursionError, JSONEncodeError)
+threading.stack_size(1 << 18)
+for _ in range(2):
+    t = threading.Thread(target=low); t.start(); t.join()
+del t
+assert counts() == before
+""",
+    "containers_change_at_every_depth": """
+# An open container is changed while what is in it is written, or when that is released.
+class Del:
+    def __init__(self, act): self.act = act
+    def __del__(self): self.act()
+class Last(list): pass
+def change_size(c): c.update(m=2)
+def clear(c): c.clear()
+def same_size(c): del c["l"]; c["m"] = 3
+def grow(c): c.extend([7] * 100)
+def shrink(c): del c[1:]
+def replace(c): c[:] = [8, 9, 9, 9, 9]
+cases = [(lambda d: {"k": d, "l": 1}, change_size, None), (lambda d: {"k": d}, change_size, None),
+         (lambda d: {"k": d, "l": 1}, clear, None), (lambda d: {"k": d, "l": 1}, same_size, (b'{"k":', b',"m":3}')),
+         (lambda d: [d, 1, 2], grow, (b"[", b",1,2]")), (lambda d: [d, 1, 2], shrink, (b"[", b"]")),
+         (lambda d: [d, 1, 2], clear, (b"[", b"]")), (lambda d: [d, 1, 2], replace, (b"[", b",9,9]"))]
+for depth in [*range(1, 70), 100, 250]:
+    for at in {0, 1, depth // 2, depth - 1}:
+        if at >= depth: continue
+        for wrap, act, want in cases:
+            for released in (False, True):
+                opened, head, tail = [], b"", b""
+                d = [X()]  # what is in the container that changes
+                for i in range(depth):
+                    d = wrap(d) if i == at else [d, 5]
+                    a, b = (want or (b"", b"")) if i == at else (b"[", b",5]")
+                    head, tail = a + head, tail + b
+                    opened.append(d)
+                target, root = opened[at], d
+                del d, opened
+                def default(o):
+                    if not released: act(target); return 0
+                    # the list around `o` is then alive only because it is being written
+                    inner = target["k"] if type(target) is dict else target[0]
+                    while type(inner) is list and inner and type(inner[0]) is list: inner = inner[0]
+                    done = []
+                    def once():
+                        if not done: done.append(1); act(target)
+                    inner.append(Del(once))  # past the end, so not written
+                    if at == 0:
+                        if type(target) is dict: target["k"] = None
+                        else: target[0] = None
+                    else: inner.clear()
+                    return 0
+                try: got = dumps(root, default=default)
+                except RuntimeError as e: assert want is None and "changed size" in str(e)
+                else: assert want is not None and got == head + b"[0]" + tail, (depth, at, act, got)
+                del root, target
 """,
     "callbacks_under_other_threads": """
 stop = False
