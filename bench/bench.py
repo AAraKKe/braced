@@ -127,6 +127,13 @@ def load_fixtures():
 
 def processor():
     """Its name, because CI runs on whatever machine is free. "" if unknown."""
+    if sys.platform == "win32":
+        import winreg
+        try:
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"HARDWARE\DESCRIPTION\System\CentralProcessor\0") as key:
+                return winreg.QueryValueEx(key, "ProcessorNameString")[0].strip()
+        except OSError:
+            return ""
     if sys.platform == "darwin":
         command, pattern = ["sysctl", "-n", "machdep.cpu.brand_string"], r"(.+)"
     else:

@@ -45,7 +45,7 @@ static void h_free(void *ctx, void *p)
 
 /* Call f(*args, **kwargs) with the k-th allocation failing (one failure if once, else all from
  * there on). Returns (result or None, exception or None, number of failures). */
-PyObject *oom_call(PyObject *f, PyObject *args, PyObject *kwargs, long k, int once)
+Py_EXPORTED_SYMBOL PyObject *oom_call(PyObject *f, PyObject *args, PyObject *kwargs, long k, int once)
 {
     for (int i = 0; i < 3; i++) {
         PyMemAllocatorEx h = {&orig[i], h_malloc, h_calloc, h_realloc, h_free};

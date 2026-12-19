@@ -56,6 +56,8 @@ def classify_exit(returncode: int, stderr: str, timed_out: bool = False) -> tupl
         return "crash", "ASan"
     if "UndefinedBehaviorSanitizer" in stderr or "runtime error:" in stderr:
         return "crash", "UBSan"
+    if returncode >= 0x80000000 or returncode == 0x40000015:  # Windows; the latter from abort()
+        return "crash", f"exception {returncode:#x}"
     # A signal handler may have turned the signal into an exit status.
     if returncode < 0 or returncode in FATAL:
         try:
