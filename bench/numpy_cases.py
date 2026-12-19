@@ -1,4 +1,4 @@
-"""NumPy objects for bench.py, which does without them if NumPy is not installed.
+"""NumPy objects for bench.py, which leaves the operation `numpy` out if NumPy is not installed.
 
 The large arrays have the types of those in orjson's README, with a tenth of the rows: the rate does
 not depend on that, and a run on all machines stays short.

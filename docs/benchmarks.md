@@ -27,6 +27,7 @@ things are equally fast. It means that this measurement cannot tell.
 | `loads` | parsing a document from `bytes` |
 | `dumps` | serializing the same objects again and again |
 | `dumps_fresh` | serializing objects that were never serialized before, each once; "fresh objects" in the tables |
+| `numpy` | `dumps` with `OPT_SERIALIZE_NUMPY`, on documents of its own; only if NumPy is installed. Checked against orjson's output |
 
 `dumps` and `dumps_fresh` differ for text that is not ASCII, because a library may store the UTF-8 form of a string
 in the string object and find it there the next time. `dumps_fresh` is what a program sees that builds a response
@@ -60,6 +61,20 @@ Fourteen synthetic documents, generated with a fixed seed, each of which isolate
 | `deep_nesting` | 200 levels of containers |
 | `nested_num_lists` | many short lists of small integers |
 | `wide_dict` | one object with 20,000 different keys |
+
+Twenty-four cases with NumPy objects ([`numpy_cases.py`](../bench/numpy_cases.py)), for the operation `numpy` only:
+
+| Name | Contents |
+|---|---|
+| `np_f64`, `np_f32`, `np_f16` | random numbers from 0 to 1 in rows of 100; the first has the form of the arrays in orjson's README |
+| `np_f64_short` | floats with two decimals |
+| `np_i64`, `np_i32`, `np_i16`, `np_u64`, `np_u8` | integers from the whole range of the type |
+| `np_i64_small` | integers below 1000 |
+| `np_bool`, `np_datetime` | bools, and `datetime64[us]` in one dimension |
+| `np_f64_points`, `np_i64_points` | 50,000 rows of two floats, or of three small integers |
+| `np_i64_3`, `np_f64_3`, `np_datetime_1` | one array of one or three elements; shows the cost of the call |
+| `np_arrays` | a list of 5,000 arrays of three floats |
+| `np_scalar_i64`, `np_scalars_*` | one NumPy scalar, and lists of 20,000 of each type |
 
 ### What this does and does not represent
 
@@ -169,7 +184,7 @@ python bench/bench.py
 |---|---|
 | `--libs` | libraries to compare, `orjson,braced` by default: modules with the interface of orjson, or `json`, `pydantic_core`, `braced_c` (the C `dumps` of a development build). `NAME=PATH` takes a library from a wheel or a directory. `orjson` must be among them |
 | `--base PATH` | another build of braced to compare with: a wheel, or a directory that contains the package |
-| `--ops` | some of `loads,dumps,dumps_fresh` |
+| `--ops` | some of `loads,dumps,dumps_fresh,numpy` |
 | `--filter` | only documents whose name contains this text |
 | `--processes`, `--rounds` | more processes make the error bars shorter; more rounds do so only if the rounds differ more than the processes |
 | `--seed` | repeats the random orders of an earlier run; they are in its JSON file. By default every run has its own, so that several jobs do not share a bias |

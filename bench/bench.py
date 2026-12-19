@@ -42,10 +42,10 @@ BASELINE = "orjson"
 CANDIDATE = "braced"
 OLD = "base"                # the slot of --base
 CONTROL = " (control)"
-OPS = ("loads", "dumps", "dumps_fresh")
+OPS = ("loads", "dumps", "dumps_fresh", "numpy")
 # Time of a batch of the fastest library, in ns; the others make the same number of calls. Building
 # the objects for `dumps_fresh` takes many times longer than the batch itself.
-BATCH_NS = {"loads": 10_000_000, "dumps": 10_000_000, "dumps_fresh": 4_000_000}
+BATCH_NS = {"loads": 10_000_000, "dumps": 10_000_000, "dumps_fresh": 4_000_000, "numpy": 10_000_000}
 PROCESSES = 12
 ROUNDS = 5
 
@@ -118,6 +118,12 @@ def load_fixtures():
         raw = json.dumps(obj, ensure_ascii=False, separators=(",", ":")).encode()
         fx[name] = (raw, obj)
     return fx
+
+
+def load_arrays(only):
+    """{name: object} of numpy_cases.py, for the operation `numpy`"""
+    import numpy_cases
+    return {name: obj for name, obj in numpy_cases.load().items() if only in name}
 
 
 # --------------------------------------------------------------------------
@@ -212,14 +218,14 @@ def slots(names, base, controls, work):
 
 
 def load(slot, package, folder):
-    """(loads, dumps, version, fast objects) of one slot.
+    """(loads, dumps, version, fast objects, OPT_SERIALIZE_NUMPY or None) of one slot.
 
     Two slots can have the same package, so each is imported without the modules of the others."""
     if package == "json":
-        return json.loads, _json_dumps, platform.python_version(), None
+        return json.loads, _json_dumps, platform.python_version(), None, None
     if folder is None:
         m = importlib.import_module(package)
-        return m.from_json, m.to_json, m.__version__, None      # pydantic_core
+        return m.from_json, m.to_json, m.__version__, None, None      # pydantic_core
 
     def mine():
         return [k for k in sys.modules if k.partition(".")[0] == package]
@@ -238,7 +244,8 @@ def load(slot, package, folder):
         sys.modules.update(others)
     if slot == "braced_c":      # only `make build` includes the C dumps
         m = core
-    return m.loads, m.dumps, m.__version__, list(core.fast_objects) if core else None
+    option = None if slot == "braced_c" else getattr(m, "OPT_SERIALIZE_NUMPY", None)
+    return m.loads, m.dumps, m.__version__, list(core.fast_objects) if core else None, option
 
 
 _KEEP = []      # modules of all slots; a module that goes away clears its state
@@ -262,6 +269,13 @@ def repeat(fn, arg, n):
         fn(arg)
     return clock() - start
 
+def repeat_with(fn, arg, n, option):
+    calls = range(n)
+    start = clock()
+    for _ in calls:
+        fn(arg, option=option)
+    return clock() - start
+
 def each(fn, args):
     start = clock()
     for arg in args:
@@ -273,14 +287,18 @@ def each(fn, args):
 class Slot:
     def __init__(self, name, package, folder):
         self.name = name
-        self.loads, self.dumps, self.version, self.fast_objects = load(name, package, folder)
+        self.loads, self.dumps, self.version, self.fast_objects, self.numpy = load(name, package, folder)
         scope = {"clock": time.perf_counter_ns}
         exec(compile(TIMER, f"<timer of {name}>", "exec"), scope)
-        self.repeat, self.each = scope["repeat"], scope["each"]
+        self.repeat, self.repeat_with, self.each = scope["repeat"], scope["repeat_with"], scope["each"]
+
+    def can(self, op):
+        return op != "numpy" or self.numpy is not None
 
     def prepare(self, op, raw, shared=None):
+        """`raw`: the document. `shared`: the objects, if all libraries use the same ones."""
         self.raw = raw
-        self.arg = raw if op == "loads" else (shared or json.loads(raw)) if op == "dumps" else None
+        self.arg = raw if op == "loads" else shared if shared is not None or op != "dumps" else json.loads(raw)
 
     def batch(self, op, n):
         """Time of n calls, in ns. The collector runs before, and is on during the calls as in a
@@ -292,7 +310,14 @@ class Slot:
             gc.collect()
             return self.each(self.dumps, args)
         gc.collect()
+        if op == "numpy":
+            return self.repeat_with(self.dumps, self.arg, n, self.numpy)
         return self.repeat(self.loads if op == "loads" else self.dumps, self.arg, n)
+
+
+def names(config, op):
+    """What the operation is measured with."""
+    return config["arrays"] if op == "numpy" else config["documents"]
 
 
 def calibrate(slot, op, raw, limit):
@@ -309,9 +334,12 @@ def overhead():
     return min(timer.repeat(callable, None, 100_000) for _ in range(5)) / 100_000
 
 
-def check(slot, op, raw):
-    """What is wrong with the results of the library, compared with Python's json, or None."""
+def check(slot, op, raw, array=None, want=None):
+    """What is wrong with the results of the library, compared with Python's json, or None. For arrays,
+    which Python's json does not know, `want` is the output of the baseline."""
     try:
+        if op == "numpy":
+            return None if slot.dumps(array, option=slot.numpy) == want else f"result differs from {BASELINE}"
         obj = json.loads(raw)
         if op == "loads":
             return None if slot.loads(raw) == obj else "result differs from json"
@@ -320,45 +348,51 @@ def check(slot, op, raw):
         return f"{type(e).__name__}: {e}"
 
 
-def first_child(config, documents):
+def first_child(config, documents, arrays):
     """Checks the libraries and calibrates."""
     libs = [Slot(name, *where) for name, where in config["slots"].items()]
-    failures, calls = [], {}
+    failures, calls, sizes = [], {}, {}
     for op in config["ops"]:
-        for doc, raw in documents.items():
-            wrong = {s.name: why for s in libs if (why := check(s, op, raw))}
+        able = [s for s in libs if s.can(op)]
+        for doc in names(config, op):
+            raw, array, want = documents.get(doc), arrays.get(doc), None
+            if op == "numpy":
+                baseline = next(s for s in able if s.name == BASELINE)
+                want = baseline.dumps(array, option=baseline.numpy)
+                sizes[doc] = len(want)
+            wrong = {s.name: why for s in able if (why := check(s, op, raw, array, want))}
             failures += [[name, op, doc, why] for name, why in wrong.items()]
             # Fresh objects are all alive at the same time.
             limit = max(1, min(20_000, (48 << 20) // len(raw))) if op == "dumps_fresh" else 1 << 30
             times = []
-            for s in libs:
+            for s in able:
                 if s.name not in wrong and not s.name.endswith(CONTROL):
-                    s.prepare(op, raw)
+                    s.prepare(op, raw, array)
                     times.append(calibrate(s, op, raw, limit))
             if times:
                 calls[f"{op}/{doc}"] = max(1, min(limit, round(BATCH_NS[op] / min(times))))
-    return {"failures": failures, "calls": calls,
+    return {"failures": failures, "calls": calls, "sizes": sizes,
             "libs": {s.name: {"version": s.version, "fast_objects": s.fast_objects} for s in libs}}
 
 
-def measuring_child(config, documents, number):
+def measuring_child(config, documents, arrays, number):
     """{"op/document": {slot: [ns per call, for each round]}}"""
     rng = random.Random(f"{config['seed']}/{number}")
     # Which library comes first, in memory and in time, is random everywhere.
     libs = [Slot(name, *where) for name, where in rng.sample(list(config["slots"].items()), len(config["slots"]))]
     wrong = {tuple(f[:3]) for f in config["failures"]}
-    cases = [(op, doc) for op in config["ops"] for doc in documents if f"{op}/{doc}" in config["calls"]]
+    cases = [(op, doc) for op in config["ops"] for doc in names(config, op) if f"{op}/{doc}" in config["calls"]]
     out = {}
     # What an earlier case leaves behind, for example in the caches for keys, differs as well.
     for op, doc in rng.sample(cases, len(cases)):
         n = config["calls"][f"{op}/{doc}"]
-        mine = [s for s in libs if (s.name, op, doc) not in wrong]
-        raw = documents[doc]
+        mine = [s for s in libs if s.can(op) and (s.name, op, doc) not in wrong]
+        raw = documents.get(doc)
         rng.shuffle(mine)
         # Where objects are in memory matters more than most changes to the code. The first copy fills
         # the gaps that earlier cases left, so that those after it are laid out alike.
-        shared = json.loads(raw) if op == "dumps" else None
-        if not raw.isascii() or b"\\u" in raw:
+        shared, filler = json.loads(raw) if op == "dumps" else arrays.get(doc), None
+        if op == "dumps" and (not raw.isascii() or b"\\u" in raw):
             # orjson stores UTF-8 in strings that are not ASCII, and what comes after it must not find that.
             shared, filler = None, shared
         for s in mine:
@@ -384,7 +418,8 @@ def child(config_file, number, out):
     for i, doc in enumerate(config["documents"]):
         with open(os.path.join(os.path.dirname(config_file), f"document{i}"), "rb") as f:
             documents[doc] = f.read()
-    result = measuring_child(config, documents, number) if number else first_child(config, documents)
+    arrays = load_arrays(config["filter"]) if config["arrays"] else {}
+    result = measuring_child(config, documents, arrays, number) if number else first_child(config, documents, arrays)
     with open(out, "w", encoding="utf-8") as f:
         json.dump(result, f)
 
@@ -395,13 +430,20 @@ def child(config_file, number, out):
 
 def run(args, ops, work):
     documents = {k: raw for k, (raw, _) in load_fixtures().items() if args.filter in k}
-    if not documents:
+    arrays = []
+    if "numpy" in ops:
+        try:
+            arrays = list(load_arrays(args.filter))
+        except ImportError as e:
+            print(f"# without the operation numpy: {e}", file=sys.stderr)
+    ops = [op for op in ops if (arrays if op == "numpy" else documents)]
+    if not ops:
         sys.exit(f"no document has {args.filter!r} in its name")
     for i, raw in enumerate(documents.values()):
         with open(os.path.join(work, f"document{i}"), "wb") as f:
             f.write(raw)
     config = {"slots": slots(args.libs.split(","), args.base, not args.no_control, work),
-              "documents": list(documents), "ops": ops, "rounds": args.rounds,
+              "documents": list(documents), "arrays": arrays, "filter": args.filter, "ops": ops, "rounds": args.rounds,
               # A new one for each run. With the same orders in every job, the jobs would repeat each other's bias.
               "seed": args.seed if args.seed is not None else random.SystemRandom().getrandbits(32)}
     config_file, out = os.path.join(work, "config.json"), os.path.join(work, "out.json")
@@ -424,12 +466,13 @@ def run(args, ops, work):
     return {
         **machine(), "processes": args.processes, "rounds": args.rounds, "seed": config["seed"],
         "libs": config["libs"], "failures": config["failures"], "overhead_ns": [p["overhead"] for p in parts],
-        "bytes": {k: len(raw) for k, raw in documents.items()},
+        "numpy": sys.modules["numpy"].__version__ if arrays else None,
+        "bytes": {**{k: len(raw) for k, raw in documents.items()}, **config["sizes"]},
         # One list per process. A slot that failed has none.
         "cases": [{"op": op, "document": doc, "calls": config["calls"][f"{op}/{doc}"],
                    "ns": {s: [p["ns"][f"{op}/{doc}"][s] for p in parts] for s in config["slots"]
                           if s in parts[0]["ns"][f"{op}/{doc}"]}}
-                  for op in ops for doc in documents if f"{op}/{doc}" in config["calls"]],
+                  for op in ops for doc in names(config, op) if f"{op}/{doc}" in config["calls"]],
     }
 
 

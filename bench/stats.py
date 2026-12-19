@@ -12,7 +12,7 @@ import statistics
 from typing import NamedTuple
 
 BASELINE, CANDIDATE, OLD, CONTROL = "orjson", "braced", "base", " (control)"
-OPS = {"loads": "loads", "dumps": "dumps", "dumps_fresh": "dumps, fresh objects"}
+OPS = {"loads": "loads", "dumps": "dumps", "dumps_fresh": "dumps, fresh objects", "numpy": "dumps, NumPy"}
 REAL = ("twitter", "github", "citm_catalog", "canada")
 MEANS = {"all": "all documents", "real": "the real documents"}      # geometric means
 FASTER, SLOWER, SAME = "faster", "slower", "no measurable difference"
@@ -82,6 +82,12 @@ def compare(runs, over, slot):
     jobs = [{k: interval(v) for k, v in logs(run, over, slot).items()} for run in runs]
     common = [k for k in jobs[0] if all(k in j for j in jobs)]
     return {k: (span([j[k] for j in jobs]), [j[k] for j in jobs]) for k in common}
+
+
+def measured(results, kind="all"):
+    """The operations to list. That with NumPy objects has documents of its own, none of the real ones,
+    and is left out of a run without NumPy."""
+    return [op for op in OPS if op != "numpy" or any((op, kind) in r for r in results)]
 
 
 def documents(results):
