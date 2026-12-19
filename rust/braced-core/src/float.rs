@@ -16,6 +16,7 @@ pub const MAX_FLOAT: usize = 1 + 33;
 const POW10_MIN: i32 = -293;
 const EXTRA: u32 = 6;
 const EXP_OFFSET: i32 = 1075;
+const EXP_OFFSET_F32: i32 = 150;
 const THRESHOLD: u64 = 1_000_000_000_000_000; // 10^15
 
 struct Decimal {
@@ -117,9 +118,9 @@ fn decimal_subnormal(sig: u64) -> (u64, u64) {
     Decimal { sig: s / 10, exp: d.exp, last, has_last: last != 0 }.pack()
 }
 
-/// `(digits ++ tail)[i..i + 16]`, where `tail` repeats its second lane for ever. `i <= 17`
+/// The lanes `i..i + 16` for a lookup. From 17 on, every lane is 17. `None` if `i > 17`: all lanes are 17.
 #[inline(always)]
-fn from(digits: U8x16, tail: U8x16, i: usize) -> U8x16 {
+fn lanes(i: usize) -> Option<U8x16> {
     static LANES: Aligned<[u8; 33]> = Aligned({
         let mut t = [17; 33];
         let mut i = 0;
@@ -129,10 +130,7 @@ fn from(digits: U8x16, tail: U8x16, i: usize) -> U8x16 {
         }
         t
     });
-    match LANES.get(i..).and_then(|l| l.first_chunk()) {
-        Some(lanes) => digits.lookup2(tail, U8x16::load(lanes)),
-        None => tail,
-    }
+    LANES.get(i..).and_then(|l| l.first_chunk()).map(U8x16::load)
 }
 
 /// Writes a finite `value` at `t[at..]`, touching at most [`MAX_FLOAT`] bytes.
@@ -170,21 +168,43 @@ fn put_decimal(t: &mut [u8], at: usize, d: Decimal, min: i32, max: i32) -> usize
     let trailing = (digits.nonzero().nibbles() | 1).leading_zeros() as usize >> 2;
     let n = if d.has_last { 17 } else { 16 - trailing } - lead;
     let digits = digits.or(U8x16::splat(b'0'));
+    // D[16], then zeros
+    let tail = U8x16::from_halves(0x3030_3030_3030_3030 | last, 0x3030_3030_3030_3030);
+    let window = |i| lanes(i).map_or(tail, |l| digits.lookup2(tail, l));
+    put_digits(t, at, Digits { e, n, lead }, min, max, window, || (digits, b'0' + last as u8))
+}
 
+/// D[0].D[1]D[2]... * 10^e, of which the first `n` digits matter, after `lead` zeros.
+struct Digits {
+    e: i32,
+    n: usize,
+    lead: usize,
+}
+
+/// `window(i)` are 16 digits from the `i`-th on, leading zeros included; `all` are the 17 there are.
+#[inline(always)]
+fn put_digits(
+    t: &mut [u8],
+    at: usize,
+    Digits { e, n, lead }: Digits,
+    min: i32,
+    max: i32,
+    window: impl Fn(usize) -> U8x16,
+    all: impl FnOnce() -> (U8x16, u8),
+) -> usize {
     let fixed = (min..=max).contains(&e);
     if fixed && e < 0 {
-        return put_small(t, at, digits, b'0' + last as u8, n, lead, (1 - e) as usize);
+        let (digits, last) = all();
+        return put_small(t, at, digits, last, n, lead, (1 - e) as usize);
     }
     // Place the point after D[point].
     let point = if fixed { e as usize & 15 } else { 0 };
-    // D[16], then zeros
-    let tail = U8x16::from_halves(0x3030_3030_3030_3030 | last, 0x3030_3030_3030_3030);
     if let Some(d) = t[at..].first_chunk_mut() {
-        from(digits, tail, lead).store(d);
+        window(lead).store(d);
     }
     if let Some([p, d @ ..]) = t[at + 1 + point..].first_chunk_mut::<17>() {
         *p = b'.';
-        from(digits, tail, lead + 1 + point).store(d);
+        window(lead + 1 + point).store(d);
     }
     if fixed {
         return at + 1 + n.max(point + 2); // "100.0": at least one digit after the point
@@ -213,15 +233,43 @@ fn put_small(t: &mut [u8], at: usize, digits: U8x16, last: u8, n: usize, lead: u
     at + skip + n
 }
 
-/// Shortest decimal of a finite `c * 2^q`, `0 < c < 2^24`: `(digits, exponent)`. Schubfach (Raffaello
-/// Giulietti, "The Schubfach way to render doubles"), with the 128-bit powers rounded up to 64 bits.
-/// `closer`: a power of two, whose lower neighbour is half as far away as the upper one.
+/// As [`decimal`]: `sig` has 6 to 8 digits. One power of ten of 64 bits, rounded up, is enough: the tests
+/// compare every `f32`.
 #[inline(always)]
-fn decimal_f32(c: u32, q: i32, closer: bool) -> (u32, i32) {
+fn decimal_f32(sig: u32, raw_exp: i32) -> Decimal {
+    let bin_exp = raw_exp - EXP_OFFSET_F32;
+    let dec_exp = (bin_exp * 78_913) >> 18;
+    let shift = shift(bin_exp, dec_exp);
+    let pow = pow10_up(dec_exp);
+    let (hi, lo) = mul(pow, (sig as u64) << shift);
+    let frac = hi << (64 - EXTRA) | lo >> EXTRA;
+    // `pow` is too large by less than 1, and so are the fraction and the ends of the interval by less than
+    // ERROR. An end that is closer than this to an integer is the integer, which belongs to the interval if
+    // `sig` is even.
+    const ERROR: u64 = 1 << 25;
+    let half_ulp = (pow >> (EXTRA + 1 - shift)) + if sig & 1 == 0 { ERROR } else { 0 };
+    let up = frac.checked_add(half_ulp - ERROR).is_none();
+    let down = half_ulp > frac;
+    // Ties go to the even digit. There `pow` is exact.
+    let digit = if frac == 1 << 62 { 2 } else { mul10_hi(frac, 1 << 63) };
+    Decimal { sig: (hi >> EXTRA) + up as u64, exp: dec_exp, last: digit, has_last: !(up | down) }
+}
+
+/// The upper 64 bits, rounded up.
+#[inline(always)]
+fn pow10_up(dec_exp: i32) -> u64 {
+    let [hi, lo] = *pow10(dec_exp);
+    hi + (lo != 0) as u64
+}
+
+/// Powers of two, whose lower neighbour is half as far away as the upper one, and subnormal numbers:
+/// `c * 2^q`. Schubfach (Raffaello Giulietti, "The Schubfach way to render doubles").
+#[cold]
+#[inline(never)]
+fn decimal_f32_rare(c: u32, q: i32, closer: bool) -> (u64, u64) {
     let k = (q * 1_262_611 - if closer { 524_031 } else { 0 }) >> 22; // floor(log10) of the width
     let h = q + ((-k * 1_741_647) >> 19) + 1;
-    let [hi, lo] = POW10[(-k - POW10_MIN) as usize];
-    let pow = hi + (lo != 0) as u64;
+    let pow = pow10_up(k - 1);
     // pow * x / 2^64, whose lowest bit also tells whether there is a fraction
     let round_to_odd = |x: u32| {
         let (hi, lo) = mul(pow, (x as u64) << (h & 31));
@@ -240,9 +288,13 @@ fn decimal_f32(c: u32, q: i32, closer: bool) -> (u32, i32) {
     let s10 = s / 10;
     let (down, up) = (low <= 40 * s10, 40 * s10 + 40 <= high);
     let short = (s >= 10) & (down != up);
-    // a branch here would be wrong half of the time
-    let mask = (short as u32).wrapping_neg();
-    (long ^ (long ^ (s10 + up as u32)) & mask, k + short as i32)
+    let (mut digits, mut exp) = if short { (s10 + up as u32, k + 1) } else { (long, k) };
+    while digits < 100_000_000 {
+        digits *= 10;
+        exp -= 1;
+    }
+    let last = digits % 10;
+    Decimal { sig: (digits / 10) as u64, exp, last, has_last: last != 0 }.pack()
 }
 
 /// Writes a finite `value` at `t[at..]`, touching at most [`MAX_FLOAT`] bytes. Like orjson, with fixed
@@ -254,28 +306,27 @@ pub fn put_f32(t: &mut [u8], at: usize, value: f32) -> usize {
     let raw_exp = (bits >> 23 & 0xff) as i32;
     t[at] = b'-';
     let at = at + (bits >> 31) as usize;
-    if bits << 1 == 0 {
+    let d = if raw_exp != 0 && sig != 0 {
+        decimal_f32(sig | 1 << 23, raw_exp)
+    } else if bits << 1 == 0 {
         put(t, at, *b"0.0");
         return at + 3;
-    }
-    let (c, q) = if raw_exp != 0 { (sig | 1 << 23, raw_exp - 150) } else { (sig, -149) };
-    let (digits, exp) = decimal_f32(c, q, sig == 0 && raw_exp > 1);
-    let n = digits.ilog10() as usize & 15;
-    // as 16 digits; `exp` of a `Decimal` is that of the digit after them
-    let sig = digits as u64 * TENS[15 - n];
-    let exp = exp - (16 - n as i32);
-    put_decimal(t, at, Decimal { sig, exp, last: 0, has_last: false }, -6, 12)
-}
+    } else if raw_exp != 0 {
+        Decimal::unpack(decimal_f32_rare(1 << 23, raw_exp - EXP_OFFSET_F32, raw_exp > 1))
+    } else {
+        Decimal::unpack(decimal_f32_rare(sig, 1 - EXP_OFFSET_F32, false))
+    };
 
-static TENS: [u64; 16] = {
-    let mut t = [1; 16];
-    let mut i = 1;
-    while i < 16 {
-        t[i] = 10 * t[i - 1];
-        i += 1;
-    }
-    t
-};
+    // D is the 8 digits of sig without its up to two leading zeros, then the last digit.
+    let lead = (d.sig < 10_000_000) as usize + (d.sig < 1_000_000) as usize;
+    let last = if d.has_last { d.last as u64 & 15 } else { 0 };
+    let digits = U8x16::digits8x2(d.sig, last * 10_000_000);
+    let trailing = (digits.nonzero().nibbles() | 1).leading_zeros() as usize >> 2;
+    let n = 16 - trailing - lead;
+    let zeros = U8x16::splat(b'0');
+    let window = |i| lanes(i).map_or(zeros, |l| digits.lookup(l).or(zeros));
+    put_digits(t, at, Digits { e: d.exp + 8 - lead as i32, n, lead }, -6, 12, window, || (digits.or(zeros), b'0'))
+}
 
 #[inline(always)]
 pub fn put_float(t: &mut [u8], at: usize, v: f64) -> usize {
