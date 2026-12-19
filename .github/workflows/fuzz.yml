@@ -1,4 +1,5 @@
-# A long run of the fuzzer (verify/README.md), every week in a public repository, or started by hand.
+# A long run of the fuzzer (verify/README.md), every week or started by hand. In a fork, GitHub keeps
+# the weekly run off until the owner of the fork enables it.
 name: fuzz
 
 on:
@@ -14,30 +15,14 @@ on:
 permissions:
   contents: read
 
+cache-mode: none
+
 concurrency:
   group: ${{ github.workflow }}
   cancel-in-progress: false
 
 jobs:
-  plan:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    outputs:
-      run: ${{ steps.decide.outputs.run }}
-    steps:
-      # The event of a schedule does not reliably say whether the repository is public.
-      - id: decide
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          visibility=$(gh api "repos/$GITHUB_REPOSITORY" --jq .visibility)
-          if [ "$visibility" = public ] || [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
-            echo run=true >> "$GITHUB_OUTPUT"
-          fi
-
   run:
-    needs: plan
-    if: needs.plan.outputs.run == 'true'
     name: ${{ matrix.build }} ${{ matrix.runner }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 350
@@ -56,7 +41,7 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.14"
-      - run: python -m pip install --group test
+      - run: python -m pip install --require-hashes -r tools/ci/requirements-test.txt
       - if: matrix.build == 'release'
         run: |
           make build data PY=python

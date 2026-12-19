@@ -1,12 +1,10 @@
 # Every push to main and every pull request: the tests on Linux for each supported CPython, the slow
 # tests, the Rust tests, sanitizers and a short fuzzing run, on x86-64 and 64-bit Arm where the code
-# differs, and a check of the workflow files.
+# differs, the wheels for all platforms and their sizes, and a check of the workflow files. Pushes
+# and runs started by hand also compare the speed with orjson's.
 #
-# Wheels for all platforms, their sizes and the benchmarks run as well in a public repository. In a
-# private one, where machine time is paid for, they run only when started by hand, and the tests
-# and sanitizers run on fewer versions and processors.
-#
-# Pull requests from forks get a read-only token and no secrets; nothing here needs more.
+# Pull requests from forks get a read-only token and no secrets; nothing here needs more. In a fork
+# it runs without any setting: CONTRIBUTING.md describes what runs where.
 name: ci
 
 on:
@@ -24,9 +22,13 @@ on:
 permissions:
   contents: read
 
+# No run shares files with another one, so none can leave something behind for a later one.
+cache-mode: none
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
-  cancel-in-progress: true
+  # release.yml asks whether the run for a commit on main passed, so those are left to finish.
+  cancel-in-progress: ${{ github.event_name != 'push' }}
 
 jobs:
   test:
@@ -36,8 +38,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python: ${{ fromJSON(github.event.repository.private && github.event_name != 'workflow_dispatch' && '["3.10", "3.14", "3.15"]'
-          || '["3.10", "3.11", "3.12", "3.13", "3.14", "3.15"]') }}
+        python: ["3.10", "3.11", "3.12", "3.13", "3.14", "3.15"]
     env:
       # A test that cannot run for want of something fails instead of being skipped.
       BRACED_REQUIRE_ALL: "1"
@@ -48,7 +49,9 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ matrix.python }}
-      - run: python -m pip install --group test
+      - run: python -m pip install --require-hashes -r tools/ci/requirements-test.txt
+      - name: The lock has all that the group `test` asks for (if not, run `make locks`)
+        run: python -m pip install --no-index --group test
       - name: Build, then the tests
         run: make test PY=python ARGS="-rs -n auto"
       - name: orjson's own test suite
@@ -66,7 +69,7 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.14"
-      - run: python -m pip install --group test
+      - run: python -m pip install --require-hashes -r tools/ci/requirements-test.txt
       - name: Build, then the tests that take long
         run: make test-slow PY=python ARGS=-rs
 
@@ -120,8 +123,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: ${{ fromJSON(github.event.repository.private && github.event_name != 'workflow_dispatch' && '["ubuntu-24.04-arm"]'
-          || '["ubuntu-24.04", "ubuntu-24.04-arm"]') }}
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -129,7 +131,7 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.14"
-      - run: python -m pip install --group test
+      - run: python -m pip install --require-hashes -r tools/ci/requirements-test.txt
       - name: Build, then the tests
         run: make test-asan PY=python ARGS="-rs -n auto"
       - name: Fuzzing
@@ -153,7 +155,7 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.14"
-      - run: python -m pip install --group test
+      - run: python -m pip install --require-hashes -r tools/ci/requirements-test.txt
       - run: make build data PY=python
       - name: Under Valgrind, for the Rust code as well
         run: |
@@ -173,13 +175,14 @@ jobs:
         with:
           persist-credentials: false
       - run: pipx run --spec actionlint-py==1.7.12.25 actionlint
-      - run: pipx run zizmor==1.33.1 --offline --min-severity medium .github
+      # audit.yml has the checks that need the network, so that they cannot block a pull request.
+      - run: pipx run zizmor==1.33.1 --offline --persona pedantic .github
+      - name: The version and the changelog agree
+        run: python3 tools/release.py check
 
   wheels:
-    # `ok` below has the same condition.
-    if: >-
-      github.event_name == 'workflow_dispatch' && inputs.platforms != 'none'
-      || github.event_name != 'workflow_dispatch' && !github.event.repository.private
+    # `ok` below has the same condition. Only a run started by hand has inputs.
+    if: inputs.platforms != 'none'
     uses: ./.github/workflows/wheels.yml
     with:
       platforms: ${{ inputs.platforms || 'all' }}
@@ -205,9 +208,7 @@ jobs:
       - name: Every job passed, or was skipped for a known reason
         env:
           RESULTS: ${{ toJSON(needs) }}
-          WHEELS: >-
-            ${{ github.event_name == 'workflow_dispatch' && inputs.platforms != 'none'
-            || github.event_name != 'workflow_dispatch' && !github.event.repository.private }}
+          WHEELS: ${{ inputs.platforms != 'none' }}
           BENCHMARKS: ${{ github.event_name != 'pull_request' }}
         run: |
           echo "$RESULTS" | jq -r 'to_entries[] | "\(.value.result)\t\(.key)"'
