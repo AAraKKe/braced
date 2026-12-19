@@ -1,0 +1,176 @@
+"""Turns the measurements of bench.py into ratios with error bars. docs/benchmarks.md gives the reasons.
+
+A ratio is `time of one library / time of the other`, so above 1 the second one is faster. Everything
+is computed with logarithms of ratios, in which twice as fast and half as fast are equally far from 1.
+
+    process    the median over its rounds of the ratio of two batches of the same round
+    job        the mean over the processes, with a 95 % confidence interval from how they differ
+    several    the mean over the jobs; the bar reaches from the lowest to the highest end of the jobs' intervals
+"""
+import math
+import statistics
+from typing import NamedTuple
+
+BASELINE, CANDIDATE, OLD, CONTROL = "orjson", "braced", "base", " (control)"
+OPS = {"loads": "loads", "dumps": "dumps", "dumps_fresh": "dumps, fresh objects"}
+REAL = ("twitter", "github", "citm_catalog", "canada")
+MEANS = {"all": "all documents", "real": "the real documents"}      # geometric means
+FASTER, SLOWER, SAME = "faster", "slower", "no measurable difference"
+MARK = {FASTER: "▲", SLOWER: "▼", SAME: "="}
+LEGEND = "▲ faster, ▼ slower, = no measurable difference (the interval contains 1)"
+
+# Student's t for a two-sided 95 % and 99.9 % interval, with 1 to 30 degrees of freedom
+T95 = (12.706, 4.303, 3.182, 2.776, 2.571, 2.447, 2.365, 2.306, 2.262, 2.228, 2.201, 2.179, 2.160, 2.145, 2.131,
+       2.120, 2.110, 2.101, 2.093, 2.086, 2.080, 2.074, 2.069, 2.064, 2.060, 2.056, 2.052, 2.048, 2.045, 2.042)
+T999 = (636.62, 31.599, 12.924, 8.610, 6.869, 5.959, 5.408, 5.041, 4.781, 4.587, 4.437, 4.318, 4.221, 4.140, 4.073,
+        4.015, 3.965, 3.922, 3.883, 3.850, 3.819, 3.792, 3.768, 3.745, 3.725, 3.707, 3.690, 3.674, 3.659, 3.646)
+
+
+class Ratio(NamedTuple):
+    value: float
+    low: float
+    high: float
+
+    @property
+    def verdict(self):
+        """The only three things that may be said about a ratio."""
+        return FASTER if self.low > 1 else SLOWER if self.high < 1 else SAME
+
+    def __str__(self):
+        # An end that would be rounded to 1 gets more digits, so that the text agrees with the verdict.
+        digits = next((d for d in (2, 3) if all(v == 1 or round(v, d) != 1 for v in self[1:])), 4)
+        return f"{self.value:.{digits}f} ({self.low:.{digits}f}–{self.high:.{digits}f})"
+
+    def marked(self):
+        return f"{MARK[self.verdict]} {self}"
+
+
+def interval(logs, t=T95):
+    """Mean of the logarithms of independent processes, with its confidence interval."""
+    mean = statistics.fmean(logs)
+    half = t[min(len(logs) - 1, len(t)) - 1] * statistics.stdev(logs) / math.sqrt(len(logs))
+    return Ratio(math.exp(mean), math.exp(mean - half), math.exp(mean + half))
+
+
+def span(ratios):
+    """Of several jobs."""
+    return Ratio(math.exp(statistics.fmean(math.log(r.value) for r in ratios)),
+                 min(r.low for r in ratios), max(r.high for r in ratios))
+
+
+def rounds(case, over, slot):
+    """Logarithm of the ratio for each round, one list per process."""
+    return [[math.log(a / b) for a, b in zip(x, y)] for x, y in zip(case["ns"][over], case["ns"][slot])]
+
+
+def logs(run, over, slot):
+    """{(operation, document or kind of mean): [one value per process]}"""
+    out = {}
+    for case in run["cases"]:
+        if over in case["ns"] and slot in case["ns"]:
+            out[case["op"], case["document"]] = [statistics.median(r) for r in rounds(case, over, slot)]
+    for op in dict.fromkeys(op for op, _ in out):
+        mine = {doc: v for (o, doc), v in out.items() if o == op}
+        for kind, docs in (("all", mine), ("real", [d for d in REAL if d in mine])):
+            if docs:
+                out[op, kind] = [statistics.fmean(v) for v in zip(*(mine[d] for d in docs))]
+    return out
+
+
+def compare(runs, over, slot):
+    """{(operation, document or kind of mean): (ratio over all jobs, [ratio of each job])}"""
+    jobs = [{k: interval(v) for k, v in logs(run, over, slot).items()} for run in runs]
+    common = [k for k in jobs[0] if all(k in j for j in jobs)]
+    return {k: (span([j[k] for j in jobs]), [j[k] for j in jobs]) for k in common}
+
+
+def documents(results):
+    """Without the geometric means."""
+    return {k: v for k, v in results.items() if k[1] not in MEANS}
+
+
+# --------------------------------------------------------------------------
+# can the numbers be trusted?
+# --------------------------------------------------------------------------
+
+DAGGER = " †"
+HARNESS = ("† The case is so short that the loop of the benchmark and the call itself are a noticeable part of it: more than 5 % "
+           "of the time, or more than the difference between the libraries. Both are in the times of both libraries, so "
+           "the real ratio is further from 1.")
+
+
+def harness_matters(run, over, op, doc, ratio):
+    """Whether an empty loop takes more than 5 % of the faster one's time, or longer than the
+    difference that `ratio` reports."""
+    empty = statistics.median(run["overhead_ns"])
+    for case in run["cases"]:
+        if (case["op"], case["document"]) == (op, doc) and {over, CANDIDATE} <= case["ns"].keys():
+            a, b = (statistics.median(t for p in case["ns"][slot] for t in p) for slot in (over, CANDIDATE))
+            return empty > 0.05 * min(a, b) or ratio.verdict != SAME and empty > abs(a - b)
+    return False
+
+
+def controls(run):
+    """{library: {case: [one value per process]}} of each library against itself"""
+    return {lib: logs(run, lib, lib + CONTROL) for lib in (BASELINE, CANDIDATE) if lib + CONTROL in run["libs"]}
+
+
+def problems(run):
+    """Reasons not to believe a job. A library that is faster than itself over a whole operation means that
+    something else was measured. The level is 99.9 %, because each job has six of these."""
+    out = [f"{lib} against itself, {OPS[op]}, {MEANS[kind]}: {r}" for lib, cases in controls(run).items()
+           for (op, kind), v in cases.items() if kind == "all" and (r := interval(v, T999)).verdict != SAME]
+    if not controls(run):
+        out.append("no control")
+    return out
+
+
+def noise(runs):
+    """The controls of all jobs, and the variation of the ratio at each level as a standard deviation."""
+    singles = [interval(v) for run in runs for cases in controls(run).values() for (_, doc), v in cases.items() if doc not in MEANS]
+    half = [(r.high / r.low) ** 0.5 - 1 for r in singles]
+    ratios = [logs(run, BASELINE, CANDIDATE) for run in runs]
+    keys = [k for k in ratios[0] if k[1] not in MEANS and all(k in r for r in ratios)]
+
+    def typical(values):
+        return statistics.median(values) if values else None
+    return {
+        "means": {lib: [span([interval(controls(run)[lib][op, "all"]) for run in runs]) for op in OPS
+                        if all((op, "all") in controls(run).get(lib, ()) for run in runs)] for lib in (BASELINE, CANDIDATE)},
+        "typical": typical(half) or 0, "largest": max(half, default=0),
+        "outside": sum(r.verdict != SAME for r in singles), "controls": len(singles),
+        "rounds": typical([statistics.stdev(p) for run in runs for case in run["cases"] if {BASELINE, CANDIDATE} <= case["ns"].keys()
+                           for p in rounds(case, BASELINE, CANDIDATE) if len(p) > 1]),
+        "processes": typical([statistics.stdev(v) for r in ratios for k, v in r.items() if k in keys]),
+        "jobs": typical([statistics.stdev(statistics.fmean(r[k]) for r in ratios) for k in keys]) if len(runs) > 1 else None,
+    }
+
+
+def report(run):
+    """The output of bench.py."""
+    lines = [f"# CPython {run['python']}, {run['system']} {run['machine']}, {run['processor'] or 'processor unknown'}",
+             "# " + ", ".join(f"{slot} {v['version']}" for slot, v in run["libs"].items() if CONTROL not in slot),
+             f"# {run['processes']} processes, {run['rounds']} rounds in each; in brackets: 95 % confidence interval"]
+    lines += [f"!! WRONG RESULT {' '.join(f)}" for f in run["failures"]]
+    lines += [f"!! DO NOT USE THIS RUN: {p}" for p in problems(run) if p != "no control"]
+    pairs = [(OLD, CANDIDATE)] * (OLD in run["libs"])
+    pairs += [(BASELINE, slot) for slot in run["libs"] if slot != BASELINE and CONTROL not in slot]
+    pairs += [(lib, lib + CONTROL) for lib in controls(run)]
+    times = {(c["op"], c["document"]): {slot: statistics.median(t for p in v for t in p) for slot, v in c["ns"].items()}
+             for c in run["cases"]}
+    for over, slot in pairs:
+        results = {k: r for k, (r, _) in compare([run], over, slot).items()}
+        lines += ["", f"{slot}: how many times as fast as {over}",
+                  f"{'':<12}{'document':<30}{over + ' us':>14}{'us':>12}   ratio"]
+        for op in OPS:
+            for (_, doc), r in ((k, r) for k, r in results.items() if k[0] == op):
+                t = times.get((op, doc))
+                lines.append(f"{op:<12}{MEANS.get(doc, doc):<30}" + (f"{t[over] / 1e3:>14.2f}{t[slot] / 1e3:>12.2f}" if t else " " * 26)
+                             + f"   {r}  {r.verdict}" + DAGGER * harness_matters(run, over, op, doc, r))
+        single = documents(results)
+        names = {v: [f"{op} {doc}" for (op, doc), r in single.items() if r.verdict == v] for v in (FASTER, SLOWER, SAME)}
+        lines.append("; ".join(f"{v}: {len(n)}" + (f" ({', '.join(n)})" if n and v == SLOWER else "") for v, n in names.items())
+                     + f". By chance alone, about {len(single) * 0.05:.1f} of {len(single)} equal cases would get a verdict.")
+    if any(DAGGER in line for line in lines):
+        lines += ["", HARNESS]
+    return "\n".join(lines)

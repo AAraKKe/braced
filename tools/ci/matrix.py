@@ -1,10 +1,13 @@
 """Print the job matrix of a workflow as a GitHub Actions output line.
 
-    python tools/ci/matrix.py wheels|benchmarks PLATFORMS
+    python tools/ci/matrix.py wheels PLATFORMS
+    python tools/ci/matrix.py builds|benchmarks PLATFORMS [--pythons 310,315] [--jobs 3]
 
-PLATFORMS is `linux`, `linux-macos` or `all`. One list for both workflows, so the benchmarks run
-on exactly the machines that have a wheel.
+PLATFORMS is `linux`, `linux-macos` or `all`. One list for all workflows, so the benchmarks run
+on exactly the machines that have a wheel. `builds` gives one job for each machine that is measured,
+to build wheels for those Pythons only.
 """
+import argparse
 import json
 import sys
 
@@ -20,18 +23,24 @@ MACHINES = [
     {"name": "windows-x86_64", "runner": "windows-2025", "os": "windows", "build": "*", "experimental": True},
 ]
 SYSTEMS = {"linux": {"linux"}, "linux-macos": {"linux", "macos"}, "all": {"linux", "macos", "windows"}}
-# The oldest and the newest supported CPython.
-BENCHMARK_PYTHONS = ("310", "315")
 
 
 def main():
-    if len(sys.argv) != 3 or sys.argv[1] not in ("wheels", "benchmarks") or sys.argv[2] not in SYSTEMS:
-        sys.exit(__doc__)
-    machines = [dict(m, experimental=m.get("experimental", False)) for m in MACHINES if m["os"] in SYSTEMS[sys.argv[2]]]
-    if sys.argv[1] == "benchmarks":
+    ap = argparse.ArgumentParser(usage=__doc__)
+    ap.add_argument("what", choices=["wheels", "builds", "benchmarks"])
+    ap.add_argument("platforms", choices=SYSTEMS)
+    ap.add_argument("--pythons", default="310,315")     # the oldest and the newest supported CPython
+    ap.add_argument("--jobs", type=int, default=1)      # for each machine and Python
+    args = ap.parse_args()
+    pythons = args.pythons.split(",")
+    machines = [dict(m, experimental=m.get("experimental", False)) for m in MACHINES if m["os"] in SYSTEMS[args.platforms]]
+    if args.what != "wheels":
         # The runners use glibc, so the musllinux wheels are not measured.
-        machines = [dict(m, python=p) for m in machines if not m["name"].startswith("musllinux")
-                    for p in BENCHMARK_PYTHONS]
+        machines = [m for m in machines if not m["name"].startswith("musllinux")]
+    if args.what == "builds":
+        machines = [dict(m, build=" ".join(f"cp{p}-{m['build'].removeprefix('*-')}" for p in pythons)) for m in machines]
+    if args.what == "benchmarks":
+        machines = [dict(m, python=p, job=j + 1) for m in machines for p in pythons for j in range(args.jobs)]
     print("matrix=" + json.dumps({"include": machines}, separators=(",", ":")))
 
 
