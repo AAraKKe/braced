@@ -252,7 +252,9 @@ mod check {
                 && offset_of!(DictValues, size) == VALUES_SIZE
                 && offset_of!(DictValues, values) == VALUES
                 && super::super::KEYS_SHARED as usize == KIND_SPLIT
+                && VALUES_VALUE == 8
                 && VALUES_ORDER == VALUES + 5 * 8
+                && VALUES_ORDER_ITEM == 1
                 && VALUES_FIELD_SIZES == 0x0101
         );
     }

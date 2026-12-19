@@ -329,7 +329,8 @@ def test_dataclasses_with_shared_keys():
         names = [f"{'_' if i % 7 == 3 else ''}field{i}" for i in range(n)]
         Data = dataclasses.make_dataclass("Data", names)
         first = Data(*range(n))
-        for change in ("nothing", "other order", "deleted", "added", "values", "general"):
+        for change in ("nothing", "other order", "deleted", "added", "values", "general",
+                       "again", "copied", "detached", "all private"):
             d = Data(*range(n))
             if change == "other order":
                 d = Data.__new__(Data)
@@ -348,11 +349,39 @@ def test_dataclasses_with_shared_keys():
             elif change == "general":
                 vars(d)[1.5] = 1
                 del vars(d)[1.5]
-            want = {k: v for k, v in vars(d).items() if not k.startswith("_")}
-            for option in (0, braced.OPT_NON_STR_KEYS, braced.OPT_INDENT_2, braced.OPT_STRICT_INTEGER):
+            elif change == "again":
+                for name in names[::2]:
+                    value = getattr(d, name)
+                    delattr(d, name)
+                    setattr(d, name, [value])
+            elif change == "copied":
+                d.__dict__ = vars(d).copy()
+            elif change == "detached":
+                values = vars(d)
+                d = Data.__new__(Data)
+                d.__dict__ = values
+                del values
+            elif change == "all private":
+                for name in names:
+                    delattr(d, name)
+                    setattr(d, f"_{name}", 1)
+            for option in (0, braced.OPT_NON_STR_KEYS, braced.OPT_INDENT_2, braced.OPT_STRICT_INTEGER,
+                           braced.OPT_SORT_KEYS):
+                def in_order(value):  # OPT_SORT_KEYS is for dicts only: fields keep their order
+                    if option != braced.OPT_SORT_KEYS or not isinstance(value, dict):
+                        return value
+                    return {k: in_order(value[k]) for k in sorted(value)}
+
+                def fields(instance):
+                    return {k: in_order(v) for k, v in vars(instance).items() if not k.startswith("_")}
+
                 style = {"indent": 2} if option == braced.OPT_INDENT_2 else {"separators": (",", ":")}
-                for doc, like in ((d, want), ([d, first, vars(d)], [want, {k: v for k, v in vars(first).items() if k[0] != "_"}, dict(vars(d))])):
-                    assert dumps(doc, option=option) == json.dumps(like, ensure_ascii=False, **style).encode()
+                for doc, like in ((d, fields(d)), ([d, first, vars(d)], [fields(d), fields(first), in_order(vars(d))])):
+                    got = dumps(doc, option=option)
+                    if option == braced.OPT_INDENT_2 and names and not fields(d):  # has a line for no fields
+                        assert json.loads(got) == json.loads(json.dumps(like))
+                    else:
+                        assert got == json.dumps(like, ensure_ascii=False, **style).encode()
 
 
 def test_dicts_in_all_forms_without_private_structures():

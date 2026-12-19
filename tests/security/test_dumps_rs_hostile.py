@@ -222,9 +222,6 @@ def changes(o):
     def drop_and_clear(): d = vars(o[0]); o.clear(); d.clear()
     return (delete, reorder, replace_all, same_size, add, many, other_instances, general, new_dict, drop_dict,
             drop_instance, drop_and_clear)
-@dataclasses.dataclass
-class Data: pass
-class Plain: pass
 count = 0
 for trigger in TRIGGERS:
     for option in (0, OPT_INDENT_2, OPT_SORT_KEYS, OPT_NON_STR_KEYS):
@@ -235,9 +232,12 @@ for trigger in TRIGGERS:
                     def act():
                         if o and type(o[0]) is cls and "a" in vars(o[0]): changes(o)[m]()
                     t, kwargs = trigger(act)
-                    cls = Plain if which == 0 else Data
+                    class cls: pass  # new each time: the table for its instances never gets smaller, and can be full
+                    if which: dataclasses.dataclass(cls)
                     x = cls()
                     for i, n in enumerate(NAMES): setattr(x, n, t if i == at else n * 30)
+                    if at == 2:  # now a new attribute ends the sharing
+                        for i in range(40): setattr(cls(), "full%d" % i, 1)
                     root = vars(x) if which == 0 else x if which == 1 else [x, [x, vars(x)]]
                     o[:] = [x]
                     del t, x  # if only the dict is written, the list has the last reference to the instance

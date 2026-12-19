@@ -95,7 +95,9 @@ const VALUES_CONSTANTS: &[(&str, &str, usize)] = &[
     ("VALUES", "offsetof(PyDictValues, values)", 8),
     ("KIND_SPLIT", "DICT_KEYS_SPLIT", 2),
     ("VALUES_FIELD_SIZES", "sizeof(((PyDictValues *)0)->capacity) << 8 | sizeof(((PyDictValues *)0)->size)", 0x0101),
-    // The order of insertion follows the values.
+    ("VALUES_VALUE", "sizeof(five.values[0])", 8),
+    // The order of insertion follows the values, one byte for each.
+    ("VALUES_ORDER_ITEM", "sizeof(*get_insertion_order_array(&five))", 1),
     ("VALUES_ORDER", "(char *)get_insertion_order_array(&five) - (char *)&five", 48),
 ];
 
@@ -106,10 +108,9 @@ const PRIVATE_PRELUDE: &str = r#"
 #include <stddef.h>
 #include <stdio.h>
 #include "internal/pycore_dict.h"
-#if PY_VERSION_HEX >= 0x030D0000
-static PyDictValues five = {.capacity = 5};
-#endif
 "#;
+/// Only for `VALUES_CONSTANTS`: without it, the tables with the keys can still be read.
+const VALUES_PRELUDE: &str = "static PyDictValues five = {.capacity = 5};\n";
 
 const PRELUDE: &str = r#"
 #include <Python.h>
@@ -174,13 +175,14 @@ fn main() {
     assert!(found.is_some(), "src/layout.rs does not know this Python");
     // Key tables have this form since 3.11.
     if minor >= 11 {
-        let as_expected = |constants: &[(&str, &str, usize)], name| {
-            let found = evaluate(&cc, &include, PRIVATE_PRELUDE, constants.iter().map(|c| (c.0, c.1)), out, name);
+        let as_expected = |more: &str, constants: &[(&str, &str, usize)], name| {
+            let prelude = format!("{PRIVATE_PRELUDE}{more}");
+            let found = evaluate(&cc, &include, &prelude, constants.iter().map(|c| (c.0, c.1)), out, name);
             found.is_some_and(|v| v.iter().copied().eq(constants.iter().map(|c| c.2)))
         };
-        let own = as_expected(DICT_CONSTANTS, "layout_dict");
+        let own = as_expected("", DICT_CONSTANTS, "layout_dict");
         // Until 3.12 the order was in front of the values, and not described in a header.
-        let shared = own && minor >= 13 && as_expected(VALUES_CONSTANTS, "layout_values");
+        let shared = own && minor >= 13 && as_expected(VALUES_PRELUDE, VALUES_CONSTANTS, "layout_values");
         if own {
             println!("cargo::rustc-cfg=dict_entries");
         }

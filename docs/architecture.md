@@ -237,8 +237,9 @@ whether this is on. All other dicts, and all dicts on Python 3.10, are read with
 
 The instances of a class usually share the table with their keys, and each has only an array of values and the order
 in which they were added. Since 3.13 these are read directly, too, with a second comparison at import, and
-`braced._dumps_rs.fast_attributes` says whether that is on. Before 3.13 they are read with `PyDict_Next`. The `__dict__`
-of a dataclass instance goes through the same loop as any dict, with an additional test for private names.
+`braced._dumps_rs.fast_attributes` says whether that is on. Before 3.13, and with the options
+that the fast loop does not handle (`OPT_INDENT_2`, `OPT_STRICT_INTEGER`), they are read with `PyDict_Next`. The
+`__dict__` of a dataclass instance goes through the same loop as any dict, with an additional test for private names.
 
 ### Depth, stack and panics
 
