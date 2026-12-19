@@ -116,10 +116,11 @@ static int start(void)
     return br_number_init() < 0 || br_cache_init() < 0 ? -1 : 0;
 }
 
-/* Let go of every object held in a static variable and reset them all. */
+/* Let go of everything held in static variables and reset them all. */
 static void release(void)
 {
     live = 0;
+    br_parser_release();
     br_shape_release();
     br_cache_release();
     br_number_release();

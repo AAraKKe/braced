@@ -113,7 +113,8 @@ last time, including its closing quote, and skips the general path if the bytes 
 has a known sequence, its dict can be built from a prepared key table. Documents without repeated structure
 switch this off for themselves. See [`shape.h`](../csrc/loads/shape.h).
 
-The caches live as long as the interpreter, and so do the keys and short strings in them.
+The caches live as long as the interpreter, and so do the keys and short strings in them. The same holds for the stack
+of finished values, up to 1 MiB: allocating it for each call can cost as much as the parsing.
 
 ### Fast objects
 

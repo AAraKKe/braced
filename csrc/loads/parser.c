@@ -12,7 +12,8 @@
  * one place. Nothing here runs Python code: the only objects created or destroyed are
  * exact str, int, float, bool, None, list and dict. (On CPython < 3.12 allocating a
  * container may still start a garbage collection, hence finalizers; that is harmless
- * because all state is per call and the caches are consistent between statements.) */
+ * because all state is per call, except the caches, which are consistent between statements,
+ * and the spare value stack, which belongs to one call at a time.) */
 #include "parser.h"
 #include "number.h"
 #include "shape.h"
@@ -281,6 +282,56 @@ static BR_NOINLINE PyObject *parse_key(br_ctx *c, const uint8_t *s, br_key_entry
     return k;
 }
 
+/* ---- value stack -------------------------------------------------------- */
+
+/* One value stack is kept for the next call. Otherwise each call with a long list gets its
+ * stack from the system and gives it back, and pays for a page fault every 4 KiB; on Windows
+ * that can take as long as the parsing. A call takes the spare stack for itself, so a call
+ * inside another one, from a finalizer, finds none and allocates its own. */
+#define SPARE_MAX (((size_t)1 << 20) / sizeof(PyObject *))
+static PyObject **spare;
+static size_t spare_cap; /* entries; 0 if there is none */
+
+/* Entries of the stack that grow_stack returned last. */
+static size_t grown_cap;
+
+/* PyMem_Realloc for value stacks: at least n entries, and grown_cap says how many. The first stack of
+ * a call, for which `stack` is NULL, is the spare one if that is large enough. Only the allocation is
+ * here: with all of RESERVE in a function, the compiler makes other code of the whole parser, which was
+ * 5 % slower for some documents on Windows with a Cobalt 200. */
+static BR_NOINLINE PyObject **grow_stack(PyObject **stack, size_t n)
+{
+    if (stack == NULL && spare_cap >= n) {
+        stack = spare;
+        grown_cap = spare_cap;
+        spare = NULL;
+        spare_cap = 0;
+        return stack;
+    }
+    stack = PyMem_Realloc(stack, n * sizeof(PyObject *));
+    grown_cap = n;
+    return stack;
+}
+
+/* Keeps the larger one of this stack and the spare one. */
+static void drop_stack(PyObject **stack, size_t cap)
+{
+    if (cap <= SPARE_MAX && cap > spare_cap) {
+        PyObject **old = spare;
+        spare = stack;
+        spare_cap = cap;
+        stack = old;
+    }
+    PyMem_Free(stack);
+}
+
+void br_parser_release(void)
+{
+    PyMem_Free(spare);
+    spare = NULL;
+    spare_cap = 0;
+}
+
 /* ---- errors ------------------------------------------------------------- */
 
 /* A literal or value did not match at p. A proper prefix of a literal cut off by the
@@ -302,7 +353,8 @@ static BR_COLD void fail_value(br_ctx *c, const uint8_t *p)
 
 /* ---- parser ------------------------------------------------------------- */
 
-PyObject *br_parse(const uint8_t *begin, size_t len, int credit, br_err *err, size_t *errpos)
+/* Aligned, or an unrelated change of the code before it can make it slower. */
+__attribute__((aligned(64))) PyObject *br_parse(const uint8_t *begin, size_t len, int credit, br_err *err, size_t *errpos)
 {
     br_ctx ctx;
     br_ctx *const c = &ctx;
@@ -390,8 +442,7 @@ PyObject *br_parse(const uint8_t *begin, size_t len, int credit, br_err *err, si
                 Py_XDECREF(obj);                                                       \
                 goto fail;                                                             \
             }                                                                          \
-            ns = PyMem_Realloc(stack == stack_inline ? NULL : stack,                   \
-                               2 * cap * sizeof(PyObject *));                          \
+            ns = grow_stack(stack == stack_inline ? NULL : stack, 2 * cap);            \
             if (ns == NULL) {                                                          \
                 PyErr_NoMemory();                                                      \
                 Py_XDECREF(obj);                                                       \
@@ -402,7 +453,7 @@ PyObject *br_parse(const uint8_t *begin, size_t len, int credit, br_err *err, si
             }                                                                          \
             stack = ns;                                                                \
             sp = stack + used;                                                         \
-            sp_end = stack + 2 * cap;                                                  \
+            sp_end = stack + grown_cap;                                                \
         }                                                                              \
     } while (0)
 
@@ -692,7 +743,7 @@ done_root:
         FAIL(BR_E_TRAILING, p);
     }
     if (stack != stack_inline) {
-        PyMem_Free(stack);
+        drop_stack(stack, (size_t)(sp_end - stack));
     }
     PyMem_Free(c->scratch_heap);
     return v;
@@ -715,7 +766,7 @@ fail: /* every owned reference is on the value stack or in a frame */
         Py_DECREF(*sp);
     }
     if (stack != stack_inline) {
-        PyMem_Free(stack);
+        drop_stack(stack, (size_t)(sp_end - stack));
     }
     PyMem_Free(c->scratch_heap);
     *err = c->err;

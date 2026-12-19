@@ -419,3 +419,64 @@ else:
 i.close()
 assert braced.loads('{"a":1}') == {"a": 1}
 """)
+
+
+# ---- the stack that is kept between calls ------------------------------------
+
+def test_value_stack_is_kept_up_to_a_limit():
+    run_child("""
+import sys, tracemalloc, braced
+def memory(doc):    # that a call takes beyond its result, and that it keeps
+    tracemalloc.reset_peak()
+    before = tracemalloc.get_traced_memory()[0]
+    result = braced.loads(doc)
+    peak = tracemalloc.get_traced_memory()[1] - sys.getsizeof(result)
+    del result
+    return peak - before, tracemalloc.get_traced_memory()[0] - before
+small, middle, large = ("[" + ",".join(["1"] * n) + "]" for n in (10, 50_000, 1_000_000))
+tracemalloc.start()
+braced.loads(small)
+first, kept = memory(middle)
+assert first >= 400_000 and 400_000 <= kept <= 1_100_000, (first, kept)
+again, more = memory(middle)
+assert again < 50_000 and abs(more) < 50_000, (again, more)     # the same one
+for bad in (middle[:-1], middle[:-1] + "x", middle + "x"):      # and after an error
+    try: braced.loads(bad)
+    except braced.JSONDecodeError: pass
+    assert memory(middle)[0] < 50_000
+more = memory(large)[1]
+assert abs(more) < 1_100_000, more      # too large to keep
+assert braced.loads(middle) == [1] * 50_000
+""")
+
+
+def test_calls_inside_a_call_have_their_own_value_stack():
+    """Before CPython 3.12, creating a container can run the garbage collector, and with it Python
+    code that calls loads while the stack is in use. Later versions run it between the calls."""
+    run_child("""
+import braced, gc, sys
+def make(n, what): return "[" + ",".join(what % (i, i) for i in range(n)) + "]"
+def want(n, pair): return [pair(i) for i in range(n)]
+inner = [(make(n, '[%d,%d]'), want(n, lambda i: [i, i])) for n in (10, 1500, 9000)]
+outer = [(make(n, '{"a":%d,"b":[[%d]]}'), want(n, lambda i: {"a": i, "b": [[i]]})) for n in (300, 2000, 30_000)]
+calls, inside = 0, False
+def collected(phase, info):
+    global calls, inside
+    if inside or phase != "stop": return
+    inside = True
+    doc, result = inner[calls % len(inner)]
+    assert braced.loads(doc) == result
+    try: braced.loads(doc[:-1])
+    except braced.JSONDecodeError: pass
+    calls += 1
+    inside = False
+failures = []
+sys.unraisablehook = failures.append
+gc.callbacks.append(collected)
+for threshold in (50, 700):
+    gc.set_threshold(threshold)
+    for _ in range(3):
+        for doc, result in outer:
+            assert braced.loads(doc) == result
+assert calls > 10 and not failures, (calls, failures)
+""")
