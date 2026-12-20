@@ -244,6 +244,54 @@ def test_lists_that_begin_with_containers_at_the_depth_limit():
                     dumps(doc)
 
 
+class Attributes:
+    def __init__(self, value):
+        self.a, self.n = 1, value
+
+
+def test_lists_of_one_container():
+    """With a dict, they are written along with it. They count as a level of their own."""
+    items = [{}, {"b": 1}, {"b": [{}]}, {"b": [{"c": [{"d": None}]}], "e": [{"f": 1}, 2]}, {"b": [{"c": 1}, {"d": 2}]}]
+    for option in (0, braced.OPT_NON_STR_KEYS, braced.OPT_SORT_KEYS, braced.OPT_INDENT_2):
+        style = {"indent": 2} if option == braced.OPT_INDENT_2 else {"separators": (",", ":")}
+        for doc in items:
+            for doc in ([doc], [[doc]], [[[doc]]], [[[1, doc]]], [[[None, True, False, doc]]], [[doc], [doc]],
+                        {"a": [doc]}, {"a": [doc], "z": 1}, {"a": [[[doc]]], "z": [doc]}):
+                assert dumps(doc, option=option) == json.dumps(doc, **style).encode()
+                # more of them next to each other than there can be levels
+                assert dumps([doc] * 300, option=option) == json.dumps([doc] * 300, **style).encode()
+                assert dumps([vars(Attributes(doc))], option=option) == json.dumps([{"a": 1, "n": doc}], **style).encode()
+    # options that need another way to write the dict
+    assert dumps([{"b": [{"z": 1, "y": 2}], "a": 3}], option=braced.OPT_SORT_KEYS) == b'[{"a":3,"b":[{"y":2,"z":1}]}]'
+    assert dumps([{1: [{None: 2}]}], option=braced.OPT_NON_STR_KEYS) == b'[{"1":[{"null":2}]}]'
+    for doc in ([{1: 2}], [{"a": [{1: 2}]}]):
+        with pytest.raises(braced.JSONEncodeError, match="Dict key must be str"):
+            dumps(doc)
+    for doc in ([{"a": 1 << 53}], [{"a": [{"b": 1 << 53}]}]):
+        assert dumps(doc) == json.dumps(doc, separators=(",", ":")).encode()
+        with pytest.raises(braced.JSONEncodeError, match="53-bit"):
+            dumps(doc, option=braced.OPT_STRICT_INTEGER)
+    for inner in ([], {}, 1, [1], {"b": 1}, [{"b": 1}], [{}]):
+        text = dumps(inner)
+        levels = max(itertools.accumulate((c in b"[{") - (c in b"]}") for c in text))
+        for depth in range(248 - levels, 260 - levels):
+            for pattern in ("[{", "{[", "[", "[[{", "[[[{", "{[[[["):
+                doc, want, containers = inner, text, [inner]
+                for i in range(depth):
+                    if pattern[i % len(pattern)] == "[":
+                        doc, want = [doc], b"[" + want + b"]"
+                    else:
+                        doc, want = {"a": doc, "n": 1}, b'{"a":' + want + b',"n":1}'
+                    containers.append(doc)
+                before = list(map(sys.getrefcount, containers))
+                if depth + levels <= 254:
+                    assert dumps(doc) == want
+                else:
+                    with pytest.raises(braced.JSONEncodeError, match="Recursion limit reached"):
+                        dumps(doc)
+                assert list(map(sys.getrefcount, containers)) == before
+
+
 def test_indent_at_any_depth():
     for n in range(1, 60):
         for make in (lambda v: [v, 1], lambda v: (v, 1), lambda v: {"a": v, "b": 1}):
