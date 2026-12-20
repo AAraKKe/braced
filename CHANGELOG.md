@@ -10,5 +10,6 @@ First version, a proof of concept that is not ready for use.
 - `loads`, written in C, and `dumps`, written in Rust, with orjson's interface: the `OPT_*` flags, `default`, `Fragment`,
   `JSONEncodeError` and `JSONDecodeError`. The differences are listed in [docs/compatibility.md](docs/compatibility.md).
 - `OPT_CACHE_UTF8`, which orjson does not have: keeps the UTF-8 form of non-ASCII strings for later calls.
-- CPython 3.10 to 3.15 on Linux (glibc and musl), macOS and Windows, on x86-64 (x86-64-v2, 2009 and later) and arm64.
+- CPython 3.10 to 3.15 on Linux (glibc and musl), macOS and Windows, on x86-64 (x86-64-v2, 2009 and later) and arm64,
+  and on 32-bit Linux with glibc, on i686 (with SSE4.1) and ARMv7.
 - Not supported: NumPy arrays, free-threaded Python and subinterpreters.

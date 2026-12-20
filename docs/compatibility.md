@@ -134,14 +134,19 @@ braced is a proof of concept without a release. This is what it is built for and
 |---|---|---|
 | Python | CPython 3.10 to 3.15 with the GIL | free-threaded builds (rejected at build time), PyPy, GraalPy |
 | Interpreters | the main interpreter, also after the host has ended and restarted Python | subinterpreters: the import raises `ImportError` |
-| Wheels | Linux (glibc 2.28 and musl 1.2), macOS and Windows, each for x86-64 and 64-bit Arm | |
-| Word size | 64-bit | 32-bit |
+| Wheels, 64-bit | Linux (glibc 2.28 and musl 1.2), macOS and Windows, each for x86-64 and Arm | |
+| Wheels, 32-bit | Linux with glibc: i686 from 2.28, ARMv7 with hardware floating point (armv7l) from 2.31 | musl, Windows |
+| Processors | x86-64 with SSE4.2 and POPCNT (x86-64-v2), i686 with SSSE3 and SSE4.1; every 64-bit Arm and ARMv7 | older x86 ones: the import raises `ImportError` |
 
 Free-threaded builds and subinterpreters are excluded because caches and exception classes are shared by the
 whole process and protected by the GIL.
 
 CPython patch releases that braced does not list as tested work, with a slower `loads`; see
 [fast objects](architecture.md#fast-objects).
+
+On a 32-bit system the results are the same, for integers of up to 64 bits as well. Two things differ: `loads` does not
+use the [fast objects](architecture.md#fast-objects), and a document can have at most 2 GiB, the limit of CPython for any
+object there. The address space usually runs out before that.
 
 ## How compatibility is checked
 

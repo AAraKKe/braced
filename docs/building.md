@@ -7,11 +7,11 @@ How to build braced from source, for users and packagers. To work on braced itse
 
 | | |
 |---|---|
-| Python | CPython 3.10 to 3.15 with its headers, 64-bit, with the GIL |
+| Python | CPython 3.10 to 3.15 with its headers, with the GIL; 64-bit, on Linux also 32-bit |
 | C compiler | Clang or GCC: C11 and some GNU extensions. On Windows clang-cl, [see below](#windows) |
 | Rust | 1.89 or newer, with `cargo` |
 | Python packages | `setuptools` 77 or newer; `pip` installs it for the build |
-| System | Linux (glibc or musl), macOS or Windows, on x86-64 (x86-64-v2: SSE4.2 and POPCNT) or 64-bit Arm |
+| System | Linux (glibc or musl), macOS or Windows, on x86-64 (x86-64-v2: SSE4.2 and POPCNT) or 64-bit Arm. Linux with glibc also on [32-bit systems](#32-bit-linux) |
 
 A build is for one Python version and for the machine it runs on. Cross-compilation is not supported: the build
 compiles and runs a small C program to compare CPython's structures with the ones the Rust code expects. A
@@ -44,6 +44,25 @@ The modules depend on `python3XX.dll`, `vcruntime140.dll`, which comes with Pyth
 [`tools/check_wheel.py`](../tools/check_wheel.py) checks this, so the wheels need no repair with `delvewheel`.
 
 On Arm, a Python for x86-64 gets modules for x86-64, and one for Arm gets modules for Arm.
+
+## 32-bit Linux
+
+`pip install .` works on i686 and on ARMv7 with hardware floating point, for a 32-bit Python on a 64-bit kernel, too. The
+Rust toolchain needs the target of that Python: `i686-unknown-linux-gnu` or `armv7-unknown-linux-gnueabihf`.
+
+On i686, `setup.py` has the C compiler compute with SSE2 (`-msse2 -mfpmath=sse`). With the x87 registers, which are the
+default of many compilers there, some numbers would be rounded twice, and the build stops if that is the case. The Rust code
+is compiled for SSSE3 and SSE4.1. On ARMv7 nothing beyond the baseline of the target is used, so NEON is not needed.
+
+A 64-bit machine can build and test for both in a container. This starts one with the official Python image, as CI does:
+
+```sh
+tools/ci/start_32bit.sh linux/386 3.14      # or linux/arm/v7
+docker exec py make test
+```
+
+x86-64 processors run i686 code themselves, and some 64-bit Arm ones run ARMv7 code; elsewhere Docker needs QEMU. Use a
+clean copy of the repository, because what is in `build/` depends on the machine.
 
 ## Small build
 
@@ -186,7 +205,8 @@ Released wheels are built with [cibuildwheel](https://cibuildwheel.pypa.io), con
 
 | Platform | Architectures |
 |---|---|
-| manylinux 2.28 | x86-64, AArch64 |
+| manylinux 2.28 | x86-64, AArch64, i686 |
+| manylinux 2.31 | armv7l |
 | musllinux 1.2 | x86-64, AArch64 |
 | macOS | arm64, x86-64 |
 | Windows | x86-64, arm64 |
