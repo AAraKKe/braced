@@ -2,6 +2,7 @@
 #include "number.h"
 #include "parser.h"
 #include "shape.h"
+#include "stack.h"
 
 /* Mostly the texts of yyjson (MIT, see THIRD-PARTY-NOTICES.md), which programs written for orjson
  * may look for. */
@@ -120,7 +121,7 @@ static int start(void)
 static void release(void)
 {
     live = 0;
-    br_parser_release();
+    br_stack_release();
     br_shape_release();
     br_cache_release();
     br_number_release();

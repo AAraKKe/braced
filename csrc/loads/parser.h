@@ -10,7 +10,4 @@
  * br_shape_enter returned. */
 PyObject *br_parse(const uint8_t *begin, size_t len, int credit, br_err *err, size_t *errpos);
 
-/* Frees the memory that br_parse keeps between calls. */
-void br_parser_release(void);
-
 #endif
