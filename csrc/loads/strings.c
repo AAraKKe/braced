@@ -1,6 +1,21 @@
 /* braced loads: escapes, strict UTF-8 decoding, str construction (see strings.h). */
 #include "strings.h"
 
+#if BR_SSE
+BR_NOINLINE const uint8_t *br_skip_plain_long(const uint8_t *s, const uint8_t *lim)
+{
+    while (BR_LIKELY(lim - s >= 64)) {
+        const br_v16 a = br_special(br_vload(s)), b = br_special(br_vload(s + 16));
+        const br_v16 c = br_special(br_vload(s + 32)), d = br_special(br_vload(s + 48));
+        if (br_vmask(br_vor(br_vor(a, b), br_vor(c, d))) != 0) {
+            break; /* found again below, at most four steps away */
+        }
+        s += 64;
+    }
+    return br_skip_plain(s, lim);
+}
+#endif
+
 /* ---- UTF-8 -> PyUnicode ------------------------------------------------- */
 
 typedef struct {

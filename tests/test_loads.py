@@ -215,3 +215,27 @@ def test_repeated_import_is_harmless():
     import braced._braced as core
     importlib.reload(core)
     assert braced.loads('{"a":[1,"xy"]}') == {"a": [1, "xy"]}
+
+
+@pytest.mark.parametrize("after", [0, 1, 70, 300])
+@pytest.mark.parametrize("form", ["[%s]", '{"key": %s}', "{%s: 1}", "%s"])
+def test_every_length_of_a_string(form, after):
+    """The end, an escape, other characters and errors after every number of plain characters, with and without more
+    input behind them, against `json`. What lies behind the end of a memoryview must not matter; a bytearray is parsed
+    from a copy of exactly its size, which the sanitizers watch."""
+    text = "The quick brown fox jumps over the lazy dog, 0123456789. " * 8
+    for n in range(340):
+        for end in ('"', '\\n"', '\\\\"', 'é"', '日本語"', '\x7f"', "\n", "\x1f", "\\x", ""):
+            doc = form % f'"{text[:n]}{end}' + " " * after
+            raw = doc.encode()
+            forms = [doc, raw, bytearray(raw), memoryview(raw + b'plain"]}: 1}')[:len(raw)]]
+            try:
+                want = json.loads(doc)
+            except json.JSONDecodeError as e:
+                for data in forms:
+                    with pytest.raises(json.JSONDecodeError) as got:
+                        braced.loads(data)
+                    assert got.value.pos == (e.pos if end else len(doc)), (type(data), doc)
+            else:
+                for data in forms:
+                    assert braced.loads(data) == want, (type(data), doc)
