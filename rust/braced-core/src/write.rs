@@ -1,12 +1,12 @@
 //! Traversal.
 use crate::Aligned;
 use core::mem::ManuallyDrop;
-use crate::float::{MAX_FLOAT, float, put_float};
-use crate::host::{self, Any, AsciiStr, DictPos, Fields, Host, Kind, Number, Text, Value, Zone};
+use crate::float::{MAX_FLOAT, float, put_float, put_float32};
+use crate::host::{self, Any, AsciiStr, DictPos, Fields, Host, Kind, Number, Numpy, Refusal, Scalar, Text, Units, Value, Zone};
 use crate::int::{MAX_INT, int, put_i64};
 use crate::out::{Fail, Free, Out, Step, Storage, token};
 use crate::string::{self, Unit};
-use crate::time::Short;
+use crate::time::{self, Short, Ticks};
 
 /// Open containers.
 pub const MAX_DEPTH: u32 = 254;
@@ -19,6 +19,7 @@ pub mod flag {
     pub const NAIVE_UTC: u32 = 1 << 1;
     pub const NON_STR_KEYS: u32 = 1 << 2;
     pub const OMIT_MICROSECONDS: u32 = 1 << 3;
+    pub const SERIALIZE_NUMPY: u32 = 1 << 4;
     pub const SORT_KEYS: u32 = 1 << 5;
     pub const STRICT_INTEGER: u32 = 1 << 6;
     pub const UTC_Z: u32 = 1 << 7;
@@ -49,6 +50,13 @@ pub enum Error<E> {
     TimeWithZone,
     FragmentType,
     DictResized,
+    Array(Refusal),
+    /// An array without elements whose text would be large all the same.
+    EmptyArray,
+    /// Of a `datetime64`: not supported.
+    Unit(time::Unit),
+    /// A `datetime64` that has no date with a year from 0 to 9999.
+    Moment(i64, time::Unit, i32),
 }
 
 /// Code size matters here, so only lists and dicts exist twice. `FAST` is the version with what is
@@ -66,6 +74,8 @@ struct State<'b, 'h, H: Host> {
     order: Vec<Order>,
     /// Stack of key texts, see [`Key::Text`].
     texts: Vec<u8>,
+    /// For the rest of a list in [`State::fast_list`]: how many items to write, and how many of them are written.
+    rest: (usize, usize),
 }
 
 /// Options that `FAST` code does not look at.
@@ -77,12 +87,12 @@ const LIST: u8 = 0;
 const DICT: u8 = 1;
 const ANY: u8 = 2;
 
-struct Sink<'b, H: Host> {
-    out: Out<'b, H::Memory>,
+pub(crate) struct Sink<'b, H: Host> {
+    pub out: Out<'b, H::Memory>,
     /// Set before a `Fail` is returned; `None` means that memory ran out.
     error: &'b mut Option<Error<H::Error>>,
-    flags: u32,
-    depth: u32,
+    pub flags: u32,
+    pub depth: u32,
     /// Written strings whose UTF-8 form is to be stored at the end, for `CACHE_UTF8`. None of them
     /// has surrogates.
     uncached: Vec<H::Held<host::Str>>,
@@ -146,7 +156,8 @@ fn run<H: Host>(
 ) -> Result<(), Fail> {
     let (out, free) = storage.start();
     let sink = Sink::<H> { out, error, flags, depth: 0, uncached: Vec::new() };
-    let mut s = State { host, sink, default_calls: 0, enums: 0, entries: Vec::new(), order: Vec::new(), texts: Vec::new() };
+    let (entries, order, texts) = (Vec::new(), Vec::new(), Vec::new());
+    let mut s = State { host, sink, default_calls: 0, enums: 0, entries, order, texts, rest: (0, 0) };
     let mut r = s.held(free, root, b' ');
     if flags & flag::APPEND_NEWLINE != 0 {
         r = r.and_then(|free| s.sink.byte(free, b'\n'));
@@ -169,7 +180,7 @@ fn run<H: Host>(
 impl<'b, H: Host> Sink<'b, H> {
     #[cold]
     #[inline(never)]
-    fn fail<T>(&mut self, e: Error<H::Error>) -> Result<T, Fail> {
+    pub fn fail<T>(&mut self, e: Error<H::Error>) -> Result<T, Fail> {
         *self.error = Some(e);
         Err(Fail)
     }
@@ -184,7 +195,7 @@ impl<'b, H: Host> Sink<'b, H> {
 
     /// Writes one byte.
     #[inline(always)]
-    fn byte(&mut self, free: Free<'b>, c: u8) -> Step<'b> {
+    pub fn byte(&mut self, free: Free<'b>, c: u8) -> Step<'b> {
         Ok(token!(self.out, free, 1, |t| {
             *t = [c];
             1
@@ -192,7 +203,7 @@ impl<'b, H: Host> Sink<'b, H> {
     }
 
     #[inline(always)]
-    fn empty(&mut self, free: Free<'b>, pre: u8, [a, b]: [u8; 2]) -> Step<'b> {
+    pub fn empty(&mut self, free: Free<'b>, pre: u8, [a, b]: [u8; 2]) -> Step<'b> {
         Ok(token!(self.out, free, 3, |t| {
             *t = [pre, a, b];
             3
@@ -219,13 +230,13 @@ impl<'b, H: Host> Sink<'b, H> {
      * next token writes in front of itself; with INDENT_2 that byte is the last space. */
 
     #[inline(always)]
-    fn pretty(&self) -> bool {
+    pub fn pretty(&self) -> bool {
         self.flags & flag::INDENT_2 != 0
     }
 
     /// Before an element: `c` is the opening bracket or a comma. Returns the element's prefix.
     #[inline]
-    fn item(&mut self, free: Free<'b>, c: u8) -> Result<(Free<'b>, u8), Fail> {
+    pub fn item(&mut self, free: Free<'b>, c: u8) -> Result<(Free<'b>, u8), Fail> {
         if self.pretty() {
             let spaces = 2 * self.depth as usize - 1;
             if spaces > 32 {
@@ -254,7 +265,7 @@ impl<'b, H: Host> Sink<'b, H> {
     /// were any elements; a dataclass may have had private fields only. The blank line in the
     /// indented form of that is orjson's.
     #[inline(never)]
-    fn close(&mut self, mut free: Free<'b>, c: u8, bracket: u8) -> Step<'b> {
+    pub fn close(&mut self, mut free: Free<'b>, c: u8, bracket: u8) -> Step<'b> {
         if c != b',' {
             free = if self.pretty() {
                 self.line(free, &[c, b'\n'], 2 * self.depth as usize + 2, b"")?
@@ -293,9 +304,10 @@ impl<'b, H: Host> Sink<'b, H> {
                 put_i64(t, 1, v)
             }),
             Value::Const(i) => token!(out, free, 9, |t| {
+                let i = (i & 3) as usize;
                 t[0] = pre;
-                t[1..].copy_from_slice(&CONSTS[(i & 3) as usize]);
-                5 + (i >> 1) as usize
+                t[1..].copy_from_slice(&CONSTS[i]);
+                5 + (i >> 1)
             }),
             Value::Float(v) if IN != LIST => token!(out, free, 1 + MAX_FLOAT, |t| {
                 let [p, t @ ..] = t;
@@ -321,7 +333,7 @@ impl<'b, H: Host> Sink<'b, H> {
     }
 
     #[inline(never)]
-    fn number(&mut self, free: Free<'b>, v: Number, pre: u8) -> Step<'b> {
+    pub fn number(&mut self, free: Free<'b>, v: Number, pre: u8) -> Step<'b> {
         let strict = self.flags & flag::STRICT_INTEGER != 0;
         match v.parts() {
             Some((negative, abs)) if !strict || abs < 1 << 53 => Ok(token!(self.out, free, 1 + MAX_INT, |t| {
@@ -330,6 +342,47 @@ impl<'b, H: Host> Sink<'b, H> {
                 1 + int(t, negative, abs)
             })),
             _ => self.fail(if strict { Error::IntRange53 } else { Error::IntRange }),
+        }
+    }
+
+    #[inline(never)]
+    pub fn constant(&mut self, free: Free<'b>, i: u8, pre: u8) -> Step<'b> {
+        Ok(token!(self.out, free, 9, |t| {
+            t[0] = pre;
+            t[1..].copy_from_slice(&CONSTS[(i & 3) as usize]);
+            5 + (i >> 1) as usize
+        }))
+    }
+
+    #[inline(never)]
+    pub fn float(&mut self, free: Free<'b>, v: f64, pre: u8) -> Step<'b> {
+        Ok(token!(self.out, free, 1 + MAX_FLOAT, |t| {
+            let [p, t @ ..] = t;
+            *p = pre;
+            1 + float(t, v)
+        }))
+    }
+
+    #[inline(never)]
+    pub fn float32(&mut self, free: Free<'b>, v: f32, pre: u8) -> Step<'b> {
+        Ok(token!(self.out, free, 1 + MAX_FLOAT, |t| {
+            t[0] = pre;
+            put_float32(t, 1, v)
+        }))
+    }
+
+    #[inline(always)]
+    fn scalar(&mut self, free: Free<'b>, v: Scalar, pre: u8) -> Step<'b> {
+        match v {
+            Scalar::Bool(v) => self.constant(free, if v { 1 } else { 2 }, pre),
+            Scalar::Int(v) => self.number(free, Number::Int(v), pre),
+            Scalar::Big(v) => self.number(free, Number::Big(v), pre),
+            Scalar::Float(v) => self.float(free, v, pre),
+            Scalar::Float32(v) => self.float32(free, v, pre),
+            Scalar::Moment(v, unit, multiple) => match Ticks::new(unit, multiple) {
+                Some(ticks) => self.moment(free, &self.moments(ticks, multiple), v, pre),
+                None => self.fail(Error::Unit(unit)),
+            },
         }
     }
 
@@ -436,13 +489,18 @@ impl<'b, H: Host> State<'b, '_, H> {
         Ok((free, Some(nested)))
     }
 
-    /// Writes a nested value and gives up the reference to it. May run foreign code.
+    /// Writes a nested value and gives up the reference to it. May run foreign code. `LOOK`: whether a list of
+    /// containers has the loop that is made for it.
     #[inline(always)]
-    fn descend<const FAST: bool>(&mut self, free: Free<'b>, v: Nested<H>, pre: u8) -> Step<'b> {
+    fn descend<const FAST: bool, const LOOK: bool>(&mut self, free: Free<'b>, v: Nested<H>, pre: u8) -> Step<'b> {
         match v {
             Nested::List(h) => {
                 let r = if FAST {
-                    self.fast_list(free, &h, pre)
+                    if LOOK && self.starts_with_container(&h) {
+                        self.list_of_containers(free, &h, pre)
+                    } else {
+                        self.fast_list::<false>(free, &h, pre)
+                    }
                 } else {
                     self.sequence(free, Sequence::List(&h), pre)
                 };
@@ -491,9 +549,9 @@ impl<'b, H: Host> State<'b, '_, H> {
     #[inline(never)]
     fn descend_any(&mut self, free: Free<'b>, v: Nested<H>, pre: u8) -> Step<'b> {
         if self.sink.flags & SLOW == 0 {
-            self.descend::<true>(free, v, pre)
+            self.descend::<true, true>(free, v, pre)
         } else {
-            self.descend::<false>(free, v, pre)
+            self.descend::<false, false>(free, v, pre)
         }
     }
 
@@ -553,16 +611,29 @@ impl<'b, H: Host> State<'b, '_, H> {
 
     /// At most the initial number of elements is written, so a callback that keeps appending
     /// cannot loop forever; a list that shrinks ends early. Without the options in [`SLOW`].
+    ///
+    /// `REST`: the list is open already, and `State::rest` says where to go on. This is a separate instance because the
+    /// speed of the loop depends on what else is in the function.
     #[inline(never)]
-    fn fast_list(&mut self, mut free: Free<'b>, list: &H::Held<host::List>, pre: u8) -> Step<'b> {
-        let n = self.host.list_len(list);
-        self.enter()?;
-        if n == 0 {
-            self.leave();
-            return self.sink.empty(free, pre, *b"[]");
+    fn fast_list<const REST: bool>(
+        &mut self,
+        mut free: Free<'b>,
+        list: &H::Held<host::List>,
+        pre: u8,
+    ) -> Step<'b> {
+        let (n, mut c, mut i);
+        if REST {
+            ((n, i), c) = (self.rest, pre);
+        } else {
+            n = self.host.list_len(list);
+            self.enter()?;
+            if n == 0 {
+                self.leave();
+                return self.sink.empty(free, pre, *b"[]");
+            }
+            free = self.sink.byte(free, pre)?;
+            (c, i) = (b'[', 0);
         }
-        free = self.sink.byte(free, pre)?;
-        let (mut c, mut i) = (b'[', 0);
         loop {
             // No foreign code runs between leaves, so until then the list needs no second look.
             let items = self.host.list_items(list);
@@ -583,7 +654,59 @@ impl<'b, H: Host> State<'b, '_, H> {
                     break (v, pre);
                 }
             };
-            free = self.descend::<true>(free, v, pre)?;
+            // More code here would make the loop slower for the items that it is meant for.
+            free = self.descend::<true, false>(free, v, pre)?;
+        }
+    }
+
+    #[inline(always)]
+    fn starts_with_container(&self, list: &H::Held<host::List>) -> bool {
+        match self.host.list_items(list) {
+            &[Some(item), ..] => self.host.container(item).is_some(),
+            _ => false,
+        }
+    }
+
+    /// [`State::fast_list`] for lists of lists and dicts. In deeply nested documents and in those with many small lists,
+    /// much of the time is spent between the items. Without the code for other items, the compiler has fewer registers
+    /// to save and fewer constants to prepare, and the test for a list comes first.
+    #[inline(never)]
+    fn list_of_containers(&mut self, mut free: Free<'b>, list: &H::Held<host::List>, pre: u8) -> Step<'b> {
+        let n = self.host.list_len(list);
+        self.enter()?;
+        free = self.sink.byte(free, pre)?;
+        let (mut c, mut i) = (b'[', 0);
+        loop {
+            let items = self.host.list_items(list);
+            let items = items.get(..n).unwrap_or(items);
+            let Some(&Some(item)) = items.get(i) else {
+                self.leave();
+                if c == b',' {
+                    return self.sink.byte(free, b']');
+                }
+                return self.sink.close(free, c, b']');
+            };
+            free = match self.host.container(item) {
+                Some(Value::List(r)) => {
+                    let h = self.host.hold(r);
+                    self.descend::<true, true>(free, Nested::List(h), c)?
+                }
+                Some(Value::Dict(r)) => {
+                    let h = self.host.hold(r);
+                    self.descend::<true, true>(free, Nested::Dict(h), c)?
+                }
+                Some(Value::Empty(text)) => {
+                    if self.sink.depth >= MAX_DEPTH {
+                        return self.sink.fail(Error::Depth);
+                    }
+                    self.sink.empty(free, c, text)?
+                }
+                _ => {
+                    self.rest = (n, i);
+                    return self.fast_list::<true>(free, list, c);
+                }
+            };
+            (c, i) = (b',', i + 1);
         }
     }
 
@@ -663,7 +786,7 @@ impl<'b, H: Host> State<'b, '_, H> {
                 Self::start::<ANY>(&self.host, &mut self.sink, free, value, colon)?
             };
             if let Some(v) = nested {
-                free = if FAST { self.descend::<true>(free, v, colon)? } else { self.descend_any(free, v, colon)? };
+                free = if FAST { self.descend::<true, true>(free, v, colon)? } else { self.descend_any(free, v, colon)? };
                 if self.host.dict_len(dict) != n {
                     return self.sink.fail(Error::DictResized);
                 }
@@ -783,10 +906,13 @@ impl<'b, H: Host> State<'b, '_, H> {
         Ok(())
     }
 
-    /// `key` becomes the value of an enum member. Passthrough options do not apply to keys.
+    /// `key` becomes the value of an enum member. Passthrough options do not apply to keys, and
+    /// NumPy objects cannot be keys.
     fn convert_key(&mut self, key: &mut H::Held<Any>) -> Result<Key<H>, Fail> {
-        const PASSTHROUGH: u32 =
-            flag::PASSTHROUGH_SUBCLASS | flag::PASSTHROUGH_DATETIME | flag::PASSTHROUGH_DATACLASS;
+        const NOT_FOR_KEYS: u32 = flag::PASSTHROUGH_SUBCLASS
+            | flag::PASSTHROUGH_DATETIME
+            | flag::PASSTHROUGH_DATACLASS
+            | flag::SERIALIZE_NUMPY;
         for _ in 0..=MAX_CHAIN {
             if let Some(s) = self.host.as_str(self.host.borrow(key)) {
                 return Ok(Key::Str(self.host.hold(s)));
@@ -800,7 +926,7 @@ impl<'b, H: Host> State<'b, '_, H> {
                 Value::HugeInt => Number::Huge,
                 Value::Float(v) => return self.push_text(Short::float(v).bytes()),
                 Value::Other => {
-                    let r = self.host.classify(key, self.sink.flags & !PASSTHROUGH);
+                    let r = self.host.classify(key, self.sink.flags & !NOT_FOR_KEYS);
                     match self.sink.check(r)? {
                         Kind::Str(s) => return Ok(Key::Str(s)),
                         Kind::Int(v) => v,
@@ -818,7 +944,7 @@ impl<'b, H: Host> State<'b, '_, H> {
                             self.release(h);
                             return self.sink.fail(Error::KeyKind);
                         }
-                        Kind::Dataclass | Kind::Fragment | Kind::Unknown => return self.sink.fail(Error::KeyKind),
+                        Kind::Dataclass | Kind::Fragment | Kind::Unknown | Kind::Numpy => return self.sink.fail(Error::KeyKind),
                         kind => {
                             let text = self.short(key, kind)?;
                             return self.push_text(text.unquoted());
@@ -913,8 +1039,27 @@ impl<'b, H: Host> State<'b, '_, H> {
 
     /* Everything that is not an exact basic type. */
 
-    #[inline(never)]
+    /// Two functions, so that nobody without the flag for NumPy pays for it.
+    #[inline(always)]
     fn other(&mut self, free: Free<'b>, obj: &H::Held<Any>, pre: u8) -> Step<'b> {
+        if self.sink.flags & flag::SERIALIZE_NUMPY != 0 {
+            self.scalar_or_classified(free, obj, pre)
+        } else {
+            self.classified(free, obj, pre)
+        }
+    }
+
+    /// Most NumPy scalars do not need to be classified.
+    #[inline(never)]
+    fn scalar_or_classified(&mut self, free: Free<'b>, obj: &H::Held<Any>, pre: u8) -> Step<'b> {
+        match self.host.scalar(self.host.borrow(obj)) {
+            Some(v) => self.sink.scalar(free, v, pre),
+            None => self.classified(free, obj, pre),
+        }
+    }
+
+    #[inline(never)]
+    fn classified(&mut self, free: Free<'b>, obj: &H::Held<Any>, pre: u8) -> Step<'b> {
         let kind = self.host.classify(obj, self.sink.flags);
         match self.sink.check(kind)? {
             Kind::Str(h) => {
@@ -958,11 +1103,47 @@ impl<'b, H: Host> State<'b, '_, H> {
                 r
             }
             Kind::Unknown => self.unknown(free, obj, pre),
+            Kind::Numpy => self.numpy(free, obj, pre),
             kind => {
                 let text = self.short(obj, kind)?;
                 self.sink.short(free, &text, pre)
             }
         }
+    }
+
+    #[inline(never)]
+    fn numpy(&mut self, free: Free<'b>, obj: &H::Held<Any>, pre: u8) -> Step<'b> {
+        let found = self.host.numpy(obj);
+        match self.sink.check(found)? {
+            Numpy::Scalar(v) => self.sink.scalar(free, v, pre),
+            Numpy::Array(h, units) => {
+                let r = self.array(free, obj, &h, units.as_ref(), pre);
+                if let Some(units) = units {
+                    self.release(units.dtype);
+                }
+                self.release(h);
+                r
+            }
+            Numpy::No => self.classified(free, obj, pre),
+        }
+    }
+
+    fn array(
+        &mut self,
+        free: Free<'b>,
+        obj: &H::Held<Any>,
+        array: &H::Held<host::Array>,
+        units: Option<&Units<H>>,
+        pre: u8,
+    ) -> Step<'b> {
+        let refusal = match self.host.array(array, units.map(|u| &u.dtype)) {
+            Ok(view) => return self.sink.array(free, &view, units.map(|u| (u.unit, u.multiple)), pre),
+            Err(refusal) => refusal,
+        };
+        if refusal == Refusal::ByteOrder || !self.host.has_default() {
+            return self.sink.fail(Error::Array(refusal));
+        }
+        self.unknown(free, obj, pre)
     }
 
     /// A date, time or UUID, in quotes.

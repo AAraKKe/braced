@@ -1,6 +1,6 @@
 //! The object graph being serialised, as seen by the traversal.
 use crate::out::Memory;
-use crate::time::{Date, Time};
+use crate::time::{Date, Time, Unit};
 use braced_simd::U8x16;
 
 /// An ASCII string with O(1) access to its last 16 bytes.
@@ -17,6 +17,8 @@ pub enum List {}
 pub enum Tuple {}
 pub enum Dict {}
 pub enum Str {}
+/// A NumPy array.
+pub enum Array {}
 
 /// Contents of a string that is not ASCII.
 pub enum Text<'q> {
@@ -31,7 +33,7 @@ pub enum Value<'q, H: Host + ?Sized + 'q> {
     Ascii(H::Ascii<'q>),
     Int(i64),
     /// 0: null, 1: true, 2: false.
-    Const(u8),
+    Const(u32),
     Float(f64),
     /// An empty container, as JSON. (Containers below may be empty, too.)
     Empty([u8; 2]),
@@ -64,6 +66,99 @@ pub enum Kind<H: Host + ?Sized> {
     Dataclass,
     Fragment,
     Unknown,
+
+    /// Only with the flag for NumPy objects. See [`Host::numpy`], which keeps what that takes out of
+    /// here: a larger `Kind` makes every object slower that needs one.
+    Numpy,
+}
+
+/// What a [`Kind::Numpy`] is.
+pub enum Numpy<H: Host + ?Sized> {
+    Scalar(Scalar),
+    /// With units if its elements are [`Dtype::Moment`]. See [`Host::array`].
+    Array(H::Held<Array>, Option<Units<H>>),
+    /// Something else after all. `classify` knows that from now on.
+    No,
+}
+
+/// The value of a NumPy scalar.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Scalar {
+    Bool(bool),
+    Int(i64),
+    Big(u64),
+    Float(f64),
+    Float32(f32),
+    /// A `datetime64`: a number of multiples of a unit.
+    Moment(i64, Unit, i32),
+}
+
+/// How the elements of an array of `datetime64` count.
+pub struct Units<H: Host + ?Sized> {
+    pub unit: Unit,
+    pub multiple: i32,
+    /// The data type of the array that this was read from.
+    pub dtype: H::Held<Any>,
+}
+
+/// Type of the elements of an array.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Dtype {
+    Bool,
+    I8,
+    I16,
+    I32,
+    I64,
+    U8,
+    U16,
+    U32,
+    U64,
+    F16,
+    F32,
+    F64,
+    /// `datetime64`
+    Moment,
+}
+impl Dtype {
+    /// In bytes.
+    pub const fn size(self) -> usize {
+        match self {
+            Dtype::Bool | Dtype::I8 | Dtype::U8 => 1,
+            Dtype::I16 | Dtype::U16 | Dtype::F16 => 2,
+            Dtype::I32 | Dtype::U32 | Dtype::F32 => 4,
+            Dtype::I64 | Dtype::U64 | Dtype::F64 | Dtype::Moment => 8,
+        }
+    }
+}
+
+/// The bytes of the elements of an array, in C order without gaps and in the byte order of this machine.
+///
+/// Not a slice, because other threads can write to the array at any time: NumPy does its work
+/// without the GIL. A copy does not change any more, so what was checked is what gets written.
+/// Every combination of bytes is a valid element.
+pub trait Elements: Copy {
+    /// Copies the bytes from `at` on. Panics if not all of them are in the array.
+    fn read(self, at: usize, to: &mut [u8]);
+}
+
+/// An array as it is now. `elements` has as many as `shape` tells, which do not exceed the address space.
+pub struct ArrayView<'q, H: Host + ?Sized + 'q> {
+    pub dtype: Dtype,
+    /// 1 to [`MAX_DIMENSIONS`] numbers.
+    pub shape: &'q [usize],
+    pub elements: H::Elements<'q>,
+}
+/// NumPy's own limit.
+pub const MAX_DIMENSIONS: usize = 64;
+
+/// Why an array cannot be written.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Refusal {
+    Dtype,
+    /// It has none.
+    Dimensions,
+    Contiguity,
+    ByteOrder,
 }
 
 pub enum Number {
@@ -154,6 +249,17 @@ pub enum Fields<H: Host + ?Sized> {
 /// }
 /// ```
 ///
+/// Nor can an array be read after something that may have changed its shape or freed its memory:
+///
+/// ```compile_fail,E0502
+/// use braced_core::host::{Any, Array, Elements, Host};
+/// fn bad<H: Host>(host: &mut H, array: &H::Held<Array>, arg: &H::Held<Any>) {
+///     let Ok(view) = host.array(array, None) else { return };
+///     let _ = host.call_default(arg);         // may run `array.resize(...)`
+///     view.elements.read(0, &mut [0; 8]);
+/// }
+/// ```
+///
 /// Treating one kind of object as another is a type error:
 ///
 /// ```compile_fail,E0308
@@ -170,6 +276,9 @@ pub trait Host {
     type Ascii<'q>: AsciiStr
     where
         Self: 'q;
+    type Elements<'q>: Elements
+    where
+        Self: 'q;
     /// Why a callback failed, or which object is not serialisable.
     type Error;
     /// Where the output goes.
@@ -178,6 +287,8 @@ pub trait Host {
     /* Cannot run foreign code. */
 
     fn value<'q>(&'q self, r: Self::Ref<'q, Any>) -> Value<'q, Self>;
+    /// The same if `r` is a list or a dict, and otherwise `None`. Finds out sooner than `value`.
+    fn container<'q>(&'q self, r: Self::Ref<'q, Any>) -> Option<Value<'q, Self>>;
     fn text<'q>(&'q self, r: Self::Ref<'q, Str>) -> Text<'q>;
     fn hold<'q, K>(&'q self, r: Self::Ref<'q, K>) -> Self::Held<K>;
     fn borrow<'q, K>(&'q self, h: &'q Self::Held<K>) -> Self::Ref<'q, K>;
@@ -204,6 +315,18 @@ pub trait Host {
     fn as_str<'q>(&'q self, r: Self::Ref<'q, Any>) -> Option<Self::Ref<'q, Str>>;
     /// The contents of `bytes`, or of a string (no subclasses).
     fn raw<'q>(&'q self, r: Self::Ref<'q, Any>) -> Option<Text<'q>>;
+    /// The value of a NumPy scalar. `None` for other objects, and for some scalars until `numpy` has
+    /// seen one of their type.
+    fn scalar<'q>(&'q self, r: Self::Ref<'q, Any>) -> Option<Scalar>;
+    /// `dtype`: that of the [`Units`], if the elements are [`Dtype::Moment`]. An array that has another
+    /// one by now is refused.
+    fn array<'q>(
+        &'q self,
+        array: &'q Self::Held<Array>,
+        dtype: Option<&Self::Held<Any>>,
+    ) -> Result<ArrayView<'q, Self>, Refusal>;
+    /// Whether [`Host::call_default`] has something to call.
+    fn has_default(&self) -> bool;
 
     /* May run foreign code. */
 
@@ -212,8 +335,9 @@ pub trait Host {
     /// Stores the UTF-8 form of a string that is not ASCII in the string itself, so that
     /// [`Host::text`] returns that from now on. Not for strings with surrogates. Without effect if memory runs out.
     fn cache_utf8(&mut self, s: &Self::Held<Str>);
-    /// What a [`Value::Other`] is, under the `PASSTHROUGH_*` bits of `flags`.
+    /// What a [`Value::Other`] is, under the `PASSTHROUGH_*` and `SERIALIZE_NUMPY` bits of `flags`.
     fn classify(&mut self, obj: &Self::Held<Any>, flags: u32) -> Result<Kind<Self>, Self::Error>;
+    fn numpy(&mut self, obj: &Self::Held<Any>) -> Result<Numpy<Self>, Self::Error>;
     fn call_default(&mut self, obj: &Self::Held<Any>) -> Result<Self::Held<Any>, Self::Error>;
     /// Of a [`Kind::Enum`].
     fn enum_value(&mut self, obj: &Self::Held<Any>) -> Result<Self::Held<Any>, Self::Error>;

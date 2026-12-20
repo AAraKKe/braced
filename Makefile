@@ -47,6 +47,7 @@ LOCK := uv pip compile -q pyproject.toml --universal --python-version 3.10 --gen
 locks:
 	$(LOCK) --group build --only-binary :all: --emit-build-options -o tools/ci/requirements-build.txt
 	$(LOCK) --group test -o tools/ci/requirements-test.txt
+	$(LOCK) --group numpy1 --only-binary :all: --emit-build-options -o tools/ci/requirements-numpy1.txt
 
 .PHONY: build data test test-slow asan test-asan test-rust rust wheel sdist bench locks clean
 

@@ -1,7 +1,7 @@
 """braced: a fast, small, hardened JSON library for CPython.
 
 The interface is orjson's: ``dumps``, ``loads``, ``Fragment``, ``JSONEncodeError``,
-``JSONDecodeError`` and the ``OPT_*`` flags. NumPy objects are not supported.
+``JSONDecodeError`` and the ``OPT_*`` flags.
 """
 
 import os as _os
