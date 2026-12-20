@@ -108,15 +108,29 @@ BR_INLINE const uint8_t *br_skip_plain(const uint8_t *s, const uint8_t *lim)
 
 /* The same for a run that may be long. On EPYC 9V45 the speed of the loop above depends on where it is in the code of
  * the parser: padding in front of it, without any other change, made strings of 1200 bytes take a third longer. So on
- * x86-64 a function of its own, which takes 64 bytes at a time, goes on after BR_RUN_NEAR bytes from s. */
+ * x86-64 there is no loop in the parser: the first 64 bytes are looked at one step after the other, and a function of
+ * its own does the rest, and everything near the end of the input. */
 #if BR_SSE
-#define BR_RUN_NEAR 128
 const uint8_t *br_skip_plain_long(const uint8_t *s, const uint8_t *lim);
 BR_INLINE const uint8_t *br_skip_run(const uint8_t *s, const uint8_t *lim)
 {
-    const uint8_t *const near = lim - s > BR_RUN_NEAR ? s + BR_RUN_NEAR : lim;
-    const uint8_t *const q = br_skip_plain(s, near);
-    return BR_LIKELY(q != near || near == lim) ? q : br_skip_plain_long(q, lim);
+    if (BR_LIKELY(lim - s >= 64)) {
+        uint64_t m;
+        if ((m = br_special_mask(br_vload(s))) != 0) {
+            return s + br_vfirst(m);
+        }
+        if ((m = br_special_mask(br_vload(s + 16))) != 0) {
+            return s + 16 + br_vfirst(m);
+        }
+        if ((m = br_special_mask(br_vload(s + 32))) != 0) {
+            return s + 32 + br_vfirst(m);
+        }
+        if ((m = br_special_mask(br_vload(s + 48))) != 0) {
+            return s + 48 + br_vfirst(m);
+        }
+        s += 64;
+    }
+    return br_skip_plain_long(s, lim);
 }
 #else
 #define br_skip_run br_skip_plain
