@@ -46,7 +46,6 @@ unsafe extern "C" {
     pub fn PyType_IsSubtype(a: *mut Type, b: *mut Type) -> c_int;
     pub fn PyImport_ImportModule(name: *const c_char) -> Ptr;
     pub fn PyImport_GetModule(name: Ptr) -> Ptr;
-    pub fn PyCapsule_Import(name: *const c_char, no_block: c_int) -> *mut c_void;
     pub fn Py_EnterRecursiveCall(what: *const c_char) -> c_int;
     pub fn Py_LeaveRecursiveCall();
     pub fn PyBytes_FromStringAndSize(p: *const c_char, n: isize) -> Ptr;

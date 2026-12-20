@@ -153,16 +153,19 @@ fn find() -> Result<Option<(usize, usize)>, NoMemory> {
         fn pthread_getattr_np(t: c_ulong, attr: *mut Attr) -> c_int;
         fn pthread_attr_getstack(attr: *const Attr, addr: *mut *mut c_void, size: *mut usize) -> c_int;
         fn pthread_attr_destroy(attr: *mut Attr) -> c_int;
+        safe fn __errno_location() -> *mut c_int;
     }
     let mut attr: Attr = [0; 16];
     let (mut addr, mut size) = (core::ptr::null_mut(), 0);
-    // SAFETY: the calling thread exists, `attr` is larger than the type, and it is only read and
-    // destroyed after it has been filled in.
+    // SAFETY: the calling thread exists and has an `errno`, `attr` is larger than the type, and it is
+    // only read and destroyed after it has been filled in.
     unsafe {
+        // For the main thread, glibc reads a file, and if that fails, only `errno` may say why. What an
+        // earlier call has left there says nothing.
+        *__errno_location() = 0;
         let r = pthread_getattr_np(pthread_self(), &mut attr);
         if r != 0 {
-            // For the main thread, glibc reads a file, and if that fails, only `errno` may say why.
-            let no_memory = r == ENOMEM || std::io::Error::last_os_error().raw_os_error() == Some(ENOMEM);
+            let no_memory = r == ENOMEM || *__errno_location() == ENOMEM;
             return if no_memory { Err(NoMemory) } else { Ok(None) };
         }
         let r = pthread_attr_getstack(&attr, &mut addr, &mut size);

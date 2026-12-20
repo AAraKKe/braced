@@ -71,6 +71,13 @@ Py_EXPORTED_SYMBOL void *realloc(void *p, size_t n)
 {
     return fail_now() ? NULL : REAL(void *(*)(void *, size_t), realloc)(p, n);
 }
+#ifndef __GLIBC__
+/* musl's own refuses everything if only the others are replaced. posix_memalign calls it. */
+Py_EXPORTED_SYMBOL void *aligned_alloc(size_t align, size_t n)
+{
+    return fail_now() ? NULL : REAL(void *(*)(size_t, size_t), aligned_alloc)(align, n);
+}
+#endif
 #else
 static void *h_malloc(void *ctx, size_t n)
 {

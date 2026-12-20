@@ -4,7 +4,6 @@ use crate::dumps::{Local, TOO_DEEP};
 use crate::stack;
 use crate::object::numpy::{Data, Found, Types};
 use crate::object::{Ascii, BytesMemory, DateTimeTypes, Exc, Gil, Moment, NoMemory, Once, Owned, Ref, Subclass};
-use core::ffi::CStr;
 use core::fmt::{self, Write};
 use std::borrow::Cow;
 use braced_core::flag;
@@ -28,12 +27,36 @@ pub struct Known {
     names: Names,
 }
 
+/// What `find` gives for 0, 1, and so on. `None`: a Python exception is set, and what had been found
+/// is released.
+fn all<const N: usize>(gil: &mut Gil, mut find: impl FnMut(&mut Gil, usize) -> Option<Owned<Any>>) -> Option<[Owned<Any>; N]> {
+    let mut found = [const { None }; N];
+    for i in 0..N {
+        found[i] = find(gil, i);
+        if found[i].is_none() {
+            discard_all(gil, found.into_iter().flatten());
+            return None;
+        }
+    }
+    Some(found.map(|v| v.expect("checked above")))
+}
+
+/// Releases them. A current exception stays.
+fn discard_all(gil: &mut Gil, objects: impl IntoIterator<Item = Owned<Any>>) {
+    let e = gil.take_error();
+    objects.into_iter().for_each(|v| gil.discard(v));
+    if let Some(e) = e {
+        gil.raise_again(e);
+    }
+}
+
 macro_rules! names {
     ($($field:ident = $text:literal,)*) => {
         struct Names { $($field: Owned<Any>,)* }
         impl Names {
             fn new(gil: &mut Gil) -> Option<Self> {
-                Some(Names { $($field: gil.intern($text)?,)* })
+                let [$($field),*] = all(gil, |gil, i| gil.intern([$($text),*][i]))?;
+                Some(Names { $($field),* })
             }
             fn into_array(self) -> [Owned<Any>; [$($text),*].len()] {
                 [$(self.$field),*]
@@ -55,6 +78,7 @@ names! {
     field_type = c"_field_type",
     field = c"_FIELD",
     datetime = c"_datetime",
+    datetime_capi = c"datetime_CAPI",
     dtype = c"dtype",
     str = c"str",
 }
@@ -68,8 +92,8 @@ struct Lazy {
 }
 
 impl Lazy {
-    fn new(gil: &mut Gil, module: &CStr, attr: &CStr) -> Option<Self> {
-        Some(Lazy { module: gil.intern(module)?, attr: gil.intern(attr)?, value: Once::new() })
+    fn new(module: Owned<Any>, attr: Owned<Any>) -> Self {
+        Lazy { module, attr, value: Once::new() }
     }
     #[inline(always)]
     fn get(&self, gil: &mut Gil) -> Result<Option<&Owned<Any>>, NoMemory> {
@@ -85,15 +109,17 @@ impl Lazy {
     fn find(&self, gil: &mut Gil) -> Result<Option<&Owned<Any>>, NoMemory> {
         let Some(module) = gil.imported(&self.module)? else { return Ok(None) };
         let value = gil.get_attr(&module, &self.attr);
-        gil.discard(module);
-        match value {
+        let failed = match value {
             Some(v) => {
                 if let Err(v) = self.value.set(gil, v) {
                     gil.discard(v);
                 }
+                Ok(())
             }
-            None => gil.forgive()?, // still being imported
-        }
+            None => gil.forgive(), // still being imported
+        };
+        gil.discard(module);
+        failed?;
         Ok(self.value.get(gil))
     }
 }
@@ -110,35 +136,56 @@ impl Known {
     fn find_datetime(&self, gil: &mut Gil) -> Result<Option<&DateTimeTypes>, NoMemory> {
         // the module that has the types; `datetime` itself may still be in the middle of its import
         let Some(module) = gil.imported(&self.names.datetime)? else { return Ok(None) };
-        gil.discard(module);
-        match gil.datetime_types() {
+        let capsule = gil.get_attr(&module, &self.names.datetime_capi);
+        let types = capsule.as_ref().and_then(|c| gil.datetime_types(c));
+        let failed = match types {
             Some(v) => {
                 if let Err(v) = self.datetime.set(gil, v) {
                     v.into_array().into_iter().for_each(|v| gil.discard(v));
                 }
+                Ok(())
             }
-            None => gil.forgive()?, // a Python version of the module
-        }
+            None => gil.forgive(), // a Python version of the module
+        };
+        capsule.into_iter().chain([module]).for_each(|v| gil.discard(v));
+        failed?;
         Ok(self.datetime.get(gil))
     }
 
     /// `None`: a Python exception is set.
     pub fn new(gil: &mut Gil) -> Option<Self> {
         let names = Names::new(gil)?;
+        let Some([encode_error, fragment, uuid, uuid_type, enum_, enum_meta]) = Self::others(gil) else {
+            discard_all(gil, names.into_array());
+            return None;
+        };
+        Some(Known {
+            local: Local::new(),
+            encode_error,
+            fragment,
+            datetime: Once::new(),
+            uuid: Lazy::new(uuid, uuid_type),
+            enum_meta: Lazy::new(enum_, enum_meta),
+            numpy: Types::new(),
+            regular_field: Once::new(),
+            names,
+        })
+    }
+    /// Two types, and the names for the two `Lazy`. `None`: a Python exception is set.
+    fn others(gil: &mut Gil) -> Option<[Owned<Any>; 6]> {
         // one exception type and one Fragment type for both extension modules
         let module = gil.import(c"braced._braced")?;
-        let mut get = |name| {
-            let name = gil.intern(name)?;
+        let found = all(gil, |gil, i| {
+            let name = gil.intern([c"JSONEncodeError", c"Fragment", c"uuid", c"UUID", c"enum", c"EnumMeta"][i])?;
+            if i >= 2 {
+                return Some(name);
+            }
             let v = gil.get_attr(&module, &name);
-            gil.discard(name);
+            discard_all(gil, [name]);
             v
-        };
-        let (encode_error, fragment) = (get(c"JSONEncodeError")?, get(c"Fragment")?);
-        gil.discard(module);
-        let uuid = Lazy::new(gil, c"uuid", c"UUID")?;
-        let enum_meta = Lazy::new(gil, c"enum", c"EnumMeta")?;
-        let local = Local::new();
-        Some(Known { local, encode_error, fragment, datetime: Once::new(), uuid, enum_meta, numpy: Types::new(), regular_field: Once::new(), names })
+        });
+        discard_all(gil, [module]);
+        found
     }
 
     pub fn release(self, gil: &mut Gil) {
@@ -500,11 +547,19 @@ impl Host for PyHost {
             self.gil.discard(dtype);
             return Err(e);
         };
-        let units = match text.borrow(&self.gil).as_str().and_then(Ref::text) {
-            Some(Text::Utf8(s)) => units(s),
-            _ => None,
+        let units = match text.borrow(&self.gil).as_str().map(Ref::text) {
+            Some(Some(Text::Utf8(s))) => Ok(units(s)),
+            Some(None) => Err(NoMemory),
+            _ => Ok(None),
         };
         self.gil.discard(text);
+        let units = match units {
+            Ok(units) => units,
+            Err(NoMemory) => {
+                self.gil.discard(dtype);
+                return Err(HostError::Memory);
+            }
+        };
         let units = match units {
             Some((unit, multiple)) => Some(Units { unit, multiple, dtype }),
             None => {

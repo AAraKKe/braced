@@ -842,12 +842,14 @@ impl Gil {
         Ok(m)
     }
 
-    pub fn datetime_types(&mut self) -> Option<DateTimeTypes> {
-        self.settle();
-        // SAFETY: attached. The capsule holds a `PyDateTime_CAPI` that lives forever, whose first
-        // members are references to these objects (R3).
+    /// From the capsule that `datetime` has for C code. `PyCapsule_Import` would get it, too, but makes
+    /// an `ImportError` of whatever goes wrong. `None`: a Python exception is set.
+    pub fn datetime_types(&mut self, capsule: &Owned<Any>) -> Option<DateTimeTypes> {
+        let at = self.settle();
+        // SAFETY: R2. The name says that a capsule holds a `PyDateTime_CAPI`, whose first members are
+        // references to these objects (R3). The capsule is alive until they have been copied.
         unsafe {
-            let api = PyCapsule_Import(c"datetime.datetime_CAPI".as_ptr(), 0).cast::<DateTimeApi>();
+            let api = PyCapsule_GetPointer(capsule.ptr(&at), c"datetime.datetime_CAPI".as_ptr()).cast::<DateTimeApi>();
             let own = |p| Ref::<Any>::new(p).map(Ref::to_owned);
             let DateTimeApi { date, datetime, time, delta, utc, .. } = *api.as_ref()?;
             Some(DateTimeTypes {

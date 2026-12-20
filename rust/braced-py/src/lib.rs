@@ -130,7 +130,12 @@ unsafe extern "C" fn create(_spec: Ptr, _def: *mut ModuleDef) -> Ptr {
         let cause = gil.take_error();
         match host::format(format_args!("braced._dumps_rs was built for a different Python ({what})")) {
             Ok(text) => gil.raise(Exc::Import, &text, cause),
-            Err(_) => gil.raise_no_memory(),
+            Err(_) => {
+                if let Some(cause) = cause {
+                    gil.discard(cause);
+                }
+                gil.raise_no_memory();
+            }
         }
         return null_mut();
     }

@@ -763,14 +763,14 @@ pub unsafe fn PyImport_ImportModule(name: *const c_char) -> Ptr {
 pub unsafe fn PyImport_GetModule(name: Ptr) -> Ptr {
     unsafe {
         match &*text(name) {
-            "_datetime" => other(),
+            "_datetime" => instance(&raw mut OtherType, &[("datetime_CAPI", method(|_| datetime_capi()))]),
             "uuid" => instance(&raw mut OtherType, &[("UUID", object(&raw mut UuidType))]),
             "enum" => instance(&raw mut OtherType, &[("EnumMeta", object(&raw mut EnumMeta))]),
             _ => null_mut(),
         }
     }
 }
-pub unsafe fn PyCapsule_Import(_: *const c_char, _: c_int) -> *mut c_void {
+unsafe fn datetime_capi() -> Ptr {
     struct Api(#[allow(dead_code)] DateTimeApi);
     // SAFETY: never written.
     unsafe impl Sync for Api {}
@@ -782,7 +782,7 @@ pub unsafe fn PyCapsule_Import(_: *const c_char, _: c_int) -> *mut c_void {
         tzinfo: null_mut(),
         utc: &raw mut Utc,
     });
-    (&raw const API).cast_mut().cast()
+    unsafe { instance(&raw mut OtherType, &[("pointer", method(|_| (&raw const API).cast_mut().cast()))]) }
 }
 
 pub unsafe fn Py_EnterRecursiveCall(_: *const c_char) -> c_int {
