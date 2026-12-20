@@ -263,6 +263,46 @@ def test_text_of_every_width_everywhere():
                     dumps(v, option=o)
 
 
+def test_every_kind_next_to_every_other():
+    """The loops over lists and dicts decide for each value what it is; nothing is left over from the one before."""
+    kinds = [None, True, False, 0, 1, -1, 2**63, 0.0, 1.5, "", "a", "\u00e9", [], {}, (), [None], {"k": True}, (False,)]
+    for option in (0, braced.OPT_INDENT_2):
+        indent, separators = (2, (",", ": ")) if option else (None, (",", ":"))
+        for a, b in itertools.product(kinds, repeat=2):
+            for doc in ([a, b, a], {"x": a, "y": b, "z": a}, (b, a)):
+                want = json.dumps(doc, indent=indent, separators=separators, ensure_ascii=False).encode()
+                assert dumps(doc, option=option) == want, doc
+        # the same with types that are only found after all of these; the text is that of the value
+        sub = [type("S", (t,), {})(v) for t, v in [(int, 1), (int, 0), (str, "s"), (list, [1]), (dict, {"a": 1})]]
+        objects = [*sub, datetime.date(2020, 1, 2), uuid.UUID(int=1), enum.Enum("E", {"A": True}).A, object()]
+        default = {datetime.date: str, uuid.UUID: str, object: lambda o: None}
+        plain = lambda o: o.value if isinstance(o, enum.Enum) else default.get(type(o), lambda o: o)(o)  # noqa: E731
+        for a, b in itertools.product(kinds, objects):
+            for doc in ([a, b, a, b], {"x": b, "y": a, "z": b}):
+                want = json.dumps(doc, indent=indent, separators=separators, ensure_ascii=False, default=plain).encode()
+                assert dumps(doc, option=option, default=lambda o: None) == want, doc
+        number = type("F", (float,), {})(1.5)  # not written as a float, as in orjson
+        assert json.loads(dumps([None, number, True, number], option=option, default=repr)) == [None, "1.5", True, "1.5"]
+        keys = {None: 1, True: 2, False: 3}
+        want = json.dumps(keys, indent=indent, separators=separators).encode()
+        assert dumps(keys, option=option | braced.OPT_NON_STR_KEYS) == want
+        constants = random.Random(1).choices([None, True, False], k=5000)
+        assert dumps(constants, option=option) == json.dumps(constants, indent=indent, separators=separators).encode()
+
+
+def test_floats_with_16_and_17_digits():
+    """Which of the two a float needs decides about the last digit and the zeros before it."""
+    rng = random.Random(2)
+    values = [1.0000000000000002, 1.1, 0.3, 0.1 + 0.2, 1e16, 1e15, 123456789012345680.0, 5e-324, 1.7976931348623157e308, 1e22, 1e23]
+    values += [rng.uniform(-1, 1) * 10.0 ** rng.randrange(-8, 18) for _ in range(20000)]
+    values += [round(v, 3) for v in values[:5000]]
+    assert json.loads(dumps(values)) == values
+    for v in values:
+        text = dumps(v).decode()
+        digits = lambda t: t.lower().split("e")[0].replace(".", "").replace("-", "").strip("0")  # noqa: E731
+        assert digits(text) == digits(repr(v)), v
+
+
 def test_strict_integer():
     top = (1 << 53) - 1
     assert dumps([top, -top], option=braced.OPT_STRICT_INTEGER) == b"[%d,%d]" % (top, -top)
