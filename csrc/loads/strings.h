@@ -57,9 +57,14 @@ BR_INLINE PyObject *br_str_ascii(const uint8_t *s, size_t n)
 #if BR_SIMD
 /* Set where the byte ends a plain ASCII run: '"', '\\', control characters and anything
  * non-ASCII. */
+BR_INLINE br_v16 br_special(br_v16 v)
+{
+    return br_vor(br_vcontrol_or_high(v), br_vor(br_veq(v, '"'), br_veq(v, '\\')));
+}
+
 BR_INLINE uint64_t br_special_mask(br_v16 v)
 {
-    return br_vmask(br_vor(br_vcontrol_or_high(v), br_vor(br_veq(v, '"'), br_veq(v, '\\'))));
+    return br_vmask(br_special(v));
 }
 #endif
 
@@ -100,5 +105,21 @@ BR_INLINE const uint8_t *br_skip_plain(const uint8_t *s, const uint8_t *lim)
     }
     return s;
 }
+
+/* The same for a run that may be long. On EPYC 9V45 the speed of the loop above depends on where it is in the code of
+ * the parser: padding in front of it, without any other change, made strings of 1200 bytes take a third longer. So on
+ * x86-64 a function of its own, which takes 64 bytes at a time, goes on after BR_RUN_NEAR bytes from s. */
+#if BR_SSE
+#define BR_RUN_NEAR 128
+const uint8_t *br_skip_plain_long(const uint8_t *s, const uint8_t *lim);
+BR_INLINE const uint8_t *br_skip_run(const uint8_t *s, const uint8_t *lim)
+{
+    const uint8_t *const near = lim - s > BR_RUN_NEAR ? s + BR_RUN_NEAR : lim;
+    const uint8_t *const q = br_skip_plain(s, near);
+    return BR_LIKELY(q != near || near == lim) ? q : br_skip_plain_long(q, lim);
+}
+#else
+#define br_skip_run br_skip_plain
+#endif
 
 #endif
