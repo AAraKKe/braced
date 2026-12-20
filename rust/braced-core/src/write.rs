@@ -313,11 +313,7 @@ impl<'b, H: Host> Sink<'b, H> {
                 put_i64(t, 1, v)
             }),
             Value::Const(i) => token!(out, free, 9, |t| put_const(t, pre, i)),
-            Value::Float(v) if IN != LIST => token!(out, free, 1 + MAX_FLOAT, |t| {
-                let [p, t @ ..] = t;
-                *p = pre;
-                1 + float(t, v)
-            }),
+            Value::Float(v) if IN != LIST => token!(out, free, 1 + MAX_FLOAT, |t| float(t, pre, v)),
             Value::Float(v) => token!(out, free, 1 + MAX_FLOAT, |t| put_float(t, pre, v)),
             Value::Empty(text) => {
                 if self.depth >= MAX_DEPTH {
@@ -357,11 +353,7 @@ impl<'b, H: Host> Sink<'b, H> {
 
     #[inline(never)]
     pub fn float(&mut self, free: Free<'b>, v: f64, pre: u8) -> Step<'b> {
-        Ok(token!(self.out, free, 1 + MAX_FLOAT, |t| {
-            let [p, t @ ..] = t;
-            *p = pre;
-            1 + float(t, v)
-        }))
+        Ok(token!(self.out, free, 1 + MAX_FLOAT, |t| put_float(t, pre, v)))
     }
 
     #[inline(never)]

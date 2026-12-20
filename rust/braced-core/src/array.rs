@@ -4,7 +4,7 @@ use core::cell::Cell;
 
 use crate::Aligned;
 use crate::decimals::decimal;
-use crate::float::{MAX_FLOAT, put_float, put_float32};
+use crate::float::{MAX_FLOAT, put_element, put_float32};
 use crate::host::{ArrayView, Dtype, Elements, Host, MAX_DIMENSIONS};
 use crate::int::{put_i64, put_u64, put_u64_large};
 use crate::out::{Fail, Free, Step, put, token};
@@ -88,7 +88,7 @@ impl Number64 for f64 {
     const SPECIAL_ROW: usize = 8;
     #[inline(always)]
     fn put(self, t: &mut [u8], pre: u8) -> usize {
-        put_float(t, pre, self)
+        put_element(t, pre, self)
     }
     #[inline(always)]
     fn special(self) -> bool {
