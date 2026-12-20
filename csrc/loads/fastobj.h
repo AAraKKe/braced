@@ -105,6 +105,9 @@ extern int br_fast_gc;
  * active features, *off a new read-only mapping of the other names to the reason. Returns 0,
  * or -1 with an exception set (out of memory only). */
 int br_fastobj_init(PyObject **on, PyObject **off);
+/* Whether the release this was built with is listed for this system: 1 or 0, or -1 if no feature is compiled in. A
+ * wheel built with another one has every feature off wherever it is installed; tools/test_installed.py fails then. */
+int br_built_with_tested_release(void);
 void br_fastobj_release(void); /* everything off, back to the initial state */
 
 /* ---- lists ---------------------------------------------------------------- */

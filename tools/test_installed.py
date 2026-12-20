@@ -4,6 +4,9 @@
 
 On a CPython release that csrc/loads/fastobj.h does not list, the direct construction of objects is
 off. The loads tests then run a second time with it on: if they pass, the release can be listed.
+
+Fails if the wheel was built with a release that is not listed for its system: then it has every fast
+path off wherever it is installed.
 """
 import os
 import platform
@@ -33,7 +36,9 @@ def main():
         sys.exit(f"{where} is the source tree")
     core = braced._braced
     print(f"{where.parent}\n{platform.platform()} {platform.machine()}, Python {sys.version}\n"
-          f"fast objects {core.fast_objects}, off {dict(core.fast_objects_off)}", flush=True)
+          f"fast objects {core.fast_objects}, off {dict(core.fast_objects_off)}\n"
+          f"built with {core.built_with:#010x}, listed as tested: {core.built_with_tested_release}", flush=True)
+    unlisted = core.built_with_tested_release is False
     # `make test` covers the tests that rebuild the C module. Here they would take most of the time.
     os.environ["BRACED_INSTALLED_ONLY"] = "1"
     tests = ["-m", "pytest", "-q", "-rs", "-p", "no:cacheprovider", "-n", "auto"]
@@ -42,7 +47,10 @@ def main():
         both = [str(p.relative_to(ROOT)) for name in ("loads", "dumps") for p in sorted(ROOT.glob(f"tests/**/test_{name}*.py"))]
         failed |= run(*tests, *both, BRACED_UNTESTED_OBJECTS="1")
     failed |= run("tools/run_orjson_suite.py", "-q")
-    sys.exit(failed)
+    if unlisted:
+        print("This wheel was built with a CPython release that csrc/loads/fastobj.h does not list for this system, so every "
+              "fast path is off in it. List the release (docs/building.md) or build with a listed one.", flush=True)
+    sys.exit(failed or unlisted)
 
 
 if __name__ == "__main__":

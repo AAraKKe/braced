@@ -53,6 +53,18 @@ def test_every_supported_version_has_releases_in_header():
     assert list(TESTED) == [(3, minor) for minor in range(10, 16)]
 
 
+def test_release_of_the_build():
+    """Which release the module was built with, and whether that is listed. tools/test_installed.py relies on it."""
+    built = braced._braced.built_with
+    assert built >> 16 == sys.hexversion >> 16
+    if not supported() or os.environ.get("BRACED_EXPECT_NO_FAST"):
+        assert braced._braced.built_with_tested_release is None
+        return
+    level, micro = built & 0xF0, built >> 8 & 0xFF
+    listed = level == 0xF0 and any(first <= micro <= last for first, last in TESTED.get(V[:2], ()))
+    assert braced._braced.built_with_tested_release is listed
+
+
 def is_tested():
     return V.releaselevel == "final" and any(first <= V.micro <= last for first, last in TESTED.get(V[:2], ()))
 
@@ -182,6 +194,8 @@ def test_running_on_the_incremental_collector():
 def test_built_for_an_untested_release():
     lib = build_variant("untested", "BR_TESTED_RELEASES={1,2}")
     assert state(lib) == ((), reasons("untested version"))
+    built = run_variant(lib, ["-c", "import braced; print(braced._braced.built_with_tested_release)"])
+    assert built.strip() == "False"
     assert state(lib, BRACED_UNTESTED_OBJECTS="1")[0] == supported()
 
 

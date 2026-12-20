@@ -296,6 +296,10 @@ A release that was tested only on some systems goes into a list of its own, like
 The versions in step 1 are examples. CI does part of step 3 by itself: on an unlisted release,
 `tools/test_installed.py` runs the tests of `loads` and `dumps` a second time with `BRACED_UNTESTED_OBJECTS=1`.
 
+The release that a wheel is built with must be listed for its system as well: otherwise every fast path is off in that wheel,
+wherever it is installed. `braced._braced.built_with` and `built_with_tested_release` say which release that was and whether it
+is listed, and `tools/test_installed.py`, which CI runs on every wheel, fails if it is not.
+
 ### A new minor version
 
 A new minor version, for example 3.16, needs more than an entry in the list:
