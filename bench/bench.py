@@ -1,27 +1,17 @@
 #!/usr/bin/env python
-"""braced benchmark harness.
+"""Compares JSON libraries, or two builds of braced, on `loads` and `dumps`.
 
-Compares JSON libraries on `loads` and `dumps` over real-world fixtures and
-synthetic shapes. The baseline is orjson; ratios are reported as
-`baseline_time / library_time`, so 1.30 means "30% more throughput than orjson".
+    python bench/bench.py                              # braced against orjson
+    python bench/bench.py --base ../main/src           # and against another build of braced
+    python bench/bench.py --libs orjson,braced,json --ops loads --filter twitter --json build/run.json
 
-Method:
-  * every (fixture, operation) is calibrated so one batch takes ~TARGET_BATCH_S
-  * libraries are measured round-robin, ROUNDS times, to spread thermal/drift
-  * the reported time is the minimum batch (least-noise estimator); the median
-    is recorded too so noisy runs are visible
-  * before timing, outputs are cross-checked against the stdlib `json` module
-  * `dumps` gives every library its own private copy of the object graph, and
-    `dumps_fresh` serializes objects that have never been serialized before.
-    This matters for non-ASCII text: orjson stores a UTF-8 copy inside each str
-    it serializes, so with a shared object every library measured after orjson
-    would be handed pre-encoded strings, and repeated calls on one object
-    understate the cost of the first call, which is the common real-world case.
+This process prepares the documents and starts the processes that measure, one after the other. The
+first of them checks every library against Python's `json` and finds out how many calls a batch
+needs. Each of the others measures all cases and gives one value per case; the error bars come from
+the differences between these processes. docs/benchmarks.md explains the method, stats.py computes.
 
-Usage:
-  python bench/bench.py                       # braced and orjson
-  python bench/bench.py --libs orjson,braced,json --ops loads --filter twitter
-  python bench/bench.py --json build/run.json
+Every library runs in a slot of its own, as a copy of its files that is loaded separately. orjson and
+braced have a second slot each, the control: a library measured against itself must come out as 1.
 
 Needs the documents that tools/fetch_test_data.py downloads.
 """
@@ -31,24 +21,33 @@ from __future__ import annotations
 import argparse
 import gc
 import importlib
+import importlib.util
 import json
-import math
 import os
 import platform
 import random
 import re
+import shutil
 import statistics
 import subprocess
 import sys
+import tempfile
 import time
+import zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DATA = os.path.join(HERE, "data")
 
 BASELINE = "orjson"
+CANDIDATE = "braced"
+OLD = "base"                # the slot of --base
+CONTROL = " (control)"
 OPS = ("loads", "dumps", "dumps_fresh")
-TARGET_BATCH_S = 0.02
-ROUNDS = 25
+# Time of a batch of the fastest library, in ns; the others make the same number of calls. Building
+# the objects for `dumps_fresh` takes many times longer than the batch itself.
+BATCH_NS = {"loads": 10_000_000, "dumps": 10_000_000, "dumps_fresh": 4_000_000}
+PROCESSES = 12
+ROUNDS = 5
 
 
 # --------------------------------------------------------------------------
@@ -122,230 +121,355 @@ def load_fixtures():
 
 
 # --------------------------------------------------------------------------
-# libraries
+# the machine
 # --------------------------------------------------------------------------
+
+# Parts of the instruction set that JSON libraries use or that tell processors apart.
+FLAGS = ("sse4_2", "avx", "avx2", "bmi2", "avx512f", "avx512bw", "avx512vl", "avx512_vbmi", "avx512_vbmi2",
+         "erms", "fsrm", "asimd", "asimddp", "sve", "sve2", "FEAT_DotProd", "FEAT_SHA3", "FEAT_SVE", "FEAT_SME")
+
+
+def _output(*command):
+    try:
+        return subprocess.run(command, capture_output=True, text=True, env={**os.environ, "LC_ALL": "C"}).stdout
+    except OSError:
+        return ""
+
 
 def processor():
     """Its name, because CI runs on whatever machine is free. "" if unknown."""
     if sys.platform == "darwin":
-        command, pattern = ["sysctl", "-n", "machdep.cpu.brand_string"], r"(.+)"
-    else:
-        command, pattern = ["lscpu"], r"Model name:\s*(.+)"
-    try:
-        out = subprocess.run(command, capture_output=True, text=True, env={**os.environ, "LC_ALL": "C"}).stdout
-    except OSError:
-        return ""
-    found = re.search(pattern, out)
+        return _output("sysctl", "-n", "machdep.cpu.brand_string").strip()
+    found = re.search(r"Model name:\s*(.+)", _output("lscpu"))
     return found[1].strip() if found else ""
 
 
-def load_libs(names):
-    libs = {}
-    for n in names:
-        if n == "json":
-            libs[n] = (
-                json.loads,
-                lambda o: json.dumps(o, ensure_ascii=False, separators=(",", ":")).encode(),
-                platform.python_version(),
-            )
-            continue
-        if n == "pydantic_core":
-            try:
-                import pydantic_core as pc
-            except ImportError as e:
-                print(f"# skipping {n}: {e}", file=sys.stderr)
-                continue
-            libs[n] = (pc.from_json, pc.to_json, pc.__version__)
-            continue
-        if n == "braced_c":  # braced with the C dumps, whatever `braced.dumps` points at
-            try:
-                m = importlib.import_module("braced._braced")
-                libs[n] = (m.loads, m.dumps, m.__version__)
-            except (ImportError, AttributeError) as e:  # only `make build` includes the C dumps
-                print(f"# skipping {n}: {e}", file=sys.stderr)
-            continue
-        try:
-            m = importlib.import_module(n)
-        except ImportError as e:
-            print(f"# skipping {n}: {e}", file=sys.stderr)
-            continue
-        libs[n] = (m.loads, m.dumps, getattr(m, "__version__", "?"))
-    return libs
+def processor_flags():
+    """Those of FLAGS that this processor has."""
+    if sys.platform == "darwin":
+        # "hw.optional.arm.FEAT_SVE: 1" on Arm, one line with all names in capitals on Intel
+        text = _output("sysctl", "hw.optional", "machdep.cpu.features", "machdep.cpu.leaf7_features")
+        have = {m.lower() for m in re.findall(r"(\w+): 1$", text, re.M)}
+        for line in re.findall(r"machdep\.cpu\.\w+: (.+)", text):
+            have |= {w.lower().replace(".", "_").replace("avx1_0", "avx") for w in line.split()}
+    else:
+        found = re.search(r"Flags:\s*(.+)", _output("lscpu"))
+        have = set(found[1].lower().split()) if found else set()
+    return [f for f in FLAGS if f.lower() in have]
+
+
+def machine():
+    """What it takes to interpret the results later."""
+    env = os.environ
+    return {
+        "python": platform.python_version(), "machine": platform.machine(), "system": platform.system(),
+        "processor": processor(), "flags": processor_flags(), "cores": os.cpu_count(),
+        # set on GitHub's machines
+        "runner": " ".join(filter(None, (env.get("ImageOS"), env.get("ImageVersion")))), "commit": env.get("GITHUB_SHA", ""),
+    }
 
 
 # --------------------------------------------------------------------------
-# measurement
+# libraries
 # --------------------------------------------------------------------------
 
-def _batch(fn, arg, n):
-    rng = range(n)
-    t0 = time.perf_counter_ns()
-    for _ in rng:
+def place(source, package, target):
+    """Puts a copy of the package into the directory `target`. `source` is a wheel, a directory that
+    contains the package, or None for the one that is installed."""
+    if source and os.path.isfile(source):
+        with zipfile.ZipFile(source) as wheel:
+            wheel.extractall(target)
+        return
+    if source is None:
+        spec = importlib.util.find_spec(package)
+        if spec is None:
+            raise FileNotFoundError(f"no module named {package}")
+        folder = os.path.dirname(spec.origin)
+    else:
+        folder = os.path.join(source, package)
+    shutil.copytree(folder, os.path.join(target, package), ignore=shutil.ignore_patterns("__pycache__"))
+
+
+def slots(names, base, controls, work):
+    """{slot: [package, directory or None]}, in the order of the output."""
+    out = {}
+    for name in names:
+        name, _, source = name.partition("=")
+        if name in ("json", "pydantic_core"):
+            out[name] = [name, None]
+            continue
+        package = CANDIDATE if name == "braced_c" else name
+        for slot, files in ((name, source or None), (OLD, base)) if name == CANDIDATE and base else ((name, source or None),):
+            copies = [slot] + [slot + CONTROL] * (controls and slot in (BASELINE, CANDIDATE))
+            for copy in copies:
+                target = os.path.join(work, "slot%d" % len(out))
+                try:
+                    place(files, package, target)
+                except FileNotFoundError as e:
+                    sys.exit(f"{copy}: {e}")
+                out[copy] = [package, target]
+    return out
+
+
+def load(slot, package, folder):
+    """(loads, dumps, version, fast objects) of one slot.
+
+    Two slots can have the same package, so each is imported without the modules of the others."""
+    if package == "json":
+        return json.loads, _json_dumps, platform.python_version(), None
+    if folder is None:
+        m = importlib.import_module(package)
+        return m.from_json, m.to_json, m.__version__, None      # pydantic_core
+
+    def mine():
+        return [k for k in sys.modules if k.partition(".")[0] == package]
+    others = {k: sys.modules.pop(k) for k in mine()}
+    sys.path.insert(0, folder)
+    try:
+        importlib.invalidate_caches()
+        m = importlib.import_module(package)
+        if not m.__file__.startswith(folder):
+            raise ImportError(f"{slot}: {m.__file__} is not in {folder}")
+        core = sys.modules.get(package + "._braced")
+    finally:
+        sys.path.remove(folder)
+        for k in mine():
+            _KEEP.append(sys.modules.pop(k))
+        sys.modules.update(others)
+    if slot == "braced_c":      # only `make build` includes the C dumps
+        m = core
+    return m.loads, m.dumps, m.__version__, list(core.fast_objects) if core else None
+
+
+_KEEP = []      # modules of all slots; a module that goes away clears its state
+
+
+def _json_dumps(obj):
+    return json.dumps(obj, ensure_ascii=False, separators=(",", ":")).encode()
+
+
+# --------------------------------------------------------------------------
+# measurement, in processes of its own
+# --------------------------------------------------------------------------
+
+# Compiled once for each slot: CPython keeps what it learns about a call in the code object, and the
+# libraries' functions do not all have the same calling convention.
+TIMER = """
+def repeat(fn, arg, n):
+    calls = range(n)
+    start = clock()
+    for _ in calls:
         fn(arg)
-    return time.perf_counter_ns() - t0
+    return clock() - start
+
+def each(fn, args):
+    start = clock()
+    for arg in args:
+        fn(arg)
+    return clock() - start
+"""
 
 
-def _calibrate(fn, arg):
+class Slot:
+    def __init__(self, name, package, folder):
+        self.name = name
+        self.loads, self.dumps, self.version, self.fast_objects = load(name, package, folder)
+        scope = {"clock": time.perf_counter_ns}
+        exec(compile(TIMER, f"<timer of {name}>", "exec"), scope)
+        self.repeat, self.each = scope["repeat"], scope["each"]
+
+    def prepare(self, op, raw, shared=None):
+        self.raw = raw
+        self.arg = raw if op == "loads" else (shared or json.loads(raw)) if op == "dumps" else None
+
+    def batch(self, op, n):
+        """Time of n calls, in ns. The collector runs before, and is on during the calls as in a
+        normal program."""
+        if op == "dumps_fresh":
+            gc.disable()        # saves time; the full collection leaves the same state
+            args = [json.loads(self.raw) for _ in range(n)]
+            gc.enable()
+            gc.collect()
+            return self.each(self.dumps, args)
+        gc.collect()
+        return self.repeat(self.loads if op == "loads" else self.dumps, self.arg, n)
+
+
+def calibrate(slot, op, raw, limit):
+    """Time of one call, in ns, roughly."""
     n = 1
-    while True:
-        t = _batch(fn, arg, n)
-        if t >= TARGET_BATCH_S * 1e9 / 4:
-            per = t / n
-            return max(1, int(TARGET_BATCH_S * 1e9 / per))
-        n *= 4
+    while slot.batch(op, n) < BATCH_NS[op] / 4 and n < limit:
+        n = min(limit, n * 4)
+    return max(1, statistics.median(slot.batch(op, n) for _ in range(3))) / n
 
 
-def measure(cases, rounds):
-    """cases: {lib: (fn, arg)} -> {lib: (min_ns, median_ns)}."""
-    counts = {lib: _calibrate(fn, arg) for lib, (fn, arg) in cases.items()}
-    samples = {lib: [] for lib in cases}
-    order = list(cases)
-    for i in range(rounds):
-        # rotate start position so no library always runs first/last
-        for lib in order[i % len(order):] + order[: i % len(order)]:
-            fn, arg = cases[lib]
-            gc.collect()
-            samples[lib].append(_batch(fn, arg, counts[lib]) / counts[lib])
-    return {lib: (min(s), statistics.median(s)) for lib, s in samples.items()}
+def overhead():
+    """Time of the loop and of calling a function that does nothing, in ns per call."""
+    timer = Slot("overhead", "json", None)
+    return min(timer.repeat(callable, None, 100_000) for _ in range(5)) / 100_000
 
 
-def measure_fresh(cases, rounds):
-    """Like measure(), for dumps of never-serialized objects.
-
-    cases: {lib: (dumps, raw_json)}. Each batch builds `k` new object graphs
-    with the stdlib parser outside the timed region and serializes each once.
-    """
-    counts = {}
-    for lib, (fn, raw) in cases.items():
-        cap = max(1, min(20_000, (48 << 20) // max(1, len(raw))))
-        counts[lib] = min(_calibrate(fn, json.loads(raw)), cap)
-    samples = {lib: [] for lib in cases}
-    order = list(cases)
-    for i in range(rounds):
-        for lib in order[i % len(order):] + order[: i % len(order)]:
-            fn, raw = cases[lib]
-            objs = [json.loads(raw) for _ in range(counts[lib])]
-            gc.collect()
-            t0 = time.perf_counter_ns()
-            for o in objs:
-                fn(o)
-            samples[lib].append((time.perf_counter_ns() - t0) / len(objs))
-            del objs
-    return {lib: (min(v), statistics.median(v)) for lib, v in samples.items()}
+def check(slot, op, raw):
+    """What is wrong with the results of the library, compared with Python's json, or None."""
+    try:
+        obj = json.loads(raw)
+        if op == "loads":
+            return None if slot.loads(raw) == obj else "result differs from json"
+        return None if json.loads(slot.dumps(obj)) == obj else "output does not round-trip"
+    except Exception as e:  # noqa: BLE001
+        return f"{type(e).__name__}: {e}"
 
 
-def verify(libs, fixtures, ops):
-    """Cross-check every library against stdlib json before timing anything.
-
-    Returns [(lib, fixture, op, reason)], for the operations being measured.
-    """
-    bad = []
-    for name, (raw, obj) in fixtures.items():
-        for lib, (loads, dumps, _) in libs.items():
-            if "loads" in ops:
-                try:
-                    if loads(raw) != obj:
-                        bad.append((lib, name, "loads", "result differs from stdlib json"))
-                except Exception as e:  # noqa: BLE001
-                    bad.append((lib, name, "loads", f"{type(e).__name__}: {e}"))
-            if "dumps" in ops or "dumps_fresh" in ops:
-                try:
-                    if json.loads(dumps(obj)) != obj:
-                        bad.append((lib, name, "dumps", "output does not round-trip"))
-                except Exception as e:  # noqa: BLE001
-                    bad.append((lib, name, "dumps", f"{type(e).__name__}: {e}"))
-    return bad
+def first_child(config, documents):
+    """Checks the libraries and calibrates."""
+    libs = [Slot(name, *where) for name, where in config["slots"].items()]
+    failures, calls = [], {}
+    for op in config["ops"]:
+        for doc, raw in documents.items():
+            wrong = {s.name: why for s in libs if (why := check(s, op, raw))}
+            failures += [[name, op, doc, why] for name, why in wrong.items()]
+            # Fresh objects are all alive at the same time.
+            limit = max(1, min(20_000, (48 << 20) // len(raw))) if op == "dumps_fresh" else 1 << 30
+            times = []
+            for s in libs:
+                if s.name not in wrong and not s.name.endswith(CONTROL):
+                    s.prepare(op, raw)
+                    times.append(calibrate(s, op, raw, limit))
+            if times:
+                calls[f"{op}/{doc}"] = max(1, min(limit, round(BATCH_NS[op] / min(times))))
+    return {"failures": failures, "calls": calls,
+            "libs": {s.name: {"version": s.version, "fast_objects": s.fast_objects} for s in libs}}
 
 
-def geomean(xs):
-    return math.exp(sum(math.log(x) for x in xs) / len(xs)) if xs else float("nan")
+def measuring_child(config, documents, number):
+    """{"op/document": {slot: [ns per call, for each round]}}"""
+    rng = random.Random(f"{config['seed']}/{number}")
+    # Which library comes first, in memory and in time, is random everywhere.
+    libs = [Slot(name, *where) for name, where in rng.sample(list(config["slots"].items()), len(config["slots"]))]
+    wrong = {tuple(f[:3]) for f in config["failures"]}
+    cases = [(op, doc) for op in config["ops"] for doc in documents if f"{op}/{doc}" in config["calls"]]
+    out = {}
+    # What an earlier case leaves behind, for example in the caches for keys, differs as well.
+    for op, doc in rng.sample(cases, len(cases)):
+        n = config["calls"][f"{op}/{doc}"]
+        mine = [s for s in libs if (s.name, op, doc) not in wrong]
+        raw = documents[doc]
+        rng.shuffle(mine)
+        # Where objects are in memory matters more than most changes to the code. The first copy fills
+        # the gaps that earlier cases left, so that those after it are laid out alike.
+        shared = json.loads(raw) if op == "dumps" else None
+        if not raw.isascii() or b"\\u" in raw:
+            # orjson stores UTF-8 in strings that are not ASCII, and what comes after it must not find that.
+            shared, filler = None, shared
+        for s in mine:
+            s.prepare(op, raw, shared)
+        samples = {s.name: [] for s in mine}
+        for i in range(-1, config["rounds"]):       # round -1 is for warming up
+            rng.shuffle(mine)
+            for s in mine:
+                t = s.batch(op, n)
+                if i >= 0:
+                    samples[s.name].append(float(f"{t / n:.5g}"))
+        out[f"{op}/{doc}"] = samples
+        shared = filler = None
+        for s in mine:
+            s.arg = s.raw = None
+    return {"ns": out, "overhead": round(overhead(), 1)}
+
+
+def child(config_file, number, out):
+    with open(config_file, encoding="utf-8") as f:
+        config = json.load(f)
+    documents = {}
+    for i, doc in enumerate(config["documents"]):
+        with open(os.path.join(os.path.dirname(config_file), f"document{i}"), "rb") as f:
+            documents[doc] = f.read()
+    result = measuring_child(config, documents, number) if number else first_child(config, documents)
+    with open(out, "w", encoding="utf-8") as f:
+        json.dump(result, f)
+
+
+# --------------------------------------------------------------------------
+# the process that starts the others
+# --------------------------------------------------------------------------
+
+def run(args, ops, work):
+    documents = {k: raw for k, (raw, _) in load_fixtures().items() if args.filter in k}
+    if not documents:
+        sys.exit(f"no document has {args.filter!r} in its name")
+    for i, raw in enumerate(documents.values()):
+        with open(os.path.join(work, f"document{i}"), "wb") as f:
+            f.write(raw)
+    config = {"slots": slots(args.libs.split(","), args.base, not args.no_control, work),
+              "documents": list(documents), "ops": ops, "rounds": args.rounds,
+              # A new one for each run. With the same orders in every job, the jobs would repeat each other's bias.
+              "seed": args.seed if args.seed is not None else random.SystemRandom().getrandbits(32)}
+    config_file, out = os.path.join(work, "config.json"), os.path.join(work, "out.json")
+
+    def start(number):
+        with open(config_file, "w", encoding="utf-8") as f:
+            json.dump(config, f)
+        # Text is hashed differently in each process, as it is in normal use.
+        env = {k: v for k, v in os.environ.items() if k != "PYTHONHASHSEED"}
+        subprocess.run([sys.executable, os.path.abspath(__file__), "--child", config_file, str(number), out], env=env, check=True)
+        with open(out, encoding="utf-8") as f:
+            return json.load(f)
+
+    config.update(start(0))
+    parts = []
+    for i in range(args.processes):
+        print(f"\r# process {i + 1} of {args.processes}", end="", file=sys.stderr, flush=True)
+        parts.append(start(i + 1))
+    print("\r" + " " * 30 + "\r", end="", file=sys.stderr)
+    return {
+        **machine(), "processes": args.processes, "rounds": args.rounds, "seed": config["seed"],
+        "libs": config["libs"], "failures": config["failures"], "overhead_ns": [p["overhead"] for p in parts],
+        "bytes": {k: len(raw) for k, raw in documents.items()},
+        # One list per process. A slot that failed has none.
+        "cases": [{"op": op, "document": doc, "calls": config["calls"][f"{op}/{doc}"],
+                   "ns": {s: [p["ns"][f"{op}/{doc}"][s] for p in parts] for s in config["slots"]
+                          if s in parts[0]["ns"][f"{op}/{doc}"]}}
+                  for op in ops for doc in documents if f"{op}/{doc}" in config["calls"]],
+    }
 
 
 def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--libs", default="orjson,braced")
+    if sys.argv[1:2] == ["--child"]:
+        return child(sys.argv[2], int(sys.argv[3]), sys.argv[4])
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--libs", default=f"{BASELINE},{CANDIDATE}",
+                    help="names of libraries; NAME=PATH takes it from a wheel or a directory instead of the installed one")
+    ap.add_argument("--base", metavar="PATH", help="another build of braced to compare with: a wheel, or a directory with the package")
     ap.add_argument("--ops", default=",".join(OPS))
-    ap.add_argument("--filter", default="")
-    ap.add_argument("--rounds", type=int, default=ROUNDS)
-    ap.add_argument("--json", default="")
+    ap.add_argument("--filter", default="", help="only documents with this text in their name")
+    ap.add_argument("--processes", type=int, default=PROCESSES)
+    ap.add_argument("--rounds", type=int, default=ROUNDS, help="batches of each library in one process")
+    ap.add_argument("--seed", type=int, help="repeats the random orders of a run; by default each run has its own")
+    ap.add_argument("--no-control", action="store_true", help="do not measure the libraries against themselves")
+    ap.add_argument("--json", metavar="FILE", help="write all measurements to this file")
     args = ap.parse_args()
     ops = args.ops.split(",")
     if set(ops) - set(OPS):
         ap.error(f"--ops must be some of {','.join(OPS)}")
+    names = [n.partition("=")[0] for n in args.libs.split(",")]
+    if BASELINE not in names or args.base and CANDIDATE not in names:
+        ap.error(f"--libs must contain {BASELINE}, and {CANDIDATE} for --base")
+    if args.processes < 2:
+        ap.error("an error bar needs at least 2 processes")
 
-    libs = load_libs(args.libs.split(","))
-    if BASELINE not in libs:
-        sys.exit(f"baseline {BASELINE} is not importable")
-    fixtures = {k: v for k, v in load_fixtures().items() if args.filter in k}
-    if not fixtures:
-        sys.exit(f"no document has {args.filter!r} in its name")
-
-    bad = verify(libs, fixtures, ops)
-    for lib, name, op, why in bad:
-        print(f"!! CORRECTNESS {lib} {op} {name}: {why}", file=sys.stderr)
-    broken = {(lib, name, op) for lib, name, op, _ in bad}
-
-    print(f"# {platform.python_implementation()} {platform.python_version()} "
-          f"{platform.machine()} {platform.system()}")
-    print("# " + ", ".join(f"{n} {v[2]}" for n, v in libs.items()))
-    print(f"# ratio = {BASELINE} time / library time (higher is faster)\n")
-
-    others = [n for n in libs if n != BASELINE]
-    results = []
-    ratios = {(op, lib): [] for op in ops for lib in others}
-    for op in ops:
-        hdr = f"{op:<12}{'fixture':<18}{'KB':>8}{BASELINE + ' us':>12}"
-        for lib in others:
-            hdr += f"{lib + ' us':>15}{'ratio':>7}"
-        print(hdr)
-        for name, (raw, obj) in fixtures.items():
-            cases = {}
-            for lib, (loads, dumps, _) in libs.items():
-                if (lib, name, "loads" if op == "loads" else "dumps") in broken:
-                    continue
-                if op == "loads":
-                    cases[lib] = (loads, raw)
-                elif op == "dumps":
-                    cases[lib] = (dumps, json.loads(raw))  # private copy per library
-                else:
-                    cases[lib] = (dumps, raw)
-            if BASELINE not in cases:
-                continue
-            res = measure_fresh(cases, args.rounds) if op == "dumps_fresh" else measure(cases, args.rounds)
-            base = res[BASELINE][0]
-            line = f"{op:<12}{name:<18}{len(raw) / 1024:>8.1f}{base / 1e3:>12.2f}"
-            for lib in others:
-                if lib in res:
-                    ratio = base / res[lib][0]
-                    ratios[(op, lib)].append(ratio)
-                    line += f"{res[lib][0] / 1e3:>15.2f}{ratio:>7.2f}"
-                else:
-                    line += f"{'FAIL':>15}{'-':>7}"
-            print(line, flush=True)
-            results.append({
-                "op": op, "fixture": name, "bytes": len(raw),
-                "ns": {lib: {"min": v[0], "median": v[1]} for lib, v in res.items()},
-            })
-        foot = f"{op:<12}{'GEOMEAN':<18}{'':>8}{'':>12}"
-        for lib in others:
-            foot += f"{'':>15}{geomean(ratios[(op, lib)]):>7.2f}"
-        print(foot + "\n")
-
-    summary = {f"{op}:{lib}": geomean(v) for (op, lib), v in ratios.items()}
+    work = tempfile.mkdtemp(prefix="braced-bench-")
+    try:
+        result = run(args, ops, work)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
     if args.json:
         os.makedirs(os.path.dirname(os.path.abspath(args.json)), exist_ok=True)
-        with open(args.json, "w") as f:
-            core = sys.modules.get("braced._braced")
-            json.dump({
-                "python": platform.python_version(), "machine": platform.machine(),
-                "system": platform.system(), "processor": processor(),
-                "libs": {n: v[2] for n, v in libs.items()},
-                "geomean_ratio_vs_orjson": summary,
-                "fast_objects": list(core.fast_objects) if core else None,
-                "correctness_failures": [list(b) for b in bad],
-                "results": results,
-            }, f, indent=1)
-    return 1 if bad else 0
+        with open(args.json, "w", encoding="utf-8") as f:
+            json.dump(result, f, separators=(",", ":"))
+    import stats
+    print(stats.report(result))
+    # A base build may lack what the new documents need.
+    return 1 if any(f[0] != OLD for f in result["failures"]) else 0
 
 
 if __name__ == "__main__":

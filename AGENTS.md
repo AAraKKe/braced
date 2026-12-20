@@ -71,7 +71,9 @@ generator. Do not turn off a check to gain speed.
   the containers being serialized.
 - Run `make test`, `make test-rust` and orjson's suite. For C code also run `make test-asan`. For the parser or `unsafe` code
   also run the fuzzing harness.
-- For a claim about speed, include the output of `bench/bench.py` from before and after, and name the processor and the Python version.
+- For a claim about speed, compare the two builds directly: the workflow `compare`, or `bench/bench.py --base BUILD`. A document is
+  faster, slower, or has no measurable difference, and the error bar alone decides. Name the processor and the Python version. See
+  [docs/benchmarks.md](docs/benchmarks.md#did-a-change-make-braced-faster).
 - Say what you ran and what you did not run. Do not report a check as passed if you did not see it pass.
 - One subject per pull request. Update the documentation if behaviour, options or switches change, and list what users will
   notice under "Unreleased" in `CHANGELOG.md`.
