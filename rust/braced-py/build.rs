@@ -122,6 +122,9 @@ const PRIVATE_PRELUDE: &str = r#"
 #include <Python.h>
 #include <stddef.h>
 #include <stdio.h>
+#if defined(_MSC_VER) && PY_VERSION_HEX < 0x030D0000 /* inline functions that nothing here calls, see fastobj.c */
+#pragma GCC diagnostic ignored "-Wincompatible-pointer-types"
+#endif
 #include "internal/pycore_dict.h"
 "#;
 /// Only for `VALUES_CONSTANTS`: without it, the tables with the keys can still be read.
