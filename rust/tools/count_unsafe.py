@@ -23,15 +23,15 @@ def unsafe_blocks(path):
 
 
 def macro_uses(text, name):
-    """Line count of every `name!(...)`, where the macro contains the unsafe block."""
-    sizes = []
+    """(first, last) line of every `name!(...)`, where the macro contains the unsafe block."""
+    uses = []
     for match in re.finditer(name + r"!\(", text):
         end, depth = match.end(), 1
         while depth:
             depth += {"(": 1, ")": -1}.get(text[end], 0)
             end += 1
-        sizes.append(text.count("\n", match.start(), end) + 1)
-    return sizes
+        uses.append((text.count("\n", 0, match.start()), text.count("\n", 0, end)))
+    return uses
 
 
 def count(path):
@@ -39,13 +39,12 @@ def count(path):
     lines = text.splitlines()
     code = {i for i, line in enumerate(lines) if line.strip() and not line.strip().startswith("//")}
     ranges = unsafe_blocks(path)  # not the definition of a macro
-    blocks, inside = len(ranges), len(code & {i for a, b in ranges for i in range(a, b + 1)})
     if path.stem in MACROS:
-        sizes = macro_uses(text, path.stem)
-        blocks, inside = blocks + len(sizes), inside + sum(sizes)
+        ranges += macro_uses(text, path.stem)
+    inside = len(code & {i for a, b in ranges for i in range(a, b + 1)})
     source = "\n".join(lines[i] for i in sorted(code))
     functions = re.findall(r'unsafe (?:extern "C" )?fn \w', source)
-    return [len(code), blocks, inside, source.count("unsafe impl"), len(functions)]
+    return [len(code), len(ranges), inside, source.count("unsafe impl"), len(functions)]
 
 
 def show(name, row):
