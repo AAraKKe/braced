@@ -87,11 +87,11 @@ The compiler does not check the memory safety of `unsafe` Rust, so its amount an
 |---|---|---|---|---|
 | `braced-core` | 2160 | 0 | 0 | forbidden by the compiler |
 | `braced-tables` | 654 | 0 | 0 | two `unsafe` attributes that place constant tables |
-| `braced-simd` | 399 | 30 | 75 | NEON instructions |
-| `braced-py` | 1882 | 88 | 230 | CPython: 68 in `object.rs`, 11 in `lib.rs`, 6 in `sys.rs`, 3 in `stack.rs` |
-| Total | 5095 | 118 | 305 | |
+| `braced-simd` | 651 | 31 | 79 | NEON and SSE instructions |
+| `braced-py` | 1911 | 89 | 234 | CPython: 68 in `object.rs`, 11 in `lib.rs`, 6 in `sys.rs`, 4 in `stack.rs` |
+| Total | 5376 | 120 | 313 | |
 
-There are also 18 `unsafe fn` and 4 `unsafe impl`. The numbers describe the current source; run the script for
+There are also 19 `unsafe fn` and 4 `unsafe impl`. The numbers describe the current source; run the script for
 those of another version. The invariants that the blocks rely on are listed at the top of
 [`object.rs`](../rust/braced-py/src/object.rs).
 
@@ -131,10 +131,10 @@ What is **not** guaranteed:
 - **`unsafe` Rust is reviewed, not proven.** One example: `braced-py` delays taking some references and must
   take them before any Python code runs. The borrow checker does not see a forgotten call there.
 - **Sanitizers do not cover the Rust module** in the standard setup, and Miri runs the portable code instead
-  of the NEON code.
+  of the NEON and SSE code.
 - **Recursion limits.** `loads` accepts 1024 nested containers and `dumps` 254; beyond that they raise
   `JSONDecodeError` and `JSONEncodeError`. A `default` callback may return an object that needs `default`
-  again, up to a fixed limit. `dumps` also measures the remaining stack on Linux and macOS, and raises
+  again, up to a fixed limit. `dumps` also measures the remaining stack on Linux, macOS and Windows, and raises
   `RecursionError`. On other systems only Python's own recursion count applies.
 - **`loads` uses about 60 KiB of stack** whatever the input is, and does not check that it is there. Threads
   with a smaller stack than that are not supported.

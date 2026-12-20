@@ -23,16 +23,13 @@ from test_loads_common import FIXTURES, child_env, exact, rand_document, std_loa
 
 import braced
 
-FAULTS = {4, 5, 6, 7, 8, 10, 11, 12}
-
-
 def run_child(code, **kw):
     """Run code in a child interpreter with the same braced; fail on any fault."""
     env = child_env(PYTHONPATH=os.pathsep.join(
         [str(Path(braced.__file__).resolve().parent.parent), str(Path(__file__).resolve().parent.parent)]))
     p = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env=env,
                        timeout=600, **kw)
-    assert p.returncode not in FAULTS and p.returncode >= 0, (p.returncode, p.stderr[-4000:])
+    assert not needs.memory_fault(p.returncode), (p.returncode, p.stderr[-4000:])
     assert "Sanitizer" not in p.stderr and "runtime error:" not in p.stderr, p.stderr[-4000:]
     assert p.returncode == 0, p.stderr[-4000:]
     return p.stdout
@@ -259,15 +256,14 @@ def test_depth_limit(open_, close):
 @pytest.mark.slow
 def test_hundred_megabytes_of_brackets():
     run_child("""
-import braced, threading
+import braced, stacks
 def go():
     for doc in (b'[' * 100_000_000, b'{"a":' * 20_000_000, b'[{"a":' * 16_000_000):
         try: braced.loads(doc)
         except braced.JSONDecodeError as e: assert 'depth limit' in e.msg, e.msg
         else: raise SystemExit('accepted')
 go()
-threading.stack_size(256 * 1024)     # well under the default: no recursion on input depth
-t = threading.Thread(target=go); t.start(); t.join()
+stacks.run(256 * 1024, go)      # well under the default: no recursion on input depth
 """)
 
 

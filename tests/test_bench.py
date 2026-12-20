@@ -186,17 +186,20 @@ def test_jobs_must_belong_together(change, message):
 DOCUMENTS = ("twitter", "github", "citm_catalog", "canada", *(f"made_up_{i}" for i in range(14)))
 
 
-def results(folder, machines=("macos-arm64", "macos-x86_64", "manylinux-aarch64", "manylinux-x86_64"), jobs=3, sizes=6, last=lambda r: r, **kw):
+MACHINES = ("macos-arm64", "macos-x86_64", "manylinux-aarch64", "manylinux-x86_64", "windows-arm64", "windows-x86_64")
+
+
+def results(folder, machines=MACHINES, jobs=3, sizes=8, last=lambda r: r, **kw):
     """The files of a whole CI run."""
     kw = {"documents": DOCUMENTS, "processes": 3, "rounds": 2, **kw}
-    names = [f"{m}-{python}" for m in machines for python in ("cp310", "cp315")]
+    names = [f"{m}-{python}" for m in machines for python in ("cp311" if m == "windows-arm64" else "cp310", "cp315")]
     for k, name in enumerate(names):
         for i in range(jobs):
             run = made_up(100 * k + i, **kw)
             if (k, i) == (len(names) - 1, jobs - 1):
                 last(run)
             (folder / f"bench-{name}-{i + 1}.json").write_text(json.dumps(run))
-    wheels = ["macosx_11_0_arm64", "macosx_11_0_x86_64", "manylinux_2_28_aarch64", "manylinux_2_28_x86_64",
+    wheels = ["win_arm64", "win_amd64", "macosx_11_0_arm64", "macosx_11_0_x86_64", "manylinux_2_28_aarch64", "manylinux_2_28_x86_64",
               "musllinux_1_2_aarch64", "musllinux_1_2_x86_64"][:sizes]
     one = {"compressed": 1000, "installed": 2000}
     (folder / "sizes.json").write_text(json.dumps([{"ours": {"file": f"braced-1-cp315-cp315-{w}.whl", **one}, "other": one} for w in wheels]))
@@ -206,9 +209,10 @@ def results(folder, machines=("macos-arm64", "macos-x86_64", "manylinux-aarch64"
     ({"control": 1.1}, "itself"),
     ({"failures": [["braced", "loads", "canada", "wrong"]]}, "wrong"),
     ({"jobs": 2}, "2 jobs"),
-    ({"machines": ("macos-arm64", "manylinux-aarch64", "manylinux-x86_64")}, "macos-x86_64-cp310"),
+    ({"machines": [m for m in MACHINES if m != "macos-x86_64"]}, "macos-x86_64-cp310"),
+    ({"machines": [m for m in MACHINES if m != "windows-arm64"]}, "windows-arm64-cp311"),
     ({"documents": DOCUMENTS[:-1]}, "17 documents"),
-    ({"sizes": 5}, "musllinux-x86_64"),
+    ({"sizes": 7}, "musllinux-x86_64"),
     ({"last": lambda r: r.update(commit="other")}, "different commits"),
 ])
 def test_publish_refuses(tmp_path, monkeypatch, change, message):
@@ -232,8 +236,8 @@ def test_publish(tmp_path, monkeypatch):
     publish.main(tmp_path)
     text = readme.read_text(encoding="utf-8")
     assert "old" not in text and text.startswith("Text.\n") and text.endswith("More.\n")
-    assert text.count("| macOS, Intel |") == 3 and "missing" not in text
-    assert text.count("–") == 2 * 4 * 3       # an error bar for each mean, machine and operation
+    assert text.count("| macOS, Intel |") == text.count("| Windows, Arm |") == 3 and "missing" not in text
+    assert text.count("–") == 2 * 6 * 3       # an error bar for each mean, machine and operation
     assert "`made_up_13`" in page.read_text(encoding="utf-8")
     assert "with error bars" in (tmp_path / "root" / "assets" / "charts" / "speedup.svg").read_text(encoding="utf-8")
 
@@ -295,6 +299,24 @@ assert "braced" not in sys.modules and "orjson" not in sys.modules
 """
     p = subprocess.run([sys.executable, "-c", code, BENCH, tmp_path / "work", base], capture_output=True, text=True, env=sanitized())
     assert p.returncode == 0, p.stderr
+
+
+def matrix(*arguments):
+    out = subprocess.run([sys.executable, ROOT / "tools" / "ci" / "matrix.py", *arguments], capture_output=True, text=True, check=True).stdout
+    return json.loads(out.removeprefix("matrix="))["include"]
+
+
+def test_machines_agree(tmp_path):
+    """What CI measures is what publish.py asks for, and compare.yml builds a wheel for each job that measures."""
+    import publish
+    results(tmp_path)
+    expected = {p.stem.removeprefix("bench-").rpartition("-")[0] for p in tmp_path.glob("bench-*.json")}
+    assert {f"{m['name']}-cp{m['python']}" for m in matrix("benchmarks", "all")} == expected
+    assert {m["name"] for m in matrix("wheels", "all")} == publish.WHEELS.keys()
+    for pythons in ("310,315", "310,311", "310"):
+        built = {(m["name"], p[:5]) for m in matrix("builds", "all", "--pythons", pythons) for p in m["build"].split()}
+        measured = [(m["name"], "cp" + m["python"]) for m in matrix("benchmarks", "all", "--pythons", pythons)]
+        assert sorted(built) == sorted(measured)
 
 
 @pytest.mark.parametrize("arguments", [["--pythons", "3.15"], ["--pythons", ""], ["--jobs", "0"]])

@@ -42,7 +42,7 @@ def main():
         # Cloned under another name, so that an interrupted run leaves nothing that looks complete.
         tmp = Path(tempfile.mkdtemp(dir=REF.parent, prefix="incomplete-"))
         try:
-            subprocess.run(["git", "-c", "advice.detachedHead=false", "clone", "-q", "--depth", "1", "--branch", TAG, URL, str(tmp / "clone")], check=True)
+            subprocess.run(["git", "-c", "advice.detachedHead=false", "clone", "-c", "core.autocrlf=false", "-q", "--depth", "1", "--branch", TAG, URL, str(tmp / "clone")], check=True)
             check(tmp / "clone")
             os.rename(tmp / "clone", REF)
         finally:

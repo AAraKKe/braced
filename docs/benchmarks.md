@@ -180,12 +180,12 @@ For useful numbers, close other programs, connect a laptop to power, and do not 
 
 ### Published results
 
-In CI, the wheels of the same run are installed and measured with Python 3.10 and 3.15 on each Linux (glibc) and macOS
-platform that has a wheel. All libraries are always measured in the same job. A run started by hand has three jobs for
+In CI, the wheels of the same run are installed and measured with Python 3.10 and 3.15 on each Linux (glibc), macOS and Windows
+platform that has a wheel, except that Windows on Arm starts at 3.11. All libraries are always measured in the same job. A run started by hand has three jobs for
 each of them and can be published:
 
 ```sh
-gh workflow run ci.yml -f platforms=linux-macos
+gh workflow run ci.yml
 gh run download RUN -D build/results
 python bench/publish.py build/results      # writes the tables and charts in this page and the README
 ```
@@ -198,7 +198,7 @@ Only a direct comparison answers that. Two runs of the benchmark, before and aft
 
 **In CI**, the workflow [`compare`](../.github/workflows/compare.yml) builds a wheel of the change and one of the commit it starts from,
 each with its own settings, and measures both and orjson side by side, in three jobs for each platform. It runs for pull requests that change code, and
-for any branch by hand:
+for any branch by hand. Windows is measured only if asked for, with `-f platforms=windows` or `all`:
 
 ```sh
 gh workflow run compare.yml --ref my-branch                       # against the point where it left main

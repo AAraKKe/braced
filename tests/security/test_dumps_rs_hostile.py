@@ -670,7 +670,7 @@ for doc in (["\xe9", "\\ud800", "\xe9"], {"\xe9": 1, "\\ud800": 2}, {"a": "\\ud8
 # Correct output or RecursionError, however small the stack of the thread. If this is broken after
 # all, the signal handler needs a stack of its own, or macOS writes a crash report.
 import ctypes
-libc = ctypes.CDLL(None)
+libc = None if sys.platform == "win32" else ctypes.CDLL(None)
 def alternate_stack(): pass
 if sys.platform == "darwin" and not SANITIZED:
     class Action(ctypes.Structure): _fields_ = [("f", ctypes.c_void_p), ("mask", ctypes.c_uint32), ("flags", ctypes.c_int)]
@@ -700,14 +700,16 @@ def work(d, option):
     try: ok = len(dumps(d, default, option)) > 500
     except (RecursionError, JSONEncodeError): ok = False
     done[ok] += 1
-def usable():   # are exceptions possible at all? With musl, the smallest sizes may be too small
+def usable(size):   # are exceptions possible at all? With musl, the smallest sizes may be too small
     good, hook = [], threading.excepthook
     def f():
         try: raise ValueError
         except (KeyError, ValueError): good.append(1)
     threading.excepthook = lambda args: None
-    t = threading.Thread(target=f); t.start(); t.join()
-    threading.excepthook = hook
+    try: stacks.run(size, f)
+    except ValueError: raise            # this size is not allowed
+    except BaseException: pass          # f could not even catch its own exception
+    finally: threading.excepthook = hook
     return bool(good)
 sizes = [*range(32, 400, 12), 512, 1024, 0]     # 0: Python's default
 default_is_roomy = True
@@ -722,13 +724,13 @@ if sys.platform == "linux":
     t = threading.Thread(target=look); t.start(); t.join()
 tried = 0
 for size in sizes:
-    try: threading.stack_size(size << 10)
+    try: ok = usable(size << 10)
     except ValueError: continue     # since 3.14 the minimum is higher
-    if size and size < 128 and not usable(): continue
+    if size and size < 128 and not ok: continue
     tried += 1
     for d, option, leaf in docs:
         before = done[True]
-        t = threading.Thread(target=work, args=(d, option)); t.start(); t.join()
+        stacks.run(size << 10, work, d, option)
         if (size >= ROOMY or size == 0 and default_is_roomy) and type(leaf[0]) is str: assert done[True] == before + 1, (size, option)
 assert sum(done.values()) == tried * len(docs), done  # every thread came back
 assert done[True] > 100 and done[False] > 100, done
@@ -750,11 +752,10 @@ def work(d, option):
     try: dumps(d, default, option)
     except (RecursionError, JSONEncodeError): reached.append(depth[1])
 for size in (0, 256, 1024):
-    threading.stack_size(size << 10)
     reached = []
     for n in (0, 1, 14, 15, 16, 100, 250):
         for make, option in ((lambda d: [d], 0), (lambda d: {"k": d}, 0), (lambda d: {"k": d}, OPT_SORT_KEYS)):
-            t = threading.Thread(target=work, args=(nest(make, n), option)); t.start(); t.join()
+            stacks.run(size << 10, work, nest(make, n), option)
     assert len(reached) == 21, (size, reached)      # an exception each time
 work(nest(lambda d: [d], 250), 0)                   # and on the main thread
 assert len(reached) == 22
