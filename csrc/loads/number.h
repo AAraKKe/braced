@@ -207,6 +207,29 @@ BR_INLINE double br_eisel_lemire_small(uint64_t w, unsigned nf)
     return br_make_double(((uint64_t)(e - 1) << 52) + m);
 }
 
+typedef struct {
+    uint64_t w;
+    const uint8_t *s;
+} br_digits;
+
+/* The rest of an integer with 8 or more digits at s, at most 16 of them: v is the first 8, w the
+ * digits before them. The value is modulo 2**64. Reads 8 bytes at s + 8. */
+BR_INLINE br_digits br_digits_from8(const uint8_t *s, uint64_t v, uint64_t w)
+{
+    w = w * 100000000ULL + br_parse8(v);
+    const unsigned n = br_digits8(s + 8, &w);
+    return (br_digits){w, s + 8 + n};
+}
+
+/* br_number is part of the parser's loop. GCC for AArch64 keeps the constants for 8 digits in
+ * registers there, which makes other values slower (true, false and null by 5 % on Neoverse-V3), so
+ * there it is a function of its own. Clang has registers left, and the call would cost more. */
+#if defined(__aarch64__) && defined(__GNUC__) && !defined(__clang__)
+br_digits br_long_digits(const uint8_t *s, uint64_t v, uint64_t w);
+#else
+#define br_long_digits br_digits_from8
+#endif
+
 /* Parse the number at p, whose first byte is '-' or a digit. Returns a new reference
  * and stores the end of the number in *pp; on failure returns NULL with c->err set.
  *
@@ -244,9 +267,9 @@ BR_INLINE PyObject *br_number(br_ctx *c, const uint8_t *p, const uint8_t **pp)
                 s++;
                 const uint64_t v = br_load64(s);
                 if (br_nondigits(v) == 0) {
-                    w = w * 100000000ULL + br_parse8(v);
-                    s += 8;
-                    s += br_digits8(s, &w);
+                    const br_digits r = br_long_digits(s, v, w);
+                    w = r.w;
+                    s = r.s;
                     if (BR_UNLIKELY(s - first > 19)) { /* w may have wrapped */
                         goto slow;
                     }
