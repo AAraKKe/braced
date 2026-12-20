@@ -100,7 +100,7 @@ A few details behind the averages:
 - **Older Python versions:** on CPython 3.10 the averages are **1.33 (1.32–1.35)** to **1.51 (1.46–1.55)** for `loads` and **1.02 (0.99–1.04)** to **1.39 (1.36–1.43)** for `dumps`; the lowest, on Linux x86-64, is no measurable difference.
 - **Error bars:** every figure comes from three jobs for each machine, with 12 processes each. The bar reaches over the 95% intervals of all three.
 
-Download sizes are slightly larger than `orjson`'s on every platform except Intel Macs, where `braced` is smaller (140 KB against 223 KB). Installed size is smaller everywhere except Linux Arm (489 KB against 338 KB), where much of the difference is empty alignment padding for systems with 64 KB memory pages; that padding uses disk space, not memory.
+Download sizes are slightly larger than `orjson`'s on every platform except Intel Macs, where `braced` is smaller (140 KB against 223 KB). Installed size is smaller everywhere except Linux Arm (490 KB against 338 KB), where much of the difference is empty alignment padding for systems with 64 KB memory pages; that padding uses disk space, not memory.
 
 <!-- sizes:start -->
 | Wheel | Download | orjson | Installed | orjson |
@@ -132,6 +132,8 @@ These are the cases where `orjson` 3.13.0 is measurably faster on CPython 3.15. 
 | `loads` of escaped strings | Linux Arm | 0.92 (0.92–0.93) |
 | `loads` of large integers | Linux Arm | 0.95 (0.95–0.96) |
 | `loads` of one object with 20,000 keys | Linux Arm | 0.95 (0.94–0.96) |
+
+The `dumps` rows are for the same objects again and again, unless they say otherwise. `github`, the strings to escape and the deeply nested objects are measurably slower with new objects as well, on the same machines, at 0.60 (0.55–0.64) to 0.92 (0.81–0.98).
 
 The first row is a deliberate choice. `orjson` leaves a UTF-8 copy inside each Python string it writes, which makes the next time faster but holds memory for as long as the string lives. `braced` only does that if you pass `braced.OPT_CACHE_UTF8`. The first time non-ASCII strings are written, `braced` is **2.01 (1.85–2.17) to 2.66 (2.48–2.85)** times as fast.
 
