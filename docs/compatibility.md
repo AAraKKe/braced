@@ -161,7 +161,8 @@ size, arrays of it are supported, and scalars go to `default`.
   take more than 64 MiB is an error: an array of shape `(10**9, 0)` has no data but a text of 3 GB.
 
 NumPy is not a dependency. braced never imports it, and recognizes its types when it meets them. NumPy has no
-wheels for 32-bit Linux. braced is tested there with one built from source, for one version of Python.
+wheels for 32-bit Linux. braced is tested there with one built from source, for Python 3.14 on i686, and on 32-bit Arm when
+the machine runs that code itself (see [verification](verification.md#where-each-check-runs)).
 
 ## Differences
 
