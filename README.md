@@ -72,12 +72,25 @@ Replacing `import orjson` with `import braced as orjson` covers the shared API; 
 Benchmarks compare `braced` against `orjson` 3.13.0 on GitHub's CI machines across 18 test documents (geometric mean). On CPython 3.15:
 
 <!-- bench:start -->
-| Machine | Processor | `loads` | `dumps` |
-| --- | --- | --: | --: |
-| macOS, Apple Silicon | Apple M1 (Virtual) | 1.79x | 1.84x |
-| Linux, Arm | Neoverse-N2 | 1.52x | 1.34x |
-| Linux, x86-64 | INTEL(R) XEON(R) PLATINUM 8573C | 1.65x | 1.13x |
-| macOS, Intel | Intel(R) Core(TM) i7-8700B CPU @ 3.20GHz | 1.53x | 1.30x |
+All 18 documents:
+
+| Machine | Processor | `loads` | `dumps` | `dumps`, new objects |
+| --- | --- | --: | --: | --: |
+| macOS, Apple Silicon | Apple M1 (Virtual) | ▲ 1.74 (1.70–1.80) | ▲ 1.72 (1.67–1.78) | ▲ 1.87 (1.81–1.92) |
+| Linux, Arm | Neoverse-N2 | ▲ 1.52 (1.51–1.53) | ▲ 1.26 (1.25–1.27) | ▲ 1.38 (1.36–1.39) |
+| Linux, x86-64 | AMD EPYC 7763 64-Core Processor / Intel(R) Xeon(R) 6975P-C | ▲ 1.64 (1.56–1.69) | ▲ 1.12 (1.04–1.25) | ▲ 1.25 (1.18–1.38) |
+| macOS, Intel | Intel(R) Core(TM) i7-8700B CPU @ 3.20GHz | ▲ 1.53 (1.51–1.54) | ▲ 1.23 (1.21–1.24) | ▲ 1.32 (1.30–1.33) |
+
+The four real documents among them:
+
+| Machine | Processor | `loads` | `dumps` | `dumps`, new objects |
+| --- | --- | --: | --: | --: |
+| macOS, Apple Silicon | Apple M1 (Virtual) | ▲ 2.00 (1.93–2.14) | ▲ 1.45 (1.34–1.57) | ▲ 1.55 (1.40–1.65) |
+| Linux, Arm | Neoverse-N2 | ▲ 1.72 (1.70–1.74) | ▲ 1.23 (1.22–1.25) | ▲ 1.28 (1.26–1.30) |
+| Linux, x86-64 | AMD EPYC 7763 64-Core Processor / Intel(R) Xeon(R) 6975P-C | ▲ 1.82 (1.72–1.89) | = 1.09 (0.99–1.30) | ▲ 1.16 (1.06–1.34) |
+| macOS, Intel | Intel(R) Core(TM) i7-8700B CPU @ 3.20GHz | ▲ 1.72 (1.68–1.76) | = 0.971 (0.939–1.002) | ▲ 1.06 (1.02–1.10) |
+
+▲ faster, ▼ slower, = no measurable difference (the interval contains 1). In brackets: the error bar.
 <!-- bench:end -->
 
 A few details behind the averages:
@@ -93,9 +106,9 @@ Download sizes are slightly larger than `orjson`'s on every platform except Inte
 | Wheel | Download | orjson | Installed | orjson |
 | --- | --: | --: | --: | --: |
 | macOS, Apple Silicon | 132 KB | 124 KB | 289 KB | 351 KB |
-| Linux, Arm | 137 KB | 129 KB | 489 KB | 338 KB |
-| Linux, x86-64 | 141 KB | 130 KB | 273 KB | 337 KB |
-| macOS, Intel | 140 KB | 223 KB | 270 KB | 646 KB |
+| Linux, Arm | 137 KB | 129 KB | 490 KB | 338 KB |
+| Linux, x86-64 | 141 KB | 130 KB | 274 KB | 337 KB |
+| macOS, Intel | 140 KB | 223 KB | 271 KB | 646 KB |
 | Alpine Linux, Arm | 153 KB | 135 KB | 357 KB | 363 KB |
 | Alpine Linux, x86-64 | 158 KB | 127 KB | 316 KB | 335 KB |
 <!-- sizes:end -->
