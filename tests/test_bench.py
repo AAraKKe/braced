@@ -62,6 +62,14 @@ def test_interval_matches_the_textbook():
     assert r == pytest.approx((math.exp(mean), math.exp(mean - half), math.exp(mean + half)), rel=1e-9)
 
 
+def test_interval_without_an_upper_end():
+    """Two processes of which one was interrupted: the bar is too long for a float, and the answer is that there is none."""
+    import stats
+    r = stats.interval([0.0, 5.0], stats.T999)
+    assert r.low == 0 and r.high == math.inf and r.verdict == stats.SAME
+    assert "inf" in str(r)
+
+
 def test_interval_covers_what_it_claims():
     """95 % of the intervals contain the true value, for few processes too."""
     import stats
