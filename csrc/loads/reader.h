@@ -94,6 +94,16 @@ BR_INLINE br_mask br_vmask(br_v16 m)
 {
     return vget_lane_u64(vreinterpret_u64_u8(vshrn_n_u16(vreinterpretq_u16_u8(m), 4)), 0);
 }
+/* One bit per byte of 64, byte 0 lowest. Every byte of the arguments is 0xff or 0. */
+BR_INLINE uint64_t br_vbits64(br_v16 a, br_v16 b, br_v16 c, br_v16 d)
+{
+    const uint8x16_t bit = vreinterpretq_u8_u64(vdupq_n_u64(0x8040201008040201ULL));
+    const uint8x16_t ab = vpaddq_u8(vandq_u8(a, bit), vandq_u8(b, bit));
+    const uint8x16_t cd = vpaddq_u8(vandq_u8(c, bit), vandq_u8(d, bit));
+    const uint8x16_t all = vpaddq_u8(ab, cd);
+    return vgetq_lane_u64(vreinterpretq_u64_u8(vpaddq_u8(all, all)), 0);
+}
+BR_INLINE br_v16 br_vhigh(br_v16 v) { return vcltq_s8(vreinterpretq_s8_u8(v), vdupq_n_s8(0)); }
 #elif BR_SSE
 typedef __m128i br_v16;
 #define BR_LANE 1
@@ -105,7 +115,25 @@ BR_INLINE br_v16 br_vcontrol(br_v16 v) { return _mm_cmpeq_epi8(_mm_min_epu8(v, _
 BR_INLINE br_v16 br_vcontrol_or_high(br_v16 v) { return _mm_cmplt_epi8(v, _mm_set1_epi8(0x20)); }
 BR_INLINE int br_vany_high(br_v16 v) { return _mm_movemask_epi8(v) != 0; }
 BR_INLINE br_mask br_vmask(br_v16 m) { return (uint32_t)_mm_movemask_epi8(m); }
+/* One bit per byte of 64, byte 0 lowest: the highest bit of each. */
+BR_INLINE uint64_t br_vbits64(br_v16 a, br_v16 b, br_v16 c, br_v16 d)
+{
+    const uint32_t ab = (uint32_t)(br_vmask(a) | br_vmask(b) << 16), cd = (uint32_t)(br_vmask(c) | br_vmask(d) << 16);
+    return ab | (uint64_t)cd << 32;
+}
+BR_INLINE br_v16 br_vhigh(br_v16 v) { return v; }
 #endif
+/* x86 has an instruction for this only since x86-64-v2, which loads does not need. */
+BR_INLINE unsigned br_popcount64(uint64_t v)
+{
+#if BR_NEON
+    return (unsigned)__builtin_popcountll(v);
+#else
+    v -= v >> 1 & 0x5555555555555555ULL;
+    v = (v & 0x3333333333333333ULL) + (v >> 2 & 0x3333333333333333ULL);
+    return (unsigned)(((v + (v >> 4)) & 0x0f0f0f0f0f0f0f0fULL) * 0x0101010101010101ULL >> 56);
+#endif
+}
 #if BR_SIMD
 /* Byte that the lowest bit of a mask belongs to; m != 0. */
 BR_INLINE unsigned br_vfirst(br_mask m)

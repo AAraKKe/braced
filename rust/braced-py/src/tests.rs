@@ -406,15 +406,16 @@ fn hostile() {
                 t.len()
             };
             for i in 0..count {
-                for shape in 0..4 {
+                // 0 and 1 begin with another item, 2 and 3 with a container.
+                for shape in 0..6 {
                     let target = Rc::new(std::cell::Cell::new(null_mut::<crate::layout::Object>()));
                     let t = target.clone();
                     let act: Rc<dyn Fn()> = Rc::new(move || {
                         let o = t.get();
                         match shape {
-                            0 => list_clear(o),
-                            1 => list_truncate(o, 2),
-                            2 => dict_set(o, &[]),
+                            0 | 2 => list_clear(o),
+                            1 | 3 => list_truncate(o, 2),
+                            4 => dict_set(o, &[]),
                             _ => dict_set(o, &[(str("new"), str("1")), (str("new2"), str("2")), (str("new3"), int(3))]),
                         }
                     });
@@ -426,6 +427,8 @@ fn hostile() {
                     });
                     let part = if shape < 2 {
                         list(&[int(1), t, str("gone")])
+                    } else if shape < 4 {
+                        list(&[list(&[t]), dict(&[(str("a"), int(1))]), str("gone"), list(&[str("gone")])])
                     } else {
                         dict(&[(str("a"), int(1)), (str("b"), t), (str("c"), str("gone"))])
                     };
@@ -440,7 +443,7 @@ fn hostile() {
                     }
                     target.set(null_mut());
                     // `act` may be held by what is left in the containers
-                    let dummy = if shape < 2 { list(&[]) } else { dict(&[]) };
+                    let dummy = if shape < 4 { list(&[]) } else { dict(&[]) };
                     target.set(dummy);
                     Py_DecRef(root);
                     Py_DecRef(dummy);

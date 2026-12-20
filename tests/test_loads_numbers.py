@@ -3,6 +3,7 @@
 Quick by default; `BRACED_NUM_N=10000000 pytest tests/test_loads_numbers.py` goes long.
 """
 
+import json
 import os
 import random
 import struct
@@ -165,6 +166,34 @@ def test_quotients_are_rounded_once():
     texts = ["88606.6524954212", "47650.8846913415", "2318528.70462022", "909302808.122428", "8398203.18957463",
              "3.59955724288501", "6.82222625490015", "704.263217730289", "1.10613012290071", "9.67559497125779"]
     check_batch(texts + ["-" + t for t in texts])
+
+
+def test_every_byte_after_every_number_of_digits():
+    """The end of a number is searched in blocks of digits, so any byte may be next to any digit."""
+    r = random.Random(SEED + 5)
+    numbers = [str(r.randrange(1, 10)) + "".join(r.choices("0123456789", k=n - 1)) for n in range(1, 23)]
+    for digits in (*numbers, *map(str, (2**63 - 1, 2**63, 2**63 + 1, 10**19 - 1, 10**19, 2**64 - 1, 2**64))):
+        for sign in ("", "-"):
+            for byte in range(256):
+                doc = b"[%s%c1 ]" % ((sign + digits).encode(), byte)
+                try:
+                    want = [x if type(x) is not int or -2**63 <= x < 2**64 else float(x) for x in json.loads(doc)]
+                except ValueError:
+                    want = None
+                try:
+                    got = braced.loads(doc)
+                except braced.JSONDecodeError:
+                    got = None
+                assert repr(got) == repr(want), doc
+                # The same in the middle of a long input; the first run was in a copy of the last bytes.
+                try:
+                    far = braced.loads(doc + b" " * 200)
+                except braced.JSONDecodeError as e:
+                    far = None
+                    with pytest.raises(braced.JSONDecodeError) as near:
+                        braced.loads(doc)
+                    assert (e.msg, e.pos) == (near.value.msg, near.value.pos), doc
+                assert repr(far) == repr(want), doc
 
 
 def test_integers_beyond_64_bits_are_floats():

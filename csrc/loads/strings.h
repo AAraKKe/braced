@@ -57,9 +57,14 @@ BR_INLINE PyObject *br_str_ascii(const uint8_t *s, size_t n)
 #if BR_SIMD
 /* Set where the byte ends a plain ASCII run: '"', '\\', control characters and anything
  * non-ASCII. */
+BR_INLINE br_v16 br_special(br_v16 v)
+{
+    return br_vor(br_vcontrol_or_high(v), br_vor(br_veq(v, '"'), br_veq(v, '\\')));
+}
+
 BR_INLINE br_mask br_special_mask(br_v16 v)
 {
-    return br_vmask(br_vor(br_vcontrol_or_high(v), br_vor(br_veq(v, '"'), br_veq(v, '\\'))));
+    return br_vmask(br_special(v));
 }
 #endif
 
@@ -100,5 +105,35 @@ BR_INLINE const uint8_t *br_skip_plain(const uint8_t *s, const uint8_t *lim)
     }
     return s;
 }
+
+/* The same for a run that may be long. On EPYC 9V45 the speed of the loop above depends on where it is in the code of
+ * the parser: padding in front of it, without any other change, made strings of 1200 bytes take a third longer. So on
+ * x86 there is no loop in the parser: the first 64 bytes are looked at one step after the other, and a function of
+ * its own does the rest, and everything near the end of the input. */
+#if BR_SSE
+const uint8_t *br_skip_plain_long(const uint8_t *s, const uint8_t *lim);
+BR_INLINE const uint8_t *br_skip_run(const uint8_t *s, const uint8_t *lim)
+{
+    if (BR_LIKELY(lim - s >= 64)) {
+        br_mask m;
+        if ((m = br_special_mask(br_vload(s))) != 0) {
+            return s + br_vfirst(m);
+        }
+        if ((m = br_special_mask(br_vload(s + 16))) != 0) {
+            return s + 16 + br_vfirst(m);
+        }
+        if ((m = br_special_mask(br_vload(s + 32))) != 0) {
+            return s + 32 + br_vfirst(m);
+        }
+        if ((m = br_special_mask(br_vload(s + 48))) != 0) {
+            return s + 48 + br_vfirst(m);
+        }
+        s += 64;
+    }
+    return br_skip_plain_long(s, lim);
+}
+#else
+#define br_skip_run br_skip_plain
+#endif
 
 #endif

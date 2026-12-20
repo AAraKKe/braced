@@ -162,6 +162,8 @@ pub fn put_f64(t: &mut [u8], at: usize, value: f64) -> usize {
     let last = if d.has_last { d.last as u64 & 15 } else { 0 };
     let digits = U8x16::digits16(d.sig);
     let trailing = (digits.nonzero().nibbles() | 1).leading_zeros() as usize >> 2;
+    // A branch, although nothing tells which doubles need a 17th digit: without one, AMD's processors take up to
+    // 45 % longer, because the place of everything that follows then waits for this number.
     let n = if d.has_last { 17 } else { 16 - trailing } - lead;
     let digits = digits.or(U8x16::splat(b'0'));
 
