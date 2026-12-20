@@ -4,6 +4,9 @@
 
 #define PY_SSIZE_T_CLEAN
 #include <Python.h>
+#if defined(_MSC_VER) && !defined(__clang__)
+#error "on Windows, braced is compiled with clang-cl, see docs/building.md"
+#endif
 #include <stdint.h>
 #include <stddef.h>
 

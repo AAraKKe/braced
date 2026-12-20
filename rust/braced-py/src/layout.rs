@@ -4,7 +4,7 @@
 //! headers, and the assertions at the end compare them, so a wrong layout does not compile. What C
 //! cannot evaluate at compile time (bit fields) is checked by `object::self_check` when the module
 //! is imported.
-use core::ffi::{c_char, c_int, c_void};
+use core::ffi::{c_char, c_int, c_ulong, c_void};
 
 #[repr(C)]
 pub struct Object {
@@ -22,7 +22,7 @@ pub struct Type {
     pub ob: Var,
     pub name: *const c_char,
     pub to_flags: [*const c_void; 17],
-    pub flags: usize,
+    pub flags: c_ulong,
     pub to_dict: [*const c_void; 11],
     pub dict: *mut Object,
     pub to_version: [*const c_void; 14],
@@ -227,11 +227,11 @@ pub const STATE_ASCII: u32 = 1 << 6;
 pub const STATE_READY: u32 = 1 << 7;
 
 /// Until 3.12: `Type::version` is valid.
-pub const FLAG_VERSION: usize = 1 << 19;
-pub const FLAG_LONG: usize = 1 << 24;
-pub const FLAG_LIST: usize = 1 << 25;
-pub const FLAG_STR: usize = 1 << 28;
-pub const FLAG_DICT: usize = 1 << 29;
+pub const FLAG_VERSION: c_ulong = 1 << 19;
+pub const FLAG_LONG: c_ulong = 1 << 24;
+pub const FLAG_LIST: c_ulong = 1 << 25;
+pub const FLAG_STR: c_ulong = 1 << 28;
+pub const FLAG_DICT: c_ulong = 1 << 29;
 
 pub const METH_FASTCALL_KEYWORDS: c_int = 0x80 | 0x02;
 pub const MOD_CREATE: c_int = if cfg!(py315) { 84 } else { 1 };
@@ -294,11 +294,11 @@ mod check {
         VAR_SIZE = offset_of!(Var, size);
         TYPE_NAME = offset_of!(Type, name);
         TYPE_FLAGS = offset_of!(Type, flags);
-        TYPE_FLAGS_SIZE = 8;
+        TYPE_FLAGS_SIZE = size_of::<c_ulong>();
         TYPE_DICT = offset_of!(Type, dict);
         TYPE_VERSION = offset_of!(Type, version);
         TYPE_VERSION_SIZE = 4;
-        FLAG_VERSION = FLAG_VERSION;
+        FLAG_VERSION = FLAG_VERSION as usize;
         MEMBER_DESCR_TYPE = offset_of!(MemberDescr, ty);
         MEMBER_DESCR_MEMBER = offset_of!(MemberDescr, member);
         MEMBER_KIND = offset_of!(MemberDef, kind);
@@ -307,10 +307,10 @@ mod check {
         MEMBER_FLAGS = offset_of!(MemberDef, flags);
         MEMBER_FLAGS_SIZE = 4;
         MEMBER_OBJECT = MEMBER_OBJECT as usize;
-        FLAG_LONG = FLAG_LONG;
-        FLAG_LIST = FLAG_LIST;
-        FLAG_STR = FLAG_STR;
-        FLAG_DICT = FLAG_DICT;
+        FLAG_LONG = FLAG_LONG as usize;
+        FLAG_LIST = FLAG_LIST as usize;
+        FLAG_STR = FLAG_STR as usize;
+        FLAG_DICT = FLAG_DICT as usize;
         FLOAT_VALUE = offset_of!(Float, value);
         LONG_TAG = offset_of!(Long, tag);
         LONG_DIGIT = offset_of!(Long, digit);

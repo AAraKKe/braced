@@ -26,7 +26,7 @@ use crate::host::PyHost;
 use crate::layout::*;
 use crate::sys::*;
 use core::cell::{Cell, UnsafeCell};
-use core::ffi::CStr;
+use core::ffi::{CStr, c_ulong};
 use core::marker::PhantomData;
 use core::mem::ManuallyDrop;
 use core::num::NonZeroU32;
@@ -202,7 +202,7 @@ pub enum TypeObject {}
 
 impl<'q> Ref<'q, TypeObject> {
     #[inline(always)]
-    fn flags(self) -> usize {
+    fn flags(self) -> c_ulong {
         // SAFETY: R1, R3.
         unsafe { (*self.cast::<Type>()).flags }
     }
@@ -253,6 +253,10 @@ impl Member {
     }
 }
 
+/// Whether [`Ref::value`] looks for constants after floats and containers. These would have to wait
+/// for the three comparisons on x86-64; on Arm, with its conditional comparisons, that costs nothing.
+const CONSTANTS_LAST: bool = cfg!(target_arch = "x86_64");
+
 impl<'q> Ref<'q, Any> {
     /// If `descr` is the descriptor of a reference in the instances of the type `self`: the version of the type, and
     /// where the reference is.
@@ -290,7 +294,6 @@ impl<'q> Ref<'q, Any> {
 
     #[inline(always)]
     pub fn value(self) -> Value<'q> {
-        let o = self.0.as_ptr();
         let ty = self.ty();
         if ty == &raw mut PyUnicode_Type {
             self.kind::<host::Str>().value()
@@ -300,11 +303,8 @@ impl<'q> Ref<'q, Any> {
                 Number::Big(v) => Value::BigInt(v),
                 Number::Huge => Value::HugeInt,
             }
-        } else if (ty == &raw mut PyBool_Type) | (o == &raw mut _Py_NoneStruct) {
-            // no branch on which of the three it is
-            let is_true = o == &raw mut _Py_TrueStruct;
-            let is_bool = ty == &raw mut PyBool_Type;
-            Value::Const((is_bool as u8) << 1 >> is_true as u8)
+        } else if !CONSTANTS_LAST && let Some(i) = self.constant() {
+            Value::Const(i)
         } else if ty == &raw mut PyFloat_Type {
             // SAFETY: R1, R3, and the type was just checked.
             Value::Float(unsafe { (*self.cast::<Float>()).value })
@@ -314,6 +314,8 @@ impl<'q> Ref<'q, Any> {
         } else if ty == &raw mut PyDict_Type {
             let r = self.kind::<host::Dict>();
             if r.len() == 0 { Value::Empty(*b"{}") } else { Value::Dict(r) }
+        } else if CONSTANTS_LAST && let Some(i) = self.constant() {
+            Value::Const(i)
         } else if ty == &raw mut PyTuple_Type {
             Value::Tuple(self.kind())
         } else {
@@ -325,13 +327,62 @@ impl<'q> Ref<'q, Any> {
         }
     }
 
+    /// The number of `None`, `True` or `False` in [`Value::Const`].
+    ///
+    /// Which one it is cannot be predicted, so there must be no branch on it. And it is computed in
+    /// 32 bits: on x86-64 an instruction with a result of 8 bits waits for the last use of its
+    /// register, which made each item of a list wait for the one before.
+    #[inline(always)]
+    fn constant(self) -> Option<u32> {
+        let o = self.0.as_ptr();
+        let is_none = (o == &raw mut _Py_NoneStruct) as u32;
+        let is_bool = (self.ty() == &raw mut PyBool_Type) as u32;
+        let is_true = (o == &raw mut _Py_TrueStruct) as u32;
+        if cfg!(target_arch = "x86_64") {
+            // Compilers turn an "or" into two branches here, but not a sum.
+            (is_none + 3 * is_bool - is_true).checked_sub(1)
+        } else {
+            (is_none | is_bool != 0).then_some(is_bool << 1 >> is_true)
+        }
+    }
+
     #[inline(always)]
     pub fn as_str(self) -> Option<Ref<'q, host::Str>> {
         (self.ty() == &raw mut PyUnicode_Type).then(|| self.kind())
     }
+    /// The number of `None`, `True` or `False` in [`Value::Const`]. A sum, because compilers turn an "or" into branches
+    /// that cannot be predicted, and without a look at the object.
+    #[inline(always)]
+    pub fn as_const(self) -> Option<u32> {
+        let o = self.0.as_ptr();
+        let is_none = (o == &raw mut _Py_NoneStruct) as u32;
+        let is_true = (o == &raw mut _Py_TrueStruct) as u32;
+        let is_false = (o == &raw mut _Py_FalseStruct) as u32;
+        (is_none + 2 * is_true + 3 * is_false).checked_sub(1)
+    }
+    /// The value of a `float`, not of a subclass.
+    #[inline(always)]
+    pub fn as_float(self) -> Option<f64> {
+        // SAFETY: R1, R3, and the type was just checked.
+        (self.ty() == &raw mut PyFloat_Type).then(|| unsafe { (*self.cast::<Float>()).value })
+    }
     /// An `int`, not a subclass.
     pub fn as_int(self) -> Option<Ref<'q, Int>> {
         (self.ty() == &raw mut PyLong_Type).then(|| self.kind())
+    }
+    /// What `value` returns for lists and dicts.
+    #[inline(always)]
+    pub fn container(self) -> Option<Value<'q>> {
+        let ty = self.ty();
+        if ty == &raw mut PyList_Type {
+            let r = self.kind::<host::List>();
+            Some(if r.len() == 0 { Value::Empty(*b"[]") } else { Value::List(r) })
+        } else if ty == &raw mut PyDict_Type {
+            let r = self.kind::<host::Dict>();
+            Some(if r.len() == 0 { Value::Empty(*b"{}") } else { Value::Dict(r) })
+        } else {
+            None
+        }
     }
     /// A `dict` or a subclass.
     pub fn as_dict(self) -> Option<Ref<'q, host::Dict>> {
@@ -380,7 +431,13 @@ impl Ref<'_, Int> {
     fn size(self) -> (usize, i64) {
         // SAFETY: R1, R3.
         let tag = unsafe { (*self.cast::<Long>()).tag };
-        if cfg!(py312) { (tag as usize >> 3, 1 - (tag & 3) as i64) } else { (tag.unsigned_abs(), tag.signum() as i64) }
+        if cfg!(py312) {
+            return (tag as usize >> 3, 1 - (tag & 3) as i64);
+        }
+        // Up to one digit, this is the sign itself. `signum` would be computed in 8-bit registers on x86-64,
+        // where each int has to wait for what was in them before.
+        let n = tag.unsigned_abs();
+        (n, if n <= 1 { tag as i64 } else { tag as i64 >> 63 | 1 })
     }
     /// `i < n`, the number of digits.
     #[inline(always)]

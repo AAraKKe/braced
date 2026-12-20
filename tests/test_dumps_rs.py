@@ -5,11 +5,13 @@ import collections
 import dataclasses
 import datetime
 import enum
+import itertools
 import json
 import os
 import random
 import subprocess
 import sys
+import tracemalloc
 import typing
 import uuid
 import zoneinfo
@@ -202,6 +204,42 @@ def test_sort_large_dicts():
                     assert dumps(d, option=braced.OPT_SORT_KEYS) == dumps(want)
 
 
+def test_lists_that_begin_with_containers():
+    """They have a loop of their own, which gives up at the first item that is neither a list nor a dict."""
+
+    class Text(str):
+        pass
+
+    class List(list):
+        pass
+
+    items = [[], {}, [1], {"a": [2]}, [[], {}], [{}, 3], 4, 0.5, "text", "é", None, True, (), ([5],), Text("s"), List([[6]])]
+    for option in (0, braced.OPT_NON_STR_KEYS, braced.OPT_INDENT_2):
+        style = {"indent": 2} if option == braced.OPT_INDENT_2 else {"separators": (",", ":")}
+        for n in (1, 2, 3):
+            for some in itertools.product(items, repeat=n):
+                doc = list(some)
+                assert dumps(doc, option=option) == json.dumps(doc, ensure_ascii=False, **style).encode()
+    for n in range(1, 400, 7):
+        doc = [items[i % 6] for i in range(n)] + [items[i % len(items)] for i in range(n)]
+        assert dumps({"a": doc}) == json.dumps({"a": doc}, ensure_ascii=False, separators=(",", ":")).encode()
+
+
+def test_lists_that_begin_with_containers_at_the_depth_limit():
+    for inner in ([], {}, [[]], [{}], [[1]], [1], [[], 1, []], [{"a": 1}, {}], {"a": []}):
+        text = dumps(inner)
+        levels = max(itertools.accumulate((c in b"[{") - (c in b"]}") for c in text))
+        for depth in range(250 - levels, 258 - levels):
+            doc = inner
+            for _ in range(depth):
+                doc = [doc, 2]
+            if depth + levels <= 254:
+                assert dumps(doc) == b"[" * depth + text + b",2]" * depth
+            else:
+                with pytest.raises(braced.JSONEncodeError, match="Recursion limit reached"):
+                    dumps(doc)
+
+
 def test_indent_at_any_depth():
     for n in range(1, 60):
         for make in (lambda v: [v, 1], lambda v: (v, 1), lambda v: {"a": v, "b": 1}):
@@ -209,6 +247,70 @@ def test_indent_at_any_depth():
             for _ in range(n):
                 v = make(v)
             assert dumps(v, option=braced.OPT_INDENT_2).decode() == json.dumps(v, indent=2)
+
+
+def test_rows_of_floats():
+    """Two floats in a row in a list of eight items or more are written in a loop of their own, up to the next item of
+    another type."""
+    class Float(float):
+        pass
+
+    rng = random.Random(8)
+    floats = [0.0, -0.0, 1.5, -2.25, 1e16, 5e-324, 1.7976931348623157e308, 0.1 + 0.2, 1e-7]
+    others = [0, -1, 2**64 - 1, "a", "\u00e9", None, True, [], {}, [1.5], {"a": 2.5}, (0.5, 1.5)]
+    for n in [*range(1, 20), 100]:
+        assert dumps([1.5] * n) == json.dumps([1.5] * n, separators=(",", ":")).encode()
+        for i in range(n):  # one other item at every place
+            for other in others:
+                row = [rng.choice(floats) for _ in range(n)]
+                row[i] = other
+                assert json.loads(dumps(row)) == json.loads(json.dumps(row)), row
+                assert dumps(row) == b"[" + b",".join(dumps(x) for x in row) + b"]"
+                assert dumps([row, row]) == b"[" + dumps(row) + b"," + dumps(row) + b"]"
+    for _ in range(3000):
+        row = [rng.choice(rng.choice((floats, floats, others))) for _ in range(rng.randrange(40))]
+        assert dumps(row) == b"[" + b",".join(dumps(x) for x in row) + b"]", row
+    nan, inf = float("nan"), float("inf")
+    assert dumps([nan, inf, -inf, 1.5] * 3) == b"[" + b",".join([b"null,null,null,1.5"] * 3) + b"]"
+    assert dumps([nan] * 9) == b"[" + b",".join([b"null"] * 9) + b"]"
+    for x in (nan, inf, -inf):
+        assert dumps([1.5, x, 2.5, x] * 4) == b"[" + b",".join([b"1.5,null,2.5,null"] * 4) + b"]"
+    # a subclass of float is not a float
+    with pytest.raises(TypeError):
+        dumps([1.5] * 10 + [Float(1.5)])
+    assert dumps([1.5] * 10 + [Float(1.5)] * 2 + [2.5], default=lambda x: "F") == b"[" + b"1.5," * 10 + b'"F","F",2.5]'
+
+
+def test_rows_of_floats_at_the_end_of_the_output():
+    """Every float checks the space for itself."""
+    for n in range(16000, 16800, 7):
+        row = ["x" * n] + [-1.2345678901234567e-300] * 60
+        assert dumps(row) == b"[" + b",".join(dumps(x) for x in row) + b"]"
+
+
+def test_a_list_that_changes_between_rows_of_floats():
+    """`default` runs between two rows, and the second is read from the list as it is then."""
+    def shorten(_):
+        del row[left:]
+        return 0
+
+    def lengthen(_):
+        row.extend([9.5] * 50)
+        return 0
+
+    def replace(_):
+        row[11:] = [7.5] * (len(row) - 11)
+        return 0
+
+    for left in (0, 5, 11, 12, 13, 15, 100):
+        row = [1.5] * 10 + [object()] + [2.5] * 200
+        assert dumps(row, default=shorten) == b"[" + b"1.5," * 10 + b"0" + b",2.5" * max(left - 11, 0) + b"]"
+    # only as many items as there were at first
+    row = [1.5] * 10 + [object()] + [2.5] * 10
+    assert dumps(row, default=lengthen) == b"[" + b"1.5," * 10 + b"0" + b",2.5" * 10 + b"]"
+    assert len(row) == 71
+    row = [1.5] * 10 + [object()] + [2.5] * 200
+    assert dumps(row, default=replace) == b"[" + b"1.5," * 10 + b"0" + b",7.5" * 200 + b"]"
 
 
 def test_text_of_every_width_everywhere():
@@ -226,6 +328,75 @@ def test_text_of_every_width_everywhere():
             for o in (0, braced.OPT_SORT_KEYS):
                 with pytest.raises(braced.JSONEncodeError, match="surrogates"):
                     dumps(v, option=o)
+
+
+def test_escapes_everywhere():
+    """Escapes are written 16 bytes at a time and clean text 64, so every length, position and neighbour counts."""
+    def check(s):
+        want = json.dumps(s, ensure_ascii=False).encode()
+        assert dumps({s: s}) == b"{" + want + b":" + want + b"}", s
+        assert dumps([s]) == b"[" + want + b"]", s
+
+    special = [chr(c) for c in range(32)] + ['"', "\\"]
+    for n in [*range(1, 40), *range(60, 70), *range(76, 84), *range(124, 148)]:
+        text = "".join(chr(ord("a") + i % 26) for i in range(n))
+        for i in range(n):
+            # one, of a kind that depends on the position; with two characters, with six, and at both ends
+            check(text[:i] + special[(n + i) % 34] + text[i + 1:])
+            check(text[:i] + "\n" + text[i + 1:])
+            check(text[:i] + "\x01" + text[i + 1:])
+            check('"' + text[:i] + "\\" + text[i:] + "\t")
+        check("\n" * n)
+        check("\x1f" * n)
+    for c in special:
+        for d in special:
+            check("ab" + c + d + "c")
+            check("0123456789abcd" + c + d + "c")
+    rng = random.Random(5)
+    for k in range(20000):
+        check("".join(rng.choices('a\n"\\\x00\x7f ', weights=[rng.choice([1, 10, 100]), 1, 1, 1, rng.choice([0, 0, 1]), 1, 5],
+                                  k=rng.randrange(300))))
+
+
+def test_escapes_among_stored_utf8():
+    """Strings with a stored UTF-8 form are written from that, with the code for long and short ASCII strings."""
+    rng = random.Random(6)
+    special = [chr(c) for c in range(32)] + ['"', "\\"]
+    for n in [*range(1, 70), *range(120, 150)] * 12:
+        chars = rng.choices("a\x7f\u00e9\u07ff\u0800\uffff\U00010000\U0010ffff", weights=[rng.choice([2, 60])] + [1] * 7, k=n)
+        for i in rng.sample(range(n), min(n, rng.choice([0, 1, 1, 2, 9]))):
+            chars[i] = rng.choice(special)
+        s = "".join(chars)
+        want = json.dumps(s, ensure_ascii=False).encode()
+        doc = [s, {s: s}]
+        for _ in range(2):  # the second time, the form is there
+            assert dumps(doc, option=braced.OPT_CACHE_UTF8) == b"[" + want + b",{" + want + b":" + want + b"}]"
+            assert dumps(s) == want
+
+
+@pytest.mark.parametrize("extra", ["", "\u00e9"])
+def test_escapes_in_strings_larger_than_a_segment(extra):
+    """The space for a long string is made for the text without escapes, so it has to grow in the middle."""
+    n = 200_000
+    for s in ("\n\n" + "a" * n, "a" * n + "\n\x01", "\x01" * n, "\n" * n, ("a" * 20 + "\x01") * (n // 20), ("a" * 99 + "\n") * (n // 99)):
+        s += extra
+        want = json.dumps(s, ensure_ascii=False).encode()
+        for _ in range(2):
+            assert dumps([s, s], option=braced.OPT_CACHE_UTF8) == b"[" + want + b"," + want + b"]"
+
+
+def test_escapes_at_the_end_of_the_output_segment():
+    """Every write checks its space: the first segment has 16 KB, and an escape makes the text up to six times as long."""
+    texts = ["\n" * 5, "a" * 11 + '"', "\x01" * 16, "\x01" * 100, "b" * 70 + "\n" + "c" * 90, "\\" * 100, "d" * 40 + "\x02" * 40]
+    wants = [json.dumps(t).encode() for t in texts]
+    for t, want in zip(texts, wants):
+        for free in range(len(want) + 130):
+            fill = "x" * (16 * 1024 - free - 5)
+            assert dumps([fill, t, 1]) == b'["' + fill.encode() + b'",' + want + b",1]"
+            # UTF-8 that was stored in the string takes another way
+            t8 = t + "\u00e9"
+            assert dumps([fill, t8], option=braced.OPT_CACHE_UTF8) == dumps([fill, t8]) == json.dumps(
+                [fill, t8], ensure_ascii=False, separators=(",", ":")).encode()
 
 
 def _dicts():
@@ -660,6 +831,46 @@ def test_dicts_in_all_forms_without_private_structures():
     subprocess.run([sys.executable, "-c", code], env=env, check=True)
 
 
+def test_every_kind_next_to_every_other():
+    """The loops over lists and dicts decide for each value what it is; nothing is left over from the one before."""
+    kinds = [None, True, False, 0, 1, -1, 2**63, 0.0, 1.5, "", "a", "\u00e9", [], {}, (), [None], {"k": True}, (False,)]
+    for option in (0, braced.OPT_INDENT_2):
+        indent, separators = (2, (",", ": ")) if option else (None, (",", ":"))
+        for a, b in itertools.product(kinds, repeat=2):
+            for doc in ([a, b, a], {"x": a, "y": b, "z": a}, (b, a)):
+                want = json.dumps(doc, indent=indent, separators=separators, ensure_ascii=False).encode()
+                assert dumps(doc, option=option) == want, doc
+        # the same with types that are only found after all of these; the text is that of the value
+        sub = [type("S", (t,), {})(v) for t, v in [(int, 1), (int, 0), (str, "s"), (list, [1]), (dict, {"a": 1})]]
+        objects = [*sub, datetime.date(2020, 1, 2), uuid.UUID(int=1), enum.Enum("E", {"A": True}).A, object()]
+        default = {datetime.date: str, uuid.UUID: str, object: lambda o: None}
+        plain = lambda o: o.value if isinstance(o, enum.Enum) else default.get(type(o), lambda o: o)(o)  # noqa: E731
+        for a, b in itertools.product(kinds, objects):
+            for doc in ([a, b, a, b], {"x": b, "y": a, "z": b}):
+                want = json.dumps(doc, indent=indent, separators=separators, ensure_ascii=False, default=plain).encode()
+                assert dumps(doc, option=option, default=lambda o: None) == want, doc
+        number = type("F", (float,), {})(1.5)  # not written as a float, as in orjson
+        assert json.loads(dumps([None, number, True, number], option=option, default=repr)) == [None, "1.5", True, "1.5"]
+        keys = {None: 1, True: 2, False: 3}
+        want = json.dumps(keys, indent=indent, separators=separators).encode()
+        assert dumps(keys, option=option | braced.OPT_NON_STR_KEYS) == want
+        constants = random.Random(1).choices([None, True, False], k=5000)
+        assert dumps(constants, option=option) == json.dumps(constants, indent=indent, separators=separators).encode()
+
+
+def test_floats_with_16_and_17_digits():
+    """Which of the two a float needs decides about the last digit and the zeros before it."""
+    rng = random.Random(2)
+    values = [1.0000000000000002, 1.1, 0.3, 0.1 + 0.2, 1e16, 1e15, 123456789012345680.0, 5e-324, 1.7976931348623157e308, 1e22, 1e23]
+    values += [rng.uniform(-1, 1) * 10.0 ** rng.randrange(-8, 18) for _ in range(20000)]
+    values += [round(v, 3) for v in values[:5000]]
+    assert json.loads(dumps(values)) == values
+    for v in values:
+        text = dumps(v).decode()
+        digits = lambda t: t.lower().split("e")[0].replace(".", "").replace("-", "").strip("0")  # noqa: E731
+        assert digits(text) == digits(repr(v)), v
+
+
 def test_strict_integer():
     top = (1 << 53) - 1
     assert dumps([top, -top], option=braced.OPT_STRICT_INTEGER) == b"[%d,%d]" % (top, -top)
@@ -815,3 +1026,97 @@ def test_random_documents_like_orjson():
         assert dumps(doc, option=option | CACHE, default=default) == ours
         assert dumps(doc, option=option, default=default) == ours
         assert orjson.dumps(doc, option=option, default=default) == ours
+
+
+def test_lists_of_constants():
+    """A list of four or more items that begins with None, True or False has a loop of its own, up to the first item of
+    another kind."""
+    rng = random.Random(9)
+    constants = [None, True, False]
+    others = [0, 1, -1, 2**64 - 1, 1.5, 0.0, float("nan"), "a", "\u00e9", [], {}, [True, None], [False] * 5, {"a": None}, (True, False)]
+
+    def check(row):
+        items = b"[" + b",".join(dumps(x) for x in row) + b"]"
+        assert dumps(row) == items, row
+        assert dumps([row, row]) == b"[" + items + b"," + items + b"]"
+        assert dumps({"a": row, "b": row}) == b'{"a":' + items + b',"b":' + items + b"}"
+
+    for n in [*range(1, 12), 100]:
+        for x in constants:
+            assert dumps([x] * n) == json.dumps([x] * n, separators=(",", ":")).encode()
+        for i in range(n):
+            for other in others:
+                row = [rng.choice(constants) for _ in range(n)]
+                row[i] = other
+                check(row)
+    for _ in range(2000):
+        check([rng.choice(rng.choice((constants, constants, others))) for _ in range(rng.randrange(30))])
+    row = [True, None, False] * 3
+    assert dumps(row, option=braced.OPT_INDENT_2) == json.dumps(row, indent=2).encode()
+
+
+def test_lists_of_constants_at_the_end_of_the_output():
+    """Every item checks the space for itself."""
+    for n in range(16000, 16800, 7):
+        row = [False, None, True] * 100
+        assert dumps({"x" * n: row}) == b'{"' + b"x" * n + b'":[' + b",".join([b"false,null,true"] * 100) + b"]}"
+
+
+def test_lists_of_constants_at_the_depth_limit():
+    def nested(depth):
+        row = [True] * 5
+        for _ in range(depth - 1):
+            row = [row]
+        return row
+
+    assert dumps(nested(254)) == b"[" * 254 + b"true,true,true,true,true" + b"]" * 254
+    # each of them gives its level back
+    assert dumps([[None] * 4] * 1000) == b"[" + b",".join([b"[null,null,null,null]"] * 1000) + b"]"
+    assert dumps([[None] * 4 + [1]] * 1000) == b"[" + b",".join([b"[null,null,null,null,1]"] * 1000) + b"]"
+    with pytest.raises(TypeError):
+        dumps(nested(255))
+
+
+def test_a_list_of_constants_that_changes():
+    """The loop for constants hands over to the general one, which looks at the list again after each callback."""
+    for left in (0, 5, 6, 8, 30):
+        row = [True] * 5 + [object()] + [None] * 100
+
+        def shorten(_):
+            del row[left:]  # noqa: B023
+            return 0
+        assert dumps(row, default=shorten) == b"[" + b"true," * 5 + b"0" + b",null" * max(left - 6, 0) + b"]"
+
+    row = [True] * 5 + [object()] + [None] * 5
+
+    def lengthen(_):
+        row.extend([False] * 50)
+        return 0
+    assert dumps(row, default=lengthen) == b"[" + b"true," * 5 + b"0" + b",null" * 5 + b"]"
+
+
+def test_output_of_changing_size():
+    """The size of one output is the guess for the next, so it must not matter if it is wrong."""
+    kb = 1 << 10
+    sizes = [100, 17 * kb, 20 * kb, 300 * kb, 18 * kb, 1100 * kb, 16 * kb, 60 * kb, 59 * kb, 70 * kb, 3000 * kb, 17 * kb, 5]
+    for n in sizes + sizes[::-1]:
+        # one long string, and many short ones
+        for obj in ("x" * n, ["y" * 30, 1.5, "é"] * (n // 40 + 1)):
+            assert braced.dumps(obj) == json.dumps(obj, ensure_ascii=False, separators=(",", ":")).encode()
+
+
+def test_memory_for_output_larger_than_expected():
+    """A guess that is too low costs another block, but not one out of all proportion."""
+    sizes = [(20, 50), (50, 60), (100, 120), (20, 20)]
+    tracemalloc.start()
+    try:
+        for before, n in sizes:
+            for size in (before, before, n):
+                obj = ["x" * 95] * (size * 1024 // 98)
+                tracemalloc.reset_peak()
+                start = tracemalloc.get_traced_memory()[0]
+                dumps(obj)
+                peak = tracemalloc.get_traced_memory()[1] - start
+            assert peak < 5 * max(n, 32) * 1024, (before, n, peak)
+    finally:
+        tracemalloc.stop()

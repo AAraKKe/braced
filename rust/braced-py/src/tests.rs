@@ -152,6 +152,8 @@ fn one_of_each() {
         items.extend([float(0.1), float(-1e300), float(f64::NAN), tuple(&[]), tuple(&[int(1), int(2)]), list(&[])]);
         items.extend([none(), &raw mut _Py_TrueStruct, &raw mut _Py_FalseStruct]);
         items.push(dict(&[(str("a"), int(1)), (str("ключ"), list(&[int(3)]))]));
+        let constants = [&raw mut _Py_FalseStruct, &raw mut _Py_TrueStruct, none(), none(), &raw mut _Py_TrueStruct];
+        items.push(dict(&[(str("a"), list(&constants)), (str("b"), list(&[constants.as_slice(), &[int(3)]].concat()))]));
         items.extend(strs.iter().chain([&"日本語 😀\"".to_string()]).map(|s| str_of(s, &raw mut StrSub)));
         items.extend(ints.iter().map(|&v| int_of(v, &raw mut IntSub)));
         items.push(list_of(&[int(1)], &raw mut ListSub));
@@ -164,6 +166,7 @@ fn one_of_each() {
         want.push(r#""q\"","0123456789abcde\\","é","naïve café, longer than eight","日本語のテキストです","😀 x""#.into());
         want.push(format!("{ints},0.1,-1e+300,null,[],[1,2],[],null,true,false"));
         want.push(r#"{"a":1,"ключ":[3]}"#.into());
+        want.push(r#"{"a":[false,true,null,null,true],"b":[false,true,null,null,true,3]}"#.into());
         want.extend(strs.iter().map(|s| format!("{s:?}")));
         want.push(format!(r#""日本語 😀\"",{ints},[1],{{"k":null}}"#));
         let want = format!("[{}]", want.join(","));
@@ -449,16 +452,17 @@ fn hostile_callbacks((share, share_new): (bool, bool)) {
                 t.len()
             };
             for i in 0..count {
-                for shape in 0..4 {
+                // 0 and 1 begin with another item, 2 and 3 with a container.
+                for shape in 0..6 {
                     let target = Rc::new(std::cell::Cell::new(null_mut::<crate::layout::Object>()));
                     let t = target.clone();
                     let act: Rc<dyn Fn()> = Rc::new(move || {
                         let o = t.get();
                         share_keys(share_new);
                         match shape {
-                            0 => list_clear(o),
-                            1 => list_truncate(o, 2),
-                            2 => dict_set(o, &[]),
+                            0 | 2 => list_clear(o),
+                            1 | 3 => list_truncate(o, 2),
+                            4 => dict_set(o, &[]),
                             _ => dict_set(o, &[(str("new"), str("1")), (str("new2"), str("2")), (str("new3"), int(3))]),
                         }
                     });
@@ -471,6 +475,8 @@ fn hostile_callbacks((share, share_new): (bool, bool)) {
                     });
                     let part = if shape < 2 {
                         list(&[int(1), t, str("gone")])
+                    } else if shape < 4 {
+                        list(&[list(&[t]), dict(&[(str("a"), int(1))]), str("gone"), list(&[str("gone")])])
                     } else {
                         dict(&[(str("a"), int(1)), (str("b"), t), (str("c"), str("gone"))])
                     };
@@ -485,7 +491,7 @@ fn hostile_callbacks((share, share_new): (bool, bool)) {
                     }
                     target.set(null_mut());
                     // `act` may be held by what is left in the containers
-                    let dummy = if shape < 2 { list(&[]) } else { dict(&[]) };
+                    let dummy = if shape < 4 { list(&[]) } else { dict(&[]) };
                     target.set(dummy);
                     Py_DecRef(root);
                     Py_DecRef(dummy);

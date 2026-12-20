@@ -353,6 +353,10 @@ impl Host for PyHost {
         r.value()
     }
     #[inline(always)]
+    fn container<'q>(&'q self, r: Ref<'q, Any>) -> Option<host::Value<'q, Self>> {
+        r.container()
+    }
+    #[inline(always)]
     fn text<'q>(&'q self, r: Ref<'q, Str>) -> Text<'q> {
         r.text()
     }
@@ -406,6 +410,14 @@ impl Host for PyHost {
     #[inline(always)]
     fn as_str<'q>(&'q self, r: Ref<'q, Any>) -> Option<Ref<'q, Str>> {
         r.as_str()
+    }
+    #[inline(always)]
+    fn as_const(&self, r: Ref<'_, Any>) -> Option<u32> {
+        r.as_const()
+    }
+    #[inline(always)]
+    fn as_float(&self, r: Ref<'_, Any>) -> Option<f64> {
+        r.as_float()
     }
     fn raw<'q>(&'q self, r: Ref<'q, Any>) -> Option<Text<'q>> {
         match r.as_bytes() {

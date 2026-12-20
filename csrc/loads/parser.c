@@ -54,7 +54,7 @@ static const uint8_t value_class[256] = {
 #endif
 
 #if PY_VERSION_HEX >= 0x030E0000 && PY_VERSION_HEX < 0x03100000
-extern int _PyDict_SetItem_Take2(PyDictObject *, PyObject *, PyObject *);
+PyAPI_FUNC(int) _PyDict_SetItem_Take2(PyDictObject *, PyObject *, PyObject *);
 #define DICT_SET_STEAL(d, k, v) _PyDict_SetItem_Take2((PyDictObject *)(d), (k), (v))
 #else
 BR_INLINE int DICT_SET_STEAL(PyObject *d, PyObject *k, PyObject *v)
@@ -237,7 +237,7 @@ BR_INLINE PyObject *parse_string(br_ctx *c, const uint8_t *s, const uint8_t **pp
         }
     }
     else {
-        const uint8_t *q = br_skip_plain(s + 16, c->lim);
+        const uint8_t *q = br_skip_run(s + 16, c->lim);
         if (BR_LIKELY(q < c->lim && *q == '"')) {
             *pp = q + 1;
             return br_str_ascii(s, (size_t)(q - s));
@@ -263,7 +263,7 @@ static BR_NOINLINE PyObject *parse_key(br_ctx *c, const uint8_t *s, br_key_entry
     }
     /* Long, non-ASCII or escaped. */
     Py_ssize_t n;
-    PyObject *k = br_string_slow(c, s, br_skip_plain(q, c->lim), &n);
+    PyObject *k = br_string_slow(c, s, br_skip_run(q, c->lim), &n);
     if (BR_UNLIKELY(k == NULL)) {
         return NULL;
     }

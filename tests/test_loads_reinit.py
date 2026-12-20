@@ -20,20 +20,16 @@ LIB = str(Path(braced.__file__).resolve().parent.parent)
 
 @pytest.fixture(scope="module")
 def host():
-    cc, embed = needs.compiler(), needs.libpython()
     worker = os.environ.get("PYTEST_XDIST_WORKER", "")
     out = ROOT / "build" / ("reinit-%d.%d.%d%s%s" % (*sys.version_info[:3], "-asan" if SANITIZER else "", worker and "-" + worker))
     out.parent.mkdir(exist_ok=True)
     flags = ["-fsanitize=address,undefined", "-g"] if SANITIZER else []
-    env = {k: v for k, v in os.environ.items() if not k.startswith(("DYLD_", "LD_PRELOAD"))}
-    subprocess.run([cc, "-O1", "-Wall", "-Wextra", "-Wno-unused-parameter", *flags,
-                    str(ROOT / "tests" / "embed" / "reinit.c"), "-o", str(out), *embed], check=True, env=env)
-    return str(out)
+    return needs.host(ROOT / "tests" / "embed" / "reinit.c", out, "-Wall", "-Wextra", "-Wno-unused-parameter", *flags)
 
 
 def run(host, cycles, mode, **env):
     p = subprocess.run([host, str(cycles), mode], capture_output=True, text=True, timeout=900, cwd=ROOT,
-                       env=child_env(PYTHONHOME=sys.base_prefix, PYTHONPATH=LIB, **env))
+                       env=needs.host_env(child_env(PYTHONPATH=LIB, **env)))
     assert p.returncode == 0, (p.returncode, p.stdout, p.stderr[-4000:])
     return [tuple(map(int, line.split())) for line in re.findall(r"^-?\d+ -?\d+$", p.stdout, re.M)]
 

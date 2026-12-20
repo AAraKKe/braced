@@ -2,9 +2,6 @@
 being raised), no fault, no leak. Uses the allocator hook in fuzz/alloc_failures.c."""
 
 import os
-import subprocess
-import sys
-import sysconfig
 
 import needs
 from test_dumps_hostile import run
@@ -22,6 +19,8 @@ def default(o): return {"d": ["x" * 2000, 1.5]}
 def bad_default(o): raise ValueError
 docs = [
     (["a" * 100] * 400, {}),
+    ({"a" * 16300: [None] * 9000}, {}),
+    (["a" * 16300] + [1.5] * 9000, {}),
     ([("\\x00" * 700), "\\u65e5" * 5000, "\\xe9\\U0001f680" * 900], {}),
     ({str(i): {str(j): [i, j] for j in range(30)} for i in range(30)}, {"option": OPT_SORT_KEYS}),
     ({str(i): {str(j): [i, j] for j in range(9)} for i in range(30)}, {"option": OPT_INDENT_2}),
@@ -78,8 +77,4 @@ print("injected", injected)
 
 
 def test_allocation_failures(tmp_path):
-    so = tmp_path / "oom.so"
-    link = ["-bundle", "-undefined", "dynamic_lookup"] if sys.platform == "darwin" else ["-shared"]
-    subprocess.run([needs.compiler(), "-std=c11", "-O1", "-fPIC", *link, "-I" + sysconfig.get_path("include"),
-                    "fuzz/alloc_failures.c", "-o", str(so)], cwd=ROOT, check=True)
-    run(BODY % str(so))
+    run(BODY % needs.library(os.path.join(ROOT, "fuzz", "alloc_failures.c"), tmp_path))
