@@ -122,6 +122,17 @@ impl U8x16 {
     pub fn lookup(self, idx: Self) -> Self {
         Self(sse!(_mm_shuffle_epi8(self.0, select(idx.0))))
     }
+    /// `out[i] = self[idx[i]]`, 0 where `idx[i] >= 128`. Nothing is said about 16..128.
+    #[inline(always)]
+    pub fn lookup_high(self, idx: Self) -> Self {
+        Self(sse!(_mm_shuffle_epi8(self.0, idx.0)))
+    }
+    /// The number of lanes up to the last one that is not 0, at least 1.
+    #[inline(always)]
+    pub fn length(self) -> usize {
+        let zero = sse!(_mm_movemask_epi8(_mm_cmpeq_epi8(self.0, _mm_setzero_si128())));
+        (zero as u32 ^ 0xffff | 1).ilog2() as usize + 1
+    }
     /// `out[i] = (self ++ b)[idx[i]]`, 0 where `idx[i] >= 32`.
     #[inline(always)]
     pub fn lookup2(self, b: Self, idx: Self) -> Self {
@@ -176,7 +187,8 @@ fn digits16(halves: __m128i) -> __m128i {
     let x = _mm_or_si128(_mm_sub_epi32(x, _mm_mullo_epi16(q, _mm_set1_epi32(100))), _mm_slli_epi32::<16>(q));
     // eight lanes < 100
     let q = _mm_mulhi_epu16(x, _mm_set1_epi16(6554));
-    let x = _mm_or_si128(_mm_sub_epi16(x, _mm_mullo_epi16(q, _mm_set1_epi16(10))), _mm_slli_epi16::<8>(q));
+    // x - 10 * q + (q << 8)
+    let x = _mm_add_epi16(x, _mm_mullo_epi16(q, _mm_set1_epi16(256 - 10)));
     _mm_shuffle_epi8(x, _mm_set_epi8(8, 9, 10, 11, 12, 13, 14, 15, 0, 1, 2, 3, 4, 5, 6, 7))
 }
 

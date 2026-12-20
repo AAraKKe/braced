@@ -49,7 +49,7 @@ def count(path):
 
 
 def show(name, row):
-    print(f"{name:26}" + "".join(f"{value:>15}" for value in row))
+    print(f"{name:30}" + "".join(f"{value:>15}" for value in row))
 
 
 def main():
