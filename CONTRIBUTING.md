@@ -127,6 +127,8 @@ For every change:
 
 - A test that fails without it.
 - `make test` and orjson's test suite pass.
+- A change to `unsafe` code, to a `SAFETY` comment or to the use of CPython's structures, in Rust or C, needs a run of
+  `python tools/inventory.py`, which updates [docs/inventory.md](docs/inventory.md). A test fails without it.
 - One subject per pull request. Update the documentation if behaviour, options or switches change.
 
 ### `loads` and the other C code (`csrc/`)
@@ -144,8 +146,6 @@ For every change:
 ### `dumps` (`rust/`)
 
 - No `unsafe` in `braced-core`; the compiler rejects it.
-- After a change to `unsafe` code, a `SAFETY` comment or the use of CPython's structures, also in C, run
-  `python tools/inventory.py`. It updates [docs/inventory.md](docs/inventory.md), and a test fails without that.
 - New `unsafe` code elsewhere only where there is no safe way, with a `SAFETY` comment that names the invariant it relies on.
   Run `python rust/tools/count_unsafe.py` (it needs [`ast-grep`](https://ast-grep.github.io)) and state the difference in the pull request.
 - Everything in the `Host` trait that can run Python code, releasing a reference included, takes `&mut self`. In `braced-py`
