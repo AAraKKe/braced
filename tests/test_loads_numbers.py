@@ -221,10 +221,11 @@ def test_references_to_small_integers():
     values = [300, 301, 999]
     held = braced.loads("[300, 301, 999, 1]")
     before = [sys.getrefcount(v) for v in held[:3]]
+    counted = before[0] < 1 << 29       # not so on Python 3.15, where these integers are immortal
     doc = json.dumps(values * 400)
     got = braced.loads(doc)
     assert got[0] is held[0]
-    assert [sys.getrefcount(v) for v in held[:3]] == [n + 400 for n in before]
+    assert [sys.getrefcount(v) for v in held[:3]] == [n + 400 * counted for n in before]
     del got
     with pytest.raises(braced.JSONDecodeError):
         braced.loads(doc[:-1] + ", x]")
