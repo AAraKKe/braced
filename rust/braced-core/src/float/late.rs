@@ -1,7 +1,5 @@
 //! Puts the point between the digits in registers, and writes when everything is known. The fastest way on x86-64.
 use super::*;
-use crate::Aligned;
-use braced_simd::U8x16;
 
 /// For each place of the point, where the first 17 characters come from: the digits before it, the point, the digits
 /// after it. What a row takes from the digits, 0x80 takes from nowhere.

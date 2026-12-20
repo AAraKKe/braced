@@ -1,7 +1,5 @@
 //! Writes the digits to the output and the point over them. The fastest way on Arm.
 use super::*;
-use crate::Aligned;
-use braced_simd::U8x16;
 
 /// `(digits ++ tail)[i..i + 16]`, where `tail` repeats its second lane for ever. `i <= 17`
 #[inline(always)]
@@ -65,7 +63,7 @@ pub fn put_f64(t: &mut [u8], at: usize, value: f64) -> usize {
 /// 0.00001234
 #[cold]
 #[inline(never)]
-fn put_small(t: &mut [u8], at: usize, digits: U8x16, last: u8, n: usize, lead: usize, skip: usize) -> usize {
+pub fn put_small(t: &mut [u8], at: usize, digits: U8x16, last: u8, n: usize, lead: usize, skip: usize) -> usize {
     put(t, at, *b"0.000000");
     let start = at + skip - lead;
     let mut d = [0; 16];

@@ -200,7 +200,7 @@ class LibAdapter:
         else:
             self.version = getattr(self._mod, "__version__", "?")
             self.options = {name: value for name, value in sorted(vars(self._mod).items())
-                            if name.startswith("OPT_") and name != "OPT_SERIALIZE_NUMPY"}
+                            if name.startswith("OPT_")}
 
     def opt(self, name: str) -> int:
         return self.options.get(name, 0)
