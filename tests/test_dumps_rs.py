@@ -361,8 +361,69 @@ def test_dataclass_with_a_dict_of_its_own():
         assert dumps([d, d], option=option) == b'[{"a":[1],"c":{"d":3}},{"a":[1],"c":{"d":3}}]'
 
 
+def test_dataclasses_with_shared_keys():
+    """The dict of an instance has only values; keys and their order are somewhere else."""
+    for n in (0, 1, 2, 5, 28, 29, 30, 31, 40):  # more than 30 are not shared
+        names = [f"{'_' if i % 7 == 3 else ''}field{i}" for i in range(n)]
+        Data = dataclasses.make_dataclass("Data", names)
+        first = Data(*range(n))
+        for change in ("nothing", "other order", "deleted", "added", "values", "general",
+                       "again", "copied", "detached", "all private"):
+            d = Data(*range(n))
+            if change == "other order":
+                d = Data.__new__(Data)
+                for name in reversed(names):
+                    setattr(d, name, [name])
+            elif change == "deleted":
+                for name in names[::3]:
+                    delattr(d, name)
+            elif change == "added":
+                for i in range(3):
+                    setattr(d, f"extra{i}", {"é": i})
+                    setattr(d, f"_extra{i}", i)
+            elif change == "values":
+                for name in names:
+                    setattr(d, name, vars(first))
+            elif change == "general":
+                vars(d)[1.5] = 1
+                del vars(d)[1.5]
+            elif change == "again":
+                for name in names[::2]:
+                    value = getattr(d, name)
+                    delattr(d, name)
+                    setattr(d, name, [value])
+            elif change == "copied":
+                d.__dict__ = vars(d).copy()
+            elif change == "detached":
+                values = vars(d)
+                d = Data.__new__(Data)
+                d.__dict__ = values
+                del values
+            elif change == "all private":
+                for name in names:
+                    delattr(d, name)
+                    setattr(d, f"_{name}", 1)
+            for option in (0, braced.OPT_NON_STR_KEYS, braced.OPT_INDENT_2, braced.OPT_STRICT_INTEGER,
+                           braced.OPT_SORT_KEYS):
+                def in_order(value):  # OPT_SORT_KEYS is for dicts only: fields keep their order
+                    if option != braced.OPT_SORT_KEYS or not isinstance(value, dict):
+                        return value
+                    return {k: in_order(value[k]) for k in sorted(value)}
+
+                def fields(instance):
+                    return {k: in_order(v) for k, v in vars(instance).items() if not k.startswith("_")}
+
+                style = {"indent": 2} if option == braced.OPT_INDENT_2 else {"separators": (",", ":")}
+                for doc, like in ((d, fields(d)), ([d, first, vars(d)], [fields(d), fields(first), in_order(vars(d))])):
+                    got = dumps(doc, option=option)
+                    if option == braced.OPT_INDENT_2 and names and not fields(d):  # has a line for no fields
+                        assert json.loads(got) == json.loads(json.dumps(like))
+                    else:
+                        assert got == json.dumps(like, ensure_ascii=False, **style).encode()
+
+
 def test_dicts_in_all_forms_without_private_structures():
-    code = "import test_dumps_rs as t; t.test_dicts_in_all_forms()"
+    code = "import test_dumps_rs as t; t.test_dicts_in_all_forms(); t.test_dataclasses_with_shared_keys()"
     env = {**os.environ, "BRACED_SAFE_OBJECTS": "1", "PYTHONPATH": os.pathsep.join(sys.path)}
     subprocess.run([sys.executable, "-c", code], env=env, check=True)
 

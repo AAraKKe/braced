@@ -134,7 +134,7 @@ unsafe extern "C" fn create(_spec: Ptr, _def: *mut ModuleDef) -> Ptr {
         return null_mut();
     }
     // SAFETY: see `KNOWN`; `set_known` has just made sure that it is there.
-    let fast = unsafe { KNOWN.load(Ordering::Acquire).as_ref() }.is_some_and(Known::reads_dicts);
+    let fast = unsafe { KNOWN.load(Ordering::Acquire).as_ref() }.map_or([false; 2], Known::reads_dicts);
     // SAFETY: attached; NUL-terminated. `True` and `False` are immortal or at least never freed, and the new
     // reference is taken by the function itself.
     unsafe {
@@ -142,10 +142,12 @@ unsafe extern "C" fn create(_spec: Ptr, _def: *mut ModuleDef) -> Ptr {
         if module.is_null() {
             return module;
         }
-        let v = if fast { &raw mut sys::_Py_TrueStruct } else { &raw mut sys::_Py_FalseStruct };
-        if sys::PyObject_SetAttrString(module, c"fast_dicts".as_ptr(), v) < 0 {
-            sys::Py_DecRef(module);
-            return null_mut();
+        for (name, on) in [c"fast_dicts", c"fast_attributes"].into_iter().zip(fast) {
+            let v = if on { &raw mut sys::_Py_TrueStruct } else { &raw mut sys::_Py_FalseStruct };
+            if sys::PyObject_SetAttrString(module, name.as_ptr(), v) < 0 {
+                sys::Py_DecRef(module);
+                return null_mut();
+            }
         }
         module
     }

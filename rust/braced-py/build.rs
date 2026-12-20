@@ -95,6 +95,19 @@ const DICT_CONSTANTS: &[(&str, &str, usize)] = &[
     ),
 ];
 
+/// And the values of a dict that shares its keys.
+const VALUES_CONSTANTS: &[(&str, &str, usize)] = &[
+    ("VALUES_CAPACITY", "offsetof(PyDictValues, capacity)", 0),
+    ("VALUES_SIZE", "offsetof(PyDictValues, size)", 1),
+    ("VALUES", "offsetof(PyDictValues, values)", 8),
+    ("KIND_SPLIT", "DICT_KEYS_SPLIT", 2),
+    ("VALUES_FIELD_SIZES", "sizeof(((PyDictValues *)0)->capacity) << 8 | sizeof(((PyDictValues *)0)->size)", 0x0101),
+    ("VALUES_VALUE", "sizeof(five.values[0])", 8),
+    // The order of insertion follows the values, one byte for each.
+    ("VALUES_ORDER_ITEM", "sizeof(*get_insertion_order_array(&five))", 1),
+    ("VALUES_ORDER", "(char *)get_insertion_order_array(&five) - (char *)&five", 48),
+];
+
 /// `Python.h` is first, because it asks the C library for types that the private headers need.
 const PRIVATE_PRELUDE: &str = r#"
 #define Py_BUILD_CORE_MODULE 1
@@ -106,6 +119,8 @@ const PRIVATE_PRELUDE: &str = r#"
 #endif
 #include "internal/pycore_dict.h"
 "#;
+/// Only for `VALUES_CONSTANTS`: without it, the tables with the keys can still be read.
+const VALUES_PRELUDE: &str = "static PyDictValues five = {.capacity = 5};\n";
 
 const PRELUDE: &str = r#"
 #include <float.h>
@@ -133,7 +148,7 @@ const OLDEST: u32 = 10;
 const NEWEST: u32 = 15;
 
 fn main() {
-    println!("cargo::rustc-check-cfg=cfg(dict_entries)");
+    println!("cargo::rustc-check-cfg=cfg(dict_entries, shared_entries)");
     println!("cargo::rerun-if-env-changed=BRACED_PYTHON_INCLUDE");
     println!("cargo::rerun-if-env-changed=BRACED_PYTHON_LIBS");
     println!("cargo::rerun-if-env-changed=BRACED_MIRI_MINOR");
@@ -192,12 +207,22 @@ fn main() {
     assert!(found.is_some(), "src/layout.rs does not know this Python");
     // Key tables have this form since 3.11.
     if minor >= 11 {
-        let constants = DICT_CONSTANTS.iter().map(|&(name, expr, _)| (name, expr));
-        let found = evaluate(&compile, PRIVATE_PRELUDE, constants, out, "layout_dict");
-        if found.is_some_and(|v| v.iter().copied().eq(DICT_CONSTANTS.iter().map(|c| c.2))) {
+        let as_expected = |more: &str, constants: &[(&str, &str, usize)], name| {
+            let prelude = format!("{PRIVATE_PRELUDE}{more}");
+            let found = evaluate(&compile, &prelude, constants.iter().map(|c| (c.0, c.1)), out, name);
+            found.is_some_and(|v| v.iter().copied().eq(constants.iter().map(|c| c.2)))
+        };
+        let own = as_expected("", DICT_CONSTANTS, "layout_dict");
+        // Until 3.12 the order was in front of the values, and not described in a header.
+        let shared = own && minor >= 13 && as_expected(VALUES_PRELUDE, VALUES_CONSTANTS, "layout_values");
+        if own {
             println!("cargo::rustc-cfg=dict_entries");
-        } else {
-            println!("cargo::warning=this Python has other key tables: dumps reads dicts with PyDict_Next");
+        }
+        if shared {
+            println!("cargo::rustc-cfg=shared_entries");
+        }
+        if !own || !shared && minor >= 13 {
+            println!("cargo::warning=this Python stores dicts in another way: dumps reads them with PyDict_Next");
         }
     }
 

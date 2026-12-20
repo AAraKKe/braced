@@ -81,7 +81,7 @@ pub struct DictObject {
     pub tag: u64,
     pub keys: *const DictKeys,
     /// Null, unless the dict shares its keys with others and has only the values for itself.
-    pub values: *const c_void,
+    pub values: *const DictValues,
 }
 /// The private part of a dict, see `object::DictLayout`.
 /// Followed by a hash table of `1 << log2_index_bytes` bytes and the entries in the order of insertion.
@@ -98,11 +98,29 @@ pub struct DictKeys {
 /// The kind with entries of a key and a value, for keys that are exactly `str`. Others have a hash, too.
 pub const KEYS_UNICODE: u8 = 1;
 
+/// The kind that dicts with `DictValues` share; it has the same entries, but without values.
+pub const KEYS_SHARED: u8 = 2;
+/// Followed by the rest of `capacity` values, and then by as many bytes, of which the first `size` are the
+/// positions of the values in the order of insertion.
+#[repr(C)]
+pub struct DictValues {
+    pub capacity: u8,
+    pub size: u8,
+    pub embedded: u8,
+    pub valid: u8,
+    pub values: [*mut Object; 1],
+}
+
 /// Whether the layout of `DictKeys` is known: since 3.11, and if the private headers are there.
 #[cfg(not(miri))]
 pub const DICT_ENTRIES: bool = check::DICT_ENTRIES;
 #[cfg(miri)]
 pub const DICT_ENTRIES: bool = cfg!(py311);
+/// And that of `DictValues`: since 3.13.
+#[cfg(not(miri))]
+pub const SHARED_ENTRIES: bool = cfg!(shared_entries);
+#[cfg(miri)]
+pub const SHARED_ENTRIES: bool = cfg!(py313);
 #[repr(C)]
 pub struct BytesObject {
     pub ob: Var,
@@ -293,6 +311,22 @@ mod check {
                 && KEYS_ENTRY_KEY == 0
                 && KEYS_ENTRY_VALUE == 8
                 && KEYS_FIELD_SIZES == 0x0801_0108
+        );
+    }
+    #[cfg(shared_entries)]
+    mod values {
+        use super::super::*;
+        use core::mem::offset_of;
+        include!(concat!(env!("OUT_DIR"), "/layout_values.rs"));
+        const _: () = assert!(
+            offset_of!(DictValues, capacity) == VALUES_CAPACITY
+                && offset_of!(DictValues, size) == VALUES_SIZE
+                && offset_of!(DictValues, values) == VALUES
+                && super::super::KEYS_SHARED as usize == KIND_SPLIT
+                && VALUES_VALUE == 8
+                && VALUES_ORDER == VALUES + 5 * 8
+                && VALUES_ORDER_ITEM == 1
+                && VALUES_FIELD_SIZES == 0x0101
         );
     }
     pub const DICT_ENTRIES: bool = cfg!(dict_entries);
