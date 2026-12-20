@@ -3,12 +3,15 @@
 import codecs
 import gc
 import json
+import os
+import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
 import memory
-from test_loads_common import SANITIZER
+from test_loads_common import SANITIZER, child_env
 
 import braced
 from braced import JSONEncodeError, dumps
@@ -235,7 +238,7 @@ def _spinner(calls):
     return spin
 
 
-def test_no_leaked_references_or_blocks():
+def check_leaks():
     objects, calls = _leak_cases()
     spin = _spinner(calls)
 
@@ -248,7 +251,17 @@ def test_no_leaked_references_or_blocks():
     spin(20)
     gc.collect()
     assert counts() == before
-    assert abs(sys.getallocatedblocks() - blocks) < 50
+    grown = sys.getallocatedblocks() - blocks
+    assert abs(grown) < 20, grown  # one block that is lost in each round would be 20
+
+
+def test_no_leaked_references_or_blocks():
+    """In a process of its own: a worker of pytest-xdist receives more tests in another thread at any time, and their
+    numbers are blocks, too."""
+    path = os.pathsep.join(str(Path(p).resolve().parent) for p in (Path(braced.__file__).parent, __file__))
+    p = subprocess.run([sys.executable, "-c", "import test_dumps; test_dumps.check_leaks()"], capture_output=True, text=True,
+                       timeout=600, env=child_env(PYTHONPATH=path))
+    assert p.returncode == 0, (p.returncode, p.stderr[-4000:])
 
 
 @pytest.mark.slow
