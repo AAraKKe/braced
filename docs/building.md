@@ -251,10 +251,12 @@ To build a module again from the same source, use the same of each of these:
 | Crates of Rust's standard library, for the small build | by the lock file in the source of that version of Rust, with checksums |
 | Python | by cibuildwheel for the wheels. Its headers decide about [fast objects](#cpython-releases) |
 | System libraries | the Linux image; on macOS and Windows the SDK of GitHub's machines, not pinned |
-| `setuptools` | not pinned; `pyproject.toml` has a lower limit |
+| `setuptools` | pinned with checksums for the released wheels in [`requirements-build.txt`](../tools/ci/requirements-build.txt); otherwise only the lower limit in `pyproject.toml` |
+| Dates of the files in the wheel | `SOURCE_DATE_EPOCH`; `wheels.yml` sets it to the time of the commit |
 
 The path of the Rust toolchain is replaced in the Rust module (`--remap-path-prefix`), unless it contains a space, and the small build
-has no source positions in it at all. On Windows, `/Brepro` leaves the time stamp out of the C module. Whether two builds give identical files is not tested.
+has no source positions in it at all. On Windows, `/Brepro` leaves the time stamp out of the C module. No test
+compares two builds; [releases.md](releases.md#how-reproducible-the-build-is) says where two of them gave identical files.
 
 ## CPython releases
 

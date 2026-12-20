@@ -76,4 +76,5 @@ repository has no copy of them.
 | orjson | tests and benchmarks, as an installed package and as the downloaded test suite | MPL-2.0 and (Apache-2.0 or MIT) |
 
 The test packages are the dependency group `test` in [`pyproject.toml`](../pyproject.toml). A build for Windows also needs Microsoft's
-SDK and C runtime libraries. CI also uses `build` for the source distribution, and Valgrind, Miri, actionlint and zizmor for checks.
+SDK and C runtime libraries. CI also uses `build` for the source distribution, `maturin` where it has to
+build orjson for the tests, and Valgrind, Miri, actionlint and zizmor for checks.
