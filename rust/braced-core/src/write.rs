@@ -77,8 +77,8 @@ const LIST: u8 = 0;
 const DICT: u8 = 1;
 const ANY: u8 = 2;
 
-/// Which dict is written: any, with a loop for the usual ones, which do not share their keys; one that does, to
-/// which the former leaves them; or the `__dict__` of a dataclass instance, whose private names are left out.
+/// Which dict is written: any, but with a fast loop only for the usual ones, which do not share their keys; one that
+/// does; or the `__dict__` of a dataclass instance, whose private names are left out.
 const ANY_DICT: u8 = 0;
 const SHARED: u8 = 1;
 const CLASS: u8 = 2;
@@ -458,6 +458,8 @@ impl<'b, H: Host> State<'b, '_, H> {
             Nested::Dict(h) => {
                 let r = if self.sink.flags & (flag::SORT_KEYS | flag::NON_STR_KEYS) != 0 {
                     self.dict_by_entries(free, &h, pre)
+                } else if FAST && self.host.dict_shared(&h).is_some() {
+                    self.dict::<FAST, SHARED>(free, &h, pre)
                 } else {
                     self.dict::<FAST, ANY_DICT>(free, &h, pre)
                 };
@@ -639,21 +641,16 @@ impl<'b, H: Host> State<'b, '_, H> {
         pre: u8,
     ) -> Step<'b> {
         let n = self.host.dict_len(dict);
-        if WHICH != SHARED {
-            self.enter()?;
-            if n == 0 {
-                self.leave();
-                return self.sink.empty(free, pre, *b"{}");
-            }
-        }
-        // No foreign code runs between leaves, so until then the dict needs no second look.
-        let mut entries = entries::<H, WHICH>(self.host, dict);
-        if FAST && WHICH == ANY_DICT && entries.0.is_none() && self.host.dict_shared(dict).is_some() {
-            return self.dict::<FAST, SHARED>(free, dict, pre);
+        self.enter()?;
+        if n == 0 {
+            self.leave();
+            return self.sink.empty(free, pre, *b"{}");
         }
         free = self.sink.byte(free, pre)?;
         let mut c = b'{';
         let mut pos = DictPos::default();
+        // No foreign code runs between leaves, so until then the dict needs no second look.
+        let mut entries = entries::<H, WHICH>(self.host, dict);
         for _ in 0..n {
             let (mut pre, mut colon, nested);
             (pre, colon) = (c, b':');
