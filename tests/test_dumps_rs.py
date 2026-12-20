@@ -230,7 +230,10 @@ def test_rows_of_floats():
     for _ in range(3000):
         row = [rng.choice(rng.choice((floats, floats, others))) for _ in range(rng.randrange(40))]
         assert dumps(row) == b"[" + b",".join(dumps(x) for x in row) + b"]", row
-    for x in (float("nan"), float("inf"), -float("inf")):
+    nan, inf = float("nan"), float("inf")
+    assert dumps([nan, inf, -inf, 1.5] * 3) == b"[" + b",".join([b"null,null,null,1.5"] * 3) + b"]"
+    assert dumps([nan] * 9) == b"[" + b",".join([b"null"] * 9) + b"]"
+    for x in (nan, inf, -inf):
         assert dumps([1.5, x, 2.5, x] * 4) == b"[" + b",".join([b"1.5,null,2.5,null"] * 4) + b"]"
     # a subclass of float is not a float
     with pytest.raises(TypeError):
@@ -248,15 +251,24 @@ def test_rows_of_floats_at_the_end_of_the_output():
 def test_a_list_that_changes_between_rows_of_floats():
     """`default` runs between two rows, and the second is read from the list as it is then."""
     def shorten(_):
-        del row[12:]
+        del row[left:]
+        return 0
+
+    def lengthen(_):
+        row.extend([9.5] * 50)
         return 0
 
     def replace(_):
         row[11:] = [7.5] * (len(row) - 11)
         return 0
 
-    row = [1.5] * 10 + [object()] + [2.5] * 200
-    assert dumps(row, default=shorten) == b"[" + b"1.5," * 10 + b"0,2.5]"
+    for left in (0, 5, 11, 12, 13, 15, 100):
+        row = [1.5] * 10 + [object()] + [2.5] * 200
+        assert dumps(row, default=shorten) == b"[" + b"1.5," * 10 + b"0" + b",2.5" * max(left - 11, 0) + b"]"
+    # only as many items as there were at first
+    row = [1.5] * 10 + [object()] + [2.5] * 10
+    assert dumps(row, default=lengthen) == b"[" + b"1.5," * 10 + b"0" + b",2.5" * 10 + b"]"
+    assert len(row) == 71
     row = [1.5] * 10 + [object()] + [2.5] * 200
     assert dumps(row, default=replace) == b"[" + b"1.5," * 10 + b"0" + b",7.5" * 200 + b"]"
 
