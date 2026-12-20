@@ -248,11 +248,11 @@ def check_leaks():
     spin(3)
     gc.collect()
     before, blocks = counts(), sys.getallocatedblocks()
-    spin(20)
+    spin(40)
     gc.collect()
     assert counts() == before
     grown = sys.getallocatedblocks() - blocks
-    assert abs(grown) < 20, grown  # one block that is lost in each round would be 20
+    assert abs(grown) < 20, grown  # one block that is lost in each round would be 40
 
 
 def test_no_leaked_references_or_blocks():
@@ -262,6 +262,7 @@ def test_no_leaked_references_or_blocks():
     p = subprocess.run([sys.executable, "-c", "import test_dumps; test_dumps.check_leaks()"], capture_output=True, text=True,
                        timeout=600, env=child_env(PYTHONPATH=path))
     assert p.returncode == 0, (p.returncode, p.stderr[-4000:])
+    assert "Sanitizer" not in p.stderr and "runtime error:" not in p.stderr, p.stderr[-4000:]
 
 
 @pytest.mark.slow
