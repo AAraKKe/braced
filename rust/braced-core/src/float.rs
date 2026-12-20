@@ -274,6 +274,24 @@ fn decimal_f32_rare(c: u32, q: i32, closer: bool) -> (u64, u64) {
     Decimal { sig: (digits / 10) as u64, exp, last, has_last: last != 0 }.pack()
 }
 
+/// Where the characters of a `f32` come from, for each `lead` and each place of the point: lanes 0..9 are the digits,
+/// 14 a zero and 15 the point. The longest number without an exponent has 15 characters, 1000000000000.0.
+static ROWS_F32: Aligned<[[u8; 16]; 64]> = Aligned({
+    let mut rows = [[0; 16]; 64];
+    let mut r = 0;
+    while r < 64 {
+        let (lead, point) = (r >> 4, r & 15);
+        let mut i = 0;
+        while i < 16 {
+            let digit = if i <= point { lead + i } else { lead + i - 1 };
+            rows[r][i] = if i == point + 1 { 15 } else if digit < 9 { digit as u8 } else { 14 };
+            i += 1;
+        }
+        r += 1;
+    }
+    rows
+});
+
 /// Writes a finite `value` at `t[at..]`, touching at most [`MAX_FLOAT`] bytes. Like orjson, with fixed
 /// notation for decimal exponents -6..=12.
 #[inline(always)]
@@ -308,17 +326,11 @@ pub fn put_f32(t: &mut [u8], at: usize, value: f32) -> usize {
         return put_small(t, at, digits.or(zeros), b'0', n, lead, (1 - e) as usize);
     }
     let point = if fixed { e as usize & 15 } else { 0 };
-    // one register is enough: the 16 digits end with seven zeros, and more follow
-    let from = |i: usize| match LANES.get(i..).and_then(|l| l.first_chunk()) {
-        Some(lanes) => digits.lookup(U8x16::load(lanes)).or(zeros),
-        None => zeros,
-    };
-    if let Some(d) = t[at..].first_chunk_mut() {
-        from(lead).store(d);
-    }
-    if let Some([p, d @ ..]) = t[at + 1 + point..].first_chunk_mut::<17>() {
-        *p = b'.';
-        from(lead + 1 + point).store(d);
+    // Nothing is stored at a place that depends on the point, or the next number may have to wait for it. The last
+    // seven digits are zeros, so there is a lane for the point itself.
+    let chars = digits.or(U8x16::from_halves(0x3030_3030_3030_3030, 0x2e30_3030_3030_3030));
+    if let Some(out) = t[at..].first_chunk_mut() {
+        chars.lookup(U8x16::load(&ROWS_F32[(lead << 4 | point) & 63])).store(out);
     }
     if fixed {
         return at + 1 + n.max(point + 2);
