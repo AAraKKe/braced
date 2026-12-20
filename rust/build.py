@@ -1,0 +1,129 @@
+"""Builds braced._dumps_rs for the Python that runs this and copies it into the directory DEST:
+
+    python3 rust/build.py src/braced
+
+One build per Python version. setup.py uses this, too. docs/building.md lists the variables it reads.
+
+STD=private rebuilds the Rust standard library, see small.toml, for a file that is 150 KB smaller.
+That needs the component rust-src and unstable flags. The default, STD=prebuilt, takes the one that
+comes with Rust. The code of braced is the same in both.
+"""
+import os
+import platform
+import shutil
+import subprocess
+import sys
+import sysconfig
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+WINDOWS = sys.platform == "win32"
+
+
+def toolchain_env(env):
+    """`env`, with the Rust toolchain in .rust/ if there is one, like tools/rustenv.sh."""
+    local = ROOT / ".rust"
+    if not (local / "cargo").is_dir():
+        return dict(env)
+    return dict(env, RUSTUP_HOME=str(local / "rustup"), CARGO_HOME=str(local / "cargo"),
+                PATH=str(local / "cargo" / "bin") + os.pathsep + env.get("PATH", ""))
+
+
+def ask_rustc(env, *args):
+    rustc = shutil.which("rustc", path=env.get("PATH"))
+    if rustc is None or shutil.which("cargo", path=env.get("PATH")) is None:
+        raise SystemExit("building braced._dumps_rs needs a Rust toolchain (1.89 or newer): https://rustup.rs")
+    return subprocess.run([rustc, *args], env=env, stdout=subprocess.PIPE, text=True, check=True).stdout
+
+
+def target(env):
+    """The target triple: that of rustc, and on Windows the one of this Python, because an Arm64
+    machine also runs x86-64 programs."""
+    if WINDOWS:
+        known = {"win-amd64": "x86_64-pc-windows-msvc", "win-arm64": "aarch64-pc-windows-msvc"}
+        name = sysconfig.get_platform()
+        if name not in known:
+            raise SystemExit(f"braced does not support {name}")
+        return known[name]
+    return next(line[6:] for line in ask_rustc(env, "-vV").splitlines() if line.startswith("host: "))
+
+
+def clang_cl(env=os.environ):
+    """Path of clang-cl, the C compiler for Windows. lld-link is in the same directory."""
+    if env.get("CC"):
+        found = [shutil.which(env["CC"])]
+        if found[0] is None or not Path(found[0]).stem.lower().startswith("clang-cl"):
+            raise SystemExit(f"CC={env['CC']}: braced needs clang-cl on Windows")
+    else:
+        found = [shutil.which("clang-cl")]
+        vswhere = Path(env.get("ProgramFiles(x86)", r"C:\Program Files (x86)"), "Microsoft Visual Studio/Installer/vswhere.exe")
+        if vswhere.exists():
+            studios = subprocess.run([vswhere, "-products", "*", "-latest", "-property", "installationPath", "-utf8"],
+                                     stdout=subprocess.PIPE, encoding="utf-8").stdout.splitlines()
+            folders = ["ARM64", "x64"] if platform.machine().upper() == "ARM64" else ["x64"]
+            found += [Path(s, "VC/Tools/Llvm", folder, "bin/clang-cl.exe") for s in studios for folder in folders]
+        found.append(Path(env.get("ProgramFiles", r"C:\Program Files"), "LLVM/bin/clang-cl.exe"))
+    for path in found:
+        if path and Path(path).exists() and Path(path).with_name("lld-link.exe").exists():
+            return str(path)
+    raise SystemExit("building braced on Windows needs clang-cl and lld-link: install LLVM (https://llvm.org) or, in the "
+                     "Visual Studio Installer, the component \"C++ Clang tools for Windows\"")
+
+
+def build(dest, env=os.environ):
+    """Returns the path of the module in `dest`."""
+    env = toolchain_env(env)
+    env["BRACED_PYTHON_INCLUDE"] = sysconfig.get_config_var("INCLUDEPY")
+    suffix = sysconfig.get_config_var("EXT_SUFFIX")
+    profile = env.get("PROFILE") or "release"
+    triple = env.get("TRIPLE") or ""
+    if WINDOWS:
+        triple = triple or target(env)
+        env["CC"] = clang_cl(env)
+        env["BRACED_PYTHON_LIBS"] = os.path.join(sys.base_exec_prefix, "libs")
+    flags = env.get("RUSTFLAGS", "").split()
+    # SSE4.2 and older, which every x86-64 CPU since 2009 has. csrc/common/module.c checks it at import.
+    if (triple or target(env)).startswith("x86_64-"):
+        flags.append("-Ctarget-cpu=x86-64-v2")
+    # One target directory per ABI, or cargo would rebuild braced-py for every switch. The wheels set
+    # BRACED_RUST_TARGET instead: they build each ABI once, and then share the standard library.
+    tag = suffix.strip(".").rsplit(".", 1)[0]
+    target_dir = Path(env.get("BRACED_RUST_TARGET") or Path(env.get("BUILD") or ROOT / "build", "rust", tag)).absolute()
+    args = env.get("CARGO_ARGS", "").split()
+    if env.get("STD") == "private" and profile == "release":
+        library = Path(ask_rustc(env, "--print", "sysroot").strip(), "lib/rustlib/src/rust/library")
+        if not library.is_dir():
+            raise SystemExit("rust/build.py: the source of the standard library is missing.\n"
+                             "Install it with: rustup component add rust-src, or use STD=prebuilt.")
+        triple = triple or target(env)
+        env["RUSTC_BOOTSTRAP"] = "1"
+        # No source positions and no derived Debug output in panic messages, and unwind tables that are
+        # right at calls only, where panics come from.
+        flags += ["-Zlocation-detail=none", "-Zfmt-debug=none", "-Zuse-sync-unwind=yes"]
+        args = ["--config", str(ROOT / "rust" / "small.toml"), "--target", triple, *args]
+    elif triple and "--target" not in args:
+        args += ["--target", triple]
+    env["RUSTFLAGS"] = " ".join(flags)
+    cargo = shutil.which("cargo", path=env["PATH"])
+    if cargo is None:
+        raise SystemExit("rust/build.py: cargo is not on the PATH")
+    subprocess.run([cargo, "build", "--manifest-path", str(ROOT / "rust" / "Cargo.toml"), "--target-dir", str(target_dir),
+                    "--profile", profile, "-p", "braced-py", *args], env=env, check=True)
+    name = {"win32": "dumps_rs.dll", "darwin": "libdumps_rs.dylib"}.get(sys.platform, "libdumps_rs.so")
+    made = target_dir / triple / profile / name
+    out = Path(dest, "_dumps_rs" + suffix)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    # A new file, not new contents: a running Python may have the old one mapped.
+    new = out.with_name(out.name + ".new")
+    shutil.copy(made, new)
+    os.replace(new, out)
+    return out
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 2:
+        sys.exit(f"usage: {sys.argv[0]} DEST")
+    try:
+        build(sys.argv[1])
+    except subprocess.CalledProcessError as e:
+        sys.exit(e.returncode)

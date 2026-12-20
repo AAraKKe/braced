@@ -10,8 +10,8 @@ build switches.
 
 ## Set up
 
-You need Linux or macOS, CPython 3.10 to 3.15 with its headers, `make`, `git`, a C compiler (GCC or Clang), and Rust 1.89
-or newer. The tests do not run on Windows.
+You need Linux, macOS or Windows, CPython 3.10 to 3.15 with its headers, `make`, `git`, a C compiler (GCC or Clang), and Rust
+1.89 or newer. [Windows](#windows) needs a few words more.
 
 ```sh
 python3 -m venv .venv
@@ -38,6 +38,21 @@ PYTHONPATH=src python -c "import braced; print(braced.dumps([1, 2]))"
 Rust does not have to be on the `PATH`: if the repository has a directory `.rust/` with `cargo` and `rustup` in it (made by
 installing Rust with `CARGO_HOME=$PWD/.rust/cargo RUSTUP_HOME=$PWD/.rust/rustup`), the scripts use that one, through
 [`tools/rustenv.sh`](tools/rustenv.sh).
+
+### Windows
+
+Besides Python from python.org and Rust for the target `*-pc-windows-msvc`, install
+
+- Visual Studio or its Build Tools, with "Desktop development with C++" and "C++ Clang tools for Windows". LLVM from
+  [llvm.org](https://llvm.org) does instead of the latter. braced is [compiled with clang-cl](docs/building.md#windows).
+- [Git](https://git-scm.com), whose Git Bash has `sh` and the other programs that the `Makefile` uses.
+- `make`, for example with `winget install ezwinports.make`.
+
+Run the commands of this page in Git Bash. The environment is activated with `. .venv/Scripts/activate`, and `make` needs
+`PY=python`.
+
+The sanitizer build, Miri and Valgrind are for Linux and macOS. The tests of stacks, memory and failing allocations run on
+Windows as well.
 
 ## Test
 

@@ -1,0 +1,3 @@
+# The same bytes on every system: the sources of a release must not depend on where it was made, and
+# sh does not read scripts with Windows line ends.
+* text=auto eol=lf

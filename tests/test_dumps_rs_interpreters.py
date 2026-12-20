@@ -144,11 +144,19 @@ for _ in range(5):
 HOST = r"""
 #include <Python.h>
 #include <signal.h>
+#ifdef _WIN32
+#include <process.h>
+#else
 #include <unistd.h>
+#endif
 static void on_signal(int sig) { _exit(sig); }
 int main(int argc, char **argv)
 {
-    const int signals[] = {SIGSEGV, SIGBUS, SIGABRT, SIGILL, SIGTRAP, SIGFPE};
+    const int signals[] = {SIGSEGV, SIGABRT, SIGILL, SIGFPE,
+#ifndef _WIN32
+                           SIGBUS, SIGTRAP
+#endif
+    };
     for (size_t i = 0; i < sizeof(signals) / sizeof(signals[0]); i++) signal(signals[i], on_signal);
     for (int i = 0; i < 5; i++) {
         Py_Initialize();
@@ -165,13 +173,10 @@ int main(int argc, char **argv)
 def test_python_ended_and_started_again(tmp_path, malloc, script):
     if script == "USE" and sys.version_info[:2] == (3, 12):
         pytest.skip("importing datetime again is not supported on 3.12")
-    cc, embed = needs.compiler(), needs.libpython()
     sanitizer = "asan" in child_env().get("DYLD_INSERT_LIBRARIES", "")
     (tmp_path / "host.c").write_text(HOST)
-    env = {k: v for k, v in os.environ.items() if not k.startswith(("DYLD_", "LD_PRELOAD"))}
-    subprocess.run([cc, "-O1", *(["-fsanitize=address"] if sanitizer else []),
-                    str(tmp_path / "host.c"), "-o", str(tmp_path / "host"), *embed], check=True, env=env)
+    host = needs.host(tmp_path / "host.c", tmp_path / "host", *(["-fsanitize=address"] if sanitizer else []))
     extra = {"PYTHONMALLOC": malloc} if malloc else {}
-    p = subprocess.run([str(tmp_path / "host"), globals()[script]], capture_output=True, text=True, errors="replace", timeout=300,
-                       env={**child_env(), "PYTHONHOME": sys.base_prefix, "PYTHONPATH": str(PACKAGE), **extra})
+    p = subprocess.run([host, globals()[script]], capture_output=True, text=True, errors="replace", timeout=300,
+                       env=needs.host_env({**child_env(), "PYTHONPATH": str(PACKAGE), **extra}))
     assert p.returncode == 0, (p.returncode, p.stderr[-3000:])

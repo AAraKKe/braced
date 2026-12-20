@@ -4,6 +4,7 @@ use crate::{PyInit__dumps_rs, create, py_dumps};
 use core::ptr::null_mut;
 use braced_core::{FIRST, SCALE, flag};
 use std::rc::Rc;
+use std::sync::atomic::Ordering;
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
 /// Calls `dumps` as CPython would; `Err` is the message of the exception.
@@ -114,9 +115,21 @@ unsafe fn end_dataclass_type() {
     }
 }
 
+/// The dicts made from now on share their keys, or not. The lock of the `Session` protects it.
+fn share_keys(on: bool) {
+    SHARE_KEYS.store(on, Ordering::Relaxed);
+}
+
 #[test]
 fn values() {
-    let _s = Session::new();
+    for share in [false, true] {
+        let _s = Session::new();
+        share_keys(share);
+        one_of_each();
+        share_keys(false);
+    }
+}
+fn one_of_each() {
     // SAFETY: the fake interpreter in `fake_sys.rs`, here and below.
     unsafe {
         let long = "x".repeat(100);
@@ -242,7 +255,8 @@ fn keys() {
 fn dataclasses() {
     let _s = Session::new();
     unsafe {
-        for slots in [false, true] {
+        for (slots, share) in [(false, false), (false, true), (true, false), (true, true)] {
+            share_keys(share);
             let fields = dataclass_type(slots);
             let o = instance(
                 &raw mut DataclassType,
@@ -261,6 +275,30 @@ fn dataclasses() {
             Py_DecRef(o);
             end_dataclass_type();
         }
+        share_keys(false);
+    }
+}
+
+#[test]
+fn shared_keys() {
+    let _s = Session::new();
+    unsafe {
+        share_keys(true);
+        for n in [1, 2, 5, 29, 30, 31] {
+            let names: Vec<String> = (0..n).map(|i| format!("k{:02}", i * 7 % 31)).collect();
+            let o = dict(&names.iter().map(|k| (str(k), list(&[str(k)]))).collect::<Vec<_>>());
+            let text = |names: &[String]| {
+                let items: Vec<String> = names.iter().map(|k| format!("\"{k}\":[\"{k}\"]")).collect();
+                format!("{{{}}}", items.join(","))
+            };
+            assert_eq!(dumps(o, None, 0).unwrap(), text(&names));
+            assert_eq!(dumps(o, None, flag::NON_STR_KEYS).unwrap(), text(&names));
+            let mut sorted = names.clone();
+            sorted.sort();
+            assert_eq!(dumps(o, None, flag::SORT_KEYS).unwrap(), text(&sorted));
+            Py_DecRef(o);
+        }
+        share_keys(false);
     }
 }
 
@@ -387,6 +425,12 @@ unsafe fn triggers(act: Rc<dyn Fn()>) -> Vec<Ptr> {
 /// Every kind of callback frees what is being serialised, in every kind of container.
 #[test]
 fn hostile() {
+    // Whether the dicts share their keys, and whether those do that the callbacks make.
+    for share in [(false, false), (true, true), (true, false)] {
+        hostile_callbacks(share);
+    }
+}
+fn hostile_callbacks((share, share_new): (bool, bool)) {
     let _s = Session::new();
     unsafe {
         dataclass_type(false);
@@ -404,6 +448,7 @@ fn hostile() {
                     let t = target.clone();
                     let act: Rc<dyn Fn()> = Rc::new(move || {
                         let o = t.get();
+                        share_keys(share_new);
                         match shape {
                             0 | 2 => list_clear(o),
                             1 | 3 => list_truncate(o, 2),
@@ -411,6 +456,7 @@ fn hostile() {
                             _ => dict_set(o, &[(str("new"), str("1")), (str("new2"), str("2")), (str("new3"), int(3))]),
                         }
                     });
+                    share_keys(share);
                     let mut all = triggers(act);
                     let t = all.swap_remove(i);
                     all.iter().for_each(|&o| {
@@ -442,8 +488,86 @@ fn hostile() {
                 }
             }
         }
+        share_keys(false);
         Py_DecRef(default);
         end_dataclass_type();
+    }
+}
+
+/// Dicts are only read directly if `_braced` says so, and if that finds what the exported function does.
+#[test]
+fn dict_layout() {
+    use crate::layout::{DICT_ENTRIES, DictObject, SHARED_ENTRIES};
+    use crate::object::{DictLayout, Gil, Owed, Owned};
+    let _s = Session::new();
+    let owed = Owed::new();
+    unsafe {
+        let mut gil = Gil::assume(&owed);
+        let mut check = |fast: Ptr, d: Ptr| {
+            let (fast, d) = (Owned::new(fast).unwrap(), Owned::new(d).unwrap());
+            let r = DictLayout::check(fast.borrow(&gil), d.borrow(&gil), None);
+            assert!(r.as_ref().is_none_or(|l| !l.reads_shared()));
+            let r = r.is_some();
+            gil.discard(fast);
+            gil.discard(d);
+            r
+        };
+        let names = || tuple(&[str("list"), str("dict")]);
+        let usual = || dict(&[(str("a"), int(1)), (str("b"), str("c")), (str("d"), none())]);
+        assert_eq!(check(names(), usual()), DICT_ENTRIES);
+        assert!(!check(tuple(&[]), usual()));
+        assert!(!check(tuple(&[str("list"), str("gc"), int(1)]), usual()));
+        assert!(!check(str("dict"), usual()));
+        assert!(!check(names(), list(&[])));
+        assert!(!check(names(), dict(&[])));
+        assert!(!check(names(), dict(&[(str("a"), int(1)), (int(1), int(1))])));
+        assert!(!check(names(), attributes()));
+        // something in the table differs from what the exported function says
+        for what in 0..3 {
+            let d = usual();
+            let (other, head) = (usual(), d.cast::<DictObject>());
+            let theirs = other.cast::<DictObject>();
+            match what {
+                0 => core::mem::swap(&mut (*head).keys, &mut (*theirs).keys),
+                1 => (*head).used = 2,
+                _ => (*(*head).keys.cast_mut()).entries = 3,
+            }
+            assert!(!check(names(), own(d)));
+            match what {
+                0 => core::mem::swap(&mut (*head).keys, &mut (*theirs).keys),
+                1 => (*head).used = 3,
+                _ => (*(*head).keys.cast_mut()).entries = 4,
+            }
+            Py_DecRef(d);
+            Py_DecRef(other);
+        }
+        // the same for shared keys
+        let mut check = |d: Ptr| {
+            let (fast, usual, d) = (Owned::new(names()).unwrap(), Owned::new(usual()).unwrap(), Owned::new(d).unwrap());
+            let r = DictLayout::check(fast.borrow(&gil), usual.borrow(&gil), Some(d.borrow(&gil)));
+            assert_eq!(r.is_some(), DICT_ENTRIES);
+            [fast, usual, d].into_iter().for_each(|o| gil.discard(o));
+            r.is_some_and(|l| l.reads_shared())
+        };
+        assert_eq!(check(attributes()), SHARED_ENTRIES);
+        for d in [usual(), dict(&[]), none()] {
+            assert!(!check(d));
+        }
+        for what in 0..3 {
+            let d = attributes();
+            let head = d.cast::<DictObject>();
+            let values = (*head).values.cast_mut();
+            let order = (&raw mut (*values).values).cast::<Ptr>().add((*values).capacity as usize).cast::<u8>();
+            let change = |back: bool| match what {
+                0 => core::mem::swap(&mut *order, &mut *order.add(1)),
+                1 => (*values).size = if back { 5 } else { 4 },
+                _ => (*head).used = if back { 5 } else { 4 },
+            };
+            change(false);
+            assert!(!check(own(d)));
+            change(true);
+            Py_DecRef(d);
+        }
     }
 }
 

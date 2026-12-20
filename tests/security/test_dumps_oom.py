@@ -2,9 +2,6 @@
 being raised), no fault, no leak. Uses the allocator hook in fuzz/alloc_failures.c."""
 
 import os
-import subprocess
-import sys
-import sysconfig
 
 import needs
 from test_dumps_hostile import run
@@ -80,8 +77,4 @@ print("injected", injected)
 
 
 def test_allocation_failures(tmp_path):
-    so = tmp_path / "oom.so"
-    link = ["-bundle", "-undefined", "dynamic_lookup"] if sys.platform == "darwin" else ["-shared"]
-    subprocess.run([needs.compiler(), "-std=c11", "-O1", "-fPIC", *link, "-I" + sysconfig.get_path("include"),
-                    "fuzz/alloc_failures.c", "-o", str(so)], cwd=ROOT, check=True)
-    run(BODY % str(so))
+    run(BODY % needs.library(os.path.join(ROOT, "fuzz", "alloc_failures.c"), tmp_path))

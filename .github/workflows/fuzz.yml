@@ -44,8 +44,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+        runner: [ubuntu-24.04, ubuntu-24.04-arm, windows-2025, windows-11-arm]
         build: [release, sanitizers]
+        exclude:
+          - {runner: windows-2025, build: sanitizers}
+          - {runner: windows-11-arm, build: sanitizers}
+    defaults:
+      run:
+        shell: bash
     env:
       BRACED_REQUIRE_ALL: "1"
       MINUTES: ${{ inputs.minutes || 45 }}

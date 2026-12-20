@@ -82,6 +82,11 @@ impl U8x16 {
             _mm_cmpeq_epi8(self.0, _mm_set1_epi8(b'\\' as i8))
         )))
     }
+    /// 0xff in every lane < 0x20.
+    #[inline(always)]
+    pub fn controls(self) -> Self {
+        Self(sse!(le!(_mm_min_epu8, _mm_cmpeq_epi8, self.0, _mm_set1_epi8(0x1f))))
+    }
     /// 0xff in every lane >= 0x80.
     #[inline(always)]
     pub fn high(self) -> Self {
@@ -97,6 +102,11 @@ impl U8x16 {
     #[inline(always)]
     pub fn any(self) -> bool {
         sse!(_mm_movemask_epi8(self.0)) != 0
+    }
+    /// Lanes are 0x00 or 0xff; one bit per lane, lane 0 lowest.
+    #[inline(always)]
+    pub fn bits(self) -> u16 {
+        sse!(_mm_movemask_epi8(self.0)) as u16
     }
     /// Lanes are 0x00 or 0xff; four bits per lane, lane 0 lowest.
     #[inline(always)]

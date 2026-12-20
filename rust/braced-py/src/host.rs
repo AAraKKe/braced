@@ -1,8 +1,9 @@
 //! The Python object graph as `braced_core` sees it. No `unsafe`.
 #![forbid(unsafe_code)]
 use crate::dumps::TOO_DEEP;
+use crate::layout::DICT_ENTRIES;
 use crate::stack;
-use crate::object::{Ascii, BytesMemory, DateTimeTypes, Exc, Gil, Moment, Once, Owned, Ref, Subclass};
+use crate::object::{DictLayout, Ascii, BytesMemory, DateTimeTypes, Exc, Gil, Moment, Once, Owned, Ref, Subclass};
 use core::ffi::CStr;
 use braced_core::flag;
 use braced_core::host::{self, Any, Dict, DictPos, Fields, Host, Kind, List, Str, Text, Tuple};
@@ -19,6 +20,7 @@ pub struct Known {
     /// `dataclasses._FIELD`
     regular_field: Once<Owned<Any>>,
     names: Names,
+    dict_layout: Option<DictLayout>,
 }
 
 macro_rules! names {
@@ -125,14 +127,29 @@ impl Known {
             v
         };
         let (encode_error, fragment) = (get(c"JSONEncodeError")?, get(c"Fragment")?);
+        let (fast, dict) = (get(c"fast_objects")?, get(c"__dict__")?);
+        // Usually an instance of a class written in Python. Without one, only dicts with keys of their own are read
+        // directly.
+        let spec = get(c"__spec__");
+        let attributes = spec.as_ref().and_then(|spec| gil.get_attr(spec, &names.dict));
+        if attributes.is_none() {
+            gil.clear_error();
+        }
+        let dict_layout = DictLayout::check(fast.borrow(gil), dict.borrow(gil), attributes.as_ref().map(|d| d.borrow(gil)));
+        [Some(fast), Some(dict), spec, attributes].into_iter().flatten().for_each(|v| gil.discard(v));
         gil.discard(module);
         let uuid = Lazy::new(gil, c"uuid", c"UUID")?;
         let enum_meta = Lazy::new(gil, c"enum", c"EnumMeta")?;
-        Some(Known { encode_error, fragment, datetime: Once::new(), uuid, enum_meta, regular_field: Once::new(), names })
+        Some(Known { encode_error, fragment, datetime: Once::new(), uuid, enum_meta, regular_field: Once::new(), names, dict_layout })
+    }
+
+    /// The attributes `fast_dicts` and `fast_attributes` of the module.
+    pub fn reads_dicts(&self) -> [bool; 2] {
+        self.dict_layout.as_ref().map_or([false; 2], |l| [true, l.reads_shared()])
     }
 
     pub fn release(self, gil: &mut Gil) {
-        let Known { encode_error, fragment, datetime, uuid, enum_meta, regular_field, names } = self;
+        let Known { encode_error, fragment, datetime, uuid, enum_meta, regular_field, names, dict_layout: _ } = self;
         let optional = [[Some(encode_error), Some(fragment), regular_field.into_inner()], uuid.into_array(), enum_meta.into_array()];
         optional.into_iter().flatten().flatten().for_each(|v| gil.discard(v));
         names.into_array().into_iter().for_each(|v| gil.discard(v));
@@ -294,6 +311,17 @@ impl Host for PyHost {
     #[inline(always)]
     fn dict_next<'q>(&'q self, dict: &'q Owned<Dict>, pos: &mut DictPos) -> Option<(Ref<'q, Any>, Ref<'q, Any>)> {
         dict.borrow(&self.gil).next(pos)
+    }
+    #[inline(always)]
+    fn dict_entries<'q>(&'q self, dict: &'q Owned<Dict>) -> Option<host::Entries<'q, Self>> {
+        if !DICT_ENTRIES {
+            return None; // known to the compiler, unlike the rest
+        }
+        dict.borrow(&self.gil).entries(self.known.dict_layout.as_ref()?)
+    }
+    #[inline(always)]
+    fn dict_shared<'q>(&'q self, dict: &'q Owned<Dict>) -> Option<host::Shared<'q, Self>> {
+        dict.borrow(&self.gil).shared(self.known.dict_layout.as_ref()?)
     }
     #[inline(always)]
     fn str_value<'q>(&'q self, r: Ref<'q, Str>) -> host::Value<'q, Self> {

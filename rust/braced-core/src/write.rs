@@ -82,6 +82,12 @@ const LIST: u8 = 0;
 const DICT: u8 = 1;
 const ANY: u8 = 2;
 
+/// Which dict is written: any, but with a fast loop only for the usual ones, which do not share their keys; one that
+/// does; or the `__dict__` of a dataclass instance, whose private names are left out.
+const ANY_DICT: u8 = 0;
+const SHARED: u8 = 1;
+const CLASS: u8 = 2;
+
 struct Sink<'b, H: Host> {
     out: Out<'b, H::Memory>,
     /// Set before a `Fail` is returned; `None` means that memory ran out.
@@ -467,8 +473,10 @@ impl<'b, H: Host> State<'b, '_, H> {
             Nested::Dict(h) => {
                 let r = if self.sink.flags & (flag::SORT_KEYS | flag::NON_STR_KEYS) != 0 {
                     self.dict_by_entries(free, &h, pre)
+                } else if FAST && self.host.dict_shared(&h).is_some() {
+                    self.dict::<FAST, SHARED>(free, &h, pre)
                 } else {
-                    self.dict::<FAST>(free, &h, pre, false)
+                    self.dict::<FAST, ANY_DICT>(free, &h, pre)
                 };
                 self.host.release(h);
                 r
@@ -778,18 +786,16 @@ impl<'b, H: Host> State<'b, '_, H> {
         self.sink.close(free, c, b']')
     }
 
-    /// `class`: the dict is the `__dict__` of a dataclass instance, whose private names are left
-    /// out. Not for `FAST`.
+    /// `WHICH` is `ANY_DICT`, `SHARED` or `CLASS`.
     ///
     /// The dict is only ever asked for "the entry after this position", so foreign code may do
     /// what it likes to it. As in Python's own iteration, a change of size is an error.
     #[inline(never)]
-    fn dict<const FAST: bool>(
+    fn dict<const FAST: bool, const WHICH: u8>(
         &mut self,
         mut free: Free<'b>,
         dict: &H::Held<host::Dict>,
         pre: u8,
-        class: bool,
     ) -> Step<'b> {
         let n = self.host.dict_len(dict);
         self.enter()?;
@@ -800,15 +806,17 @@ impl<'b, H: Host> State<'b, '_, H> {
         free = self.sink.byte(free, pre)?;
         let mut c = b'{';
         let mut pos = DictPos::default();
+        // No foreign code runs between leaves, so until then the dict needs no second look.
+        let mut entries = entries::<H, WHICH>(self.host, dict);
         for _ in 0..n {
             let (mut pre, mut colon, nested);
             (pre, colon) = (c, b':');
-            let Some((key, value)) = self.host.dict_next(dict, &mut pos) else { break };
+            let Some((key, value)) = next_entry(self.host, dict, &entries, &mut pos) else { break };
             let key = self.host.value(key);
+            if WHICH == CLASS && is_private(self.host, &key) {
+                continue;
+            }
             if !FAST {
-                if class && is_private(self.host, &key) {
-                    continue;
-                }
                 (free, pre) = self.sink.item(free, c)?;
                 free = self.sink.any_key(&self.host, free, key, pre)?;
                 (free, colon) = self.sink.colon(free)?;
@@ -825,6 +833,7 @@ impl<'b, H: Host> State<'b, '_, H> {
                 if self.host.dict_len(dict) != n {
                     return self.sink.fail(Error::DictResized);
                 }
+                entries = self::entries::<H, WHICH>(self.host, dict);
             }
             c = b',';
         }
@@ -844,8 +853,9 @@ impl<'b, H: Host> State<'b, '_, H> {
         let n = host.dict_len(dict);
         self.entries.try_reserve(n).map_err(|_| Fail)?;
         let mut pos = DictPos::default();
+        let entries = entries::<H, SHARED>(host, dict);
         for _ in 0..n {
-            let Some((key, value)) = host.dict_next(dict, &mut pos) else { break };
+            let Some((key, value)) = next_entry(host, dict, &entries, &mut pos) else { break };
             let key = match host.as_str(key) {
                 Some(s) => Key::Str(host.hold(s)),
                 None if any_key => Key::Any(host.hold(key)),
@@ -1182,7 +1192,11 @@ impl<'b, H: Host> State<'b, '_, H> {
         let fields = self.host.fields(obj);
         match self.sink.check(fields)? {
             Fields::Instance(dict) => {
-                let r = self.dict::<false>(free, &dict, pre, true);
+                let r = if self.sink.flags & SLOW == 0 {
+                    self.dict::<true, CLASS>(free, &dict, pre)
+                } else {
+                    self.dict::<false, CLASS>(free, &dict, pre)
+                };
                 self.release(dict);
                 r
             }
@@ -1245,6 +1259,38 @@ impl<'b, H: Host> State<'b, '_, H> {
         let r = r.and_then(|(free, colon)| self.held(free, &value, colon));
         self.release(value);
         Ok((r?, b','))
+    }
+}
+
+type Entries<'q, H> = (Option<host::Entries<'q, H>>, Option<host::Shared<'q, H>>);
+
+/// What [`next_entry`] reads, as it is now. At most one of the two is there.
+#[inline(always)]
+fn entries<'q, H: Host, const WHICH: u8>(host: &'q H, dict: &'q H::Held<host::Dict>) -> Entries<'q, H> {
+    (host.dict_entries(dict), if WHICH == ANY_DICT { None } else { host.dict_shared(dict) })
+}
+
+/// The next entry of `dict`; `entries` is what [`entries`] returns for it now.
+#[inline(always)]
+#[allow(clippy::type_complexity)]
+fn next_entry<'q, H: Host>(
+    host: &'q H,
+    dict: &'q H::Held<host::Dict>,
+    entries: &Entries<'q, H>,
+    pos: &mut DictPos,
+) -> Option<(H::Ref<'q, Any>, H::Ref<'q, Any>)> {
+    if let (_, Some(host::Shared { keys, values, order })) = entries {
+        let i = *order.get(pos.0 as usize)? as usize;
+        pos.0 += 1;
+        return Some((keys.get(i)?[0]?, (*values.get(i)?)?));
+    }
+    let Some(entries) = entries.0 else { return host.dict_next(dict, pos) };
+    loop {
+        let &[key, value] = entries.get(pos.0 as usize)?;
+        pos.0 += 1;
+        if let (Some(key), Some(value)) = (key, value) {
+            return Some((key, value));
+        }
     }
 }
 

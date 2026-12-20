@@ -73,6 +73,11 @@ impl U8x16 {
             vceqq_u8(self.0, vdupq_n_u8(b'\\'))
         )))
     }
+    /// 0xff in every lane < 0x20.
+    #[inline(always)]
+    pub fn controls(self) -> Self {
+        Self(neon!(vcltq_u8(self.0, vdupq_n_u8(0x20))))
+    }
     /// 0xff in every lane >= 0x80.
     #[inline(always)]
     pub fn high(self) -> Self {
@@ -87,6 +92,18 @@ impl U8x16 {
     #[inline(always)]
     pub fn any(self) -> bool {
         self.nibbles() != 0
+    }
+    /// Lanes are 0x00 or 0xff; one bit per lane, lane 0 lowest.
+    #[inline(always)]
+    pub fn bits(self) -> u16 {
+        neon!({
+            let one = vdupq_n_u64(0x8040_2010_0804_0201);
+            let v = vandq_u8(self.0, vreinterpretq_u8_u64(one));
+            // three times the sums of neighbours: eight lanes end up in one
+            let v = vpaddq_u8(v, v);
+            let v = vpaddq_u8(v, v);
+            vgetq_lane_u16::<0>(vreinterpretq_u16_u8(vpaddq_u8(v, v)))
+        })
     }
     /// Lanes are 0x00 or 0xff; four bits per lane, lane 0 lowest.
     #[inline(always)]
