@@ -1,7 +1,7 @@
 //! The Python object graph as `braced_core` sees it. No `unsafe`.
 #![forbid(unsafe_code)]
 use crate::dumps::TOO_DEEP;
-use crate::layout::DICT_ENTRIES;
+use crate::layout::{DICT_ENTRIES, DictEntry};
 use crate::stack;
 use crate::object::numpy::{Data, Found, Types};
 use crate::object::{Ascii, BytesMemory, DateTimeTypes, DictLayout, Exc, Gil, Member, Moment, Once, Owned, Ref, Subclass, TypeVersion};
@@ -142,16 +142,29 @@ impl Known {
             v
         };
         let (encode_error, fragment) = (get(c"JSONEncodeError")?, get(c"Fragment")?);
-        let (fast, dict) = (get(c"fast_objects")?, get(c"__dict__")?);
-        // Usually an instance of a class written in Python. Without one, only dicts with keys of their own are read
-        // directly.
-        let spec = get(c"__spec__");
-        let attributes = spec.as_ref().and_then(|spec| gil.get_attr(spec, &names.dict));
-        if attributes.is_none() {
-            gil.clear_error();
-        }
-        let dict_layout = DictLayout::check(fast.borrow(gil), dict.borrow(gil), attributes.as_ref().map(|d| d.borrow(gil)));
-        [Some(fast), Some(dict), spec, attributes].into_iter().flatten().for_each(|v| gil.discard(v));
+        #[cfg(not(py311))]
+        let dict_layout = {
+            // What `fastobj.c` says about this release, this build and the environment.
+            let allowed = get(c"layouts_allowed")?;
+            let is_true = allowed.borrow(gil).as_const() == Some(1);
+            let layout = if is_true { DictLayout::check(gil) } else { None };
+            gil.discard(allowed);
+            layout
+        };
+        #[cfg(py311)]
+        let dict_layout = {
+            let (fast, dict) = (get(c"fast_objects")?, get(c"__dict__")?);
+            // Usually an instance of a class written in Python. Without one, only dicts with keys of their own are read
+            // directly.
+            let spec = get(c"__spec__");
+            let attributes = spec.as_ref().and_then(|spec| gil.get_attr(spec, &names.dict));
+            if attributes.is_none() {
+                gil.clear_error();
+            }
+            let layout = DictLayout::check(fast.borrow(gil), dict.borrow(gil), attributes.as_ref().map(|d| d.borrow(gil)));
+            [Some(fast), Some(dict), spec, attributes].into_iter().flatten().for_each(|v| gil.discard(v));
+            layout
+        };
         gil.discard(module);
         let uuid = Lazy::new(gil, c"uuid", c"UUID")?;
         let enum_meta = Lazy::new(gil, c"enum", c"EnumMeta")?;
@@ -379,6 +392,7 @@ impl Host for PyHost {
     where
         Self: 'q;
     type Held<K> = Owned<K>;
+    type Entry<'q> = DictEntry<Option<Ref<'q, Any>>>;
     type Ascii<'q>
         = Ascii<'q>
     where
@@ -440,6 +454,10 @@ impl Host for PyHost {
             return None; // known to the compiler, unlike the rest
         }
         dict.borrow(&self.gil).entries(self.known.dict_layout.as_ref()?)
+    }
+    #[inline(always)]
+    fn entry<'q>(entry: &Self::Entry<'q>) -> [Option<Ref<'q, Any>>; 2] {
+        entry.item
     }
     #[inline(always)]
     fn dict_shared<'q>(&'q self, dict: &'q Owned<Dict>) -> Option<host::Shared<'q, Self>> {

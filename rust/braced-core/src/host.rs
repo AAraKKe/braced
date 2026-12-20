@@ -284,6 +284,8 @@ pub trait Host {
     where
         Self: 'q;
     type Held<K>;
+    /// An entry of the table of a dict, see [`Host::dict_entries`].
+    type Entry<'q>;
     type Ascii<'q>: AsciiStr
     where
         Self: 'q;
@@ -323,6 +325,8 @@ pub trait Host {
     /// The entries as they are now, with `None` where one was deleted; like [`Host::list_items`]. The index
     /// after an entry is the [`DictPos`] after it. Not for every dict, but those without are read by [`Host::dict_next`].
     fn dict_entries<'q>(&'q self, dict: &'q Self::Held<Dict>) -> Option<Entries<'q, Self>>;
+    /// The key and the value of an entry.
+    fn entry<'q>(entry: &Self::Entry<'q>) -> [Option<Self::Ref<'q, Any>>; 2];
     /// The same for a dict that shares its keys with others, for which [`Host::dict_entries`] is `None`.
     fn dict_shared<'q>(&'q self, dict: &'q Self::Held<Dict>) -> Option<Shared<'q, Self>>;
 
@@ -384,10 +388,10 @@ pub trait Host {
 }
 
 /// Keys and values, see [`Host::dict_entries`].
-pub type Entries<'q, H> = &'q [[Option<<H as Host>::Ref<'q, Any>>; 2]];
+pub type Entries<'q, H> = &'q [<H as Host>::Entry<'q>];
 
 /// The entries of a dict whose keys belong to several dicts, such as the attributes of the instances of a class.
-/// The entry at position i has the key `keys[order[i]][0]` and the value `values[order[i]]`.
+/// The entry at position i has the key of `keys[order[i]]` and the value `values[order[i]]`.
 pub struct Shared<'q, H: Host + ?Sized + 'q> {
     pub keys: Entries<'q, H>,
     pub values: &'q [Option<H::Ref<'q, Any>>],

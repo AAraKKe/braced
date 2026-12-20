@@ -504,7 +504,104 @@ fn hostile_callbacks((share, share_new): (bool, bool)) {
     }
 }
 
+/// On 3.10, the test at import has to find every way in which tables may differ, without reading anything that is not
+/// there (Miri checks that), and to accept those of CPython.
+#[cfg(all(dict_entries, not(py311)))]
+#[test]
+fn dict_layout_of_310() {
+    use crate::object::{DictLayout, Gil, Owed};
+    use Change::*;
+    let _s = Session::new();
+    let owed = Owed::new();
+    unsafe {
+        let mut gil = Gil::assume(&owed);
+        let mut check = |change, memory| {
+            CHANGE.set(change);
+            MEMORY.set(memory);
+            let alive_before = alive();
+            let size = PyDict_Type.basicsize;
+            PyDict_Type.basicsize += 8 * (change == LargerDict) as isize;
+            let r = DictLayout::check(&mut gil);
+            PyDict_Type.basicsize = size;
+            assert_eq!(alive(), alive_before, "leaked by the test of {change:?}");
+            assert_eq!(take_error(), None);
+            CHANGE.set(Nothing);
+            MEMORY.set(usize::MAX);
+            r.is_some()
+        };
+        assert!(check(Nothing, usize::MAX));
+        for change in [
+            FieldMore, FieldLess, SizeAndCountSwapped, Log2Size, WideIndices, WideIndicesFrom32768, HashLast, ValueFirst,
+            NoHash, NoHashFrom(256), NoHashFrom(1024), NoHashFrom(65536), MoreRoom, OtherHash, OtherHashEverywhere, NoUsable, LargerDict,
+            DeletedKeepKey, Backwards, OneLookup, NoLookup, Shared, OwnEmpty, EmptyWithoutValues, InstancesAreNotSplit,
+            NoInstanceDict,
+        ] {
+            assert!(!check(change, usize::MAX), "{change:?} was not found");
+        }
+        // no memory for one of the objects
+        let enough = (0..).step_by(if cfg!(miri) { 97 } else { 1 }).find(|&n| check(Nothing, n)).unwrap();
+        assert!(enough > 200, "{enough}");
+    }
+}
+
+/// And later each table is looked at before it is used.
+#[cfg(all(dict_entries, not(py311)))]
+#[test]
+fn tables_of_310_that_make_no_sense() {
+    use crate::layout::{DictKeys, DictObject};
+    use crate::object::{DictLayout, Gil, Owed, Owned};
+    let _s = Session::new();
+    let owed = Owed::new();
+    unsafe {
+        let mut gil = Gil::assume(&owed);
+        let layout = DictLayout::check(&mut gil).unwrap();
+        let d = Owned::new(dict(&[(str("a"), int(1)), (int(2), str("c")), (str("d"), none())])).unwrap();
+        let o = d.borrow(&gil).as_dict().unwrap();
+        assert_eq!(o.entries(&layout).unwrap().len(), 4);
+        let keys = (*d.borrow(&gil).address().cast::<DictObject>()).keys.cast_mut();
+        let good = keys.read();
+        let wrong = [
+            DictKeys { refcnt: 2, ..good },
+            DictKeys { refcnt: 0, ..good },
+            DictKeys { refcnt: -1, ..good },
+            DictKeys { size: 0, ..good },
+            DictKeys { size: -8, ..good },
+            DictKeys { size: isize::MIN, ..good },
+            DictKeys { size: 4, ..good },
+            DictKeys { size: 12, ..good },
+            DictKeys { size: 1 << 31, ..good },
+            DictKeys { lookup: core::ptr::null(), ..good },
+            DictKeys { lookup: (&raw const good).cast(), ..good },
+            DictKeys { usable: -1, ..good },
+            DictKeys { usable: good.usable + 1, ..good },
+            DictKeys { entries: -1, ..good },
+            DictKeys { entries: 2, ..good }, // fewer than there are items
+            DictKeys { entries: 6, ..good },
+        ];
+        for (i, w) in wrong.into_iter().enumerate() {
+            keys.write(w);
+            assert!(o.entries(&layout).is_none(), "{i}");
+        }
+        keys.write(good);
+        let head = d.borrow(&gil).address().cast::<DictObject>();
+        let used = (*head).used;
+        for wrong in [-1, isize::MIN, 5] {
+            (*head).used = wrong;
+            assert!(o.entries(&layout).is_none(), "{wrong}");
+        }
+        (*head).used = used;
+        let table = core::mem::replace(&mut (*head).keys, core::ptr::null());
+        assert!(o.entries(&layout).is_none());
+        (*head).keys = table;
+        keys.write(DictKeys { usable: 0, ..good }); // as after `popitem`
+        assert_eq!(o.entries(&layout).unwrap().len(), 4);
+        keys.write(good);
+        gil.discard(d);
+    }
+}
+
 /// Dicts are only read directly if `_braced` says so, and if that finds what the exported function does.
+#[cfg(py311)]
 #[test]
 fn dict_layout() {
     use crate::layout::{DICT_ENTRIES, DictObject, SHARED_ENTRIES};

@@ -44,7 +44,6 @@ types! {
     PyFloat_Type(c"float", 0, &raw mut TypeType);
     PyList_Type(c"list", FLAG_LIST, &raw mut TypeType);
     PyTuple_Type(c"tuple", 0, &raw mut TypeType);
-    PyDict_Type(c"dict", FLAG_DICT, &raw mut TypeType);
     PyBytes_Type(c"bytes", 0, &raw mut TypeType);
     NoneType(c"NoneType", 0, &raw mut TypeType);
     ExceptionType(c"Exception", 0, &raw mut TypeType);
@@ -67,6 +66,7 @@ types! {
     ListSub(c"L", FLAG_LIST, &raw mut TypeType);
     DictSub(c"M", FLAG_DICT, &raw mut TypeType);
 }
+pub static mut PyDict_Type: Type = sized(c"dict", size_of::<DictObject>(), FLAG_DICT, &raw mut TypeType);
 /// `dataclasses.Field`
 pub static mut FieldType: Type = Type { version: u32::MAX, ..ty(c"Field", FLAG_VERSION, &raw mut TypeType) };
 static mut FieldMemberDef: MemberDef = MemberDef {
@@ -125,6 +125,8 @@ thread_local! {
     pub static ON_CACHE: RefCell<Option<Rc<dyn Fn() -> bool>>> = const { RefCell::new(None) };
     /// `_braced.fast_objects`
     pub static FAST: RefCell<Vec<&'static str>> = RefCell::new(vec!["list", "dict", "gc"]);
+    /// `_braced.layouts_allowed`
+    pub static LAYOUTS_ALLOWED: Cell<bool> = const { Cell::new(true) };
     /// Called when a data type has its attribute `str` read.
     pub static ON_DTYPE: RefCell<Option<Rc<dyn Fn()>>> = const { RefCell::new(None) };
     static ALIVE: RefCell<isize> = const { RefCell::new(0) };
@@ -188,12 +190,24 @@ struct FullDict {
     /// What `PyDict_Next` sees, with nulls where an entry was deleted. The key table has the same.
     entries: Vec<(Ptr, Ptr)>,
 }
+/// The tables of 3.10 and the functions with which `object/dict310.rs` tests them.
+#[cfg(not(py311))]
+#[path = "fake_dict310.rs"]
+mod dict310;
+#[cfg(not(py311))]
+pub use dict310::*;
 /// Number of bytes of the hash table, which nobody reads. In CPython it depends on the number of entries, too.
+#[cfg(py311)]
 fn index_bytes(entries: usize) -> usize {
     8 << (entries % 3)
 }
+#[cfg(py311)]
 fn table_layout(entries: usize) -> Layout {
     Layout::from_size_align(size_of::<DictKeys>() + index_bytes(entries) + 16 * entries, 8).unwrap()
+}
+#[cfg(py311)]
+unsafe fn free_table(keys: *const DictKeys) {
+    unsafe { dealloc(keys.cast_mut().cast(), table_layout((*keys).entries as usize)) }
 }
 /// While this is set, all dicts that can share their keys do.
 pub static SHARE_KEYS: AtomicBool = AtomicBool::new(false);
@@ -217,6 +231,10 @@ fn values_layout(capacity: usize) -> Layout {
     Layout::from_size_align(size_of::<DictValues>() + 9 * capacity - 8, 8).unwrap()
 }
 unsafe fn separate_values(entries: &[(Ptr, Ptr)]) -> *const DictValues {
+    #[cfg(not(py311))]
+    if entries.is_empty() {
+        return empty_values();
+    }
     if !is_split(entries) {
         return null();
     }
@@ -239,6 +257,10 @@ unsafe fn separate_values(entries: &[(Ptr, Ptr)]) -> *const DictValues {
 }
 unsafe fn free_values(v: *const DictValues) {
     unsafe {
+        #[cfg(not(py311))]
+        if v == empty_values() {
+            return;
+        }
         if !v.is_null() {
             dealloc(v.cast_mut().cast(), values_layout((*v).capacity as usize));
         }
@@ -246,6 +268,7 @@ unsafe fn free_values(v: *const DictValues) {
 }
 /// A table for `entries`, as long as it says and not a byte longer. In dicts of two entries and more, one has
 /// been deleted.
+#[cfg(py311)]
 unsafe fn dict_table(entries: &[(Ptr, Ptr)]) -> (*const DictKeys, Vec<(Ptr, Ptr)>) {
     let mut all = entries.to_vec();
     if is_split(entries) {
@@ -609,7 +632,7 @@ pub unsafe fn dict_set(o: Ptr, entries: &[(Ptr, Ptr)]) {
         let old = core::mem::replace(&mut (*d).entries, all);
         (*d).head.used = entries.len() as isize;
         free_values(core::mem::replace(&mut (*d).head.values, separate_values(entries)));
-        dealloc(old_keys.cast_mut().cast(), table_layout(old.len()));
+        free_table(old_keys);
         for (k, v) in old.into_iter().filter(|e| !e.0.is_null()) {
             Py_DecRef(k);
             Py_DecRef(v);
@@ -717,7 +740,7 @@ pub unsafe fn Py_DecRef(o: Ptr) {
             head + 8 * n
         } else if flags == FLAG_DICT {
             dict_set(o, &[]);
-            dealloc((*o.cast::<DictObject>()).keys.cast_mut().cast(), table_layout(0));
+            free_table((*o.cast::<DictObject>()).keys);
             core::ptr::drop_in_place(&raw mut (*o.cast::<FullDict>()).entries);
             size_of::<FullDict>()
         } else if t == &raw mut PyBytes_Type {
@@ -862,6 +885,10 @@ pub unsafe fn call_method(o: Ptr, name: Ptr, a: Ptr) -> Ptr {
             (true, "__array_struct__") => return array_struct(o),
             _ => {}
         }
+        #[cfg(not(py311))]
+        if (*o).ty == &raw mut PyDict_Type {
+            return dict_method(o, &text(name));
+        }
         if (*o).ty == &raw mut DtypeType && text(name) == "str" {
             let r = str(&(*o.cast::<FullDescr>()).text);
             if let Some(f) = ON_DTYPE.with_borrow(Option::clone) {
@@ -904,6 +931,7 @@ pub unsafe fn PyImport_ImportModule(name: *const c_char) -> Ptr {
                     ("JSONEncodeError", encode_error),
                     ("Fragment", object(&raw mut FragmentType)),
                     ("fast_objects", Rc::new(|_| tuple(&FAST.with_borrow(|f| f.iter().map(|s| str(s)).collect::<Vec<_>>())))),
+                    ("layouts_allowed", Rc::new(|_| if LAYOUTS_ALLOWED.get() { &raw mut _Py_TrueStruct } else { &raw mut _Py_FalseStruct })),
                     ("__dict__", Rc::new(|_| dict(&[(str("a"), str("b")), (str("c"), int(1))]))),
                     ("__spec__", Rc::new(|_| instance(&raw mut OtherType, &[("__dict__", Rc::new(|_| attributes()))]))),
                 ],
