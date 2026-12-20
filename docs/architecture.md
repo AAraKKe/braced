@@ -112,7 +112,8 @@ collector handles that order faster.) On an error all references are released in
 
 Floats use the Eisel-Lemire algorithm, with code derived from fast_float; the cases it cannot decide go to CPython's own conversion. Integers
 outside the range of 64 bits become the nearest float. Integers from 0 to 999 that follow one another in a list are
-read by a small loop of their own; if a document turns out to have only short rows of them, the parser stops trying.
+read by a small loop of their own, and so are `true`, `false` and `null`; if a document turns out to have only short rows
+of one of the two kinds, the parser stops trying that loop.
 Strings must be valid UTF-8, and lone surrogate escapes are rejected.
 
 ### Caches
