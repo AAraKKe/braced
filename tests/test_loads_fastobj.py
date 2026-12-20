@@ -59,7 +59,7 @@ def is_tested():
 
 def supported():
     """What csrc/loads/fastobj.h whitelists. Versions outside it run on the public API."""
-    if FREE_THREADED or V[:2] < (3, 10) or V[:2] > (3, 15) or (V[:2] == (3, 15) and V.releaselevel != "final"):
+    if sys.maxsize < 2**32 or FREE_THREADED or V[:2] < (3, 10) or V[:2] > (3, 15) or (V[:2] == (3, 15) and V.releaselevel != "final"):
         return ()
     out = ["list"]
     if V >= (3, 11):

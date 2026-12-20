@@ -159,6 +159,14 @@ def test_integers():
                 assert braced.loads('{"k":%d}' % x) == {"k": x}
 
 
+def test_quotients_are_rounded_once():
+    """Each of these is wrong in the last bit if it is rounded to 64 bits before it is rounded to a double, which is
+    what the x87 unit of 32-bit x86 does."""
+    texts = ["88606.6524954212", "47650.8846913415", "2318528.70462022", "909302808.122428", "8398203.18957463",
+             "3.59955724288501", "6.82222625490015", "704.263217730289", "1.10613012290071", "9.67559497125779"]
+    check_batch(texts + ["-" + t for t in texts])
+
+
 def test_integers_beyond_64_bits_are_floats():
     for x in (2**64, 2**64 + 1, -2**63 - 1, 10**19 * 5, 10**20, 10**25 + 1, 10**300, -10**308, 3**640):
         got = braced.loads(str(x))

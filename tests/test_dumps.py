@@ -1,6 +1,7 @@
 """braced.dumps: API, options, error messages, output format, reference counts."""
 
 import codecs
+import datetime
 import gc
 import json
 import sys
@@ -249,6 +250,22 @@ def test_no_leaked_references_or_blocks():
     gc.collect()
     assert counts() == before
     assert abs(sys.getallocatedblocks() - blocks) < 50
+
+
+@pytest.mark.skipif(sys.version_info < (3, 12), reason="there are no immortal objects before 3.12")
+def test_counts_of_immortal_objects_do_not_change():
+    objects = [None, True, False, 0, 1, 255, "", "a", (), b"", int, str, dict, datetime.timezone.utc, datetime.datetime]
+
+    def counts():
+        return [sys.getrefcount(o) for o in objects[:-2]]
+
+    before = counts()
+    held = [None, True, False, 0, 1, 255, "", "a", {"a": None}, (), datetime.datetime(2020, 1, 1, tzinfo=datetime.timezone.utc)]
+    # `default` runs while the writer owes references to what it is in, and gives an immortal object back.
+    for default in (lambda o: None, lambda o: "a", lambda o: [None, o.real] if o else 1):
+        for _ in range(100):
+            dumps([held, {"a": 1j, "": held}, [0j, None]], default)
+    assert counts() == before
 
 
 @pytest.mark.slow

@@ -66,7 +66,7 @@ def problems(path):
                 yield f"{n}: contains the C dumps"
             if version.encode() + b"\0" not in data:
                 yield f"{n}: __version__ is not {version}"
-    if re.search(r"linux_(x86_64|aarch64)\.whl$", path) and "manylinux" not in path and "musllinux" not in path:
+    if re.search(r"linux_(x86_64|aarch64|i686|armv7l)\.whl$", path) and "manylinux" not in path and "musllinux" not in path:
         yield "not a manylinux or musllinux wheel"
 
 

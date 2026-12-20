@@ -962,9 +962,9 @@ impl Memory for BytesMemory {
     fn alloc(&mut self, n: usize) -> Option<Block> {
         // SAFETY: the thread is attached, as this type is not `Send` and lives no longer than the
         // call from Python. A null pointer asks for arbitrary contents; a size that does not fit
-        // turns negative or is too large, which is an error.
+        // is an error.
         unsafe {
-            let o = PyBytes_FromStringAndSize(core::ptr::null(), n as isize);
+            let o = PyBytes_FromStringAndSize(core::ptr::null(), isize::try_from(n).ok()?);
             let Some(object) = NonNull::new(o) else {
                 PyErr_Clear();
                 return None;
@@ -1035,6 +1035,14 @@ pub fn into_raw(o: Option<Owned<Any>>) -> Ptr {
 /// Checks what `layout.rs` assumes about bit fields, and the reference counts, on objects created
 /// through the public API. Objects created here are leaked on failure only.
 pub fn self_check(gil: &mut Gil) -> Result<(), &'static str> {
+    // First whether the digits are as long as expected, or reading them would go past the end.
+    // SAFETY: attached.
+    let o = unsafe { Owned::new(PyLong_FromLongLong(1 << 15)) }.ok_or("out of memory")?;
+    let digits = o.borrow(gil).kind::<Int>().size().0;
+    gil.discard(o);
+    if digits != 30 / DIGIT_BITS {
+        return Err("int digits");
+    }
     let mut int = |v: i64| {
         // SAFETY: attached.
         let o = unsafe { Owned::new(PyLong_FromLongLong(v)) }.ok_or("out of memory")?;
@@ -1076,5 +1084,13 @@ pub fn self_check(gil: &mut Gil) -> Result<(), &'static str> {
     gil.release(second);
     let ok = (before, during, count(&o)) == (1, 2, 1);
     gil.release(o);
-    if ok { Ok(()) } else { Err("reference count") }
+    // That of an immortal object stays what it is.
+    // SAFETY: `None` always exists; this handle is not given up, and stands for no reference.
+    let none = ManuallyDrop::new(unsafe { Owned::<Any>::new(&raw mut _Py_NoneStruct) }.ok_or("None")?);
+    let before = count(&none);
+    let second = none.borrow(gil).to_owned();
+    let during = count(&none);
+    gil.release(second);
+    let grows = cfg!(not(py312)) as u32;
+    if ok && (during, count(&none)) == (before + grows, before) { Ok(()) } else { Err("reference count") }
 }

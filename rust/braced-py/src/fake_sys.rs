@@ -15,10 +15,12 @@ pub type Ptr = *mut Object;
 
 /// The smallest count of an immortal object in any version. It stays what it is, so that nobody else may
 /// change it either.
-pub const IMMORTAL: isize = if size_of::<usize>() == 8 { u32::MAX as isize } else { (1 << 30) - 1 };
+const IMMORTAL: isize = if size_of::<usize>() == 8 { u32::MAX as isize } else { (1 << 30) - 1 };
+/// There are none before 3.12.
+const STATIC: isize = if cfg!(py312) { IMMORTAL } else { 1 << 20 };
 const fn ty(name: &'static CStr, flags: c_ulong, meta: *mut Type) -> Type {
     Type {
-        ob: Var { ob: Object { refcnt: IMMORTAL, ty: meta }, size: 0 },
+        ob: Var { ob: Object { refcnt: STATIC, ty: meta }, size: 0 },
         name: name.as_ptr(),
         to_flags: [null(); 17],
         flags,
@@ -64,11 +66,11 @@ types! {
 #[cfg(py315)]
 pub static mut PyFrozenDict_Type: Type = ty(c"frozendict", FLAG_DICT, &raw mut TypeType);
 
-pub static mut _Py_NoneStruct: Object = Object { refcnt: IMMORTAL, ty: &raw mut NoneType };
-pub static mut _Py_TrueStruct: Object = Object { refcnt: IMMORTAL, ty: &raw mut PyBool_Type };
-pub static mut _Py_FalseStruct: Object = Object { refcnt: IMMORTAL, ty: &raw mut PyBool_Type };
+pub static mut _Py_NoneStruct: Object = Object { refcnt: STATIC, ty: &raw mut NoneType };
+pub static mut _Py_TrueStruct: Object = Object { refcnt: STATIC, ty: &raw mut PyBool_Type };
+pub static mut _Py_FalseStruct: Object = Object { refcnt: STATIC, ty: &raw mut PyBool_Type };
 /// `datetime.timezone.utc`
-pub static mut Utc: Object = Object { refcnt: IMMORTAL, ty: &raw mut NoneType };
+pub static mut Utc: Object = Object { refcnt: STATIC, ty: &raw mut NoneType };
 pub static mut PyExc_RuntimeError: Ptr = null_mut();
 pub static mut PyExc_RecursionError: Ptr = null_mut();
 pub static mut PyExc_SystemError: Ptr = null_mut();
@@ -286,7 +288,7 @@ pub unsafe fn list_truncate(o: Ptr, n: usize) {
 pub unsafe fn tuple(items: &[Ptr]) -> Ptr {
     unsafe {
         let head = offset_of!(TupleObject, items);
-        let o = new(head + 8 * items.len(), &raw mut PyTuple_Type);
+        let o = new(head + size_of::<Ptr>() * items.len(), &raw mut PyTuple_Type);
         (&raw mut (*o.cast::<Var>()).size).write(items.len() as isize);
         o.cast::<u8>().add(head).cast::<Ptr>().copy_from(items.as_ptr(), items.len());
         o
@@ -413,7 +415,7 @@ pub unsafe fn Py_DecRef(o: Ptr) {
             for i in 0..n {
                 Py_DecRef(*o.cast::<u8>().add(head).cast::<Ptr>().add(i));
             }
-            head + 8 * n
+            head + size_of::<Ptr>() * n
         } else if flags == FLAG_DICT {
             dict_set(o, &[]);
             core::ptr::drop_in_place(&raw mut (*o.cast::<FullDict>()).entries);
