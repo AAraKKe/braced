@@ -206,6 +206,8 @@ pub trait Host {
     fn as_str<'q>(&'q self, r: Self::Ref<'q, Any>) -> Option<Self::Ref<'q, Str>>;
     /// The number if [`Host::value`] is a `Const`.
     fn as_const(&self, r: Self::Ref<'_, Any>) -> Option<u32>;
+    /// The number if [`Host::value`] is a `Float`.
+    fn as_float(&self, r: Self::Ref<'_, Any>) -> Option<f64>;
     /// The contents of `bytes`, or of a string (no subclasses).
     fn raw<'q>(&'q self, r: Self::Ref<'q, Any>) -> Option<Text<'q>>;
 

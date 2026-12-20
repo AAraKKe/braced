@@ -6,9 +6,19 @@
 //! otherwise "1.5e+16" / "1e-7".
 use crate::int::put1_3;
 use crate::out::put;
-use crate::Aligned;
-use braced_simd::U8x16;
 use braced_tables::POW10;
+
+mod direct;
+mod late;
+#[cfg(not(target_arch = "x86_64"))]
+pub use direct::put_f64;
+#[cfg(target_arch = "x86_64")]
+pub use late::put_f64;
+/// Both, so that the tests compare them on every processor.
+#[doc(hidden)]
+pub mod forms {
+    pub use super::{direct::put_f64 as direct, late::put_f64 as late};
+}
 
 /// Sign, then the digit stores: 16 bytes from up to 15 + 2 on (the longest output is 24).
 pub const MAX_FLOAT: usize = 1 + 33;
@@ -117,75 +127,21 @@ fn decimal_subnormal(sig: u64) -> (u64, u64) {
     Decimal { sig: s / 10, exp: d.exp, last, has_last: last != 0 }.pack()
 }
 
-/// `(digits ++ tail)[i..i + 16]`, where `tail` repeats its second lane for ever. `i <= 17`
+/// `None` for zero.
 #[inline(always)]
-fn from(digits: U8x16, tail: U8x16, i: usize) -> U8x16 {
-    static LANES: Aligned<[u8; 33]> = Aligned({
-        let mut t = [17; 33];
-        let mut i = 0;
-        while i < 17 {
-            t[i] = i as u8;
-            i += 1;
-        }
-        t
-    });
-    match LANES.get(i..).and_then(|l| l.first_chunk()) {
-        Some(lanes) => digits.lookup2(tail, U8x16::load(lanes)),
-        None => tail,
-    }
-}
-
-/// Writes a finite `value` at `t[at..]`, touching at most [`MAX_FLOAT`] bytes.
-#[inline(always)]
-pub fn put_f64(t: &mut [u8], at: usize, value: f64) -> usize {
+fn convert(value: f64) -> Option<Decimal> {
     let bits = value.to_bits();
     let sig = bits & 0x000f_ffff_ffff_ffff;
     let raw_exp = (bits >> 52 & 0x7ff) as i32;
-    t[at] = b'-';
-    let at = at + (bits >> 63) as usize;
-
-    let d = if raw_exp != 0 && sig != 0 {
+    Some(if raw_exp != 0 && sig != 0 {
         decimal(sig | 1 << 52, raw_exp)
     } else if raw_exp != 0 {
         Decimal::unpack(decimal_irregular(1 << 52, raw_exp))
     } else if sig == 0 {
-        put(t, at, *b"0.0");
-        return at + 3;
+        return None;
     } else {
         Decimal::unpack(decimal_subnormal(sig))
-    };
-
-    // The number is D[0].D[1]D[2]... * 10^e, where D is the 16 digits of sig without the leading
-    // zero (if sig has only 15), followed by the last digit.
-    let lead = (d.sig < THRESHOLD) as usize;
-    let e = d.exp + 16 - lead as i32;
-    let last = if d.has_last { d.last as u64 & 15 } else { 0 };
-    let digits = U8x16::digits16(d.sig);
-    let trailing = (digits.nonzero().nibbles() | 1).leading_zeros() as usize >> 2;
-    // A branch, although nothing tells which doubles need a 17th digit: without one, AMD's processors take up to
-    // 45 % longer, because the place of everything that follows then waits for this number.
-    let n = if d.has_last { 17 } else { 16 - trailing } - lead;
-    let digits = digits.or(U8x16::splat(b'0'));
-
-    let fixed = (-5..=15).contains(&e);
-    if fixed && e < 0 {
-        return put_small(t, at, digits, b'0' + last as u8, n, lead, (1 - e) as usize);
-    }
-    // Place the point after D[point].
-    let point = if fixed { e as usize & 15 } else { 0 };
-    // D[16], then zeros
-    let tail = U8x16::from_halves(0x3030_3030_3030_3030 | last, 0x3030_3030_3030_3030);
-    if let Some(d) = t[at..].first_chunk_mut() {
-        from(digits, tail, lead).store(d);
-    }
-    if let Some([p, d @ ..]) = t[at + 1 + point..].first_chunk_mut::<17>() {
-        *p = b'.';
-        from(digits, tail, lead + 1 + point).store(d);
-    }
-    if fixed {
-        return at + 1 + n.max(point + 2); // "100.0": at least one digit after the point
-    }
-    put_exp(t, at + n + (n > 1) as usize, e) // a lone digit has no point: 1e+16
+    })
 }
 
 /// "e+16", "e-7"
@@ -195,22 +151,22 @@ fn put_exp(t: &mut [u8], at: usize, e: i32) -> usize {
     put1_3(t, at + 2, e.unsigned_abs()).unwrap_or(at)
 }
 
-/// 0.00001234
-#[cold]
-#[inline(never)]
-fn put_small(t: &mut [u8], at: usize, digits: U8x16, last: u8, n: usize, lead: usize, skip: usize) -> usize {
-    put(t, at, *b"0.000000");
-    let start = at + skip - lead;
-    let mut d = [0; 16];
-    digits.store(&mut d);
-    put(t, start, d);
-    t[start + 16] = last;
-    t[at + 1] = b'.'; // D's leading zero may have covered it
-    at + skip + n
+/// `pre`, then `v`.
+#[inline(always)]
+pub fn put_float(t: &mut [u8], pre: u8, v: f64) -> usize {
+    const LAST: bool = cfg!(target_arch = "x86_64"); // like all of `late`
+    if !LAST {
+        t[0] = pre;
+    }
+    let n = put_value(t, 1, v);
+    if LAST {
+        t[0] = pre;
+    }
+    n
 }
 
 #[inline(always)]
-pub fn put_float(t: &mut [u8], at: usize, v: f64) -> usize {
+fn put_value(t: &mut [u8], at: usize, v: f64) -> usize {
     if v.is_finite() {
         put_f64(t, at, v)
     } else {
@@ -219,8 +175,8 @@ pub fn put_float(t: &mut [u8], at: usize, v: f64) -> usize {
     }
 }
 
-/// The one copy of the above for where a call does not matter.
+/// The one copy of [`put_value`] for where a call does not matter.
 #[inline(never)]
 pub fn float(t: &mut [u8; MAX_FLOAT], v: f64) -> usize {
-    put_float(t, 0, v)
+    put_value(t, 0, v)
 }

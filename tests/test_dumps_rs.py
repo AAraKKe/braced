@@ -246,6 +246,70 @@ def test_indent_at_any_depth():
             assert dumps(v, option=braced.OPT_INDENT_2).decode() == json.dumps(v, indent=2)
 
 
+def test_rows_of_floats():
+    """Two floats in a row in a list of eight items or more are written in a loop of their own, up to the next item of
+    another type."""
+    class Float(float):
+        pass
+
+    rng = random.Random(8)
+    floats = [0.0, -0.0, 1.5, -2.25, 1e16, 5e-324, 1.7976931348623157e308, 0.1 + 0.2, 1e-7]
+    others = [0, -1, 2**64 - 1, "a", "\u00e9", None, True, [], {}, [1.5], {"a": 2.5}, (0.5, 1.5)]
+    for n in [*range(1, 20), 100]:
+        assert dumps([1.5] * n) == json.dumps([1.5] * n, separators=(",", ":")).encode()
+        for i in range(n):  # one other item at every place
+            for other in others:
+                row = [rng.choice(floats) for _ in range(n)]
+                row[i] = other
+                assert json.loads(dumps(row)) == json.loads(json.dumps(row)), row
+                assert dumps(row) == b"[" + b",".join(dumps(x) for x in row) + b"]"
+                assert dumps([row, row]) == b"[" + dumps(row) + b"," + dumps(row) + b"]"
+    for _ in range(3000):
+        row = [rng.choice(rng.choice((floats, floats, others))) for _ in range(rng.randrange(40))]
+        assert dumps(row) == b"[" + b",".join(dumps(x) for x in row) + b"]", row
+    nan, inf = float("nan"), float("inf")
+    assert dumps([nan, inf, -inf, 1.5] * 3) == b"[" + b",".join([b"null,null,null,1.5"] * 3) + b"]"
+    assert dumps([nan] * 9) == b"[" + b",".join([b"null"] * 9) + b"]"
+    for x in (nan, inf, -inf):
+        assert dumps([1.5, x, 2.5, x] * 4) == b"[" + b",".join([b"1.5,null,2.5,null"] * 4) + b"]"
+    # a subclass of float is not a float
+    with pytest.raises(TypeError):
+        dumps([1.5] * 10 + [Float(1.5)])
+    assert dumps([1.5] * 10 + [Float(1.5)] * 2 + [2.5], default=lambda x: "F") == b"[" + b"1.5," * 10 + b'"F","F",2.5]'
+
+
+def test_rows_of_floats_at_the_end_of_the_output():
+    """Every float checks the space for itself."""
+    for n in range(16000, 16800, 7):
+        row = ["x" * n] + [-1.2345678901234567e-300] * 60
+        assert dumps(row) == b"[" + b",".join(dumps(x) for x in row) + b"]"
+
+
+def test_a_list_that_changes_between_rows_of_floats():
+    """`default` runs between two rows, and the second is read from the list as it is then."""
+    def shorten(_):
+        del row[left:]
+        return 0
+
+    def lengthen(_):
+        row.extend([9.5] * 50)
+        return 0
+
+    def replace(_):
+        row[11:] = [7.5] * (len(row) - 11)
+        return 0
+
+    for left in (0, 5, 11, 12, 13, 15, 100):
+        row = [1.5] * 10 + [object()] + [2.5] * 200
+        assert dumps(row, default=shorten) == b"[" + b"1.5," * 10 + b"0" + b",2.5" * max(left - 11, 0) + b"]"
+    # only as many items as there were at first
+    row = [1.5] * 10 + [object()] + [2.5] * 10
+    assert dumps(row, default=lengthen) == b"[" + b"1.5," * 10 + b"0" + b",2.5" * 10 + b"]"
+    assert len(row) == 71
+    row = [1.5] * 10 + [object()] + [2.5] * 200
+    assert dumps(row, default=replace) == b"[" + b"1.5," * 10 + b"0" + b",7.5" * 200 + b"]"
+
+
 def test_text_of_every_width_everywhere():
     # values, keys, sorted keys and fragments take different ways
     rng = random.Random(4)

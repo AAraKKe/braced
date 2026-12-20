@@ -73,6 +73,9 @@ struct State<'b, 'h, H: Host> {
 /// Options that `FAST` code does not look at.
 const SLOW: u32 = flag::INDENT_2 | flag::STRICT_INTEGER;
 
+/// From this length on, a list with two floats in a row is worth the call of [`State::floats`].
+const FLOATS: usize = 8;
+
 /// Where a leaf is written: in the fast loops, which have their own copies of what is frequent
 /// there, or anywhere else. Long strings are mostly values in dicts, and floats are in lists.
 const LIST: u8 = 0;
@@ -301,10 +304,7 @@ impl<'b, H: Host> Sink<'b, H> {
                 *p = pre;
                 1 + float(t, v)
             }),
-            Value::Float(v) => token!(out, free, 1 + MAX_FLOAT, |t| {
-                t[0] = pre;
-                put_float(t, 1, v)
-            }),
+            Value::Float(v) => token!(out, free, 1 + MAX_FLOAT, |t| put_float(t, pre, v)),
             Value::Empty(text) => {
                 if self.depth >= MAX_DEPTH {
                     return self.fail(Error::Depth);
@@ -566,6 +566,34 @@ impl<'b, H: Host> State<'b, '_, H> {
         }
     }
 
+    /// Writes `x`, the item before `items[i]`, and all floats that follow without another item between them. Returns the
+    /// place in the output; the index after the last one is in `end`. (Three values would be returned in memory, and
+    /// what follows would wait for it.)
+    ///
+    /// Each is read before the one in front of it is written: on Intel's processors, reading after that takes longer.
+    #[inline(never)]
+    fn floats(
+        host: &H,
+        sink: &mut Sink<'b, H>,
+        mut free: Free<'b>,
+        items: &[Option<H::Ref<'_, Any>>],
+        mut i: usize,
+        mut x: f64,
+        mut pre: u8,
+        end: &mut usize,
+    ) -> Step<'b> {
+        loop {
+            let next = items.get(i).and_then(|&r| host.as_float(r?));
+            free = token!(sink.out, free, 1 + MAX_FLOAT, |t| put_float(t, pre, x));
+            pre = b',';
+            let Some(y) = next else {
+                *end = i;
+                return Ok(free);
+            };
+            (x, i) = (y, i + 1);
+        }
+    }
+
     /// At most the initial number of elements is written, so a callback that keeps appending
     /// cannot loop forever; a list that shrinks ends early. Without the options in [`SLOW`].
     ///
@@ -603,14 +631,31 @@ impl<'b, H: Host> State<'b, '_, H> {
                     }
                     return self.sink.close(free, c, b']');
                 };
-                let (pre, nested) = (c, Self::start::<LIST>(&self.host, &mut self.sink, free, item, c)?);
                 i += 1;
-                c = b',';
-                free = nested.0;
-                if let Some(v) = nested.1 {
-                    break (v, pre);
-                }
+                let (host, sink) = (&self.host, &mut self.sink);
+                let nested = match host.value(item) {
+                    Value::List(r) => Nested::List(host.hold(r)),
+                    Value::Dict(r) => Nested::Dict(host.hold(r)),
+                    Value::Tuple(r) => Nested::Tuple(host.hold(r)),
+                    Value::Other => Nested::Other(host.hold(item)),
+                    Value::Float(x)
+                        if n >= FLOATS && items.get(i).is_some_and(|&r| r.is_some_and(|r| host.as_float(r).is_some())) =>
+                    {
+                        let mut end = 0;
+                        free = Self::floats(host, sink, free, items, i, x, c, &mut end)?;
+                        i = end;
+                        c = b',';
+                        continue;
+                    }
+                    leaf => {
+                        free = sink.leaf::<LIST>(host, free, leaf, c)?;
+                        c = b',';
+                        continue;
+                    }
+                };
+                break (nested, c);
             };
+            c = b',';
             // More code here would make the loop slower for the items that it is meant for.
             free = self.descend::<true, false>(free, v, pre)?;
         }

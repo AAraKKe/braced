@@ -293,6 +293,12 @@ impl<'q> Ref<'q, Any> {
         let is_false = (o == &raw mut _Py_FalseStruct) as u32;
         (is_none + 2 * is_true + 3 * is_false).checked_sub(1)
     }
+    /// The value of a `float`, not of a subclass.
+    #[inline(always)]
+    pub fn as_float(self) -> Option<f64> {
+        // SAFETY: R1, R3, and the type was just checked.
+        (self.ty() == &raw mut PyFloat_Type).then(|| unsafe { (*self.cast::<Float>()).value })
+    }
     /// An `int`, not a subclass.
     pub fn as_int(self) -> Option<Ref<'q, Int>> {
         (self.ty() == &raw mut PyLong_Type).then(|| self.kind())
