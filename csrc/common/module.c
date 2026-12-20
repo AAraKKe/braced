@@ -6,6 +6,9 @@
 #define Py_T_OBJECT_EX T_OBJECT_EX
 #define Py_READONLY READONLY
 #endif
+#if defined(_MSC_VER) && defined(__x86_64__)
+#include <intrin.h>
+#endif
 
 PyObject *br_JSONEncodeError = NULL;
 PyObject *br_JSONDecodeError = NULL;
@@ -117,6 +120,26 @@ static int add_opt(PyObject *m, const char *name, unsigned value)
     return PyModule_AddIntConstant(m, name, (long)value);
 }
 
+#ifdef __x86_64__
+/* Whether the CPU has what the Rust module is compiled for, see rust/build.py: SSE4.2 and POPCNT. */
+static int cpu_is_supported(void)
+{
+#ifdef _MSC_VER
+    int r[4]; /* EAX, EBX, ECX, EDX */
+    __cpuid(r, 0);
+    if (r[0] < 1) {
+        return 0;
+    }
+    __cpuid(r, 1);
+    const unsigned ecx = (unsigned)r[2];
+    return (ecx >> 20 & 1) && (ecx >> 23 & 1);
+#else
+    __builtin_cpu_init();
+    return __builtin_cpu_supports("sse4.2") && __builtin_cpu_supports("popcnt");
+#endif
+}
+#endif
+
 /* The only way to get a module object, called in the interpreter that does the import. Does
  * everything, so that there never is a module that is not completely set up.
  *
@@ -133,10 +156,9 @@ static PyObject *create_module(PyObject *spec, PyModuleDef *def)
         PyErr_SetString(PyExc_ImportError, "braced does not support subinterpreters");
         return NULL;
     }
-#if defined(__x86_64__) && defined(__GNUC__)
-    /* What the Rust module is compiled for, see rust/build.sh. It is imported after this one. */
-    __builtin_cpu_init();
-    if (!__builtin_cpu_supports("sse4.2") || !__builtin_cpu_supports("popcnt")) {
+#ifdef __x86_64__
+    /* Here, because the Rust module is imported after this one. */
+    if (!cpu_is_supported()) {
         PyErr_SetString(PyExc_ImportError, "braced needs a CPU with SSE4.2 and POPCNT (x86-64-v2)");
         return NULL;
     }

@@ -15,11 +15,16 @@
  *
  * Errors: a function returns NULL with a Python exception set. */
 #include "fmt_float.h"
-#include <pthread.h>
 #include "fmt_int.h"
 #include "str_encode.h"
 #include "str_escape.h"
 #include "writer.h"
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#else
+#include <pthread.h>
+#endif
 #if defined(__linux__) && !defined(__GLIBC__)
 #include <sys/resource.h>
 #include <sys/syscall.h>
@@ -796,7 +801,14 @@ static BR_COLD void find_stack_limit(void)
 {
     uintptr_t low = 0;
     size_t size = 0;
-#if defined(__APPLE__)
+#if defined(_WIN32)
+    ULONG_PTR bottom, top;
+    ULONG guarantee = 0; /* asks for the current one; it and three guard pages cannot be used */
+    GetCurrentThreadStackLimits(&bottom, &top);
+    SetThreadStackGuarantee(&guarantee);
+    low = bottom + guarantee + 3 * 4096;
+    size = top - low;
+#elif defined(__APPLE__)
     pthread_t me = pthread_self();
     size = pthread_get_stacksize_np(me);
     low = (uintptr_t)pthread_get_stackaddr_np(me) - size; /* stackaddr is the highest address */

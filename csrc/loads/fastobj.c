@@ -9,6 +9,10 @@
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wextra"
 #pragma GCC diagnostic ignored "-Wshadow"
+#if defined(_MSC_VER) && PY_VERSION_HEX < 0x030D0000 /* inline functions that nothing here calls */
+#pragma GCC diagnostic ignored "-Wpointer-sign"
+#pragma GCC diagnostic ignored "-Wincompatible-pointer-types"
+#endif
 #if BR_FAST_DICT
 #include "internal/pycore_dict.h"
 #endif

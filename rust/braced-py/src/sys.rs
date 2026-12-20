@@ -10,6 +10,9 @@ pub enum Interpreter {}
 #[allow(non_camel_case_types)]
 pub type PyCapsule_Destructor = Option<unsafe extern "C" fn(Ptr)>;
 
+// On Windows, statics can only be imported if their library is known here. build.rs says which
+// library `pythonXY` stands for.
+#[cfg_attr(windows, link(name = "pythonXY"))]
 unsafe extern "C" {
     pub static mut PyUnicode_Type: Type;
     pub static mut PyLong_Type: Type;

@@ -1,18 +1,42 @@
 """Check that wheels contain what is meant to ship: two extension modules, the licenses, and nothing
-unexpected, no C `dumps`, one version number, and no path of the machine that built them.
+unexpected, no C `dumps`, one version number, no path of the machine that built them, and for Windows
+no libraries that a computer with Python may not have.
 
     python tools/check_wheel.py dist/*.whl
 """
 import re
+import struct
 import sys
 import zipfile
+
+
+# vcruntime140.dll comes with Python, the others with Windows.
+DLLS = r"python3\d\d\.dll|vcruntime140\.dll|api-ms-win-[\w-]+\.dll|(kernel32|ntdll|bcryptprimitives)\.dll"
+
+
+def imports(dll):
+    """The libraries that a DLL for 64-bit Windows needs. An exception if it is not one."""
+    pe, = struct.unpack_from("<I", dll, 0x3C)
+    count, optional, magic = struct.unpack_from("<H12xH2xH", dll, pe + 6)
+    directories, = struct.unpack_from("<I", dll, pe + 24 + 108)
+    if dll[:2] != b"MZ" or dll[pe:pe + 4] != b"PE\0\0" or magic != 0x20B or directories != 16:
+        raise ValueError("not a DLL for 64-bit Windows")
+    sections = [struct.unpack_from("<4I", dll, pe + 24 + optional + 40 * i + 8) for i in range(count)]
+
+    def at(rva):
+        return next(raw + rva - start for _, start, stored, raw in sections if start <= rva < start + stored)
+    for directory, entry, name in ((1, 20, 12), (13, 32, 4)):     # imports, delayed imports
+        table, = struct.unpack_from("<I", dll, pe + 24 + 112 + 8 * directory)
+        while table and (rva := struct.unpack_from("<I", dll, at(table) + name)[0]):
+            yield dll[at(rva):].split(b"\0", 1)[0].decode()
+            table += entry
 
 
 def problems(path):
     with zipfile.ZipFile(path) as z:
         files = {n: z.read(n) for n in z.namelist() if not n.endswith("/")}
     info = next(n for n in files if n.endswith(".dist-info/METADATA"))
-    meta = files[info].decode()
+    meta = files[info].decode().replace("\r\n", "\n")     # as written on Windows
     name = re.search(r"^Name: (.+)$", meta, re.M)[1]
     version = re.search(r"^Version: (.+)$", meta, re.M)[1]
     expected = [r"__init__\.pyi?", r"py\.typed", r"_braced\.[^/]+\.(so|pyd)", r"_dumps_rs\.[^/]+\.(so|pyd)"]
@@ -28,8 +52,15 @@ def problems(path):
             yield f"unexpected file {n}"
     for n, data in files.items():
         if n.endswith((".so", ".pyd")):
-            if re.search(rb"/(Users|home|project|work|root)/", data):
+            if re.search(rb"/(Users|home|project|work|root)/|[A-Z]:[\\/][\w .-]{2,40}[\\/]", data):
                 yield f"{n}: contains a path of the build machine"
+        if n.endswith(".pyd"):
+            needs = list(imports(data))
+            for dll in needs:
+                if not re.fullmatch(DLLS, dll, re.I):
+                    yield f"{n}: needs {dll}"
+            if not any(re.fullmatch(r"python3\d\d\.dll", dll, re.I) for dll in needs):
+                yield f"{n}: does not need Python, so its imports were not read correctly"
         if "/_braced." in n:
             if b"dumps(obj, /, default=None" in data:
                 yield f"{n}: contains the C dumps"

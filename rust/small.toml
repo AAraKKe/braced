@@ -1,6 +1,6 @@
 # Cargo configuration for the released module: a Rust standard library of our own, without what a
 # Python extension never uses. The one that comes with Rust includes 190 KB that turn addresses into
-# names for backtraces. Used by build.sh, which also sets the compiler flags that belong to this.
+# names for backtraces. Used by build.py, which also sets the compiler flags that belong to this.
 #
 # Needs RUSTC_BOOTSTRAP=1, because rebuilding the standard library is not a stable feature of cargo,
 # the component rust-src, and an explicit --target.

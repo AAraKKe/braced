@@ -15,6 +15,7 @@ classifiers = [
     "Development Status :: 2 - Pre-Alpha",
     "Intended Audience :: Developers",
     "Operating System :: MacOS",
+    "Operating System :: Microsoft :: Windows",
     "Operating System :: POSIX :: Linux",
     "Programming Language :: C",
     "Programming Language :: Rust",
@@ -39,8 +40,12 @@ Issues = "https://github.com/AAraKKe/braced/issues"
 Changelog = "https://github.com/AAraKKe/braced/blob/main/CHANGELOG.md"
 
 [dependency-groups]
-# setuptools: some tests build variants of the C module. psutil: for orjson's tests of memory use.
-test = ["pytest", "pytest-xdist", "setuptools>=77", "orjson==3.13.0", "psutil", "python-dateutil", "pytz", "tzdata"]
+# setuptools: some tests build variants of the C module. psutil: for orjson's tests of memory use, and
+# ours on Windows. orjson has no wheel for Python 3.10 on Windows on Arm and does not build there.
+test = [
+    "pytest", "pytest-xdist", "setuptools>=77", "psutil", "python-dateutil", "pytz", "tzdata",
+    "orjson==3.13.0; python_version >= '3.11' or sys_platform != 'win32' or platform_machine != 'ARM64'",
+]
 
 [tool.setuptools.packages.find]
 where = ["src"]
@@ -70,6 +75,10 @@ test-command = "python {project}/tools/test_installed.py"
 select = "cp31[01]-macosx_x86_64"
 inherit.environment = "append"
 environment = { MACOSX_DEPLOYMENT_TARGET = "10.12" }
+
+[tool.cibuildwheel.windows]
+# The modules need no libraries but Python's and those of the system; tools/check_wheel.py checks it.
+repair-wheel-command = ""
 
 [tool.cibuildwheel.linux]
 manylinux-x86_64-image = "manylinux_2_28"

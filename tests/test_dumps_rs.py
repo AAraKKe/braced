@@ -5,11 +5,13 @@ import collections
 import dataclasses
 import datetime
 import enum
+import itertools
 import json
 import os
 import random
 import subprocess
 import sys
+import tracemalloc
 import typing
 import uuid
 import zoneinfo
@@ -202,6 +204,42 @@ def test_sort_large_dicts():
                     assert dumps(d, option=braced.OPT_SORT_KEYS) == dumps(want)
 
 
+def test_lists_that_begin_with_containers():
+    """They have a loop of their own, which gives up at the first item that is neither a list nor a dict."""
+
+    class Text(str):
+        pass
+
+    class List(list):
+        pass
+
+    items = [[], {}, [1], {"a": [2]}, [[], {}], [{}, 3], 4, 0.5, "text", "é", None, True, (), ([5],), Text("s"), List([[6]])]
+    for option in (0, braced.OPT_NON_STR_KEYS, braced.OPT_INDENT_2):
+        style = {"indent": 2} if option == braced.OPT_INDENT_2 else {"separators": (",", ":")}
+        for n in (1, 2, 3):
+            for some in itertools.product(items, repeat=n):
+                doc = list(some)
+                assert dumps(doc, option=option) == json.dumps(doc, ensure_ascii=False, **style).encode()
+    for n in range(1, 400, 7):
+        doc = [items[i % 6] for i in range(n)] + [items[i % len(items)] for i in range(n)]
+        assert dumps({"a": doc}) == json.dumps({"a": doc}, ensure_ascii=False, separators=(",", ":")).encode()
+
+
+def test_lists_that_begin_with_containers_at_the_depth_limit():
+    for inner in ([], {}, [[]], [{}], [[1]], [1], [[], 1, []], [{"a": 1}, {}], {"a": []}):
+        text = dumps(inner)
+        levels = max(itertools.accumulate((c in b"[{") - (c in b"]}") for c in text))
+        for depth in range(250 - levels, 258 - levels):
+            doc = inner
+            for _ in range(depth):
+                doc = [doc, 2]
+            if depth + levels <= 254:
+                assert dumps(doc) == b"[" * depth + text + b",2]" * depth
+            else:
+                with pytest.raises(braced.JSONEncodeError, match="Recursion limit reached"):
+                    dumps(doc)
+
+
 def test_indent_at_any_depth():
     for n in range(1, 60):
         for make in (lambda v: [v, 1], lambda v: (v, 1), lambda v: {"a": v, "b": 1}):
@@ -390,6 +428,46 @@ def test_dicts_in_all_forms_without_private_structures():
     subprocess.run([sys.executable, "-c", code], env=env, check=True)
 
 
+def test_every_kind_next_to_every_other():
+    """The loops over lists and dicts decide for each value what it is; nothing is left over from the one before."""
+    kinds = [None, True, False, 0, 1, -1, 2**63, 0.0, 1.5, "", "a", "\u00e9", [], {}, (), [None], {"k": True}, (False,)]
+    for option in (0, braced.OPT_INDENT_2):
+        indent, separators = (2, (",", ": ")) if option else (None, (",", ":"))
+        for a, b in itertools.product(kinds, repeat=2):
+            for doc in ([a, b, a], {"x": a, "y": b, "z": a}, (b, a)):
+                want = json.dumps(doc, indent=indent, separators=separators, ensure_ascii=False).encode()
+                assert dumps(doc, option=option) == want, doc
+        # the same with types that are only found after all of these; the text is that of the value
+        sub = [type("S", (t,), {})(v) for t, v in [(int, 1), (int, 0), (str, "s"), (list, [1]), (dict, {"a": 1})]]
+        objects = [*sub, datetime.date(2020, 1, 2), uuid.UUID(int=1), enum.Enum("E", {"A": True}).A, object()]
+        default = {datetime.date: str, uuid.UUID: str, object: lambda o: None}
+        plain = lambda o: o.value if isinstance(o, enum.Enum) else default.get(type(o), lambda o: o)(o)  # noqa: E731
+        for a, b in itertools.product(kinds, objects):
+            for doc in ([a, b, a, b], {"x": b, "y": a, "z": b}):
+                want = json.dumps(doc, indent=indent, separators=separators, ensure_ascii=False, default=plain).encode()
+                assert dumps(doc, option=option, default=lambda o: None) == want, doc
+        number = type("F", (float,), {})(1.5)  # not written as a float, as in orjson
+        assert json.loads(dumps([None, number, True, number], option=option, default=repr)) == [None, "1.5", True, "1.5"]
+        keys = {None: 1, True: 2, False: 3}
+        want = json.dumps(keys, indent=indent, separators=separators).encode()
+        assert dumps(keys, option=option | braced.OPT_NON_STR_KEYS) == want
+        constants = random.Random(1).choices([None, True, False], k=5000)
+        assert dumps(constants, option=option) == json.dumps(constants, indent=indent, separators=separators).encode()
+
+
+def test_floats_with_16_and_17_digits():
+    """Which of the two a float needs decides about the last digit and the zeros before it."""
+    rng = random.Random(2)
+    values = [1.0000000000000002, 1.1, 0.3, 0.1 + 0.2, 1e16, 1e15, 123456789012345680.0, 5e-324, 1.7976931348623157e308, 1e22, 1e23]
+    values += [rng.uniform(-1, 1) * 10.0 ** rng.randrange(-8, 18) for _ in range(20000)]
+    values += [round(v, 3) for v in values[:5000]]
+    assert json.loads(dumps(values)) == values
+    for v in values:
+        text = dumps(v).decode()
+        digits = lambda t: t.lower().split("e")[0].replace(".", "").replace("-", "").strip("0")  # noqa: E731
+        assert digits(text) == digits(repr(v)), v
+
+
 def test_strict_integer():
     top = (1 << 53) - 1
     assert dumps([top, -top], option=braced.OPT_STRICT_INTEGER) == b"[%d,%d]" % (top, -top)
@@ -545,3 +623,30 @@ def test_random_documents_like_orjson():
         assert dumps(doc, option=option | CACHE, default=default) == ours
         assert dumps(doc, option=option, default=default) == ours
         assert orjson.dumps(doc, option=option, default=default) == ours
+
+
+def test_output_of_changing_size():
+    """The size of one output is the guess for the next, so it must not matter if it is wrong."""
+    kb = 1 << 10
+    sizes = [100, 17 * kb, 20 * kb, 300 * kb, 18 * kb, 1100 * kb, 16 * kb, 60 * kb, 59 * kb, 70 * kb, 3000 * kb, 17 * kb, 5]
+    for n in sizes + sizes[::-1]:
+        # one long string, and many short ones
+        for obj in ("x" * n, ["y" * 30, 1.5, "é"] * (n // 40 + 1)):
+            assert braced.dumps(obj) == json.dumps(obj, ensure_ascii=False, separators=(",", ":")).encode()
+
+
+def test_memory_for_output_larger_than_expected():
+    """A guess that is too low costs another block, but not one out of all proportion."""
+    sizes = [(20, 50), (50, 60), (100, 120), (20, 20)]
+    tracemalloc.start()
+    try:
+        for before, n in sizes:
+            for size in (before, before, n):
+                obj = ["x" * 95] * (size * 1024 // 98)
+                tracemalloc.reset_peak()
+                start = tracemalloc.get_traced_memory()[0]
+                dumps(obj)
+                peak = tracemalloc.get_traced_memory()[1] - start
+            assert peak < 5 * max(n, 32) * 1024, (before, n, peak)
+    finally:
+        tracemalloc.stop()

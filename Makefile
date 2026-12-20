@@ -1,4 +1,5 @@
-# Development targets, for Linux and macOS. CONTRIBUTING.md explains how to set up.
+# Development targets, for Linux and macOS, and for Windows with the programs of Git (sh, cp, rm) on the
+# PATH. CONTRIBUTING.md explains how to set up.
 #
 #   make build       both modules, in place in src/braced/: what ships, plus the C dumps, which the
 #                    tests compare with
@@ -72,7 +73,7 @@ test-rust:
 # Goes next to the C module; DEST puts it into another copy of the package.
 DEST ?= src/braced
 rust:
-	BUILD="$(BUILD)" sh rust/build.sh $(PY) $(DEST)
+	BUILD="$(BUILD)" $(PY) rust/build.py $(DEST)
 
 wheel:
 	$(RUSTENV) $(PY) -m pip wheel -q --no-deps -w dist .
@@ -84,4 +85,4 @@ bench: build data
 	PYTHONPATH="$(CURDIR)/src" $(PY) bench/bench.py --libs orjson,braced
 
 clean:
-	rm -rf build src/braced/*.so
+	rm -rf build src/braced/*.so src/braced/*.pyd
