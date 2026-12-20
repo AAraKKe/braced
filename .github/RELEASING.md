@@ -23,8 +23,9 @@ For the maintainer. What versions mean, and how users verify a release, is in [d
 ## Prepare
 
 1. `main` is green, and the last weekly runs of `fuzz` and `audit` are, too.
-2. No machine in [`matrix.py`](../tools/ci/matrix.py) is marked `experimental` unless this release leaves it out on purpose: wheels
-   of such a machine are not part of a release.
+2. The machines in [`matrix.py`](../tools/ci/matrix.py) are those that this release supports: Linux with glibc and with musl, macOS, and
+   Windows, each on x86-64 and 64-bit Arm. A release needs a wheel from each of them for every version of CPython in `pyproject.toml`; if
+   one is missing, `release.yml` stops before it attests anything.
 3. Update the locked packages with `make locks`, in a pull request of its own, if that was not done lately.
 4. In a branch, choose the version by the [rules](../docs/releases.md#versions) and run
 

@@ -37,7 +37,8 @@ replaced.
 
 Each [GitHub Release](https://github.com/AAraKKe/braced/releases) belongs to a signed tag `vX.Y.Z` and has
 
-- a wheel for each supported version of CPython on each platform, see [building.md](building.md#wheels-and-source-distribution),
+- a wheel for each supported version of CPython on each platform: Linux with glibc and with musl, macOS, and Windows, all on x86-64 and
+  64-bit Arm, see [building.md](building.md#wheels-and-source-distribution),
 - the source distribution,
 - `SHA256SUMS`, with the checksums of these files.
 
@@ -70,7 +71,7 @@ platform: it refuses a build dependency that is not in the list or has another c
 installs, such as `virtualenv` and `delocate`, have a fixed version but no checksum. The dates of the files in a wheel are that of the
 commit. No cache is used, so nothing from another run can get into a release.
 
-Not fixed: the machines that GitHub provides, and with them the compiler and SDK on macOS.
+Not fixed: the machines that GitHub provides, and with them the compiler and SDK on macOS and Windows.
 
 In practice, two runs of the workflow for the same commit in December 2026 gave byte for byte the same wheels on Linux and on
 macOS for Intel. The source distribution had the same contents, but not the same checksum, because the archive

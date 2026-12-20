@@ -13,11 +13,15 @@
 #include <signal.h>
 #include <stdio.h>
 #include <string.h>
+#ifdef _WIN32
+#include <process.h>
+#else
 #include <unistd.h>
+#endif
 
 static void on_signal(int sig)
 {
-    _exit(sig); /* no crash dialog on macOS */
+    _exit(sig); /* no crash dialog on macOS and Windows */
 }
 
 /* ---- blocks that are still allocated -------------------------------------- */
@@ -170,12 +174,13 @@ static int refused_in_subinterpreter(void)
 
 int main(int argc, char **argv)
 {
-    static const int signals[] = {SIGSEGV, SIGBUS, SIGABRT, SIGILL, SIGTRAP, SIGFPE};
-    struct sigaction sa;
-    memset(&sa, 0, sizeof(sa));
-    sa.sa_handler = on_signal;
+    static const int signals[] = {SIGSEGV, SIGABRT, SIGILL, SIGFPE,
+#ifndef _WIN32
+                                  SIGBUS, SIGTRAP
+#endif
+    };
     for (size_t i = 0; i < sizeof(signals) / sizeof(signals[0]); i++) {
-        sigaction(signals[i], &sa, NULL);
+        signal(signals[i], on_signal);
     }
     const int cycles = argc > 1 ? atoi(argv[1]) : 3;
     const int sub = argc > 2 && strstr(argv[2], "sub") != NULL;

@@ -157,7 +157,7 @@ def test_notes():
     assert release.notes(project("0.1.1"), text).startswith("- Later.\n")
 
 
-MACHINES = [{"name": "linux", "experimental": False}, {"name": "macos", "experimental": False}, {"name": "new", "experimental": True}]
+MACHINES = [{"name": "linux"}, {"name": "windows"}]
 
 
 def artifacts(root, names):
@@ -168,14 +168,13 @@ def artifacts(root, names):
 
 
 COMPLETE = ["sdist/braced-0.1.0.tar.gz", "wheels-linux/braced-0.1.0-cp310-cp310-manylinux_2_28_x86_64.whl",
-            "wheels-linux/braced-0.1.0-cp39-cp39-manylinux_2_28_x86_64.whl", "wheels-macos/braced-0.1.0-cp310-cp310-macosx_11_0_arm64.whl",
-            "wheels-macos/braced-0.1.0-cp39-cp39-macosx_11_0_arm64.whl"]
+            "wheels-linux/braced-0.1.0-cp39-cp39-manylinux_2_28_x86_64.whl", "wheels-windows/braced-0.1.0-cp310-cp310-win_arm64.whl",
+            "wheels-windows/braced-0.1.0-cp39-cp39-win_arm64.whl"]
 
 
 def test_bundle(tmp_path):
-    new = "wheels-new/braced-0.1.0-cp310-cp310-win_amd64.whl"
-    table = release.bundle("0.1.0", [9, 10], MACHINES, artifacts(tmp_path / "in", [*COMPLETE, new]), tmp_path / "out")
-    assert "| linux | 3.9, 3.10 |" in table and "| new | left out" in table
+    table = release.bundle("0.1.0", [9, 10], MACHINES, artifacts(tmp_path / "in", COMPLETE), tmp_path / "out")
+    assert "| linux | 3.9, 3.10 |\n| windows | 3.9, 3.10 |" in table
     sums = (tmp_path / "out" / "SHA256SUMS").read_text()
     assert sums == "".join(f"{hashlib.sha256(n.encode()).hexdigest()}  {n.split('/')[1]}\n" for n in sorted(COMPLETE, key=lambda n: n.split("/")[1]))
     assert {p.name for p in (tmp_path / "out").iterdir()} == {"SHA256SUMS", *(n.split("/")[1] for n in COMPLETE)}
@@ -185,8 +184,8 @@ def test_bundle(tmp_path):
     COMPLETE[1:],                                                                       # no sdist
     COMPLETE[:-2],                                                                      # a machine without wheels
     COMPLETE[:-1],                                                                      # a version is missing
-    [*COMPLETE, "wheels-macos/braced-0.1.0-cp311-cp311-macosx_11_0_arm64.whl"],         # a version too many
-    [*COMPLETE, "wheels-macos/braced-0.1.0-cp310-cp310-macosx_15_0_arm64.whl"],         # a version twice
+    [*COMPLETE, "wheels-windows/braced-0.1.0-cp311-cp311-win_arm64.whl"],               # a version too many
+    [*COMPLETE, "wheels-windows/braced-0.1.0-cp310-cp310-win_amd64.whl"],               # a version twice
     [*COMPLETE, "sdist/other.tar.gz"],
     [*COMPLETE, "wheels-linux/braced-0.1.1-cp311-cp311-manylinux_2_28_x86_64.whl"],     # another version
     [*COMPLETE, "wheels-linux/braced-0x1.0-cp311-cp311-manylinux_2_28_x86_64.whl"],
@@ -286,4 +285,6 @@ def test_command_line(capsys, monkeypatch, tmp_path):
 
 
 def test_machines_are_those_of_the_matrix():
-    assert {"manylinux-x86_64", "macos-arm64"} <= {m["name"] for m in release.machines() if not m.get("experimental")}
+    assert {m["name"] for m in release.machines()} == {
+        f"{system}-{processor}" for system in ("manylinux", "musllinux") for processor in ("x86_64", "aarch64")} | {
+        f"{system}-{processor}" for system in ("macos", "windows") for processor in ("x86_64", "arm64")}

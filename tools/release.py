@@ -144,7 +144,7 @@ def machines():
 
 
 def bundle(version, expected, machines, artifacts, out):
-    """Copies the sdist and the wheels of all supported machines to `out` and writes SHA256SUMS.
+    """Copies the sdist and the wheels of all machines to `out` and writes SHA256SUMS.
     `artifacts` has one folder for each artifact of wheels.yml. Each machine must have one wheel for
     each minor version in `expected`. Returns a table of the wheels."""
     sdist = [p.name for p in (artifacts / "sdist").glob("*")]
@@ -153,9 +153,6 @@ def bundle(version, expected, machines, artifacts, out):
     files, table = {sdist[0]: artifacts / "sdist" / sdist[0]}, ["| Machine | CPython |", "|---|---|"]
     for machine in machines:
         name = machine["name"]
-        if machine.get("experimental"):
-            table.append(f"| {name} | left out: experimental |")
-            continue
         found = []
         for wheel in (artifacts / f"wheels-{name}").glob("*"):
             match = re.fullmatch(rf"braced-{re.escape(version)}-cp3(\d+)-cp3\1-[a-z0-9_.]+\.whl", wheel.name)

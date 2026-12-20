@@ -26,7 +26,7 @@ use crate::host::PyHost;
 use crate::layout::*;
 use crate::sys::*;
 use core::cell::{Cell, UnsafeCell};
-use core::ffi::CStr;
+use core::ffi::{CStr, c_ulong};
 use core::marker::PhantomData;
 use core::mem::ManuallyDrop;
 use core::ops::{Deref, DerefMut};
@@ -201,7 +201,7 @@ pub enum TypeObject {}
 
 impl<'q> Ref<'q, TypeObject> {
     #[inline(always)]
-    fn flags(self) -> usize {
+    fn flags(self) -> c_ulong {
         // SAFETY: R1, R3.
         unsafe { (*self.cast::<Type>()).flags }
     }

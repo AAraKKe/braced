@@ -18,7 +18,7 @@ on:
         default: ""
       platforms:
         type: choice
-        options: [linux-macos, linux, all]
+        options: [linux-macos, linux, windows, all]
         default: linux-macos
       pythons:
         description: For example 310,315
@@ -81,7 +81,6 @@ jobs:
     needs: plan
     name: build ${{ matrix.name }}
     runs-on: ${{ matrix.runner }}
-    continue-on-error: ${{ matrix.experimental }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
@@ -108,9 +107,11 @@ jobs:
           python-version: "3.14"
       - run: python -m pip install cibuildwheel==4.4.0
       - name: Build both, each with its own settings
+        # Nothing of the first build may end up in the second one. Python removes cargo's directory because on
+        # Windows, /tmp is another directory for this shell than for the build.
         run: |
           for side in base head; do
-            rm -rf /tmp/braced-rust
+            python -c "import os, shutil; os.path.exists('/tmp/braced-rust') and shutil.rmtree('/tmp/braced-rust')"
             (cd "$side" && python -m cibuildwheel --output-dir "../wheels/$side")
           done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -125,7 +126,6 @@ jobs:
     if: ${{ !cancelled() && needs.plan.result == 'success' }}
     name: ${{ matrix.name }} cp${{ matrix.python }} ${{ matrix.job }}
     runs-on: ${{ matrix.runner }}
-    continue-on-error: ${{ matrix.experimental }}
     timeout-minutes: 60
     strategy:
       fail-fast: false

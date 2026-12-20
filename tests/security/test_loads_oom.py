@@ -1,9 +1,6 @@
 """Allocation failure at every allocation of a parse, and leak checks."""
 
 import os
-import subprocess
-import sys
-import sysconfig
 from pathlib import Path
 
 import pytest
@@ -65,9 +62,10 @@ def all_docs():
             sweep(doc, conv)
 for _ in range(4): all_docs(); gc.collect()      # the caches fill up slowly when most inserts fail
 seen = []
-for _ in range(3):
+for _ in range(16):     # how soon the caches are full depends on the seed of the hashes
     all_docs(); gc.collect(); seen.append(sys.getallocatedblocks())
-assert max(seen) - min(seen) < 200, seen         # tens of thousands of failures, no trend
+    if len(seen) >= 3 and max(seen[-3:]) - min(seen[-3:]) < 200: break
+else: raise AssertionError(seen)                 # tens of thousands of failures in each round, no trend
 assert injected > 20000, injected
 for doc in docs[:10]: assert exact(braced.loads(doc)) == exact(std_loads(doc))
 print("injected", injected, seen)
@@ -80,12 +78,7 @@ def test_allocation_failures(tmp_path):
 
 
 def build_hook(tmp_path):
-    so = tmp_path / "oom.so"
-    link = ["-bundle", "-undefined", "dynamic_lookup"] if sys.platform == "darwin" else ["-shared"]
-    env = {k: v for k, v in os.environ.items() if not k.startswith("DYLD_")}
-    subprocess.run([needs.compiler(), "-std=c11", "-O1", "-fPIC", *link, "-I" + sysconfig.get_path("include"),
-                    str(ROOT / "fuzz" / "alloc_failures.c"), "-o", str(so)], env=env, check=True)
-    return so
+    return needs.library(ROOT / "fuzz" / "alloc_failures.c", tmp_path)
 
 
 FAST = r"""
@@ -177,7 +170,7 @@ assert injected > 4 * 20        # every allocation; few if the self-tests do not
 
 # The first import in a process also creates the exception classes: one process per step.
 FIRST = r"""
-import _imp, ctypes, gc, importlib.machinery, importlib.util, json, os, sys, traceback
+import _imp, ctypes, gc, importlib.machinery, importlib.util, json, os, subprocess, sys, traceback
 lib = ctypes.PyDLL(HOOK)
 lib.oom_call.restype = ctypes.py_object
 lib.oom_call.argtypes = [ctypes.py_object, ctypes.py_object, ctypes.py_object, ctypes.c_long, ctypes.c_int]
@@ -196,16 +189,23 @@ def step(k, once):
         else: raise AssertionError
     gc.collect()
     return 0 if failures else 100
+def guarded_step(k, once):
+    try: r = step(k, once)
+    except BaseException: traceback.print_exc(); r = 1
+    sys.stderr.flush(); os._exit(r)
+def in_child(k, once):
+    if not hasattr(os, "fork"):     # on Windows: this program again, with arguments
+        return subprocess.run([*sys.orig_argv[:3], str(k), str(once)]).returncode
+    pid = os.fork()
+    if pid == 0: guarded_step(k, once)
+    status = os.waitpid(pid, 0)[1]
+    return os.WEXITSTATUS(status) if os.WIFEXITED(status) else -status
+if sys.argv[1:]: guarded_step(*map(int, sys.argv[1:]))
 injected = 0
 for once in (1, 0):
     for k in range(0, 100000, STEP):
-        pid = os.fork()
-        if pid == 0:
-            try: r = step(k, once)
-            except BaseException: traceback.print_exc(); r = 1
-            sys.stderr.flush(); os._exit(r)
-        status = os.waitpid(pid, 0)[1]
-        if os.WIFEXITED(status) and os.WEXITSTATUS(status) == 100: break
+        status = in_child(k, once)
+        if status == 100: break
         assert status == 0, (k, once, status)
         injected += 1
 print("injected", injected, "in first imports")
@@ -223,19 +223,14 @@ def test_allocation_failures_during_import(tmp_path):
 
 
 LEAK = r"""
-import gc, resource, sys
+import gc, sys
 sys.path.insert(0, TESTS)
 import braced
+from memory import now as rss
 from test_loads_common import FIXTURES, variants
 def total():
     gc.collect()
     return sys.getallocatedblocks()
-def rss():
-    import subprocess, os
-    if sys.platform == "linux":     # busybox has another ps, small images have none
-        with open("/proc/self/statm") as f:
-            return int(f.read().split()[1]) * resource.getpagesize() // 1024
-    return int(subprocess.run(["ps", "-o", "rss=", "-p", str(os.getpid())], capture_output=True, text=True).stdout)
 def bad(v):
     try: braced.loads(v)
     except braced.JSONDecodeError: return
