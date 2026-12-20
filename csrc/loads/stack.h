@@ -8,11 +8,12 @@
 void *br_stack_realloc(void *block, size_t size);
 void br_stack_free(void *block);
 
-/* How the parser calls them: like CPython's, which on Windows is through a pointer. It is volatile
- * because the linker would otherwise see where it leads, and put the functions into the parser. */
+/* How the parser calls them: with the same instructions as CPython's, which on Windows is through a
+ * pointer. The linker must not see where it leads, or it puts the functions into the parser. That is why
+ * the pointers are not const and have the attribute `used`: something unknown may change them. */
 #ifdef _WIN32
-extern void *(*const volatile br_stack_realloc_at)(void *block, size_t size);
-extern void (*const volatile br_stack_free_at)(void *block);
+extern void *(*br_stack_realloc_at)(void *block, size_t size);
+extern void (*br_stack_free_at)(void *block);
 #define BR_STACK_REALLOC br_stack_realloc_at
 #define BR_STACK_FREE br_stack_free_at
 #else

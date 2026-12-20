@@ -59,6 +59,6 @@ void br_stack_release(void)
 }
 
 #ifdef _WIN32
-void *(*const volatile br_stack_realloc_at)(void *block, size_t size) = br_stack_realloc;
-void (*const volatile br_stack_free_at)(void *block) = br_stack_free;
+__attribute__((used)) void *(*br_stack_realloc_at)(void *block, size_t size) = br_stack_realloc;
+__attribute__((used)) void (*br_stack_free_at)(void *block) = br_stack_free;
 #endif
