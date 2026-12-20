@@ -182,7 +182,9 @@ fn decimal_f32(sig: u32, raw_exp: i32) -> Decimal {
     // ERROR. An end that is closer than this to an integer is the integer, which belongs to the interval if
     // `sig` is even.
     const ERROR: u64 = 1 << 25;
-    let half_ulp = (pow >> (EXTRA + 1 - shift)) + if sig & 1 == 0 { ERROR } else { 0 };
+    // Without a comparison: compilers for x86-64 set one byte of a register with its result, and if the register
+    // held something that depends on the length of the number before, this number waits for that one.
+    let half_ulp = (pow >> (EXTRA + 1 - shift)) + (ERROR - (sig as u64 & 1) * ERROR);
     let up = frac.checked_add(half_ulp - ERROR).is_none();
     let down = half_ulp > frac;
     // Ties go to the even digit. There `pow` is exact.
