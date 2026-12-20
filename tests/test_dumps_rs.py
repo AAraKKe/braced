@@ -9,6 +9,7 @@ import itertools
 import json
 import random
 import sys
+import tracemalloc
 import typing
 import uuid
 import zoneinfo
@@ -458,3 +459,30 @@ def test_random_documents_like_orjson():
         assert dumps(doc, option=option | CACHE, default=default) == ours
         assert dumps(doc, option=option, default=default) == ours
         assert orjson.dumps(doc, option=option, default=default) == ours
+
+
+def test_output_of_changing_size():
+    """The size of one output is the guess for the next, so it must not matter if it is wrong."""
+    kb = 1 << 10
+    sizes = [100, 17 * kb, 20 * kb, 300 * kb, 18 * kb, 1100 * kb, 16 * kb, 60 * kb, 59 * kb, 70 * kb, 3000 * kb, 17 * kb, 5]
+    for n in sizes + sizes[::-1]:
+        # one long string, and many short ones
+        for obj in ("x" * n, ["y" * 30, 1.5, "é"] * (n // 40 + 1)):
+            assert braced.dumps(obj) == json.dumps(obj, ensure_ascii=False, separators=(",", ":")).encode()
+
+
+def test_memory_for_output_larger_than_expected():
+    """A guess that is too low costs another block, but not one out of all proportion."""
+    sizes = [(20, 50), (50, 60), (100, 120), (20, 20)]
+    tracemalloc.start()
+    try:
+        for before, n in sizes:
+            for size in (before, before, n):
+                obj = ["x" * 95] * (size * 1024 // 98)
+                tracemalloc.reset_peak()
+                start = tracemalloc.get_traced_memory()[0]
+                dumps(obj)
+                peak = tracemalloc.get_traced_memory()[1] - start
+            assert peak < 5 * max(n, 32) * 1024, (before, n, peak)
+    finally:
+        tracemalloc.stop()
