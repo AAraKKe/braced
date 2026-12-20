@@ -128,7 +128,6 @@ fn report(gil: &mut Gil, known: &Known, e: Error<HostError>) {
     let encode = Exc::Encode(&known.encode_error);
     match e {
         Error::Host(HostError::Raised(Some(e))) => gil.raise_again(e),
-        Error::Host(HostError::Raised(None)) => gil.raise(Exc::System, "error without an exception", None),
         Error::Host(HostError::Encode(msg, cause)) => gil.raise(encode, &msg, cause),
         Error::DictResized => gil.raise(Exc::Runtime, "dictionary changed size during iteration", None),
         e => match message(e) {

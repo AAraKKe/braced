@@ -5,7 +5,6 @@ use crate::stack;
 use crate::object::numpy::{Data, Found, Types};
 use crate::object::{Ascii, BytesMemory, DateTimeTypes, Exc, Gil, Moment, NoMemory, Once, Owned, Ref, Subclass};
 use core::fmt::{self, Write};
-use std::borrow::Cow;
 use braced_core::flag;
 use braced_core::host::{self, Any, Array, ArrayView, Dict, DictPos, Dtype, Fields, Host, Kind, List, Refusal, Scalar, Str, Text};
 use braced_core::host::{Numpy, Tuple, Units};
@@ -200,15 +199,16 @@ impl Known {
 /// Exceptions are taken off the thread at once, so that giving up references on the way out runs
 /// Python code without one pending.
 pub enum HostError {
-    /// Goes to the caller as it is.
+    /// Goes to the caller as it is. `None`: memory ran out. That has no variant of its own because the
+    /// compiler puts the numbers of the variants into the loops over lists and dicts, next to a limit
+    /// for integers, and the loops got slower.
     Raised(Option<Owned<Any>>),
     /// JSONEncodeError with this message and cause.
-    Encode(Cow<'static, str>, Option<Owned<Any>>),
-    Memory,
+    Encode(String, Option<Owned<Any>>),
 }
 impl From<NoMemory> for HostError {
     fn from(_: NoMemory) -> Self {
-        HostError::Memory
+        HostError::Raised(None)
     }
 }
 
@@ -275,13 +275,19 @@ impl PyHost {
     fn unsupported_for(&mut self, obj: &Owned<Any>) -> HostError {
         let cause = self.gil.take_error();
         let name = obj.borrow(&self.gil).type_name();
-        match format(format_args!("Type is not JSON serializable: {name}")) {
-            Ok(text) => HostError::Encode(text.into(), cause),
-            Err(NoMemory) => {
+        let text = format(format_args!("Type is not JSON serializable: {name}"));
+        self.encode(text, cause)
+    }
+
+    #[cold]
+    fn encode(&mut self, text: Result<String, NoMemory>, cause: Option<Owned<Any>>) -> HostError {
+        match text {
+            Ok(text) => HostError::Encode(text, cause),
+            Err(e) => {
                 if let Some(cause) = cause {
                     self.gil.discard(cause);
                 }
-                HostError::Memory
+                e.into()
             }
         }
     }
@@ -557,7 +563,7 @@ impl Host for PyHost {
             Ok(units) => units,
             Err(NoMemory) => {
                 self.gil.discard(dtype);
-                return Err(HostError::Memory);
+                return Err(NoMemory.into());
             }
         };
         let units = match units {
@@ -606,7 +612,7 @@ impl Host for PyHost {
         match parts.map(|(days, seconds)| days as i64 * DAY + seconds as i64) {
             Some(v) if -DAY < v && v < DAY => Ok(v as i32),
             _ if no_memory => Err(HostError::Raised(error)),
-            _ => Err(HostError::Encode(TIMEZONE.into(), error)),
+            _ => Err(self.encode(format(format_args!("{TIMEZONE}")), error)),
         }
     }
 
