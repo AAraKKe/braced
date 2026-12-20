@@ -185,22 +185,35 @@ def test_rows_of_small_integers():
     for n in (510, 511, 512, 513, 514, 1023, 1024, 1025, 2049, 5000):
         check([7] * n)
         check(["a", *[7] * n, "b"])
+        check(["a"] * n + [7, *range(700)])  # the first item of the row takes the last place
+    for item in ("1e5", "1E2", "-0", "0.5", "-1", "0"):  # as short as the integers
+        for doc in ("[%s,1,%s,2,3]" % (item, item), "[1, 2, %s, %s]" % (item, item)):
+            assert repr(braced.loads(doc)) == repr(json.loads(doc)), doc
+    # the end of the input in a buffer without a byte behind it
+    for n in range(1, 140):
+        doc = "[%s]" % ",".join(["123"] * n)
+        assert braced.loads(bytearray(doc.encode())) == [123] * n
+        with pytest.raises(braced.JSONDecodeError):
+            braced.loads(bytearray(doc[:-1].encode()))
+        with pytest.raises(braced.JSONDecodeError):
+            braced.loads(bytearray(doc[:-1].encode() + b","))
     # many short rows first, after which the parser no longer looks for longer ones
     check([[1, 2, 3, 4]] * 100 + [list(range(100))] * 3)
 
 
 def test_errors_in_rows_of_small_integers():
     """The errors and their places are those that the general loop reports for the same text."""
-    bad = ["", "00", "01", "007", "1.", "1..2", "1e", "1-", "12 3", "1:2", "1}", "-", "-01", "+1", "x", "1x", "12\x00", "\u0661", "999x", ",", "]x"]
+    bad = ["", "00", "01", "007", "1.", "1..2", "1e", "1-", "12 3", "1:2", "1}", "-", "-01", "+1", "x", "1x", "12\x00", "\u0661", "999x", ",", "]x",
+           "\x005", "\x0b5", "\x0c5", "\x1f5", "\xa05"]
     for end in (*bad, *(b + "," for b in bad), *(b + ",5,6]" for b in bad), "5", "5,", "5 ", "]", " ]"):
         for n in (3, 4, 10, 130, 520):
             for pad in ("", " " * 200):
                 errors = []
-                for item in ("7,", "{},"):
+                for item in ("7,", "{},", "7, ", "{}, "):
                     with pytest.raises(braced.JSONDecodeError) as e:
                         braced.loads("[" + item * n + end + pad + ("]]" if pad and end in ("5", "5 ") else ""))
                     errors.append((e.value.msg, e.value.pos - len(item) * n))
-                assert errors[0] == errors[1], (end, n)
+                assert errors[0] == errors[1] and errors[2] == errors[3], (end, n)
 
 
 def test_references_to_small_integers():
