@@ -159,7 +159,7 @@ Code should not depend on how another library handles these cases. braced does t
 - If a dict changes its size while it is serialized, `dumps` raises `RuntimeError`. If a list gets shorter, the
   output ends there; elements added to it during the call are not written.
 - An exception in `utcoffset()`, in a property or in an enum's `value` becomes a `JSONEncodeError` with the
-  original exception as its cause.
+  original exception as its cause. `MemoryError` is raised as it is, except when it comes from `default`.
 
 ## Platforms
 

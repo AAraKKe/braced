@@ -1,10 +1,12 @@
 //! The Python object graph as `braced_core` sees it. No `unsafe`.
 #![forbid(unsafe_code)]
-use crate::dumps::TOO_DEEP;
+use crate::dumps::{Local, TOO_DEEP};
 use crate::stack;
 use crate::object::numpy::{Data, Found, Types};
-use crate::object::{Ascii, BytesMemory, DateTimeTypes, Exc, Gil, Moment, Once, Owned, Ref, Subclass};
+use crate::object::{Ascii, BytesMemory, DateTimeTypes, Exc, Gil, Moment, NoMemory, Once, Owned, Ref, Subclass};
 use core::ffi::CStr;
+use core::fmt::{self, Write};
+use std::borrow::Cow;
 use braced_core::flag;
 use braced_core::host::{self, Any, Array, ArrayView, Dict, DictPos, Dtype, Fields, Host, Kind, List, Refusal, Scalar, Str, Text};
 use braced_core::host::{Numpy, Tuple, Units};
@@ -12,6 +14,7 @@ use braced_core::time::Unit;
 
 /// What the module needs from others, looked up when it is imported or on first use.
 pub struct Known {
+    pub local: Local,
     pub encode_error: Owned<Any>,
     pub fragment: Owned<Any>,
     /// As for `Lazy`. Also, importing `datetime` again after the host has ended and restarted Python
@@ -69,18 +72,18 @@ impl Lazy {
         Some(Lazy { module: gil.intern(module)?, attr: gil.intern(attr)?, value: Once::new() })
     }
     #[inline(always)]
-    fn get(&self, gil: &mut Gil) -> Option<&Owned<Any>> {
+    fn get(&self, gil: &mut Gil) -> Result<Option<&Owned<Any>>, NoMemory> {
         match self.value.get(gil) {
             None => self.find(gil),
-            v => v,
+            v => Ok(v),
         }
     }
     fn into_array(self) -> [Option<Owned<Any>>; 3] {
         [Some(self.module), Some(self.attr), self.value.into_inner()]
     }
     #[cold]
-    fn find(&self, gil: &mut Gil) -> Option<&Owned<Any>> {
-        let module = gil.imported(&self.module)?;
+    fn find(&self, gil: &mut Gil) -> Result<Option<&Owned<Any>>, NoMemory> {
+        let Some(module) = gil.imported(&self.module)? else { return Ok(None) };
         let value = gil.get_attr(&module, &self.attr);
         gil.discard(module);
         match value {
@@ -89,24 +92,24 @@ impl Lazy {
                     gil.discard(v);
                 }
             }
-            None => gil.clear_error(), // still being imported
+            None => gil.forgive()?, // still being imported
         }
-        self.value.get(gil)
+        Ok(self.value.get(gil))
     }
 }
 
 impl Known {
     #[inline(always)]
-    fn datetime(&self, gil: &mut Gil) -> Option<&DateTimeTypes> {
+    fn datetime(&self, gil: &mut Gil) -> Result<Option<&DateTimeTypes>, NoMemory> {
         match self.datetime.get(gil) {
             None => self.find_datetime(gil),
-            v => v,
+            v => Ok(v),
         }
     }
     #[cold]
-    fn find_datetime(&self, gil: &mut Gil) -> Option<&DateTimeTypes> {
+    fn find_datetime(&self, gil: &mut Gil) -> Result<Option<&DateTimeTypes>, NoMemory> {
         // the module that has the types; `datetime` itself may still be in the middle of its import
-        let module = gil.imported(&self.names.datetime)?;
+        let Some(module) = gil.imported(&self.names.datetime)? else { return Ok(None) };
         gil.discard(module);
         match gil.datetime_types() {
             Some(v) => {
@@ -114,9 +117,9 @@ impl Known {
                     v.into_array().into_iter().for_each(|v| gil.discard(v));
                 }
             }
-            None => gil.clear_error(), // a Python version of the module
+            None => gil.forgive()?, // a Python version of the module
         }
-        self.datetime.get(gil)
+        Ok(self.datetime.get(gil))
     }
 
     /// `None`: a Python exception is set.
@@ -134,11 +137,12 @@ impl Known {
         gil.discard(module);
         let uuid = Lazy::new(gil, c"uuid", c"UUID")?;
         let enum_meta = Lazy::new(gil, c"enum", c"EnumMeta")?;
-        Some(Known { encode_error, fragment, datetime: Once::new(), uuid, enum_meta, numpy: Types::new(), regular_field: Once::new(), names })
+        let local = Local::new();
+        Some(Known { local, encode_error, fragment, datetime: Once::new(), uuid, enum_meta, numpy: Types::new(), regular_field: Once::new(), names })
     }
 
     pub fn release(self, gil: &mut Gil) {
-        let Known { encode_error, fragment, datetime, uuid, enum_meta, numpy: _, regular_field, names } = self;
+        let Known { local: _, encode_error, fragment, datetime, uuid, enum_meta, numpy: _, regular_field, names } = self;
         let optional = [[Some(encode_error), Some(fragment), regular_field.into_inner()], uuid.into_array(), enum_meta.into_array()];
         optional.into_iter().flatten().flatten().for_each(|v| gil.discard(v));
         names.into_array().into_iter().for_each(|v| gil.discard(v));
@@ -152,7 +156,28 @@ pub enum HostError {
     /// Goes to the caller as it is.
     Raised(Option<Owned<Any>>),
     /// JSONEncodeError with this message and cause.
-    Encode(String, Option<Owned<Any>>),
+    Encode(Cow<'static, str>, Option<Owned<Any>>),
+    Memory,
+}
+impl From<NoMemory> for HostError {
+    fn from(_: NoMemory) -> Self {
+        HostError::Memory
+    }
+}
+
+/// `format!`, which would end the process if there is no memory for the text.
+pub fn format(text: fmt::Arguments) -> Result<String, NoMemory> {
+    struct Fallible(String);
+    impl Write for Fallible {
+        fn write_str(&mut self, s: &str) -> fmt::Result {
+            self.0.try_reserve(s.len()).map_err(|_| fmt::Error)?;
+            self.0.push_str(s);
+            Ok(())
+        }
+    }
+    let mut to = Fallible(String::new());
+    to.write_fmt(text).map_err(|_| NoMemory)?;
+    Ok(to.0)
 }
 
 const TIMEZONE: &str = "datetime's timezone library is not supported: \
@@ -190,11 +215,28 @@ impl PyHost {
     }
 
     /// For when `obj` cannot be serialised because of the current exception, if there is one.
+    /// Goes to the caller as it is if it is a `MemoryError`: that has nothing to do with `obj`.
     #[cold]
     fn unsupported(&mut self, obj: &Owned<Any>) -> HostError {
+        if self.gil.no_memory() {
+            return HostError::Raised(self.gil.take_error());
+        }
+        self.unsupported_for(obj)
+    }
+    /// The same whatever the exception is, for one that comes from `default`.
+    #[cold]
+    fn unsupported_for(&mut self, obj: &Owned<Any>) -> HostError {
         let cause = self.gil.take_error();
         let name = obj.borrow(&self.gil).type_name();
-        HostError::Encode(["Type is not JSON serializable: ", &name].concat(), cause)
+        match format(format_args!("Type is not JSON serializable: {name}")) {
+            Ok(text) => HostError::Encode(text.into(), cause),
+            Err(NoMemory) => {
+                if let Some(cause) = cause {
+                    self.gil.discard(cause);
+                }
+                HostError::Memory
+            }
+        }
     }
 
     fn attr(&mut self, obj: &Owned<Any>, name: &Owned<Any>) -> Result<Owned<Any>, HostError> {
@@ -205,42 +247,51 @@ impl PyHost {
     }
 
     /// Whether the type of `obj` itself, not a base, defines `name`.
-    fn type_has(&mut self, obj: &Owned<Any>, name: &Owned<Any>) -> bool {
+    fn type_has(&mut self, obj: &Owned<Any>, name: &Owned<Any>) -> Result<bool, NoMemory> {
         // The lookup can run `__eq__` of a key in the namespace, so it needs a reference.
-        let Some(dict) = obj.borrow(&self.gil).type_of().dict().map(Ref::to_owned) else { return false };
+        let Some(dict) = obj.borrow(&self.gil).type_of().dict().map(Ref::to_owned) else { return Ok(false) };
         let r = self.gil.contains(&dict, name);
         self.gil.discard(dict);
         r
     }
 
-    /// The result of `utcoffset`, if it was called.
-    fn offset_delta(&mut self, obj: &Owned<Any>) -> Option<Owned<Any>> {
-        let names = &self.known.names;
+    /// The result of `utcoffset`, if it was called. An exception stays set.
+    fn offset_delta(&mut self, obj: &Owned<Any>) -> Result<Option<Owned<Any>>, NoMemory> {
         let gil = &mut self.gil;
-        let tz = self.known.datetime.get(gil)?.zone(obj.borrow(gil))?.to_owned();
-        let r = if gil.has_attr(&tz, &names.convert) {
-            // pendulum
-            gil.call_method(obj, &names.utcoffset, None)
-        } else if gil.has_attr(&tz, &names.normalize) {
-            // pytz
-            gil.call_method(&tz, &names.normalize, Some(obj)).and_then(|dt| {
-                let r = gil.call_method(&dt, &names.utcoffset, None);
-                gil.discard(dt);
-                r
-            })
-        } else if gil.has_attr(&tz, &names.dst) {
-            // zoneinfo, dateutil, datetime.timezone
-            gil.call_method(&tz, &names.utcoffset, Some(obj))
-        } else {
-            None
-        };
-        // an exception stays set while the timezone goes away, as in C code
-        let error = if r.is_none() { gil.take_error() } else { None };
+        let tz = self.known.datetime.get(gil).and_then(|types| types.zone(obj.borrow(gil))).map(Ref::to_owned);
+        let Some(tz) = tz else { return Ok(None) };
+        let r = self.offset_by(&tz, obj);
+        let gil = &mut self.gil;
+        let error = if matches!(r, Ok(None)) { gil.take_error() } else { None };
         gil.discard(tz);
         if let Some(e) = error {
             gil.raise_again(e);
         }
         r
+    }
+    fn offset_by(&mut self, tz: &Owned<Any>, obj: &Owned<Any>) -> Result<Option<Owned<Any>>, NoMemory> {
+        let names = &self.known.names;
+        let gil = &mut self.gil;
+        Ok(if gil.has_attr(tz, &names.convert)? {
+            // pendulum
+            gil.call_method(obj, &names.utcoffset, None)
+        } else if gil.has_attr(tz, &names.normalize)? {
+            // pytz
+            gil.call_method(tz, &names.normalize, Some(obj)).and_then(|dt| {
+                let r = gil.call_method(&dt, &names.utcoffset, None);
+                let error = if r.is_none() { gil.take_error() } else { None };
+                gil.discard(dt);
+                if let Some(e) = error {
+                    gil.raise_again(e);
+                }
+                r
+            })
+        } else if gil.has_attr(tz, &names.dst)? {
+            // zoneinfo, dateutil, datetime.timezone
+            gil.call_method(tz, &names.utcoffset, Some(obj))
+        } else {
+            None
+        })
     }
 }
 
@@ -302,7 +353,7 @@ impl Host for PyHost {
         r.container()
     }
     #[inline(always)]
-    fn text<'q>(&'q self, r: Ref<'q, Str>) -> Text<'q> {
+    fn text<'q>(&'q self, r: Ref<'q, Str>) -> Option<Text<'q>> {
         r.text()
     }
     #[inline(always)]
@@ -345,11 +396,8 @@ impl Host for PyHost {
     fn as_str<'q>(&'q self, r: Ref<'q, Any>) -> Option<Ref<'q, Str>> {
         r.as_str()
     }
-    fn raw<'q>(&'q self, r: Ref<'q, Any>) -> Option<Text<'q>> {
-        match r.as_bytes() {
-            Some(b) => Some(Text::Utf8(b)),
-            None => r.as_str().map(Ref::text),
-        }
+    fn bytes<'q>(&'q self, r: Ref<'q, Any>) -> Option<&'q [u8]> {
+        r.as_bytes()
     }
     #[inline(always)]
     fn scalar<'q>(&'q self, r: Ref<'q, Any>) -> Option<Scalar> {
@@ -383,7 +431,7 @@ impl Host for PyHost {
         let known = self.known;
         let is_uuid = |gil: &Gil, uuid: &Owned<Any>| obj.borrow(gil).type_of().is(uuid);
 
-        if let Some(types) = known.datetime(&mut self.gil)
+        if let Some(types) = known.datetime(&mut self.gil)?
             && let Some(m) = types.read(obj.borrow(&self.gil))
         {
             return Ok(match m {
@@ -393,7 +441,7 @@ impl Host for PyHost {
                 Moment::DateTime(d, t, zone) => Kind::DateTime(d, t, zone),
             });
         }
-        if let Some(uuid) = known.uuid.get(&mut self.gil)
+        if let Some(uuid) = known.uuid.get(&mut self.gil)?
             && is_uuid(&self.gil, uuid)
         {
             return Ok(Kind::Uuid);
@@ -417,12 +465,12 @@ impl Host for PyHost {
                 Subclass::Dict(r) => Kind::Dict(r.to_owned()),
             });
         }
-        if let Some(meta) = known.enum_meta.get(&mut self.gil)
+        if let Some(meta) = known.enum_meta.get(&mut self.gil)?
             && obj.borrow(&self.gil).type_of().type_of().is(meta)
         {
             return Ok(Kind::Enum);
         }
-        if flags & flag::PASSTHROUGH_DATACLASS == 0 && self.type_has(obj, &known.names.dataclass_fields) {
+        if flags & flag::PASSTHROUGH_DATACLASS == 0 && self.type_has(obj, &known.names.dataclass_fields)? {
             return Ok(Kind::Dataclass);
         }
         Ok(Kind::Unknown)
@@ -452,7 +500,7 @@ impl Host for PyHost {
             self.gil.discard(dtype);
             return Err(e);
         };
-        let units = match text.borrow(&self.gil).as_str().map(Ref::text) {
+        let units = match text.borrow(&self.gil).as_str().and_then(Ref::text) {
             Some(Text::Utf8(s)) => units(s),
             _ => None,
         };
@@ -482,7 +530,7 @@ impl Host for PyHost {
         }
         self.enter_native()?;
         let r = self.default.as_ref().and_then(|f| self.gil.call(f, obj));
-        let r = r.ok_or_else(|| self.unsupported(obj));
+        let r = r.ok_or_else(|| self.unsupported_for(obj));
         self.leave_native();
         r
     }
@@ -492,8 +540,9 @@ impl Host for PyHost {
     }
 
     fn utcoffset(&mut self, obj: &Owned<Any>) -> Result<i32, HostError> {
-        let delta = self.offset_delta(obj);
+        let delta = self.offset_delta(obj)?;
         let parts = delta.as_ref().and_then(|d| self.known.datetime.get(&self.gil)?.delta(d.borrow(&self.gil)));
+        let no_memory = delta.is_none() && self.gil.no_memory();
         let error = if delta.is_none() { self.gil.take_error() } else { None };
         if let Some(d) = delta {
             self.gil.discard(d);
@@ -501,6 +550,7 @@ impl Host for PyHost {
         const DAY: i64 = 86_400;
         match parts.map(|(days, seconds)| days as i64 * DAY + seconds as i64) {
             Some(v) if -DAY < v && v < DAY => Ok(v as i32),
+            _ if no_memory => Err(HostError::Raised(error)),
             _ => Err(HostError::Encode(TIMEZONE.into(), error)),
         }
     }
@@ -519,15 +569,17 @@ impl Host for PyHost {
     fn fields(&mut self, obj: &Owned<Any>) -> Result<Fields<Self>, HostError> {
         let names = &self.known.names;
         match self.gil.get_attr(obj, &names.dict) {
-            None => self.gil.clear_error(), // no __dict__
+            None => self.gil.forgive()?, // no __dict__
             Some(dict) => {
                 let typed = dict.borrow(&self.gil).as_dict().map(Ref::to_owned);
                 self.gil.discard(dict);
                 if let Some(d) = typed {
-                    if !self.type_has(obj, &names.slots) {
+                    let slots = self.type_has(obj, &names.slots);
+                    if let Ok(false) = slots {
                         return Ok(Fields::Instance(d));
                     }
                     self.gil.discard(d);
+                    slots?;
                 }
             }
         }
@@ -568,7 +620,7 @@ impl Host for PyHost {
     }
 
     fn enter_native(&mut self) -> Result<(), HostError> {
-        if stack::low() {
+        if stack::low()? {
             self.gil.raise(Exc::Recursion, TOO_DEEP, None);
             return Err(HostError::Raised(self.gil.take_error()));
         }

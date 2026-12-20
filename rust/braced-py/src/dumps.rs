@@ -1,15 +1,18 @@
 //! Argument handling, buffer reuse and error reporting. No `unsafe`.
 #![forbid(unsafe_code)]
-use crate::host::{HostError, Known, PyHost};
+use crate::host::{HostError, Known, PyHost, format};
 use crate::stack;
-use crate::object::{Args, Exc, Gil, Owed, Owned, Value};
+use crate::object::{Args, Exc, Gil, NoMemory, Owed, Owned, Value};
 use braced_core::host::{Any, Refusal};
-use braced_core::{Error, Output, Scratch, Storage, flag};
+use braced_core::{Error, Output, Scratch, Storage, flag, scratch};
+use std::borrow::Cow;
 use std::cell::Cell;
 
-/// What each thread keeps between calls.
+/// What is kept between calls. One for all threads, as only the one with the GIL uses it, and not a
+/// `thread_local!`: for one of those, the C library or Rust ends the process if memory runs out.
 pub struct Local {
-    /// Output buffer. A nested call from a callback finds it empty and allocates its own.
+    /// Output buffer. A call that starts during another one, from a callback or another thread,
+    /// finds it empty and allocates its own.
     scratch: Cell<Option<Scratch>>,
     /// Size of the last output that did not fit there, rounded up: a program often writes
     /// documents of about the same size, and a good guess saves copies.
@@ -17,20 +20,8 @@ pub struct Local {
     pub owed: Owed,
 }
 impl Local {
-    const fn new() -> Self {
+    pub const fn new() -> Self {
         Local { scratch: Cell::new(None), expect: Cell::new(0), owed: Owed::new() }
-    }
-
-    #[cold]
-    #[inline(never)]
-    fn without<R>(f: &impl Fn(&Local) -> R) -> R {
-        f(&Local::new())
-    }
-    #[inline(always)]
-    pub fn with<R>(f: impl Fn(&Local) -> R) -> R {
-        thread_local!(static LOCAL: Local = const { Local::new() });
-        // it may be gone already while the thread ends
-        LOCAL.try_with(&f).unwrap_or_else(|_| Self::without(&f))
     }
 }
 pub const TOO_DEEP: &str = "maximum recursion depth exceeded in braced.dumps";
@@ -38,7 +29,8 @@ const MAX_EXPECT: usize = 16 << 20;
 
 /// `None`: a Python exception is set.
 #[inline(always)]
-pub fn dumps(host: &mut PyHost, local: &Local, args: &Args, known: &'static Known) -> Option<Owned<Any>> {
+pub fn dumps(host: &mut PyHost, args: &Args, known: &'static Known) -> Option<Owned<Any>> {
+    let local = &known.local;
     let gil = host.gil();
     let (default, flags) = match parse(gil, args) {
         Ok(v) => v,
@@ -47,13 +39,26 @@ pub fn dumps(host: &mut PyHost, local: &Local, args: &Args, known: &'static Know
             return None;
         }
     };
-    if cfg!(not(py314)) && stack::low() {
-        gil.raise(Exc::Recursion, TOO_DEEP, None);
-        return None;
+    if cfg!(not(py314)) {
+        match stack::low() {
+            Ok(false) => {}
+            Ok(true) => {
+                gil.raise(Exc::Recursion, TOO_DEEP, None);
+                return None;
+            }
+            Err(NoMemory) => {
+                gil.raise_no_memory();
+                return None;
+            }
+        }
     }
+    let Some(first) = local.scratch.take().or_else(scratch) else {
+        gil.raise_no_memory();
+        return None;
+    };
     let default = default.and_then(|i| args.get(gil, i)).map(|f| f.to_owned());
     let root = gil.hold(args.get(gil, 0)?);
-    let mut storage = Storage::new(local.scratch.take(), gil.memory(), local.expect.get());
+    let mut storage = Storage::new(first, gil.memory(), local.expect.get());
     let r = host.run(default, |host| braced_core::dumps(host, &root, flags, &mut storage));
     let gil = host.gil();
     gil.release(root);
@@ -121,12 +126,22 @@ fn parse_more(gil: &Gil, args: &Args) -> Result<(Option<usize>, u32), &'static s
 #[inline(never)]
 fn report(gil: &mut Gil, known: &Known, e: Error<HostError>) {
     let encode = Exc::Encode(&known.encode_error);
-    let msg = match e {
-        Error::Host(HostError::Raised(Some(e))) => return gil.raise_again(e),
-        Error::Host(HostError::Raised(None)) => return gil.raise(Exc::System, "error without an exception", None),
-        Error::Host(HostError::Encode(msg, cause)) => return gil.raise(encode, &msg, cause),
-        Error::Memory => return gil.raise_no_memory(),
-        Error::DictResized => return gil.raise(Exc::Runtime, "dictionary changed size during iteration", None),
+    match e {
+        Error::Host(HostError::Raised(Some(e))) => gil.raise_again(e),
+        Error::Host(HostError::Raised(None)) => gil.raise(Exc::System, "error without an exception", None),
+        Error::Host(HostError::Encode(msg, cause)) => gil.raise(encode, &msg, cause),
+        Error::DictResized => gil.raise(Exc::Runtime, "dictionary changed size during iteration", None),
+        e => match message(e) {
+            Ok(msg) => gil.raise(encode, &msg, None),
+            Err(NoMemory) => gil.raise_no_memory(),
+        },
+    }
+}
+
+/// Of the errors that `report` does not treat itself.
+fn message(e: Error<HostError>) -> Result<Cow<'static, str>, NoMemory> {
+    Ok(Cow::Borrowed(match e {
+        Error::Memory | Error::Host(_) | Error::DictResized => return Err(NoMemory),
         Error::Depth => "Recursion limit reached",
         Error::DefaultDepth => "default serializer exceeds recursion limit",
         Error::IntRange => "Integer exceeds 64-bit range",
@@ -142,11 +157,14 @@ fn report(gil: &mut Gil, known: &Known, e: Error<HostError>) {
         Error::Array(Refusal::Contiguity) => "numpy array is not C contiguous; use ndarray.tolist() in default",
         Error::Array(Refusal::ByteOrder) => "numpy array is not native-endianness",
         Error::EmptyArray => "numpy array without elements is too large to serialize",
-        Error::Unit(unit) => &["unsupported numpy.datetime64 unit: ", unit.name()].concat(),
-        Error::Moment(v, unit, 1) => &format!("unrepresentable numpy.datetime64: {v} {}", unit.name()),
+        Error::Unit(unit) => return made(format_args!("unsupported numpy.datetime64 unit: {}", unit.name())),
+        Error::Moment(v, unit, 1) => return made(format_args!("unrepresentable numpy.datetime64: {v} {}", unit.name())),
         Error::Moment(v, unit, multiple) => {
-            &format!("unrepresentable numpy.datetime64: {v} times {multiple} {}", unit.name())
+            return made(format_args!("unrepresentable numpy.datetime64: {v} times {multiple} {}", unit.name()));
         }
-    };
-    gil.raise(encode, msg, None)
+    }))
+}
+
+fn made(text: std::fmt::Arguments) -> Result<Cow<'static, str>, NoMemory> {
+    format(text).map(Cow::Owned)
 }

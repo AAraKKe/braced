@@ -23,8 +23,8 @@ use core::cell::UnsafeCell;
 use core::ptr::null_mut;
 use host::{Known, PyHost};
 use layout::{METH_FASTCALL_KEYWORDS, MOD_CREATE, MOD_INTERPRETERS, MethodDef, ModuleDef, Object, Slot};
-use dumps::Local;
 use object::{Args, Exc, Gil, Owed, into_raw};
+use braced_core::boxed;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use core::ffi::{CStr, c_void};
 use std::sync::atomic::{AtomicPtr, Ordering};
@@ -38,38 +38,37 @@ unsafe extern "C" fn py_dumps(_: Ptr, args: *const Ptr, nargs: isize, kwnames: P
     // A panic means that a bounds check or an assertion caught a bug in this crate. References
     // held at that point are leaked, which is safe.
     let r = catch_unwind(AssertUnwindSafe(|| {
-        Local::with(|local| {
-            // SAFETY: see `KNOWN`.
-            let known = unsafe { KNOWN.load(Ordering::Acquire).as_ref() };
-            // SAFETY: registered below as METH_FASTCALL | METH_KEYWORDS, so CPython calls this with
-            // the thread attached and a matching set of arguments.
-            let (gil, args) = unsafe { (Gil::assume(&local.owed), Args::new(args, nargs, kwnames)) };
-            let Some(known) = known else {
-                let mut gil = gil;
-                gil.raise(Exc::Runtime, "braced.dumps called after the end of the interpreter", None);
-                return None;
-            };
-            let mut host = PyHost::new(gil, known);
-            dumps::dumps(&mut host, local, &args, known)
-        })
+        // SAFETY: see `KNOWN`.
+        let Some(known) = (unsafe { KNOWN.load(Ordering::Acquire).as_ref() }) else {
+            // SAFETY: CPython calls this with the thread attached.
+            unsafe { raise(Exc::Runtime, "braced.dumps called after the end of the interpreter") };
+            return None;
+        };
+        // SAFETY: registered below as METH_FASTCALL | METH_KEYWORDS, so CPython calls this with
+        // the thread attached and a matching set of arguments.
+        let (gil, args) = unsafe { (Gil::assume(&known.local.owed), Args::new(args, nargs, kwnames)) };
+        let mut host = PyHost::new(gil, known);
+        dumps::dumps(&mut host, &args, known)
     }));
     into_raw(r.unwrap_or_else(|_| {
         // SAFETY: still attached, and the panic ended every use of the first `Gil`.
-        unsafe { internal_error() };
+        unsafe { raise(Exc::System, "braced.dumps: internal error") };
         None
     }))
 }
 
+/// The current exception, if there is one, becomes the cause.
+///
 /// # Safety
 /// The thread is attached and has no `Gil`.
 #[cold]
 #[inline(never)]
-unsafe fn internal_error() {
+unsafe fn raise(exc: Exc, text: &str) {
     let owed = Owed::new();
     // SAFETY: given.
     let mut gil = unsafe { Gil::assume(&owed) };
     let cause = gil.take_error();
-    gil.raise(Exc::System, "braced.dumps: internal error", cause);
+    gil.raise(exc, text, cause);
 }
 
 struct Static<T>(UnsafeCell<T>);
@@ -125,11 +124,17 @@ unsafe extern "C" fn create(_spec: Ptr, _def: *mut ModuleDef) -> Ptr {
         return null_mut();
     }
     if let Err(what) = object::self_check(&mut gil) {
+        if gil.no_memory() {
+            return null_mut();
+        }
         let cause = gil.take_error();
-        let text = ["braced._dumps_rs was built for a different Python (", what, ")"].concat();
-        gil.raise(Exc::Import, &text, cause);
+        match host::format(format_args!("braced._dumps_rs was built for a different Python ({what})")) {
+            Ok(text) => gil.raise(Exc::Import, &text, cause),
+            Err(_) => gil.raise_no_memory(),
+        }
         return null_mut();
     }
+    stack::init();
     if !set_known(&mut gil) {
         return null_mut();
     }
@@ -144,7 +149,15 @@ fn set_known(gil: &mut Gil) -> bool {
         return true;
     }
     let Some(known) = Known::new(gil) else { return false };
-    let known = Box::into_raw(Box::new(known));
+    let mut known = Some(known);
+    let Some(place) = boxed::<_, 1>(core::iter::from_fn(|| known.take())) else {
+        if let Some(known) = known {
+            known.release(gil);
+        }
+        gil.raise_no_memory();
+        return false;
+    };
+    let known = Box::into_raw(place).cast::<Known>(); // an array of one is laid out like its element
     if KNOWN.compare_exchange(null_mut(), known, Ordering::AcqRel, Ordering::Acquire).is_err() {
         // looking things up let another thread import this, too, and it may be in use already
         // SAFETY: from `Box::into_raw`, and not shared.

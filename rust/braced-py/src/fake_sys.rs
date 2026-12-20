@@ -100,6 +100,7 @@ pub static mut PyExc_RuntimeError: Ptr = null_mut();
 pub static mut PyExc_RecursionError: Ptr = null_mut();
 pub static mut PyExc_SystemError: Ptr = null_mut();
 pub static mut PyExc_ImportError: Ptr = null_mut();
+pub static mut PyExc_MemoryError: Ptr = null_mut();
 
 thread_local! {
     static ERROR: Cell<Ptr> = const { Cell::new(null_mut()) };
@@ -707,7 +708,7 @@ pub unsafe fn PyDict_Contains(d: Ptr, key: Ptr) -> c_int {
 pub unsafe fn PyObject_GetAttr(o: Ptr, name: Ptr) -> Ptr {
     unsafe { call_method(o, name, null_mut()) }
 }
-pub unsafe fn PyObject_HasAttr(o: Ptr, name: Ptr) -> c_int {
+pub unsafe fn has_attr(o: Ptr, name: Ptr) -> c_int {
     unsafe { attr(o, &text(name)).is_some() as c_int }
 }
 pub unsafe fn call_method(o: Ptr, name: Ptr, a: Ptr) -> Ptr {
@@ -832,6 +833,13 @@ pub unsafe fn PyLong_FromLongLong(v: i64) -> Ptr {
 
 pub unsafe fn PyErr_NoMemory() -> Ptr {
     raise("MemoryError")
+}
+pub unsafe fn PyErr_Occurred() -> Ptr {
+    ERROR.get()
+}
+/// Asked about `MemoryError` only.
+pub unsafe fn PyErr_ExceptionMatches(_: Ptr) -> c_int {
+    unsafe { ((*ERROR.get().cast::<Exception>()).text == "MemoryError") as c_int }
 }
 pub unsafe fn PyErr_Clear() {
     let e = ERROR.take();

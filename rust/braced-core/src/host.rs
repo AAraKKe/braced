@@ -289,7 +289,8 @@ pub trait Host {
     fn value<'q>(&'q self, r: Self::Ref<'q, Any>) -> Value<'q, Self>;
     /// The same if `r` is a list or a dict, and otherwise `None`. Finds out sooner than `value`.
     fn container<'q>(&'q self, r: Self::Ref<'q, Any>) -> Option<Value<'q, Self>>;
-    fn text<'q>(&'q self, r: Self::Ref<'q, Str>) -> Text<'q>;
+    /// `None`: there is no memory for the form in which the text can be read.
+    fn text<'q>(&'q self, r: Self::Ref<'q, Str>) -> Option<Text<'q>>;
     fn hold<'q, K>(&'q self, r: Self::Ref<'q, K>) -> Self::Held<K>;
     fn borrow<'q, K>(&'q self, h: &'q Self::Held<K>) -> Self::Ref<'q, K>;
     fn list_len(&self, list: &Self::Held<List>) -> usize;
@@ -313,8 +314,8 @@ pub trait Host {
     fn str_value<'q>(&'q self, r: Self::Ref<'q, Str>) -> Value<'q, Self>;
     /// The same object if it is a string (not a subclass).
     fn as_str<'q>(&'q self, r: Self::Ref<'q, Any>) -> Option<Self::Ref<'q, Str>>;
-    /// The contents of `bytes`, or of a string (no subclasses).
-    fn raw<'q>(&'q self, r: Self::Ref<'q, Any>) -> Option<Text<'q>>;
+    /// The contents of `bytes`. `None` for other objects.
+    fn bytes<'q>(&'q self, r: Self::Ref<'q, Any>) -> Option<&'q [u8]>;
     /// The value of a NumPy scalar. `None` for other objects, and for some scalars until `numpy` has
     /// seen one of their type.
     fn scalar<'q>(&'q self, r: Self::Ref<'q, Any>) -> Option<Scalar>;

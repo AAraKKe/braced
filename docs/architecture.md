@@ -212,8 +212,15 @@ is written up to its original length. A dict whose size changed raises `RuntimeE
 `braced-core` writes through safe slices ([`out.rs`](../rust/braced-core/src/out.rs)). Each token, for example
 a number with the comma before it, asks for a fixed-size array at the start of the free part of the buffer. If
 there is not enough room, the buffer grows first. No code relies on space that was reserved earlier for
-several elements, and there is no unchecked store. Short results are collected in a buffer that the thread
-keeps; longer ones go into growing `bytes` blocks.
+several elements, and there is no unchecked store. Short results are collected in a buffer that is kept
+between calls; longer ones go into growing `bytes` blocks.
+
+### Running out of memory
+
+Rust's `Box::new`, `format!` and the like end the process if an allocation fails, so `dumps` does not use them. It
+reserves memory with functions that report a failure, which becomes `MemoryError`. Thread-local variables have the same
+problem in the C library and Rust. What is kept between calls belongs to the module instead and is protected by the GIL, and
+the end of each thread's stack is kept in a slot from `pthread_key_create`.
 
 ### Owed references
 
