@@ -35,6 +35,7 @@ fn bytes() {
         assert_eq!(a(A::load(&v).escapes()), b(B::load(&v).escapes()));
         assert_eq!(a(A::load(&v).escapes())[0] == 0xff, c < 0x20 || c == b'"' || c == b'\\');
         assert_eq!(a(A::load(&v).high())[0] == 0xff, c >= 0x80);
+        assert_eq!(a(A::load(&v).controls())[0] == 0xff, c < 0x20);
     }
     for n in 0..N {
         let range = [0x0f, 0x3f, 0xff][n % 3];
@@ -45,14 +46,25 @@ fn bytes() {
         assert_eq!(a(p.escapes()), b(q.escapes()));
         assert_eq!(a(p.high()), b(q.high()));
         assert_eq!(a(p.nonzero()), b(q.nonzero()));
+        assert_eq!(a(p.controls()), b(q.controls()));
         assert_eq!(p.high().nibbles(), q.high().nibbles());
+        assert_eq!(p.high().bits(), q.high().bits());
+        assert_eq!(p.high().bits(), (0..16).fold(0, |m, i| m | ((x[i] >= 0x80) as u16) << i));
         let one: [u8; 16] = core::array::from_fn(|k| if k == n % 17 { 0xff } else { 0 });
         assert_eq!((A::load(&one).any(), B::load(&one).any()), (n % 17 < 16, n % 17 < 16));
         assert_eq!(A::load(&one).nibbles(), B::load(&one).nibbles());
+        assert_eq!((A::load(&one).bits(), B::load(&one).bits()), ((1u32 << n % 17) as u16, (1u32 << n % 17) as u16));
         assert_eq!(p.low_half(), q.low_half());
         assert_eq!(p.high_half(), q.high_half());
         assert_eq!(a(p.lookup(A::load(&i))), b(q.lookup(B::load(&i))));
         assert_eq!(a(p.lookup2(A::load(&y), A::load(&i))), b(q.lookup2(B::load(&y), B::load(&i))));
+        // only indices that the function says something about
+        let high = core::array::from_fn(|k| if y[k] & 1 != 0 { i[k] | 0x80 } else { i[k] & 0x0f });
+        assert_eq!(a(p.lookup_high(A::load(&high))), b(q.lookup_high(B::load(&high))));
+        assert_eq!(a(p.lookup_high(A::load(&high))), high.map(|b| if b < 16 { x[b as usize] } else { 0 }));
+        let cut: [u8; 16] = core::array::from_fn(|k| if k < n % 17 { x[k] } else { 0 });
+        let length = cut.iter().rposition(|&b| b != 0).map_or(1, |k| k + 1);
+        assert_eq!((A::load(&cut).length(), B::load(&cut).length()), (length, length));
         assert_eq!(a(A::from_halves(1, r.0)), b(B::from_halves(1, r.0)));
         assert_eq!(a(A::splat(x[0])), b(B::splat(x[0])));
         assert_eq!(a(p.lookup_or(A::load(&i), A::load(&y))), b(q.lookup_or(B::load(&i), B::load(&y))));

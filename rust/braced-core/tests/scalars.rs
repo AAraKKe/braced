@@ -95,17 +95,38 @@ fn digits(s: &str) -> (String, i32) {
     (cut.trim_start_matches(['-', '0']).into(), e - f.len() as i32 + (all.len() - cut.len()) as i32)
 }
 
+/// How a number with these digits has to look, without its sign. `exp` is the exponent of the last digit.
+fn text((d, exp): &(String, i32)) -> String {
+    let e = exp + d.len() as i32 - 1;
+    let after = if (0..=15).contains(&e) { e as usize + 1 } else { 1 };
+    match e {
+        -5..=-1 => format!("0.{}{d}", "0".repeat((-e - 1) as usize)),
+        0..=15 if d.len() <= after => format!("{d:0<after$}.0"),
+        0..=15 => format!("{}.{}", &d[..after], &d[after..]),
+        _ if d.len() == 1 => format!("{d}e{e:+}"),
+        _ => format!("{}.{}e{e:+}", &d[..1], &d[1..]),
+    }
+}
+
 #[test]
 fn floats() {
     let mut r = Rng(2);
-    let check = |v: f64| {
+    let check_one = |v: f64| {
         if !v.is_finite() {
             return;
         }
-        let mut t = [0xaa; MAX_FLOAT];
-        let n = put_f64(&mut t, 0, v);
+        let (mut t, mut other) = ([0xaa; MAX_FLOAT], [0xaa; MAX_FLOAT]);
+        let n = forms::late(&mut t, 0, v);
         let s = core::str::from_utf8(&t[..n]).unwrap();
+        let n = forms::direct(&mut other, 0, v);
+        assert_eq!(core::str::from_utf8(&other[..n]).unwrap(), s);
         assert_eq!(s.parse::<f64>().unwrap().to_bits(), v.to_bits(), "{s}");
+        assert_eq!(s.starts_with('-'), v.is_sign_negative(), "{s}");
+        let mut t = [0xaa; 1 + MAX_FLOAT];
+        let n = put_float(&mut t, b',', v);
+        assert_eq!((t[0], core::str::from_utf8(&t[1..n]).unwrap()), (b',', s));
+        let want = if v == 0.0 { "0.0".into() } else { text(&digits(s)) };
+        assert_eq!(s.trim_start_matches('-'), want);
         if v != 0.0 {
             // std gives the shortest, closest digits, but rounds exact ties up; we round them to even
             let (ours, std) = (digits(s), digits(&format!("{v:e}")));
@@ -116,11 +137,33 @@ fn floats() {
             }
         }
     };
-    for v in [0.0, -0.0, 0.1, 1.0, 5e-324, f64::MAX, f64::MIN_POSITIVE, 1e15, 1e16, 1e17, 1e-5, 9007199254740993.0] {
+    let check = |v: f64| {
+        check_one(v);
+        check_one(-v);
+    };
+    for v in [f64::NAN, -f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let mut t = [0xaa; 1 + MAX_FLOAT];
+        let n = put_float(&mut t, b':', v);
+        assert_eq!(&t[..n], b":null");
+    }
+    for v in [0.0, 0.1, 1.0, 5e-324, f64::MAX, f64::MIN_POSITIVE, 1e15, 1e16, 1e17, 1e-5, 9007199254740993.0] {
         check(v);
-        check(-v);
     }
     (0..2047).step_by(if cfg!(miri) { 400 } else { 1 }).for_each(|e| check(f64::from_bits(e << 52)));
+    // Every place of the point with every number of digits
+    for exp in -8..20 {
+        for digits in 1..18 {
+            for _ in 0..if cfg!(miri) { 1 } else { 50 } {
+                let m = 10u64.pow(digits - 1) + r.next() % (9 * 10u64.pow(digits - 1));
+                check(format!("{m}e{}", exp - digits as i32 + 1).parse().unwrap());
+            }
+        }
+    }
+    // Subnormals of every size
+    for bits in 0..52 {
+        (0..3).for_each(|d| check(f64::from_bits((1u64 << bits) + d)));
+        check(f64::from_bits(r.next() & ((2 << bits) - 1)));
+    }
     for _ in 0..N {
         check(f64::from_bits(r.next()));
         check((r.next() % 1_000_000) as f64 / 1000.0);
