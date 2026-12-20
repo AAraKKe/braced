@@ -75,6 +75,9 @@ fn digits() {
         let want: [u8; 16] = format!("{v:016}").into_bytes().try_into().unwrap();
         assert_eq!(a(A::digits16(v)), want.map(|c| c - b'0'), "{v}");
         assert_eq!(b(B::digits16(v)), want.map(|c| c - b'0'), "{v}");
+        let (hi, lo) = (v / 100_000_000, v % 100_000_000);
+        assert_eq!(a(A::digits8x2(hi, lo)), want.map(|c| c - b'0'), "{v}");
+        assert_eq!(b(B::digits8x2(hi, lo)), want.map(|c| c - b'0'), "{v}");
     }
 }
 
