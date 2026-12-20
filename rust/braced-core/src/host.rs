@@ -249,6 +249,17 @@ pub enum Fields<H: Host + ?Sized> {
 /// }
 /// ```
 ///
+/// And for the entries of a dict:
+///
+/// ```compile_fail,E0502
+/// use braced_core::host::{Any, Dict, Host};
+/// fn bad<H: Host>(host: &mut H, dict: &H::Held<Dict>, arg: &H::Held<Any>) {
+///     for _ in host.dict_entries(dict).into_iter().flatten() {
+///         let _ = host.call_default(arg);     // may run `dict.clear()`
+///     }
+/// }
+/// ```
+///
 /// Nor can an array be read after something that may have changed its shape or freed its memory:
 ///
 /// ```compile_fail,E0502
@@ -310,12 +321,22 @@ pub trait Host {
         pos: &mut DictPos,
     ) -> Option<(Self::Ref<'q, Any>, Self::Ref<'q, Any>)>;
 
+    /// The entries as they are now, with `None` where one was deleted; like [`Host::list_items`]. The index
+    /// after an entry is the [`DictPos`] after it. Not for every dict, but those without are read by [`Host::dict_next`].
+    fn dict_entries<'q>(&'q self, dict: &'q Self::Held<Dict>) -> Option<Entries<'q, Self>>;
+    /// The same for a dict that shares its keys with others, for which [`Host::dict_entries`] is `None`.
+    fn dict_shared<'q>(&'q self, dict: &'q Self::Held<Dict>) -> Option<Shared<'q, Self>>;
+
     /// `Ascii` or `Str`.
     fn str_value<'q>(&'q self, r: Self::Ref<'q, Str>) -> Value<'q, Self>;
     /// The same object if it is a string (not a subclass).
     fn as_str<'q>(&'q self, r: Self::Ref<'q, Any>) -> Option<Self::Ref<'q, Str>>;
     /// The contents of `bytes`. `None` for other objects.
     fn bytes<'q>(&'q self, r: Self::Ref<'q, Any>) -> Option<&'q [u8]>;
+    /// The number if [`Host::value`] is a `Const`.
+    fn as_const(&self, r: Self::Ref<'_, Any>) -> Option<u32>;
+    /// The number if [`Host::value`] is a `Float`.
+    fn as_float(&self, r: Self::Ref<'_, Any>) -> Option<f64>;
     /// The value of a NumPy scalar. `None` for other objects, and for some scalars until `numpy` has
     /// seen one of their type.
     fn scalar<'q>(&'q self, r: Self::Ref<'q, Any>) -> Option<Scalar>;
@@ -361,6 +382,17 @@ pub trait Host {
     /// Accounts for 16 more levels of native recursion.
     fn enter_native(&mut self) -> Result<(), Self::Error>;
     fn leave_native(&mut self);
+}
+
+/// Keys and values, see [`Host::dict_entries`].
+pub type Entries<'q, H> = &'q [[Option<<H as Host>::Ref<'q, Any>>; 2]];
+
+/// The entries of a dict whose keys belong to several dicts, such as the attributes of the instances of a class.
+/// The entry at position i has the key `keys[order[i]][0]` and the value `values[order[i]]`.
+pub struct Shared<'q, H: Host + ?Sized + 'q> {
+    pub keys: Entries<'q, H>,
+    pub values: &'q [Option<H::Ref<'q, Any>>],
+    pub order: &'q [u8],
 }
 
 #[derive(Default)]

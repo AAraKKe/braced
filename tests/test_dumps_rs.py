@@ -7,7 +7,9 @@ import datetime
 import enum
 import itertools
 import json
+import os
 import random
+import subprocess
 import sys
 import tracemalloc
 import typing
@@ -247,6 +249,70 @@ def test_indent_at_any_depth():
             assert dumps(v, option=braced.OPT_INDENT_2).decode() == json.dumps(v, indent=2)
 
 
+def test_rows_of_floats():
+    """Two floats in a row in a list of eight items or more are written in a loop of their own, up to the next item of
+    another type."""
+    class Float(float):
+        pass
+
+    rng = random.Random(8)
+    floats = [0.0, -0.0, 1.5, -2.25, 1e16, 5e-324, 1.7976931348623157e308, 0.1 + 0.2, 1e-7]
+    others = [0, -1, 2**64 - 1, "a", "\u00e9", None, True, [], {}, [1.5], {"a": 2.5}, (0.5, 1.5)]
+    for n in [*range(1, 20), 100]:
+        assert dumps([1.5] * n) == json.dumps([1.5] * n, separators=(",", ":")).encode()
+        for i in range(n):  # one other item at every place
+            for other in others:
+                row = [rng.choice(floats) for _ in range(n)]
+                row[i] = other
+                assert json.loads(dumps(row)) == json.loads(json.dumps(row)), row
+                assert dumps(row) == b"[" + b",".join(dumps(x) for x in row) + b"]"
+                assert dumps([row, row]) == b"[" + dumps(row) + b"," + dumps(row) + b"]"
+    for _ in range(3000):
+        row = [rng.choice(rng.choice((floats, floats, others))) for _ in range(rng.randrange(40))]
+        assert dumps(row) == b"[" + b",".join(dumps(x) for x in row) + b"]", row
+    nan, inf = float("nan"), float("inf")
+    assert dumps([nan, inf, -inf, 1.5] * 3) == b"[" + b",".join([b"null,null,null,1.5"] * 3) + b"]"
+    assert dumps([nan] * 9) == b"[" + b",".join([b"null"] * 9) + b"]"
+    for x in (nan, inf, -inf):
+        assert dumps([1.5, x, 2.5, x] * 4) == b"[" + b",".join([b"1.5,null,2.5,null"] * 4) + b"]"
+    # a subclass of float is not a float
+    with pytest.raises(TypeError):
+        dumps([1.5] * 10 + [Float(1.5)])
+    assert dumps([1.5] * 10 + [Float(1.5)] * 2 + [2.5], default=lambda x: "F") == b"[" + b"1.5," * 10 + b'"F","F",2.5]'
+
+
+def test_rows_of_floats_at_the_end_of_the_output():
+    """Every float checks the space for itself."""
+    for n in range(16000, 16800, 7):
+        row = ["x" * n] + [-1.2345678901234567e-300] * 60
+        assert dumps(row) == b"[" + b",".join(dumps(x) for x in row) + b"]"
+
+
+def test_a_list_that_changes_between_rows_of_floats():
+    """`default` runs between two rows, and the second is read from the list as it is then."""
+    def shorten(_):
+        del row[left:]
+        return 0
+
+    def lengthen(_):
+        row.extend([9.5] * 50)
+        return 0
+
+    def replace(_):
+        row[11:] = [7.5] * (len(row) - 11)
+        return 0
+
+    for left in (0, 5, 11, 12, 13, 15, 100):
+        row = [1.5] * 10 + [object()] + [2.5] * 200
+        assert dumps(row, default=shorten) == b"[" + b"1.5," * 10 + b"0" + b",2.5" * max(left - 11, 0) + b"]"
+    # only as many items as there were at first
+    row = [1.5] * 10 + [object()] + [2.5] * 10
+    assert dumps(row, default=lengthen) == b"[" + b"1.5," * 10 + b"0" + b",2.5" * 10 + b"]"
+    assert len(row) == 71
+    row = [1.5] * 10 + [object()] + [2.5] * 200
+    assert dumps(row, default=replace) == b"[" + b"1.5," * 10 + b"0" + b",7.5" * 200 + b"]"
+
+
 def test_text_of_every_width_everywhere():
     # values, keys, sorted keys and fragments take different ways
     rng = random.Random(4)
@@ -262,6 +328,507 @@ def test_text_of_every_width_everywhere():
             for o in (0, braced.OPT_SORT_KEYS):
                 with pytest.raises(braced.JSONEncodeError, match="surrogates"):
                     dumps(v, option=o)
+
+
+def test_escapes_everywhere():
+    """Escapes are written 16 bytes at a time and clean text 64, so every length, position and neighbour counts."""
+    def check(s):
+        want = json.dumps(s, ensure_ascii=False).encode()
+        assert dumps({s: s}) == b"{" + want + b":" + want + b"}", s
+        assert dumps([s]) == b"[" + want + b"]", s
+
+    special = [chr(c) for c in range(32)] + ['"', "\\"]
+    for n in [*range(1, 40), *range(60, 70), *range(76, 84), *range(124, 148)]:
+        text = "".join(chr(ord("a") + i % 26) for i in range(n))
+        for i in range(n):
+            # one, of a kind that depends on the position; with two characters, with six, and at both ends
+            check(text[:i] + special[(n + i) % 34] + text[i + 1:])
+            check(text[:i] + "\n" + text[i + 1:])
+            check(text[:i] + "\x01" + text[i + 1:])
+            check('"' + text[:i] + "\\" + text[i:] + "\t")
+        check("\n" * n)
+        check("\x1f" * n)
+    for c in special:
+        for d in special:
+            check("ab" + c + d + "c")
+            check("0123456789abcd" + c + d + "c")
+    rng = random.Random(5)
+    for k in range(20000):
+        check("".join(rng.choices('a\n"\\\x00\x7f ', weights=[rng.choice([1, 10, 100]), 1, 1, 1, rng.choice([0, 0, 1]), 1, 5],
+                                  k=rng.randrange(300))))
+
+
+def test_escapes_among_stored_utf8():
+    """Strings with a stored UTF-8 form are written from that, with the code for long and short ASCII strings."""
+    rng = random.Random(6)
+    special = [chr(c) for c in range(32)] + ['"', "\\"]
+    for n in [*range(1, 70), *range(120, 150)] * 12:
+        chars = rng.choices("a\x7f\u00e9\u07ff\u0800\uffff\U00010000\U0010ffff", weights=[rng.choice([2, 60])] + [1] * 7, k=n)
+        for i in rng.sample(range(n), min(n, rng.choice([0, 1, 1, 2, 9]))):
+            chars[i] = rng.choice(special)
+        s = "".join(chars)
+        want = json.dumps(s, ensure_ascii=False).encode()
+        doc = [s, {s: s}]
+        for _ in range(2):  # the second time, the form is there
+            assert dumps(doc, option=braced.OPT_CACHE_UTF8) == b"[" + want + b",{" + want + b":" + want + b"}]"
+            assert dumps(s) == want
+
+
+@pytest.mark.parametrize("extra", ["", "\u00e9"])
+def test_escapes_in_strings_larger_than_a_segment(extra):
+    """The space for a long string is made for the text without escapes, so it has to grow in the middle."""
+    n = 200_000
+    for s in ("\n\n" + "a" * n, "a" * n + "\n\x01", "\x01" * n, "\n" * n, ("a" * 20 + "\x01") * (n // 20), ("a" * 99 + "\n") * (n // 99)):
+        s += extra
+        want = json.dumps(s, ensure_ascii=False).encode()
+        for _ in range(2):
+            assert dumps([s, s], option=braced.OPT_CACHE_UTF8) == b"[" + want + b"," + want + b"]"
+
+
+def test_escapes_at_the_end_of_the_output_segment():
+    """Every write checks its space: the first segment has 16 KB, and an escape makes the text up to six times as long."""
+    texts = ["\n" * 5, "a" * 11 + '"', "\x01" * 16, "\x01" * 100, "b" * 70 + "\n" + "c" * 90, "\\" * 100, "d" * 40 + "\x02" * 40]
+    wants = [json.dumps(t).encode() for t in texts]
+    for t, want in zip(texts, wants):
+        for free in range(len(want) + 130):
+            fill = "x" * (16 * 1024 - free - 5)
+            assert dumps([fill, t, 1]) == b'["' + fill.encode() + b'",' + want + b",1]"
+            # UTF-8 that was stored in the string takes another way
+            t8 = t + "\u00e9"
+            assert dumps([fill, t8], option=braced.OPT_CACHE_UTF8) == dumps([fill, t8]) == json.dumps(
+                [fill, t8], ensure_ascii=False, separators=(",", ":")).encode()
+
+
+def _dicts():
+    """Dicts in all forms that CPython stores them in."""
+    class Plain:
+        pass
+
+    class Str(str):
+        pass
+
+    class Sub(dict):
+        pass
+
+    for n in (1, 2, 5, 6, 10, 11, 127, 128, 129, 300, 70_000):
+        yield {"key %d" % i: i for i in range(n)}
+        yield Sub({"key %d" % i: i for i in range(n)})
+        # with entries deleted: the first, the last, some, all but one
+        for keep in (lambda i: i, lambda i: i < n - 1, lambda i: i % 3, lambda i: i == n // 2):
+            d = {"key %d" % i: i for i in range(n)}
+            for i in range(n):
+                if not keep(i):
+                    del d["key %d" % i]
+            yield d
+            yield dict(d)
+            yield {**d, "more": None}
+    # keys that are not exactly str, which change the form of the table, and stay no longer
+    yield {Str("a"): 1, "b": 2}
+    d = {"a": 1, "b": 2, 3: 4}
+    del d[3]
+    yield d
+    # attributes of instances share their keys, also in another order and with some missing
+    for names in ("abc", "cab", "ab", "b", "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"):
+        o = Plain()
+        for name in names:
+            setattr(o, name, name)
+        yield vars(o)
+        yield dict(vars(o))
+        delattr(o, names[0])
+        yield vars(o)
+    # what loads builds, and dicts that were something else before
+    yield from braced.loads(b'[{"a":1,"b":[2]},{"a":1,"b":[2]},{"a":1,"b":[2]},{"a":{"a":1,"b":{}}}]')
+    for n in (1, 30, 31, 85, 86, 300):  # it has several ways to build them, depending on the size
+        for _ in range(3):
+            yield from braced.loads(json.dumps([{"key %d" % i: [i] for i in range(n)}] * 3))
+    d = {"key %d" % i: i for i in range(100)}
+    d.clear()
+    yield d
+    d["a"] = 1
+    yield d
+    del d["a"]
+    yield d
+    d = {"key %d" % i: i for i in range(100)}
+    for i in range(100):
+        del d["key %d" % i]
+    yield d
+    yield collections.OrderedDict(b=1, a=2)
+    yield collections.defaultdict(int, a=1)
+    yield vars(braced)["__builtins__"] and {k: None for k in vars(braced)}
+    if sys.version_info >= (3, 15):
+        yield frozendict(a=1, b=[2])  # noqa: F821
+        yield frozendict()  # noqa: F821
+        yield frozendict({1: 2})  # noqa: F821
+        yield frozendict({"key %d" % i: [i] for i in range(70_000)})  # noqa: F821
+
+
+def test_dicts_in_all_forms():
+    for d in _dicts():
+        for option in (0, braced.OPT_INDENT_2, braced.OPT_SORT_KEYS, braced.OPT_NON_STR_KEYS):
+            if any(type(k) is not str for k in d) and option != braced.OPT_NON_STR_KEYS:
+                with pytest.raises(braced.JSONEncodeError, match="^Dict key must be str$"):
+                    dumps(d, option=option)
+                continue
+            style = {"indent": 2} if option == braced.OPT_INDENT_2 else {"separators": (",", ":")}
+            # `json` does not know frozendict
+            want = json.dumps(dict(d), ensure_ascii=False, sort_keys=option == braced.OPT_SORT_KEYS, **style).encode()
+            assert dumps(d, option=option) == want
+            if option != braced.OPT_INDENT_2:
+                assert dumps([d, {"x": d, "y": 1}], option=option) == b"[" + want + b',{"x":' + want + b',"y":1}]'
+
+
+def test_order_of_ordered_dicts():
+    """As in orjson: the order of the dict itself, which `move_to_end` does not change."""
+    d = collections.OrderedDict(a=1, b=2, c=3)
+    d.move_to_end("a")
+    assert dumps(d) == b'{"a":1,"b":2,"c":3}'
+
+
+def test_dataclass_with_a_dict_of_its_own():
+    """Usually the instances of a class share the keys of their dicts."""
+    Data = dataclasses.make_dataclass("Data", ["a", "_b", "c"])
+    d = Data(1, 2, 3)
+    assert dumps(d) == b'{"a":1,"c":3}'
+    d.__dict__ = {"_b": 0, "a": [1], "_x": 0, "c": {"d": d.c}, "_y": 0}
+    for option in (0, braced.OPT_SORT_KEYS, braced.OPT_NON_STR_KEYS):
+        assert dumps([d, d], option=option) == b'[{"a":[1],"c":{"d":3}},{"a":[1],"c":{"d":3}}]'
+
+
+def test_dataclasses_with_shared_keys():
+    """The dict of an instance has only values; keys and their order are somewhere else."""
+    for n in (0, 1, 2, 5, 28, 29, 30, 31, 40):  # more than 30 are not shared
+        names = [f"{'_' if i % 7 == 3 else ''}field{i}" for i in range(n)]
+        Data = dataclasses.make_dataclass("Data", names)
+        first = Data(*range(n))
+        for change in ("nothing", "other order", "deleted", "added", "values", "general",
+                       "again", "copied", "detached", "all private"):
+            d = Data(*range(n))
+            if change == "other order":
+                d = Data.__new__(Data)
+                for name in reversed(names):
+                    setattr(d, name, [name])
+            elif change == "deleted":
+                for name in names[::3]:
+                    delattr(d, name)
+            elif change == "added":
+                for i in range(3):
+                    setattr(d, f"extra{i}", {"é": i})
+                    setattr(d, f"_extra{i}", i)
+            elif change == "values":
+                for name in names:
+                    setattr(d, name, vars(first))
+            elif change == "general":
+                vars(d)[1.5] = 1
+                del vars(d)[1.5]
+            elif change == "again":
+                for name in names[::2]:
+                    value = getattr(d, name)
+                    delattr(d, name)
+                    setattr(d, name, [value])
+            elif change == "copied":
+                d.__dict__ = vars(d).copy()
+            elif change == "detached":
+                values = vars(d)
+                d = Data.__new__(Data)
+                d.__dict__ = values
+                del values
+            elif change == "all private":
+                for name in names:
+                    delattr(d, name)
+                    setattr(d, f"_{name}", 1)
+            for option in (0, braced.OPT_NON_STR_KEYS, braced.OPT_INDENT_2, braced.OPT_STRICT_INTEGER,
+                           braced.OPT_SORT_KEYS):
+                def in_order(value):  # OPT_SORT_KEYS is for dicts only: fields keep their order
+                    if option != braced.OPT_SORT_KEYS or not isinstance(value, dict):
+                        return value
+                    return {k: in_order(value[k]) for k in sorted(value)}
+
+                def fields(instance):
+                    return {k: in_order(v) for k, v in vars(instance).items() if not k.startswith("_")}
+
+                style = {"indent": 2} if option == braced.OPT_INDENT_2 else {"separators": (",", ":")}
+                for doc, like in ((d, fields(d)), ([d, first, vars(d)], [fields(d), fields(first), in_order(vars(d))])):
+                    got = dumps(doc, option=option)
+                    if option == braced.OPT_INDENT_2 and names and not fields(d):  # has a line for no fields
+                        assert json.loads(got) == json.loads(json.dumps(like))
+                    else:
+                        assert got == json.dumps(like, ensure_ascii=False, **style).encode()
+
+
+def classes_with_fields():
+    """Dataclasses whose instances are written in different ways, with a function that makes an instance."""
+    Plain = dataclasses.make_dataclass("Plain", ["a", "_b", "c"])
+    Slots = dataclasses.make_dataclass("Slots", ["a", "_b", "c"], slots=True)
+    Empty = dataclasses.make_dataclass("Empty", [], slots=True)
+
+    @dataclasses.dataclass
+    class Mixed:
+        __slots__ = ("a", "c")
+        a: object
+        kind: typing.ClassVar[int] = 5
+        given: dataclasses.InitVar[int]
+        c: object
+
+        def __post_init__(self, given):
+            pass
+
+    @dataclasses.dataclass
+    class SlotsAndDict(Plain):
+        __slots__ = ("d",)
+        d: object
+
+    @dataclasses.dataclass
+    class Property:
+        __slots__ = ("a", "c")
+        a: object
+        c: object
+
+        @property
+        def __dict__(self):
+            if self.a == "no dict":
+                raise AttributeError
+            return {"a": 1, "_b": 2}
+
+    @dataclasses.dataclass
+    class Getattr:
+        __slots__ = ("a", "c")
+        a: object
+        c: object
+
+        def __getattr__(self, name):
+            if name == "__dict__" and self.a == "no dict":
+                return {"from": "getattr"}
+            raise AttributeError(name)
+
+    # Without `__slots__` in the class, the attribute `__dict__` decides.
+    del Property.__slots__, Getattr.__slots__
+    three = lambda cls: lambda v: cls(v, 2, v)
+    two = lambda cls: lambda v: cls(v, v)
+    return [
+        three(Plain), three(Slots), lambda v: Empty(), three(Mixed), lambda v: SlotsAndDict(v, 2, v, v),
+        two(Property), two(Getattr), three(dataclasses.make_dataclass("Other", ["a", "_b", "e"], slots=True)),
+    ]  # fmt: skip
+
+
+def test_what_is_known_about_a_class_is_not_used_for_another():
+    """`dumps` remembers how it wrote the instances of a class. Alone in a call, nothing is remembered yet."""
+    makers = classes_with_fields()
+    values = [1, "no dict", None, *(make(1) for make in makers), [make("no dict") for make in makers]]
+    r = random.Random(5)
+    for n in (1, 2, 3, 5, 8):
+        for _ in range(40):
+            some = r.sample(makers, n)
+            docs = [r.choice(some)(r.choice(values)) for _ in range(12)]
+            assert dumps(docs) == b"[%s]" % b",".join(map(dumps, docs))
+            kept = [dumps(d, option=braced.OPT_PASSTHROUGH_DATACLASS, default=lambda o: 7) for d in docs]
+            assert dumps(docs, option=braced.OPT_PASSTHROUGH_DATACLASS, default=lambda o: 7) == b"[%s]" % b",".join(kept)
+    assert [dumps(make(1)) for make in makers] == [
+        b'{"a":1,"c":1}', b'{"a":1,"c":1}', b"{}", b'{"a":1,"c":1}', b'{"a":1,"c":1,"d":1}',
+        b'{"a":1}', b'{"a":1,"c":1}', b'{"a":1,"e":1}',
+    ]  # fmt: skip
+    assert dumps([make("no dict") for make in makers[5:7]]) == b'[{"a":"no dict","c":"no dict"},{"from":"getattr"}]'
+
+
+@pytest.mark.parametrize("slots", [False, True])
+@pytest.mark.parametrize("where", ["class", "base"])
+def test_class_that_changes_during_the_call(slots, where):
+    other = dataclasses.fields(dataclasses.make_dataclass("O", ["b"]))[0]
+
+    def remove(cls):
+        del cls.__dataclass_fields__
+
+    def by_field(cls):  # the fields decide as soon as the class itself has `__slots__`
+        cls.__slots__ = ()
+        cls.__dataclass_fields__ = {"b": other}
+
+    def no_field(cls):
+        cls.__slots__ = ()
+        cls.__dataclass_fields__ = {"a": dataclasses.make_dataclass("O", [("a", typing.ClassVar[int])]).__dataclass_fields__["a"]}
+
+    def with_dict(cls):
+        if "__slots__" in vars(cls):
+            del cls.__slots__
+        cls.__getattribute__ = lambda self, name: {"new": 1} if name == "__dict__" else object.__getattribute__(self, name)
+
+    for change in (remove, by_field, no_field, with_dict):
+        for before in (1, 3):
+
+            def make():
+                Base = dataclasses.make_dataclass("Base", ["a", "b"], slots=slots)
+                return Base if where == "class" else dataclasses.make_dataclass("Data", [], bases=(Base,), slots=slots)
+
+            def default(o):
+                if type(o) is object:
+                    change(Data.__mro__[0 if where == "class" else 1])
+                    return None
+                return "default"
+
+            Data = make()
+            docs = [Data(1, 2) for _ in range(before)] + [object()] + [Data(1, 2), Data(3, 4)]
+            got = json.loads(dumps(docs, default=default))
+            # The class has changed by now, and a new call knows nothing about it.
+            assert got[before + 1 :] == [json.loads(dumps(d, default=default)) for d in docs[before + 1 :]], change
+            Data = make()
+            docs = [Data(1, 2) for _ in range(before)]
+            assert got[:before] == [json.loads(dumps(d, default=default)) for d in docs]
+
+
+@pytest.mark.parametrize("error", [AttributeError, ValueError])
+def test_dataclass_with_a_dict_that_cannot_be_read(error):
+    def fail(self):
+        raise error
+
+    Data = dataclasses.make_dataclass("Data", ["a"], namespace={"__dict__": property(fail)})
+    d = Data(1)
+    assert dumps([d, 2, d, d]) == b'[{"a":1},2,{"a":1},{"a":1}]'
+
+
+def test_dataclass_without_dict_whose_attribute_fails():
+    """Like no `__dict__`, and nobody is told about the exception."""
+
+    @dataclasses.dataclass
+    class Data:
+        __slots__ = ("a",)
+        a: int
+
+        @property
+        def __dict__(self):
+            calls.append(self.a)
+            raise ValueError
+
+    calls, reported = [], []
+    hook, sys.unraisablehook = sys.unraisablehook, reported.append
+    try:
+        assert dumps([Data(1), Data(2)]) == b'[{"a":1},{"a":2}]'
+    finally:
+        sys.unraisablehook = hook
+    assert (calls, reported) == ([1, 2], [])
+
+
+@pytest.mark.parametrize("slots", [False, True])
+def test_dataclass_that_becomes_an_enum(slots):
+    """Another metaclass is the one change of a class that its version does not show."""
+
+    class Meta(type):
+        pass
+
+    def make():
+        ns = {"__annotations__": {"a": int, "value": int}, **({"__slots__": ("a", "value")} if slots else {})}
+        return dataclasses.dataclass(Meta("Data", (), ns))
+
+    def default(o):
+        Data.__class__ = enum.EnumMeta
+        return None
+
+    Data = make()
+    try:
+        Data.__class__ = enum.EnumMeta
+    except TypeError:
+        pytest.skip("not possible in this Python version")
+    Data = make()
+    docs = [Data(1, 2), Data(3, 4), object(), Data(5, 6), Data(7, 8)]
+    assert dumps(docs, default=default) == b'[{"a":1,"value":2},{"a":3,"value":4},null,6,8]'
+
+
+def test_fields_that_differ_between_instances():
+    """Only the class can say that an object is a dataclass instance, but the fields are looked up in the instance."""
+    regular = dataclasses.make_dataclass("O", ["a"]).__dataclass_fields__["a"]
+    other = dataclasses.make_dataclass("O", [("a", typing.ClassVar[int])]).__dataclass_fields__["a"]
+
+    class Fields:
+        def __get__(self, instance, owner):
+            return {"a": instance.kind} if instance else {}
+
+    @dataclasses.dataclass
+    class Data:
+        __slots__ = ("a", "kind")
+        a: int
+        kind: object
+
+    Data.__dataclass_fields__ = Fields()
+    docs = [Data(1, regular), Data(2, other), Data(3, regular), Data(4, regular), Data(5, other)]
+    for some in (docs, docs[1:], docs[2:]):
+        assert dumps(some) == b"[%s]" % b",".join(b"{}" if d.kind is other else b'{"a":%d}' % d.a for d in some)
+
+
+def test_field_whose_type_changes_during_the_call():
+    Data = dataclasses.make_dataclass("Data", ["a", "b"], slots=True)
+    class_var = dataclasses.make_dataclass("O", [("a", typing.ClassVar[int])]).__dataclass_fields__["a"]._field_type
+
+    def default(o):
+        Data.__dataclass_fields__["a"]._field_type = class_var
+
+    docs = [Data(1, 2), Data(1, 2), object(), Data(1, 2)]
+    assert dumps(docs, default=default) == b'[{"a":1,"b":2},{"a":1,"b":2},null,{"b":2}]'
+
+
+def test_class_that_changed_often():
+    """CPython gives a class only a limited number of versions, and then none."""
+    for slots in (False, True):
+        Data = dataclasses.make_dataclass("Data", ["a"], slots=slots)
+        d = Data(1)
+        for i in range(3000):
+            Data.x = i
+            d.x
+        assert dumps([d, d, d]) == b'[{"a":1},{"a":1},{"a":1}]'
+        fields = Data.__dataclass_fields__
+        del Data.__dataclass_fields__
+        assert dumps([d, d], default=lambda o: 1) == b"[1,1]"
+        Data.__dataclass_fields__ = fields
+        docs = [d, d, object(), d]
+
+        def default(o):
+            if type(o) is object:
+                del Data.__dataclass_fields__
+            return 1
+
+        assert dumps(docs, default=default) == b'[{"a":1},{"a":1},1,1]'
+
+
+def test_class_that_changes_while_its_fields_are_looked_up():
+    """The instance is still written as a dataclass, the next one is not."""
+
+    @dataclasses.dataclass
+    class Data:
+        a: int
+
+        @property
+        def __dict__(self):
+            if "__dataclass_fields__" in vars(Data):
+                del Data.__dataclass_fields__
+                self.a  # gives the changed class a version
+            return {"b": 1}
+
+    Data.a = 5
+    d = Data.__new__(Data)
+    assert dumps([d, d, d], default=lambda o: "default") == b'[{"b":1},"default","default"]'
+
+
+@pytest.mark.parametrize("base,value,key", [(str, "k", b'"k"'), (int, 7, b'"7"')])
+def test_dataclass_that_is_a_subclass_of_a_json_type(base, value, key):
+    """With OPT_PASSTHROUGH_SUBCLASS an instance is a dataclass as a value, but a str or an int as a key."""
+
+    @dataclasses.dataclass(eq=False)
+    class Data(base):
+        a: int = 1
+
+        def __new__(cls, *args):
+            return super().__new__(cls, value)
+
+    d = Data()
+    as_value, as_key = b'{"a":1}', b"{" + key + b":0}"
+    for option in (braced.OPT_PASSTHROUGH_SUBCLASS, braced.OPT_PASSTHROUGH_SUBCLASS | braced.OPT_INDENT_2):
+        for doc, parts in [([d, {d: 0}, d, {d: 0}], [as_value, as_key] * 2), ([{d: 0}, d, {d: 0}], [as_key, as_value, as_key])]:
+            out = dumps(doc, option=option | braced.OPT_NON_STR_KEYS)
+            assert json.loads(out) == json.loads(b"[" + b",".join(parts) + b"]")
+    plain = json.dumps(value).encode()
+    assert dumps([d, {d: 0}, d], option=braced.OPT_NON_STR_KEYS) == b"[" + b",".join([plain, as_key, plain]) + b"]"
+
+
+def test_dicts_in_all_forms_without_private_structures():
+    code = "import test_dumps_rs as t; t.test_dicts_in_all_forms(); t.test_dataclasses_with_shared_keys()"
+    env = {**os.environ, "BRACED_SAFE_OBJECTS": "1", "PYTHONPATH": os.pathsep.join(sys.path)}
+    subprocess.run([sys.executable, "-c", code], env=env, check=True)
 
 
 def test_every_kind_next_to_every_other():
@@ -459,6 +1026,73 @@ def test_random_documents_like_orjson():
         assert dumps(doc, option=option | CACHE, default=default) == ours
         assert dumps(doc, option=option, default=default) == ours
         assert orjson.dumps(doc, option=option, default=default) == ours
+
+
+def test_lists_of_constants():
+    """A list of four or more items that begins with None, True or False has a loop of its own, up to the first item of
+    another kind."""
+    rng = random.Random(9)
+    constants = [None, True, False]
+    others = [0, 1, -1, 2**64 - 1, 1.5, 0.0, float("nan"), "a", "\u00e9", [], {}, [True, None], [False] * 5, {"a": None}, (True, False)]
+
+    def check(row):
+        items = b"[" + b",".join(dumps(x) for x in row) + b"]"
+        assert dumps(row) == items, row
+        assert dumps([row, row]) == b"[" + items + b"," + items + b"]"
+        assert dumps({"a": row, "b": row}) == b'{"a":' + items + b',"b":' + items + b"}"
+
+    for n in [*range(1, 12), 100]:
+        for x in constants:
+            assert dumps([x] * n) == json.dumps([x] * n, separators=(",", ":")).encode()
+        for i in range(n):
+            for other in others:
+                row = [rng.choice(constants) for _ in range(n)]
+                row[i] = other
+                check(row)
+    for _ in range(2000):
+        check([rng.choice(rng.choice((constants, constants, others))) for _ in range(rng.randrange(30))])
+    row = [True, None, False] * 3
+    assert dumps(row, option=braced.OPT_INDENT_2) == json.dumps(row, indent=2).encode()
+
+
+def test_lists_of_constants_at_the_end_of_the_output():
+    """Every item checks the space for itself."""
+    for n in range(16000, 16800, 7):
+        row = [False, None, True] * 100
+        assert dumps({"x" * n: row}) == b'{"' + b"x" * n + b'":[' + b",".join([b"false,null,true"] * 100) + b"]}"
+
+
+def test_lists_of_constants_at_the_depth_limit():
+    def nested(depth):
+        row = [True] * 5
+        for _ in range(depth - 1):
+            row = [row]
+        return row
+
+    assert dumps(nested(254)) == b"[" * 254 + b"true,true,true,true,true" + b"]" * 254
+    # each of them gives its level back
+    assert dumps([[None] * 4] * 1000) == b"[" + b",".join([b"[null,null,null,null]"] * 1000) + b"]"
+    assert dumps([[None] * 4 + [1]] * 1000) == b"[" + b",".join([b"[null,null,null,null,1]"] * 1000) + b"]"
+    with pytest.raises(TypeError):
+        dumps(nested(255))
+
+
+def test_a_list_of_constants_that_changes():
+    """The loop for constants hands over to the general one, which looks at the list again after each callback."""
+    for left in (0, 5, 6, 8, 30):
+        row = [True] * 5 + [object()] + [None] * 100
+
+        def shorten(_):
+            del row[left:]  # noqa: B023
+            return 0
+        assert dumps(row, default=shorten) == b"[" + b"true," * 5 + b"0" + b",null" * max(left - 6, 0) + b"]"
+
+    row = [True] * 5 + [object()] + [None] * 5
+
+    def lengthen(_):
+        row.extend([False] * 50)
+        return 0
+    assert dumps(row, default=lengthen) == b"[" + b"true," * 5 + b"0" + b",null" * 5 + b"]"
 
 
 def test_output_of_changing_size():

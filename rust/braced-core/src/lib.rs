@@ -28,7 +28,7 @@ use braced_tables::Aligned;
 #[doc(hidden)]
 pub mod testing {
     pub use crate::decimals::decimal;
-    pub use crate::float::{MAX_FLOAT, put_f32, put_f64};
+    pub use crate::float::{MAX_FLOAT, forms, put_f32, put_f64, put_float};
     pub use crate::int::{MAX_INT, put_i64, put_u64, put_u64_large};
     pub use crate::out::{Fail, Free, Memory, Out, Output, Step};
     pub use crate::string::utf8 as w_str;
@@ -59,10 +59,7 @@ pub mod testing {
     }
     #[inline(always)]
     pub fn w_float<'b, M: Memory>(out: &mut Out<'b, M>, free: Free<'b>, v: f64, pre: u8) -> Step<'b> {
-        Ok(token!(out, free, 1 + MAX_FLOAT, |t| {
-            t[0] = pre;
-            put_f64(t, 1, v)
-        }))
+        Ok(token!(out, free, 1 + MAX_FLOAT, |t| put_float(t, pre, v)))
     }
     #[inline(always)]
     pub fn w_const<'b, M: Memory>(out: &mut Out<'b, M>, free: Free<'b>, i: u8, pre: u8) -> Step<'b> {

@@ -23,6 +23,8 @@ def default(o): return {"d": ["x" * 2000, 1.5]}
 def bad_default(o): raise ValueError
 docs = [
     (["a" * 100] * 400, {}),
+    ({"a" * 16300: [None] * 9000}, {}),
+    (["a" * 16300] + [1.5] * 9000, {}),
     ([("\\x00" * 700), "\\u65e5" * 5000, "\\xe9\\U0001f680" * 900], {}),
     ({str(i): {str(j): [i, j] for j in range(30)} for i in range(30)}, {"option": OPT_SORT_KEYS}),
     ({str(i): {str(j): [i, j] for j in range(9)} for i in range(30)}, {"option": OPT_INDENT_2}),
@@ -107,7 +109,7 @@ same = lambda doc: lambda: doc
 docs = [
     (same([1, 2]), {}), (same(["x" * 100] * 4000), {}), (same([C(), C()]), {"default": nested}),
     (same(C()), {}), (same(Long()), {}), (same(datetime.datetime(2000, 1, 1, tzinfo=Offset())), {}),
-    (same(d), {}), (same(S("x")), {}), (same(uuid.UUID(int=5)), {}),
+    (same([d, D(2), S("x"), S("y")]), {}), (same(uuid.UUID(int=5)), {}),
 ]
 if sys.version_info < (3, 12):
     import enum
