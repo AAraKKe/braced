@@ -215,8 +215,9 @@ BR_INLINE uint64_t br_eisel_lemire_small(uint64_t w, unsigned nf)
     const unsigned shift = upper + 9;
     uint64_t m = hi >> shift;
     const int e = ((-217706 * (int)nf) >> 16) + 63 + 1023 + (int)upper - lz;
-    /* lo <= 1 and (m & 3) == 1 in one branch, for the same reason. */
-    if (BR_UNLIKELY(((lo >> 1) | ((m & 3) ^ 1)) == 0) && nf <= 4 && (m << shift) == hi) {
+    /* Where short numbers come here, lo <= 1 and (m & 3) == 1 in one branch, for the same reason. */
+    if ((BR_DIVIDE ? BR_UNLIKELY(lo <= 1) && (m & 3) == 1 : BR_UNLIKELY(((lo >> 1) | ((m & 3) ^ 1)) == 0)) && nf <= 4
+        && (m << shift) == hi) {
         m &= ~1ULL;
     }
     m = (m + 1) >> 1;
