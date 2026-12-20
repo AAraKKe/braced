@@ -229,6 +229,32 @@ evaluate the same offsets from the headers of the target Python, and the build f
 [`layout.rs`](../rust/braced-py/src/layout.rs). The C compiler checks the declared functions as well. What it
 cannot evaluate is compared at import, and a difference raises `ImportError`.
 
+The tables with the entries of dicts are the only private structures among them. `PyDict_Next`, the exported function
+for reading it, costs more than writing a short key. So entries are read directly if the table is of the kind for
+keys that are exactly `str` and if the feature `dict` of [`loads`](#fast-objects) is on: the same structure, with the
+same tests and switches. In addition, both ways are compared on one dict at import. `braced._dumps_rs.fast_dicts` says
+whether this is on. All other dicts, and all dicts on Python 3.10, are read with `PyDict_Next`.
+
+The instances of a class usually share the table with their keys, and each has only an array of values and the order in
+which they were added. Since 3.13 these are read directly, too, with a second comparison at import, and
+`braced._dumps_rs.fast_attributes` says whether that is on. Before 3.13 they are read with `PyDict_Next`, and so are
+dicts that share their keys with `OPT_INDENT_2` or `OPT_STRICT_INTEGER`, which the fast loop does not handle. The
+`__dict__` of a dataclass instance goes through the same loop as any dict, with an additional test for private names,
+and is read directly with these options, too.
+
+### Dataclasses
+
+To find out that an object is a dataclass instance, and whether its `__dict__` or the fields of its class decide what is
+written, takes several lookups. `dumps` remembers the answer for a few types until the end of the call. An answer counts
+only for the same type with the same `tp_version_tag`. CPython takes this number away from a type when an attribute of
+the type or of one of its bases changes, or the bases themselves, and does not give it to a type again. So Python code
+that runs in the middle of a call cannot make an answer wrong. The metaclass is tested each time, because the number stays
+the same when it changes. What belongs to an instance is never remembered, nor is the content of `__dataclass_fields__`.
+Neither are subclasses of `str`, `int`, `list` and `dict`: whether they count as dataclasses depends on the options.
+
+Python 3.10 starts again at the first number after 2<sup>32</sup> of them. That many changes do not happen between two
+objects of one call in practice: they would take minutes.
+
 ### Depth, stack and panics
 
 Containers may nest 254 levels deep. Before callbacks and at intervals during the descent, the code compares

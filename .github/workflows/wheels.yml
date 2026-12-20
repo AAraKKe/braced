@@ -6,7 +6,7 @@ on:
   workflow_call:
     inputs:
       platforms:
-        description: linux, linux-macos or all
+        description: linux, linux-macos, windows or all
         type: string
         default: all
 
@@ -32,9 +32,6 @@ jobs:
     needs: plan
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.runner }}
-    # Windows is not ported yet (compiler flags, pthread and GCC builtins in csrc/, the compiler
-    # call in rust/braced-py/build.rs). Until then that job may fail.
-    continue-on-error: ${{ matrix.experimental }}
     timeout-minutes: 120
     strategy:
       fail-fast: false

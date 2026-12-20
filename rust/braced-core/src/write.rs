@@ -66,16 +66,27 @@ struct State<'b, 'h, H: Host> {
     order: Vec<Order>,
     /// Stack of key texts, see [`Key::Text`].
     texts: Vec<u8>,
+    /// For the rest of a list in [`State::fast_list`]: how many items to write, and how many of them are written.
+    rest: (usize, usize),
 }
 
 /// Options that `FAST` code does not look at.
 const SLOW: u32 = flag::INDENT_2 | flag::STRICT_INTEGER;
+
+/// From this length on, a list with two floats in a row is worth the call of [`State::floats`].
+const FLOATS: usize = 8;
 
 /// Where a leaf is written: in the fast loops, which have their own copies of what is frequent
 /// there, or anywhere else. Long strings are mostly values in dicts, and floats are in lists.
 const LIST: u8 = 0;
 const DICT: u8 = 1;
 const ANY: u8 = 2;
+
+/// Which dict is written: any, but with a fast loop only for the usual ones, which do not share their keys; one that
+/// does; or the `__dict__` of a dataclass instance, whose private names are left out.
+const ANY_DICT: u8 = 0;
+const SHARED: u8 = 1;
+const CLASS: u8 = 2;
 
 struct Sink<'b, H: Host> {
     out: Out<'b, H::Memory>,
@@ -146,7 +157,8 @@ fn run<H: Host>(
 ) -> Result<(), Fail> {
     let (out, free) = storage.start();
     let sink = Sink::<H> { out, error, flags, depth: 0, uncached: Vec::new() };
-    let mut s = State { host, sink, default_calls: 0, enums: 0, entries: Vec::new(), order: Vec::new(), texts: Vec::new() };
+    let (entries, order, texts) = (Vec::new(), Vec::new(), Vec::new());
+    let mut s = State { host, sink, default_calls: 0, enums: 0, entries, order, texts, rest: (0, 0) };
     let mut r = s.held(free, root, b' ');
     if flags & flag::APPEND_NEWLINE != 0 {
         r = r.and_then(|free| s.sink.byte(free, b'\n'));
@@ -292,20 +304,13 @@ impl<'b, H: Host> Sink<'b, H> {
                 t[0] = pre;
                 put_i64(t, 1, v)
             }),
-            Value::Const(i) => token!(out, free, 9, |t| {
-                t[0] = pre;
-                t[1..].copy_from_slice(&CONSTS[(i & 3) as usize]);
-                5 + (i >> 1) as usize
-            }),
+            Value::Const(i) => token!(out, free, 9, |t| put_const(t, pre, i)),
             Value::Float(v) if IN != LIST => token!(out, free, 1 + MAX_FLOAT, |t| {
                 let [p, t @ ..] = t;
                 *p = pre;
                 1 + float(t, v)
             }),
-            Value::Float(v) => token!(out, free, 1 + MAX_FLOAT, |t| {
-                t[0] = pre;
-                put_float(t, 1, v)
-            }),
+            Value::Float(v) => token!(out, free, 1 + MAX_FLOAT, |t| put_float(t, pre, v)),
             Value::Empty(text) => {
                 if self.depth >= MAX_DEPTH {
                     return self.fail(Error::Depth);
@@ -410,6 +415,15 @@ impl<'b, H: Host> Sink<'b, H> {
     }
 }
 
+/// Writes `pre` and `None`, `True` or `False` ([`Value::Const`]), and returns the length.
+#[inline(always)]
+fn put_const(t: &mut [u8; 9], pre: u8, i: u32) -> usize {
+    let i = (i & 3) as usize;
+    t[0] = pre;
+    t[1..].copy_from_slice(&CONSTS[i]);
+    5 + (i >> 1)
+}
+
 static CONSTS: Aligned<[[u8; 8]; 4]> = Aligned([*b"null\0\0\0\0", *b"true\0\0\0\0", *b"false\0\0\0", [0; 8]]);
 
 impl<'b, H: Host> State<'b, '_, H> {
@@ -436,13 +450,20 @@ impl<'b, H: Host> State<'b, '_, H> {
         Ok((free, Some(nested)))
     }
 
-    /// Writes a nested value and gives up the reference to it. May run foreign code.
+    /// Writes a nested value and gives up the reference to it. May run foreign code. `LOOK`: whether a list of
+    /// containers has the loop that is made for it.
     #[inline(always)]
-    fn descend<const FAST: bool>(&mut self, free: Free<'b>, v: Nested<H>, pre: u8) -> Step<'b> {
+    fn descend<const FAST: bool, const LOOK: bool>(&mut self, free: Free<'b>, v: Nested<H>, pre: u8) -> Step<'b> {
         match v {
             Nested::List(h) => {
                 let r = if FAST {
-                    self.fast_list(free, &h, pre)
+                    if LOOK && self.starts_with_container(&h) {
+                        self.list_of_containers(free, &h, pre)
+                    } else if LOOK && self.starts_with_constant(&h) {
+                        self.list_of_constants(free, &h, pre)
+                    } else {
+                        self.fast_list::<false>(free, &h, pre)
+                    }
                 } else {
                     self.sequence(free, Sequence::List(&h), pre)
                 };
@@ -452,8 +473,10 @@ impl<'b, H: Host> State<'b, '_, H> {
             Nested::Dict(h) => {
                 let r = if self.sink.flags & (flag::SORT_KEYS | flag::NON_STR_KEYS) != 0 {
                     self.dict_by_entries(free, &h, pre)
+                } else if FAST && self.host.dict_shared(&h).is_some() {
+                    self.dict::<FAST, SHARED>(free, &h, pre)
                 } else {
-                    self.dict::<FAST>(free, &h, pre, false)
+                    self.dict::<FAST, ANY_DICT>(free, &h, pre)
                 };
                 self.host.release(h);
                 r
@@ -491,9 +514,9 @@ impl<'b, H: Host> State<'b, '_, H> {
     #[inline(never)]
     fn descend_any(&mut self, free: Free<'b>, v: Nested<H>, pre: u8) -> Step<'b> {
         if self.sink.flags & SLOW == 0 {
-            self.descend::<true>(free, v, pre)
+            self.descend::<true, true>(free, v, pre)
         } else {
-            self.descend::<false>(free, v, pre)
+            self.descend::<false, false>(free, v, pre)
         }
     }
 
@@ -551,18 +574,59 @@ impl<'b, H: Host> State<'b, '_, H> {
         }
     }
 
+    /// Writes `x`, the item before `items[i]`, and all floats that follow without another item between them. Returns the
+    /// place in the output; the index after the last one is in `end`. (Three values would be returned in memory, and
+    /// what follows would wait for it.)
+    ///
+    /// Each is read before the one in front of it is written: on Intel's processors, reading after that takes longer.
+    #[inline(never)]
+    fn floats(
+        host: &H,
+        sink: &mut Sink<'b, H>,
+        mut free: Free<'b>,
+        items: &[Option<H::Ref<'_, Any>>],
+        mut i: usize,
+        mut x: f64,
+        mut pre: u8,
+        end: &mut usize,
+    ) -> Step<'b> {
+        loop {
+            let next = items.get(i).and_then(|&r| host.as_float(r?));
+            free = token!(sink.out, free, 1 + MAX_FLOAT, |t| put_float(t, pre, x));
+            pre = b',';
+            let Some(y) = next else {
+                *end = i;
+                return Ok(free);
+            };
+            (x, i) = (y, i + 1);
+        }
+    }
+
     /// At most the initial number of elements is written, so a callback that keeps appending
     /// cannot loop forever; a list that shrinks ends early. Without the options in [`SLOW`].
+    ///
+    /// `REST`: the list is open already, and `State::rest` says where to go on. This is a separate instance because the
+    /// speed of the loop depends on what else is in the function.
     #[inline(never)]
-    fn fast_list(&mut self, mut free: Free<'b>, list: &H::Held<host::List>, pre: u8) -> Step<'b> {
-        let n = self.host.list_len(list);
-        self.enter()?;
-        if n == 0 {
-            self.leave();
-            return self.sink.empty(free, pre, *b"[]");
+    fn fast_list<const REST: bool>(
+        &mut self,
+        mut free: Free<'b>,
+        list: &H::Held<host::List>,
+        pre: u8,
+    ) -> Step<'b> {
+        let (n, mut c, mut i);
+        if REST {
+            ((n, i), c) = (self.rest, pre);
+        } else {
+            n = self.host.list_len(list);
+            self.enter()?;
+            if n == 0 {
+                self.leave();
+                return self.sink.empty(free, pre, *b"[]");
+            }
+            free = self.sink.byte(free, pre)?;
+            (c, i) = (b'[', 0);
         }
-        free = self.sink.byte(free, pre)?;
-        let (mut c, mut i) = (b'[', 0);
         loop {
             // No foreign code runs between leaves, so until then the list needs no second look.
             let items = self.host.list_items(list);
@@ -575,15 +639,117 @@ impl<'b, H: Host> State<'b, '_, H> {
                     }
                     return self.sink.close(free, c, b']');
                 };
-                let (pre, nested) = (c, Self::start::<LIST>(&self.host, &mut self.sink, free, item, c)?);
                 i += 1;
-                c = b',';
-                free = nested.0;
-                if let Some(v) = nested.1 {
-                    break (v, pre);
+                let (host, sink) = (&self.host, &mut self.sink);
+                let nested = match host.value(item) {
+                    Value::List(r) => Nested::List(host.hold(r)),
+                    Value::Dict(r) => Nested::Dict(host.hold(r)),
+                    Value::Tuple(r) => Nested::Tuple(host.hold(r)),
+                    Value::Other => Nested::Other(host.hold(item)),
+                    Value::Float(x)
+                        if n >= FLOATS && items.get(i).is_some_and(|&r| r.is_some_and(|r| host.as_float(r).is_some())) =>
+                    {
+                        let mut end = 0;
+                        free = Self::floats(host, sink, free, items, i, x, c, &mut end)?;
+                        i = end;
+                        c = b',';
+                        continue;
+                    }
+                    leaf => {
+                        free = sink.leaf::<LIST>(host, free, leaf, c)?;
+                        c = b',';
+                        continue;
+                    }
+                };
+                break (nested, c);
+            };
+            c = b',';
+            // More code here would make the loop slower for the items that it is meant for.
+            free = self.descend::<true, false>(free, v, pre)?;
+        }
+    }
+
+    #[inline(always)]
+    fn starts_with_container(&self, list: &H::Held<host::List>) -> bool {
+        match self.host.list_items(list) {
+            &[Some(item), ..] => self.host.container(item).is_some(),
+            _ => false,
+        }
+    }
+
+    /// Not for lists of fewer than four items: the test would cost coordinates more than others could gain.
+    #[inline(always)]
+    fn starts_with_constant(&self, list: &H::Held<host::List>) -> bool {
+        match self.host.list_items(list) {
+            &[Some(item), _, _, _, ..] => self.host.as_const(item).is_some(),
+            _ => false,
+        }
+    }
+
+    /// [`State::fast_list`] for lists of `None`, `True` and `False`. Which one it is cannot be predicted, so nothing
+    /// here branches on it. At the first item of another kind the other function goes on.
+    #[inline(never)]
+    fn list_of_constants(&mut self, mut free: Free<'b>, list: &H::Held<host::List>, pre: u8) -> Step<'b> {
+        let n = self.host.list_len(list);
+        self.enter()?;
+        free = self.sink.byte(free, pre)?;
+        // No foreign code runs here, so the list stays as it is.
+        let items = self.host.list_items(list);
+        let (mut c, mut i) = (b'[', 0);
+        while let Some(&Some(item)) = items.get(i)
+            && let Some(k) = self.host.as_const(item)
+        {
+            free = token!(self.sink.out, free, 9, |t| put_const(t, c, k));
+            (c, i) = (b',', i + 1);
+        }
+        if i == items.len() && i > 0 {
+            self.leave();
+            return self.sink.byte(free, b']');
+        }
+        self.rest = (n, i);
+        self.fast_list::<true>(free, list, c)
+    }
+
+    /// [`State::fast_list`] for lists of lists and dicts. In deeply nested documents and in those with many small lists,
+    /// much of the time is spent between the items. Without the code for other items, the compiler has fewer registers
+    /// to save and fewer constants to prepare, and the test for a list comes first.
+    #[inline(never)]
+    fn list_of_containers(&mut self, mut free: Free<'b>, list: &H::Held<host::List>, pre: u8) -> Step<'b> {
+        let n = self.host.list_len(list);
+        self.enter()?;
+        free = self.sink.byte(free, pre)?;
+        let (mut c, mut i) = (b'[', 0);
+        loop {
+            let items = self.host.list_items(list);
+            let items = items.get(..n).unwrap_or(items);
+            let Some(&Some(item)) = items.get(i) else {
+                self.leave();
+                if c == b',' {
+                    return self.sink.byte(free, b']');
+                }
+                return self.sink.close(free, c, b']');
+            };
+            free = match self.host.container(item) {
+                Some(Value::List(r)) => {
+                    let h = self.host.hold(r);
+                    self.descend::<true, true>(free, Nested::List(h), c)?
+                }
+                Some(Value::Dict(r)) => {
+                    let h = self.host.hold(r);
+                    self.descend::<true, true>(free, Nested::Dict(h), c)?
+                }
+                Some(Value::Empty(text)) => {
+                    if self.sink.depth >= MAX_DEPTH {
+                        return self.sink.fail(Error::Depth);
+                    }
+                    self.sink.empty(free, c, text)?
+                }
+                _ => {
+                    self.rest = (n, i);
+                    return self.fast_list::<true>(free, list, c);
                 }
             };
-            free = self.descend::<true>(free, v, pre)?;
+            (c, i) = (b',', i + 1);
         }
     }
 
@@ -620,18 +786,16 @@ impl<'b, H: Host> State<'b, '_, H> {
         self.sink.close(free, c, b']')
     }
 
-    /// `class`: the dict is the `__dict__` of a dataclass instance, whose private names are left
-    /// out. Not for `FAST`.
+    /// `WHICH` is `ANY_DICT`, `SHARED` or `CLASS`.
     ///
     /// The dict is only ever asked for "the entry after this position", so foreign code may do
     /// what it likes to it. As in Python's own iteration, a change of size is an error.
     #[inline(never)]
-    fn dict<const FAST: bool>(
+    fn dict<const FAST: bool, const WHICH: u8>(
         &mut self,
         mut free: Free<'b>,
         dict: &H::Held<host::Dict>,
         pre: u8,
-        class: bool,
     ) -> Step<'b> {
         let n = self.host.dict_len(dict);
         self.enter()?;
@@ -642,15 +806,17 @@ impl<'b, H: Host> State<'b, '_, H> {
         free = self.sink.byte(free, pre)?;
         let mut c = b'{';
         let mut pos = DictPos::default();
+        // No foreign code runs between leaves, so until then the dict needs no second look.
+        let mut entries = entries::<H, WHICH>(self.host, dict);
         for _ in 0..n {
             let (mut pre, mut colon, nested);
             (pre, colon) = (c, b':');
-            let Some((key, value)) = self.host.dict_next(dict, &mut pos) else { break };
+            let Some((key, value)) = next_entry(self.host, dict, &entries, &mut pos) else { break };
             let key = self.host.value(key);
+            if WHICH == CLASS && is_private(self.host, &key) {
+                continue;
+            }
             if !FAST {
-                if class && is_private(self.host, &key) {
-                    continue;
-                }
                 (free, pre) = self.sink.item(free, c)?;
                 free = self.sink.any_key(&self.host, free, key, pre)?;
                 (free, colon) = self.sink.colon(free)?;
@@ -663,10 +829,11 @@ impl<'b, H: Host> State<'b, '_, H> {
                 Self::start::<ANY>(&self.host, &mut self.sink, free, value, colon)?
             };
             if let Some(v) = nested {
-                free = if FAST { self.descend::<true>(free, v, colon)? } else { self.descend_any(free, v, colon)? };
+                free = if FAST { self.descend::<true, true>(free, v, colon)? } else { self.descend_any(free, v, colon)? };
                 if self.host.dict_len(dict) != n {
                     return self.sink.fail(Error::DictResized);
                 }
+                entries = self::entries::<H, WHICH>(self.host, dict);
             }
             c = b',';
         }
@@ -686,8 +853,9 @@ impl<'b, H: Host> State<'b, '_, H> {
         let n = host.dict_len(dict);
         self.entries.try_reserve(n).map_err(|_| Fail)?;
         let mut pos = DictPos::default();
+        let entries = entries::<H, SHARED>(host, dict);
         for _ in 0..n {
-            let Some((key, value)) = host.dict_next(dict, &mut pos) else { break };
+            let Some((key, value)) = next_entry(host, dict, &entries, &mut pos) else { break };
             let key = match host.as_str(key) {
                 Some(s) => Key::Str(host.hold(s)),
                 None if any_key => Key::Any(host.hold(key)),
@@ -1024,7 +1192,11 @@ impl<'b, H: Host> State<'b, '_, H> {
         let fields = self.host.fields(obj);
         match self.sink.check(fields)? {
             Fields::Instance(dict) => {
-                let r = self.dict::<false>(free, &dict, pre, true);
+                let r = if self.sink.flags & SLOW == 0 {
+                    self.dict::<true, CLASS>(free, &dict, pre)
+                } else {
+                    self.dict::<false, CLASS>(free, &dict, pre)
+                };
                 self.release(dict);
                 r
             }
@@ -1087,6 +1259,38 @@ impl<'b, H: Host> State<'b, '_, H> {
         let r = r.and_then(|(free, colon)| self.held(free, &value, colon));
         self.release(value);
         Ok((r?, b','))
+    }
+}
+
+type Entries<'q, H> = (Option<host::Entries<'q, H>>, Option<host::Shared<'q, H>>);
+
+/// What [`next_entry`] reads, as it is now. At most one of the two is there.
+#[inline(always)]
+fn entries<'q, H: Host, const WHICH: u8>(host: &'q H, dict: &'q H::Held<host::Dict>) -> Entries<'q, H> {
+    (host.dict_entries(dict), if WHICH == ANY_DICT { None } else { host.dict_shared(dict) })
+}
+
+/// The next entry of `dict`; `entries` is what [`entries`] returns for it now.
+#[inline(always)]
+#[allow(clippy::type_complexity)]
+fn next_entry<'q, H: Host>(
+    host: &'q H,
+    dict: &'q H::Held<host::Dict>,
+    entries: &Entries<'q, H>,
+    pos: &mut DictPos,
+) -> Option<(H::Ref<'q, Any>, H::Ref<'q, Any>)> {
+    if let (_, Some(host::Shared { keys, values, order })) = entries {
+        let i = *order.get(pos.0 as usize)? as usize;
+        pos.0 += 1;
+        return Some((keys.get(i)?[0]?, (*values.get(i)?)?));
+    }
+    let Some(entries) = entries.0 else { return host.dict_next(dict, pos) };
+    loop {
+        let &[key, value] = entries.get(pos.0 as usize)?;
+        pos.0 += 1;
+        if let (Some(key), Some(value)) = (key, value) {
+            return Some((key, value));
+        }
     }
 }
 

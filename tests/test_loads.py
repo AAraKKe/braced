@@ -210,6 +210,69 @@ def test_outcome_helper_distinguishes_types():
     assert outcome(braced.loads, "x")[0] is ERR
 
 
+def _like_json(doc):
+    try:
+        want = std_loads(doc)
+        json.dumps(want, ensure_ascii=False).encode()  # `json` takes surrogates without a partner
+    except ValueError:
+        want = ERR
+    for _, v in variants(doc):
+        got = outcome(braced.loads, v)[0]
+        assert got is ERR if want is ERR else got == exact(want), doc
+    if want is ERR and b'"' in doc:
+        # With this in front, the string is read by the general code. The error must be the same one.
+        at = doc.index(b'"') + 1
+        with pytest.raises(braced.JSONDecodeError) as e:
+            braced.loads(doc)
+        with pytest.raises(braced.JSONDecodeError) as general:
+            braced.loads(doc[:at] + rb"\u0041" + doc[at:])
+        assert (e.value.msg, e.value.pos) == (general.value.msg, general.value.pos - 6 * (general.value.pos > at)), doc
+
+
+def test_escapes_at_every_place_of_a_block():
+    """64 bytes from the first escape on are looked at together, and runs of backslashes by their position there."""
+    for before in (0, 1, 15, 16, 17, 40):
+        for at in (*range(0, 8), *range(26, 36), *range(56, 72)):
+            for run in (1, 2, 3, 4, 5, 8, 31, 32, 33, 62, 63, 64, 65):
+                # an odd run escapes the quote, which is then not the end
+                text = "a" * before + r"\n" + "b" * at + "\\" * run
+                for end in ('"', 'n"', 'nc\\"d"', '"d"', 'x"', ""):
+                    _like_json(('"' + text + end).encode())
+                _like_json(('["' + text + 'n",1,"' + text + 't\\\\"]').encode())
+
+
+def test_special_bytes_around_the_end_of_a_short_string():
+    """What is after the end must not matter, and what is before it always must."""
+    for length in (*range(0, 20), *range(45, 70)):
+        for special in (b"\x01", b"\x1f", b"\x7f", b"\x80", b"\xff", "é".encode(), b"\\u0041", b"\\ud800", b"\\x", b"\\/", b"\n"):
+            for doc in (b'["\\t%s%s%s"]', b'["\\t%s%s%s\\\\"]'):
+                for at in {0, length // 2, length}:
+                    _like_json(doc % (b"a" * at, special, b"b" * (length - at)))
+            _like_json(b'["\\t' + b"a" * length + b'",' + special + b"]")
+            _like_json(b'["\\t' + b"a" * length + b'","' + special + b'"]')
+            _like_json(b'["\\t' + b"a" * length + special + b",1]")  # valid if this were the end
+
+
+def test_runs_of_backslashes_from_the_first_escape_on():
+    for first in (1, 2, 3, 4, 5, 6, 31, 32, 33, 61, 62, 63, 64, 65, 66, 127, 128):
+        for second in (0, 1, 2, 3, 4, 5):
+            for end in ('"', 'n"', 'n\\""', '"d"', "\x01\"", '\x80"', 'é"', "", 'u0041"', 'x"'):
+                text = '"' + "\\" * first + ("a" + "\\" * second) * (second > 0) + end
+                for doc in (text, '{%s:1,"k":[%s]}' % (text, text)):
+                    _like_json(doc.encode())
+
+
+@pytest.mark.parametrize("length", [0, 5, 14, 15, 16, 17, 40, 47, 48, 60, 61, 62, 63])
+def test_escapes_at_every_distance_from_the_end_of_the_input(length):
+    """The block that is searched must fit into what is left."""
+    for before in (0, 80, 130):
+        for middle in (b"", rb"\t", rb"\\"):
+            text = b'["' + b"a" * before + rb"\n" + b"b" * (length - length // 3) + middle + b"c" * (length // 3) + b'"'
+            for pad in range(0, 150):
+                doc = bytearray(text + b" " * pad + b"]")
+                assert exact(braced.loads(doc)) == exact(std_loads(doc)), doc
+
+
 def test_repeated_import_is_harmless():
     import importlib
     import braced._braced as core

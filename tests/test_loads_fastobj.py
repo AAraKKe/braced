@@ -33,14 +33,16 @@ TESTS = Path(__file__).resolve().parent
 
 
 def releases_in_header():
-    """BR_TESTED_RELEASES in csrc/loads/fastobj.h: minor version -> first and last patch number."""
+    """BR_TESTED_RELEASES in csrc/loads/fastobj.h: minor version -> [(first, last patch number)]."""
     text = (TESTS.parent / "csrc" / "loads" / "fastobj.h").read_text(encoding="utf-8")
     body = text.split("#define BR_TESTED_RELEASES", 1)[1].split("#endif", 1)[0]
+    if sys.platform == "win32":
+        body += text.split("#define BR_TESTED_ON_WINDOWS", 1)[1].split("#else", 1)[0]
     out = {}
     for pair in re.findall(r"\{0x(\w{8}), 0x(\w{8})\}", body):
         first, last = (bytes.fromhex(v) for v in pair)
         assert first[:2] == last[:2] and first[3] == last[3] == 0xF0, pair     # final releases
-        out[tuple(first[:2])] = first[2], last[2]
+        out.setdefault(tuple(first[:2]), []).append((first[2], last[2]))
     return out
 
 
@@ -52,8 +54,7 @@ def test_every_supported_version_has_releases_in_header():
 
 
 def is_tested():
-    first, last = TESTED.get(V[:2], (1, 0))
-    return first <= V.micro <= last and V.releaselevel == "final"
+    return V.releaselevel == "final" and any(first <= V.micro <= last for first, last in TESTED.get(V[:2], ()))
 
 
 def supported():
@@ -107,12 +108,18 @@ def test_active_features():
         assert OFF == {n: "unsupported version" for n in NAMES if n not in ACTIVE}
     with pytest.raises(TypeError):
         OFF["list"] = "x"
+    # dumps reads dicts with the structure that loads writes them with, and is on and off with it
+    if braced.dumps.__module__ == "braced._dumps_rs":
+        assert braced._dumps_rs.fast_dicts is ("dict" in ACTIVE)
+        assert braced._dumps_rs.fast_attributes is ("dict" in ACTIVE and sys.version_info >= (3, 13))
 
 
 SHOW = "import braced; print(braced._braced.fast_objects)"
 STATE = ("import json, braced; j = braced._braced; print(json.dumps([j.fast_objects, dict(j.fast_objects_off)]));"
          "d = [{'a': [i], 'b': {'c': i}} for i in range(200)];"
-         "assert all(braced.loads(json.dumps(d)) == d for _ in range(5))")
+         "assert all(braced.loads(json.dumps(d)) == d for _ in range(5));"
+         "r = getattr(braced, '_dumps_rs', None); assert r is None or r.fast_dicts is ('dict' in j.fast_objects);"
+         "assert json.loads(braced.dumps(d)) == d")
 
 
 def state(lib, code=STATE, **env):
@@ -122,6 +129,8 @@ def state(lib, code=STATE, **env):
 
 def test_kill_switch():
     assert child(SHOW, BRACED_SAFE_OBJECTS="1") == "()"
+    if braced.dumps.__module__ == "braced._dumps_rs":
+        assert child("import braced; print(braced._dumps_rs.fast_dicts, braced._dumps_rs.fast_attributes)", BRACED_SAFE_OBJECTS="1") == "False False"
     assert child(SHOW, BRACED_SAFE_OBJECTS="0", BRACED_EXPECT_NO_FAST="") == child(SHOW, BRACED_SAFE_OBJECTS="")
     assert child(SHOW, BRACED_SAFE_OBJECTS="1", BRACED_UNTESTED_OBJECTS="1") == "()"
 
@@ -137,7 +146,7 @@ def test_running_version():
     if not is_tested():     # then at least pretend that the headers are
         defines += " BR_TESTED_RELEASES={0x%x,0x%x}" % (sys.hexversion, sys.hexversion)
     lib = build_variant("running", defines)
-    first, last = TESTED[V[:2]] if is_tested() else (V.micro, V.micro)
+    first, last = next((r for r in TESTED.get(V[:2], ()) if r[0] <= V.micro <= r[1]), (V.micro, V.micro))
     major, minor = V[:2]
 
     def at(v, **env):
@@ -238,7 +247,9 @@ def test_layout_drift_switches_the_feature_off(name, tmp_path):
         pytest.skip("not used on this version")
     include = tmp_path / "include"
     drifted_headers(include, struct, *change)
-    lib = build_variant("drift-" + name, "BRACED_DRIFT", CFLAGS="-I%s" % include)
+    # Before the directories that setup.py passes. clang-cl takes more arguments from CL.
+    first = {"CL": '"/I%s"' % include} if sys.platform == "win32" else {"CFLAGS": "-I%s" % include}
+    lib = build_variant("drift-" + name, "BRACED_DRIFT", **first)
     code = STATE.split(";d = ")[0] if feature == "list" else STATE   # PyList_SET_ITEM is public API
     on, off = state(lib, code, BRACED_UNTESTED_OBJECTS="1")
     assert off[feature] == "self-test failed"
@@ -416,16 +427,16 @@ def test_same_number_of_collections():
 
 
 CYCLES = r"""
-import gc, resource, sys
+import gc
 from pathlib import Path
+import memory
 import MODULE as m
 raw = (Path(DATA) / "canada.json").read_bytes()
 for _ in range(DOCS):
     d = m.loads(raw)
     d["self"] = d
     del d
-r = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
-print(r // 1024 if sys.platform == "darwin" else r)
+print(memory.peak())
 """
 
 

@@ -17,7 +17,6 @@ import pytest
 
 import needs
 from test_loads_common import SANITIZER, child_env, exact, std_loads
-from test_loads_hostile import FAULTS
 
 import braced
 
@@ -48,7 +47,7 @@ def build_variant(name, defines, **extra):
 def run_variant(lib, args, **env):
     p = subprocess.run([sys.executable, *args], cwd=ROOT, capture_output=True, text=True, timeout=1800,
                        env=child_env(PYTHONPATH=lib, **env))
-    assert p.returncode not in FAULTS and p.returncode >= 0, (p.returncode, p.stderr[-4000:])
+    assert not needs.memory_fault(p.returncode), (p.returncode, p.stderr[-4000:])
     assert p.returncode == 0, (p.stdout + p.stderr)[-4000:]
     return p.stdout
 

@@ -10,6 +10,9 @@ pub enum Interpreter {}
 #[allow(non_camel_case_types)]
 pub type PyCapsule_Destructor = Option<unsafe extern "C" fn(Ptr)>;
 
+// On Windows, statics can only be imported if their library is known here. build.rs says which
+// library `pythonXY` stands for.
+#[cfg_attr(windows, link(name = "pythonXY"))]
 unsafe extern "C" {
     pub static mut PyUnicode_Type: Type;
     pub static mut PyLong_Type: Type;
@@ -21,8 +24,10 @@ unsafe extern "C" {
     #[cfg(py315)]
     pub static mut PyFrozenDict_Type: Type;
     pub static mut PyBytes_Type: Type;
+    pub static mut PyMemberDescr_Type: Type;
     pub static mut _Py_NoneStruct: Object;
     pub static mut _Py_TrueStruct: Object;
+    pub static mut _Py_FalseStruct: Object;
     pub static mut PyExc_RuntimeError: Ptr;
     pub static mut PyExc_RecursionError: Ptr;
     pub static mut PyExc_SystemError: Ptr;
@@ -33,6 +38,10 @@ unsafe extern "C" {
     pub fn PyDict_Next(d: Ptr, pos: *mut isize, k: *mut Ptr, v: *mut Ptr) -> c_int;
     pub fn PyDict_Contains(d: Ptr, k: Ptr) -> c_int;
     pub fn PyObject_GetAttr(o: Ptr, name: Ptr) -> Ptr;
+    #[cfg(py313)]
+    pub fn PyObject_GetOptionalAttr(o: Ptr, name: Ptr, v: *mut Ptr) -> c_int;
+    #[cfg(not(py313))]
+    pub fn _PyObject_LookupAttr(o: Ptr, name: Ptr, v: *mut Ptr) -> c_int;
     pub fn PyObject_HasAttr(o: Ptr, name: Ptr) -> c_int;
     pub fn PyObject_CallFunctionObjArgs(f: Ptr, ...) -> Ptr;
     pub fn PyObject_CallMethodObjArgs(o: Ptr, name: Ptr, ...) -> Ptr;
@@ -70,6 +79,7 @@ unsafe extern "C" {
     pub fn PyException_GetTraceback(e: Ptr) -> Ptr;
     pub fn PyException_SetCause(e: Ptr, cause: Ptr);
     pub fn PyModule_New(name: *const c_char) -> Ptr;
+    pub fn PyObject_SetAttrString(o: Ptr, name: *const c_char, v: Ptr) -> c_int;
     pub fn PyModuleDef_Init(def: *mut ModuleDef) -> Ptr;
     pub fn PyInterpreterState_Get() -> *mut Interpreter;
     pub fn PyInterpreterState_Main() -> *mut Interpreter;

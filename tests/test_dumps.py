@@ -1,13 +1,14 @@
 """braced.dumps: API, options, error messages, output format, reference counts."""
 
 import codecs
-import ctypes
 import gc
 import json
-import resource
 import sys
 
 import pytest
+
+import memory
+from test_loads_common import SANITIZER
 
 import braced
 from braced import JSONEncodeError, dumps
@@ -251,11 +252,10 @@ def test_no_leaked_references_or_blocks():
 
 
 @pytest.mark.slow
-@pytest.mark.skipif(hasattr(ctypes.CDLL(None), "__asan_init"), reason="the sanitizer keeps freed memory")
+@pytest.mark.skipif(SANITIZER is not None, reason="the sanitizer keeps freed memory")
 def test_memory_use_does_not_grow():
     spin = _spinner(_leak_cases()[1])
     spin(23)
-    rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    before = memory.peak()
     spin(60)
-    growth = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss - rss
-    assert growth < (16 << 20 if sys.platform == "darwin" else 16 << 10)
+    assert memory.peak() - before < 16 << 10

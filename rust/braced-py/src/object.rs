@@ -26,9 +26,10 @@ use crate::host::PyHost;
 use crate::layout::*;
 use crate::sys::*;
 use core::cell::{Cell, UnsafeCell};
-use core::ffi::CStr;
+use core::ffi::{CStr, c_ulong};
 use core::marker::PhantomData;
 use core::mem::ManuallyDrop;
+use core::num::NonZeroU32;
 use core::ops::{Deref, DerefMut};
 use core::ptr::{NonNull, null, null_mut};
 use core::slice;
@@ -201,7 +202,7 @@ pub enum TypeObject {}
 
 impl<'q> Ref<'q, TypeObject> {
     #[inline(always)]
-    fn flags(self) -> usize {
+    fn flags(self) -> c_ulong {
         // SAFETY: R1, R3.
         unsafe { (*self.cast::<Type>()).flags }
     }
@@ -211,9 +212,79 @@ impl<'q> Ref<'q, TypeObject> {
         // SAFETY: R1, R3: null or a dict that lives as long as the type.
         unsafe { Ref::new((*self.cast::<Type>()).dict).map(Ref::kind) }
     }
+    /// Stays the same only as long as no attribute of the type and its bases changes, nor the bases themselves.
+    #[inline(always)]
+    pub fn version(self) -> Option<TypeVersion> {
+        if cfg!(not(py313)) && self.flags() & FLAG_VERSION == 0 {
+            return None; // the number is an old one
+        }
+        // SAFETY: R1, R3.
+        let version = NonZeroU32::new(unsafe { (*self.cast::<Type>()).version })?;
+        Some(TypeVersion { ty: self.0.as_ptr().addr(), version })
+    }
 }
 
+/// To recognise a type and the state in which it was. Does not keep it alive: another type at the same address
+/// has another version.
+#[derive(Clone, Copy, PartialEq)]
+pub struct TypeVersion {
+    ty: usize,
+    version: NonZeroU32,
+}
+
+impl TypeVersion {
+    /// Differs for most types that differ.
+    #[inline(always)]
+    pub fn slot(self) -> usize {
+        self.version.get() as usize
+    }
+}
+
+/// An attribute that the instances of `ty` have because of `__slots__`, as long as `ty` has this version.
+pub struct Member {
+    ty: Owned<Any>,
+    version: TypeVersion,
+    offset: usize,
+}
+
+impl Member {
+    pub fn into_type(self) -> Owned<Any> {
+        self.ty
+    }
+}
+
+/// Whether [`Ref::value`] looks for constants after floats and containers. These would have to wait
+/// for the three comparisons on x86-64; on Arm, with its conditional comparisons, that costs nothing.
+const CONSTANTS_LAST: bool = cfg!(target_arch = "x86_64");
+
 impl<'q> Ref<'q, Any> {
+    /// If `descr` is the descriptor of a reference in the instances of the type `self`: the version of the type, and
+    /// where the reference is.
+    fn member(self, descr: Self) -> Option<(TypeVersion, usize)> {
+        if descr.ty() != &raw mut PyMemberDescr_Type {
+            return None;
+        }
+        let d = descr.cast::<MemberDescr>();
+        // SAFETY: R1, R3. The definition lives as long as the type to which it belongs, which the descriptor keeps
+        // alive. That this is `self` means that `self` is a type.
+        unsafe {
+            let m = (*d).member;
+            if (*d).ty.cast_const() != self.cast() || (*m).kind != MEMBER_OBJECT || (*m).flags != 0 {
+                return None;
+            }
+            Some((self.kind::<TypeObject>().version()?, (*m).offset.try_into().ok()?))
+        }
+    }
+    /// What the instance has at `m`, if it is an instance of that type and its attribute is set.
+    #[inline(always)]
+    pub fn get(self, m: &Member) -> Option<Ref<'q, Any>> {
+        if self.type_of().version() != Some(m.version) {
+            return None;
+        }
+        // SAFETY: R1. `m.version` contains the type, which `m` keeps alive, so `self` is an instance of it, and all its
+        // instances have a reference or null at this offset. Only Python code can change it.
+        unsafe { Ref::new(self.cast::<u8>().add(m.offset).cast::<Ptr>().read()) }
+    }
     /// # Safety
     /// `p` is null or points to an object that satisfies R1 for `'q`.
     #[inline(always)]
@@ -223,7 +294,6 @@ impl<'q> Ref<'q, Any> {
 
     #[inline(always)]
     pub fn value(self) -> Value<'q> {
-        let o = self.0.as_ptr();
         let ty = self.ty();
         if ty == &raw mut PyUnicode_Type {
             self.kind::<host::Str>().value()
@@ -233,11 +303,8 @@ impl<'q> Ref<'q, Any> {
                 Number::Big(v) => Value::BigInt(v),
                 Number::Huge => Value::HugeInt,
             }
-        } else if (ty == &raw mut PyBool_Type) | (o == &raw mut _Py_NoneStruct) {
-            // no branch on which of the three it is
-            let is_true = o == &raw mut _Py_TrueStruct;
-            let is_bool = ty == &raw mut PyBool_Type;
-            Value::Const((is_bool as u8) << 1 >> is_true as u8)
+        } else if !CONSTANTS_LAST && let Some(i) = self.constant() {
+            Value::Const(i)
         } else if ty == &raw mut PyFloat_Type {
             // SAFETY: R1, R3, and the type was just checked.
             Value::Float(unsafe { (*self.cast::<Float>()).value })
@@ -247,6 +314,8 @@ impl<'q> Ref<'q, Any> {
         } else if ty == &raw mut PyDict_Type {
             let r = self.kind::<host::Dict>();
             if r.len() == 0 { Value::Empty(*b"{}") } else { Value::Dict(r) }
+        } else if CONSTANTS_LAST && let Some(i) = self.constant() {
+            Value::Const(i)
         } else if ty == &raw mut PyTuple_Type {
             Value::Tuple(self.kind())
         } else {
@@ -258,13 +327,62 @@ impl<'q> Ref<'q, Any> {
         }
     }
 
+    /// The number of `None`, `True` or `False` in [`Value::Const`].
+    ///
+    /// Which one it is cannot be predicted, so there must be no branch on it. And it is computed in
+    /// 32 bits: on x86-64 an instruction with a result of 8 bits waits for the last use of its
+    /// register, which made each item of a list wait for the one before.
+    #[inline(always)]
+    fn constant(self) -> Option<u32> {
+        let o = self.0.as_ptr();
+        let is_none = (o == &raw mut _Py_NoneStruct) as u32;
+        let is_bool = (self.ty() == &raw mut PyBool_Type) as u32;
+        let is_true = (o == &raw mut _Py_TrueStruct) as u32;
+        if cfg!(target_arch = "x86_64") {
+            // Compilers turn an "or" into two branches here, but not a sum.
+            (is_none + 3 * is_bool - is_true).checked_sub(1)
+        } else {
+            (is_none | is_bool != 0).then_some(is_bool << 1 >> is_true)
+        }
+    }
+
     #[inline(always)]
     pub fn as_str(self) -> Option<Ref<'q, host::Str>> {
         (self.ty() == &raw mut PyUnicode_Type).then(|| self.kind())
     }
+    /// The number of `None`, `True` or `False` in [`Value::Const`]. A sum, because compilers turn an "or" into branches
+    /// that cannot be predicted, and without a look at the object.
+    #[inline(always)]
+    pub fn as_const(self) -> Option<u32> {
+        let o = self.0.as_ptr();
+        let is_none = (o == &raw mut _Py_NoneStruct) as u32;
+        let is_true = (o == &raw mut _Py_TrueStruct) as u32;
+        let is_false = (o == &raw mut _Py_FalseStruct) as u32;
+        (is_none + 2 * is_true + 3 * is_false).checked_sub(1)
+    }
+    /// The value of a `float`, not of a subclass.
+    #[inline(always)]
+    pub fn as_float(self) -> Option<f64> {
+        // SAFETY: R1, R3, and the type was just checked.
+        (self.ty() == &raw mut PyFloat_Type).then(|| unsafe { (*self.cast::<Float>()).value })
+    }
     /// An `int`, not a subclass.
     pub fn as_int(self) -> Option<Ref<'q, Int>> {
         (self.ty() == &raw mut PyLong_Type).then(|| self.kind())
+    }
+    /// What `value` returns for lists and dicts.
+    #[inline(always)]
+    pub fn container(self) -> Option<Value<'q>> {
+        let ty = self.ty();
+        if ty == &raw mut PyList_Type {
+            let r = self.kind::<host::List>();
+            Some(if r.len() == 0 { Value::Empty(*b"[]") } else { Value::List(r) })
+        } else if ty == &raw mut PyDict_Type {
+            let r = self.kind::<host::Dict>();
+            Some(if r.len() == 0 { Value::Empty(*b"{}") } else { Value::Dict(r) })
+        } else {
+            None
+        }
     }
     /// A `dict` or a subclass.
     pub fn as_dict(self) -> Option<Ref<'q, host::Dict>> {
@@ -313,7 +431,13 @@ impl Ref<'_, Int> {
     fn size(self) -> (usize, i64) {
         // SAFETY: R1, R3.
         let tag = unsafe { (*self.cast::<Long>()).tag };
-        if cfg!(py312) { (tag as usize >> 3, 1 - (tag & 3) as i64) } else { (tag.unsigned_abs(), tag.signum() as i64) }
+        if cfg!(py312) {
+            return (tag as usize >> 3, 1 - (tag & 3) as i64);
+        }
+        // Up to one digit, this is the sign itself. `signum` would be computed in 8-bit registers on x86-64,
+        // where each int has to wait for what was in them before.
+        let n = tag.unsigned_abs();
+        (n, if n <= 1 { tag as i64 } else { tag as i64 >> 63 | 1 })
     }
     /// `i < n`, the number of digits.
     #[inline(always)]
@@ -489,6 +613,59 @@ impl<'q> Ref<'q, host::Dict> {
         // SAFETY: R1, R3.
         unsafe { (*self.cast::<DictObject>()).used as usize }
     }
+    /// The entries as they are stored, so `None` where one was deleted. The positions are those of
+    /// [`Self::next`]. Only for the usual kind of dict: with keys of its own that are exactly `str`.
+    #[inline(always)]
+    pub fn entries(self, _: &DictLayout) -> Option<host::Entries<'q, PyHost>> {
+        let d = self.cast::<DictObject>();
+        // SAFETY: R1, R3, and `DictLayout` for the key table. A dict always has one. If it has no separate values,
+        // the table is its own, which only Python code can change, or the one that all empty dicts share, which
+        // nobody can. All `entries` of its entries are initialised, and are two pointers each, null or a
+        // reference of the dict. `Ref` is transparent around a `NonNull`, for which `None` is null.
+        unsafe {
+            let keys = (*d).keys;
+            if !(*d).values.is_null() || (*keys).kind != KEYS_UNICODE {
+                return None;
+            }
+            Some(Self::table(keys))
+        }
+    }
+    /// The same for a dict that shares its keys with others and has only the values for itself.
+    #[inline(always)]
+    pub fn shared(self, layout: &DictLayout) -> Option<host::Shared<'q, PyHost>> {
+        if !SHARED_ENTRIES || !layout.shared {
+            return None;
+        }
+        let d = self.cast::<DictObject>();
+        // SAFETY: as for `entries`, except that the table belongs to several dicts, all of which keep it alive.
+        // Keys are only added behind those that are there, and only by Python code. There is room for `capacity`
+        // values, of which those that have a key are initialised, as the garbage collector visits them all.
+        // Then follow the positions, of which `size` are in use.
+        unsafe {
+            let (keys, v) = ((*d).keys, (*d).values);
+            if v.is_null() || (*keys).kind != KEYS_SHARED {
+                return None;
+            }
+            let keys = Self::table(keys);
+            let values = (&raw const (*v).values).cast::<Option<Ref<'q, Any>>>();
+            let capacity = (*v).capacity as usize;
+            Some(host::Shared {
+                keys,
+                values: slice::from_raw_parts(values, capacity.min(keys.len())),
+                order: slice::from_raw_parts(values.add(capacity).cast(), (*v).size as usize),
+            })
+        }
+    }
+    /// # Safety
+    /// `keys` is the table of a dict that stays as it is for `'q`, with keys that are exactly `str`.
+    #[inline(always)]
+    unsafe fn table(keys: *const DictKeys) -> host::Entries<'q, PyHost> {
+        // SAFETY: see `entries`.
+        unsafe {
+            let table = keys.add(1).cast::<u8>().add(1 << (*keys).log2_index_bytes);
+            slice::from_raw_parts(table.cast(), (*keys).entries as usize)
+        }
+    }
     #[inline(always)]
     pub fn next(self, pos: &mut DictPos) -> Option<(Ref<'q, Any>, Ref<'q, Any>)> {
         let (mut k, mut v) = (null_mut(), null_mut());
@@ -500,6 +677,61 @@ impl<'q> Ref<'q, host::Dict> {
             }
             Some((Ref::new(k)?, Ref::new(v)?))
         }
+    }
+}
+
+/// Proof that key tables have the layout [`DictKeys`] in the CPython that this runs on. Unlike those of the
+/// other structs, it is private to CPython, so it has to be known for the release and not only for the headers.
+pub struct DictLayout {
+    /// That of [`DictValues`], too.
+    shared: bool,
+}
+
+impl DictLayout {
+    /// `fast` is `_braced.fast_objects`: `_braced` builds dicts with the same layout, so it knows on which releases
+    /// that was tested, what the environment says, and whether its test at import has passed. Then "dict" is in
+    /// there. `dict` is any dict of the usual kind, to compare with the exported function, and `attributes` one that
+    /// shares its keys. If there is none, such dicts are read with that function.
+    ///
+    /// Who replaces that attribute before this module is imported vouches for the layout, as with the variable
+    /// `BRACED_UNTESTED_OBJECTS`.
+    pub fn check(fast: Ref<Any>, dict: Ref<Any>, attributes: Option<Ref<Any>>) -> Option<Self> {
+        let Value::Tuple(names) = fast.value() else { return None };
+        let mut names = (0..).map_while(|i| names.get(i));
+        if !DICT_ENTRIES || !names.any(|s| matches!(s.value(), Value::Ascii(s) if s.bytes() == b"dict")) {
+            return None;
+        }
+        let layout = DictLayout { shared: true };
+        let dict = dict.as_dict()?;
+        let mut pos = DictPos::default();
+        let mut found = 0;
+        for (i, &entry) in dict.entries(&layout)?.iter().enumerate() {
+            let [Some(k), Some(v)] = entry else { continue };
+            let (k2, v2) = dict.next(&mut pos)?;
+            if k.0 != k2.0 || v.0 != v2.0 || pos.0 != i as isize + 1 {
+                return None;
+            }
+            found += 1;
+        }
+        if found == 0 || found != dict.len() || dict.next(&mut pos).is_some() {
+            return None;
+        }
+        let shared = attributes.and_then(Ref::as_dict).is_some_and(|d| layout.finds_shared(d));
+        Some(DictLayout { shared })
+    }
+
+    pub fn reads_shared(&self) -> bool {
+        self.shared
+    }
+
+    fn finds_shared(&self, dict: Ref<host::Dict>) -> bool {
+        let Some(host::Shared { keys, values, order }) = dict.shared(self) else { return false };
+        let mut pos = DictPos::default();
+        let same = order.iter().enumerate().all(|(n, &i)| {
+            let (Some(&[Some(k), _]), Some(&Some(v))) = (keys.get(i as usize), values.get(i as usize)) else { return false };
+            dict.next(&mut pos).is_some_and(|(k2, v2)| k.0 == k2.0 && v.0 == v2.0 && pos.0 == n as isize + 1)
+        });
+        same && !order.is_empty() && order.len() == dict.len() && dict.next(&mut pos).is_none()
     }
 }
 
@@ -737,6 +969,40 @@ impl Gil {
         let at = self.settle();
         // SAFETY: as above.
         unsafe { Owned::new(PyObject_GetAttr(o.ptr(&at), name.ptr(&at))) }
+    }
+
+    /// `None` with an exception, or without one if there is no such attribute.
+    pub fn get_optional_attr(&mut self, o: &Owned<Any>, name: &Owned<Any>) -> Option<Owned<Any>> {
+        let at = self.settle();
+        let mut v = null_mut();
+        // SAFETY: as above. `v` is set to a new reference, or to null.
+        unsafe {
+            #[cfg(py313)]
+            PyObject_GetOptionalAttr(o.ptr(&at), name.ptr(&at), &mut v);
+            #[cfg(not(py313))]
+            _PyObject_LookupAttr(o.ptr(&at), name.ptr(&at), &mut v);
+            Owned::new(v)
+        }
+    }
+
+    /// Where the instances of `ty` have the attribute `name`. `None` if it is anything but a name in `__slots__` of
+    /// `ty` itself. Never leaves an exception.
+    pub fn member(&mut self, ty: Owned<Any>, name: &Owned<Any>) -> Option<Member> {
+        let descr = self.get_attr(&ty, name);
+        if descr.is_none() {
+            self.clear_error();
+        }
+        let found = descr.as_ref().and_then(|d| ty.borrow(self).member(d.borrow(self)));
+        if let Some(d) = descr {
+            self.discard(d);
+        }
+        match found {
+            Some((version, offset)) => Some(Member { ty, version, offset }),
+            None => {
+                self.discard(ty);
+                None
+            }
+        }
     }
 
     /// Never leaves an exception.

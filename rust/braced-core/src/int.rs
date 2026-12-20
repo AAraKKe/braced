@@ -107,7 +107,11 @@ pub fn put_u64(t: &mut [u8], at: usize, v: u64) -> usize {
 #[inline(always)]
 pub fn put_i64(t: &mut [u8], at: usize, v: i64) -> usize {
     t[at] = b'-';
-    put_u64(t, at + (v < 0) as usize, v.unsigned_abs())
+    let (at, abs) = (at + (v < 0) as usize, v.unsigned_abs());
+    if abs < 1000 {
+        return put1_3(t, at, abs as u32).unwrap_or(at);
+    }
+    put_u64(t, at, abs)
 }
 
 /// The one copy of the above for where a call does not matter.
