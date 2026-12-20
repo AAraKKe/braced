@@ -143,6 +143,14 @@ def machines():
     return json.loads(out.split("=", 1)[1])["include"]
 
 
+def platform_tag(machine):
+    """A pattern for the platform in the names of the wheels of a machine in tools/ci/matrix.py."""
+    system, processor = machine.split("-")
+    if system == "windows":
+        return {"x86_64": "win_amd64", "arm64": "win_arm64"}[processor]
+    return {"manylinux": r"manylinux(?:2014|_\d+_\d+)", "musllinux": r"musllinux_\d+_\d+", "macos": r"macosx_\d+_\d+"}[system] + "_" + processor
+
+
 def bundle(version, expected, machines, artifacts, out):
     """Copies the sdist and the wheels of all machines to `out` and writes SHA256SUMS.
     `artifacts` has one folder for each artifact of wheels.yml. Each machine must have one wheel for
@@ -153,9 +161,9 @@ def bundle(version, expected, machines, artifacts, out):
     files, table = {sdist[0]: artifacts / "sdist" / sdist[0]}, ["| Machine | CPython |", "|---|---|"]
     for machine in machines:
         name = machine["name"]
-        found = []
+        found, platform = [], platform_tag(name)
         for wheel in (artifacts / f"wheels-{name}").glob("*"):
-            match = re.fullmatch(rf"braced-{re.escape(version)}-cp3(\d+)-cp3\1-[a-z0-9_.]+\.whl", wheel.name)
+            match = re.fullmatch(rf"braced-{re.escape(version)}-cp3(\d+)-cp3\1-{platform}(?:\.{platform})*\.whl", wheel.name)
             if not match or wheel.name in files:
                 raise SystemExit(f"{name}: unexpected file {wheel.name}")
             files[wheel.name] = wheel

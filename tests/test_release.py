@@ -157,7 +157,7 @@ def test_notes():
     assert release.notes(project("0.1.1"), text).startswith("- Later.\n")
 
 
-MACHINES = [{"name": "linux"}, {"name": "windows"}]
+MACHINES = [{"name": "manylinux-x86_64"}, {"name": "windows-arm64"}]
 
 
 def artifacts(root, names):
@@ -167,35 +167,57 @@ def artifacts(root, names):
     return root
 
 
-COMPLETE = ["sdist/braced-0.1.0.tar.gz", "wheels-linux/braced-0.1.0-cp310-cp310-manylinux_2_28_x86_64.whl",
-            "wheels-linux/braced-0.1.0-cp39-cp39-manylinux_2_28_x86_64.whl", "wheels-windows/braced-0.1.0-cp310-cp310-win_arm64.whl",
-            "wheels-windows/braced-0.1.0-cp39-cp39-win_arm64.whl"]
+COMPLETE = ["sdist/braced-0.1.0.tar.gz", "wheels-manylinux-x86_64/braced-0.1.0-cp310-cp310-manylinux_2_28_x86_64.whl",
+            "wheels-manylinux-x86_64/braced-0.1.0-cp39-cp39-manylinux_2_28_x86_64.whl", "wheels-windows-arm64/braced-0.1.0-cp310-cp310-win_arm64.whl",
+            "wheels-windows-arm64/braced-0.1.0-cp39-cp39-win_arm64.whl"]
 
 
 def test_bundle(tmp_path):
     table = release.bundle("0.1.0", [9, 10], MACHINES, artifacts(tmp_path / "in", COMPLETE), tmp_path / "out")
-    assert "| linux | 3.9, 3.10 |\n| windows | 3.9, 3.10 |" in table
+    assert "| manylinux-x86_64 | 3.9, 3.10 |\n| windows-arm64 | 3.9, 3.10 |" in table
     sums = (tmp_path / "out" / "SHA256SUMS").read_text()
     assert sums == "".join(f"{hashlib.sha256(n.encode()).hexdigest()}  {n.split('/')[1]}\n" for n in sorted(COMPLETE, key=lambda n: n.split("/")[1]))
     assert {p.name for p in (tmp_path / "out").iterdir()} == {"SHA256SUMS", *(n.split("/")[1] for n in COMPLETE)}
 
 
 @pytest.mark.parametrize("names", [
-    COMPLETE[1:],                                                                       # no sdist
-    COMPLETE[:-2],                                                                      # a machine without wheels
-    COMPLETE[:-1],                                                                      # a version is missing
-    [*COMPLETE, "wheels-windows/braced-0.1.0-cp311-cp311-win_arm64.whl"],               # a version too many
-    [*COMPLETE, "wheels-windows/braced-0.1.0-cp310-cp310-win_amd64.whl"],               # a version twice
+    COMPLETE[1:],                                                                                   # no sdist
+    COMPLETE[:-2],                                                                                  # a machine without wheels
+    COMPLETE[:-1],                                                                                  # a version is missing
+    [*COMPLETE, "wheels-windows-arm64/braced-0.1.0-cp311-cp311-win_arm64.whl"],                     # a version too many
+    [*COMPLETE, "wheels-windows-arm64/braced-0.1.0-cp310-cp310-win_arm64.win_arm64.whl"],           # a version twice
     [*COMPLETE, "sdist/other.tar.gz"],
-    [*COMPLETE, "wheels-linux/braced-0.1.1-cp311-cp311-manylinux_2_28_x86_64.whl"],     # another version
-    [*COMPLETE, "wheels-linux/braced-0x1.0-cp311-cp311-manylinux_2_28_x86_64.whl"],
-    [*COMPLETE, "wheels-linux/braced-0.1.0-cp311-cp310-manylinux_2_28_x86_64.whl"],
-    [*COMPLETE, "wheels-linux/braced-0.1.0-cp310-cp310-macosx_11_0_arm64.whl"],         # twice
-    [*COMPLETE, "wheels-linux/readme.txt"],
+    [*COMPLETE, "wheels-manylinux-x86_64/braced-0.1.1-cp311-cp311-manylinux_2_28_x86_64.whl"],      # another version
+    [*COMPLETE, "wheels-manylinux-x86_64/braced-0x1.0-cp311-cp311-manylinux_2_28_x86_64.whl"],
+    [*COMPLETE, "wheels-manylinux-x86_64/braced-0.1.0-cp311-cp310-manylinux_2_28_x86_64.whl"],
+    [*COMPLETE, "wheels-manylinux-x86_64/braced-0.1.0-cp310-cp310-manylinux_2_17_x86_64.whl"],      # twice
+    [*COMPLETE, "wheels-manylinux-x86_64/readme.txt"],
 ])
 def test_bundle_rejects(tmp_path, names):
     with pytest.raises(SystemExit):
         release.bundle("0.1.0", [9, 10], MACHINES, artifacts(tmp_path / "in", names), tmp_path / "out")
+
+
+@pytest.mark.parametrize("machine, good, bad", [
+    ("manylinux-x86_64", ["manylinux_2_24_x86_64.manylinux_2_28_x86_64", "manylinux2014_x86_64"],
+     ["manylinux_2_28_aarch64", "musllinux_1_2_x86_64", "linux_x86_64", "manylinux_2_28_x86_64.musllinux_1_2_x86_64"]),
+    ("manylinux-aarch64", ["manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64"], ["manylinux_2_28_x86_64"]),
+    ("musllinux-x86_64", ["musllinux_1_2_x86_64"], ["manylinux_2_17_x86_64", "musllinux_1_2_aarch64"]),
+    ("macos-arm64", ["macosx_11_0_arm64"], ["macosx_11_0_universal2", "macosx_11_0_x86_64"]),
+    ("macos-x86_64", ["macosx_10_12_x86_64"], ["macosx_11_0_arm64"]),
+    ("windows-x86_64", ["win_amd64"], ["win32", "win_arm64"]),
+    ("windows-arm64", ["win_arm64"], ["win_amd64", "win_arm64.win_amd64"]),
+])
+def test_bundle_wants_the_platform_of_the_machine(tmp_path, machine, good, bad):
+    def run(tag):
+        names = ["sdist/braced-0.1.0.tar.gz", f"wheels-{machine}/braced-0.1.0-cp310-cp310-{tag}.whl"]
+        release.bundle("0.1.0", [10], [{"name": machine}], artifacts(tmp_path / tag / "in", names), tmp_path / tag / "out")
+
+    for tag in good:
+        run(tag)
+    for tag in bad:
+        with pytest.raises(SystemExit, match="unexpected file"):
+            run(tag)
 
 
 def test_pythons_are_those_of_pyproject():
