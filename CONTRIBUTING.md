@@ -7,8 +7,8 @@ counts as a security problem.
 The [code of conduct](CODE_OF_CONDUCT.md) applies everywhere in the project.
 
 Useful reading: [docs/architecture.md](docs/architecture.md) for the structure,
-[docs/security.md](docs/security.md) for the rules the code has to keep, [docs/building.md](docs/building.md) for all
-build switches.
+[docs/security.md](docs/security.md) for the rules the code has to keep, [docs/verification.md](docs/verification.md) for what
+each test can find, [docs/building.md](docs/building.md) for all build switches.
 
 ## Set up
 
@@ -164,6 +164,8 @@ For every change:
 
 - A test that fails without it.
 - `make test` and orjson's test suite pass.
+- A change to `unsafe` code, to a `SAFETY` comment or to the use of CPython's structures, in Rust or C, needs a run of
+  `python tools/inventory.py`, which updates [docs/inventory.md](docs/inventory.md). A test fails without it.
 - One subject per pull request. Update the documentation if behaviour, options or switches change.
 - An entry under "Unreleased" in [CHANGELOG.md](CHANGELOG.md) if users will notice the change. Do not change the version number.
 

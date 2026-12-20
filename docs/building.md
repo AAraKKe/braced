@@ -100,15 +100,15 @@ imported.
 | `BRACED_SANITIZE=1` | builds the C module with AddressSanitizer and UndefinedBehaviorSanitizer; not on Windows |
 | `BRACED_DEFINES="A B=1"` | extra preprocessor definitions for the C module, see the next table |
 
-`CC`, `CFLAGS`, `RUSTFLAGS`, `ARCHFLAGS` and `MACOSX_DEPLOYMENT_TARGET` work as usual. On Windows, clang-cl takes more
-arguments from `CL` instead of `CFLAGS`.
+`CC`, `CFLAGS`, `RUSTFLAGS` and `MACOSX_DEPLOYMENT_TARGET` work as usual. `ARCHFLAGS` may only name the architecture of the machine.
+On Windows, clang-cl takes more arguments from `CL` instead of `CFLAGS`.
 
 ### Definitions for `BRACED_DEFINES`
 
 | Definition | Effect |
 |---|---|
 | `BRACED_NO_FAST_OBJECTS` | leaves out the direct construction of lists and dicts ([fast objects](architecture.md#fast-objects)) |
-| `BRACED_NO_SIMD` | portable C instead of NEON |
+| `BRACED_NO_SIMD` | portable C instead of NEON or SSE2 |
 | `BRACED_TEST_HASH=0` | for tests: all cached strings share one slot |
 
 `setup.py` sets `BRACED_VERSION`, from `pyproject.toml`, and `BRACED_NO_DUMPS` when the C `dumps` is not built.
@@ -119,8 +119,8 @@ selects 64-bit arithmetic in the C `dumps`.
 
 | Variable | Effect |
 |---|---|
-| `BRACED_SAFE_OBJECTS=1` | turns the direct construction of objects off |
-| `BRACED_UNTESTED_OBJECTS=1` | permits it on a final CPython release that is not listed as tested; at your own risk |
+| `BRACED_SAFE_OBJECTS=1` | turns off the direct construction of objects in `loads` and the direct reading of dicts in `dumps` |
+| `BRACED_UNTESTED_OBJECTS=1` | permits both on a final CPython release that is not listed as tested; at your own risk |
 | `BRACED_DUMPS=c` | uses the C `dumps`; only in a build that has it |
 
 For the first two, an empty value and `0` count as not set.
@@ -130,6 +130,7 @@ For the first two, an empty value and `0` count as not set.
 | Variable | Effect |
 |---|---|
 | `BRACED_REQUIRE_ALL=1` | a test that needs something that is missing (orjson, the test data, a compiler) fails instead of being skipped |
+| `BRACED_INSTALLED_ONLY=1` | leaves out the tests that compile the C module again; `tools/test_installed.py` sets it |
 | `BRACED_EXPECT_NO_FAST=1` | tells the tests that the build has no fast objects |
 | `BRACED_COMPAT_STAGE=DIR` | where `tools/run_orjson_suite.py` puts its copy of the tests |
 | `BRACED_COMPAT_LIB` | set by that script: the module under test |
@@ -138,6 +139,7 @@ For the first two, an empty value and `0` count as not set.
 | `BRACED_FUZZ_SECONDS` | duration of the random test of reference counts in `dumps` |
 | `BRACED_NUM_N` | number of random numbers in the number tests |
 | `BRACED_TORTURE_N`, `BRACED_TORTURE_SEED` | size and seed of the container tests |
+| `BRACED_NUMPY_ARRAYS`, `BRACED_NUMPY_SEED` | number and seed of the random arrays in the NumPy tests |
 | `BRACED_GC_DOCS` | number of documents in the garbage collector tests |
 | `BRACED_KERNEL_ITERATIONS` | rounds of the test program for the C `dumps`, `fuzz/dumps_kernels.c` |
 | `BRACED_OOM_STEP` | the tests of failing allocations try every N-th one; 1 for all |
@@ -156,7 +158,7 @@ calls it, and so does `make rust`. It reads:
 | `PROFILE` | cargo profile: `release`, `checked` (with assertions and overflow checks), `asan`, `prof` |
 | `BUILD` | directory for build files |
 | `BRACED_RUST_TARGET` | cargo's target directory, to share it between Python versions |
-| `BRACED_LINK_ARGS` | more linker arguments, one per line (set by `setup.py`) |
+| `BRACED_LINK_ARGS` | more linker arguments, one per line; on macOS and musl, `setup.py` replaces them with its own |
 | `TRIPLE`, `RUSTFLAGS`, `CARGO_ARGS` | passed on to cargo |
 
 `rust/build.py` passes the directory of Python's headers to the crate's build script in `BRACED_PYTHON_INCLUDE` and, for
@@ -192,6 +194,10 @@ Released wheels are built with [cibuildwheel](https://cibuildwheel.pypa.io), con
 | macOS | arm64, x86-64 |
 | Windows | x86-64, arm64 |
 
+The oldest macOS that a wheel works on is that of the Python it is for, and at least what Rust needs: 11.0 on arm64, and 10.12
+(Python 3.10 and 3.11), 10.13 (3.12 and 3.13) or 10.15 (3.14 and 3.15) on x86-64. The name of the file states it. For Windows there
+is no limit in the name; braced needs what Python and Rust need.
+
 There is one wheel for each Python version from 3.10 to 3.15. The stable ABI is not used, because both modules depend on
 structures that it does not cover. After the build,
 
@@ -203,6 +209,52 @@ CI builds and tests them with the exact versions of `setuptools`, `pytest` and t
 `tools/ci/requirements-*.txt`. How a release is made from these wheels, and how to verify one, is in [releases.md](releases.md).
 
 On musl, the functions that unwind a Rust panic are linked statically, so that the wheel needs no `libgcc_s`.
+
+### What is in a wheel
+
+| File | |
+|---|---|
+| `braced/__init__.py`, `braced/__init__.pyi`, `braced/py.typed` | exports and type annotations |
+| `braced/_braced.*` | the C module, without the C `dumps` |
+| `braced/_dumps_rs.*` | the Rust module |
+| `braced-*.dist-info/` | metadata, `LICENSE` and `THIRD-PARTY-NOTICES.md` |
+
+`check_wheel.py` refuses any other file in the package, a missing one, a C module that contains the C `dumps` or another version
+number, a path of the build machine in a module, a Linux wheel without a manylinux or musllinux tag, and for Windows a library that
+does not come with Python or the system.
+
+### Compiler options
+
+| | C module | Rust module |
+|---|---|---|
+| Defined in | [`setup.py`](../setup.py) | [`rust/Cargo.toml`](../rust/Cargo.toml), [`rust/build.py`](../rust/build.py), `setup.py`; for the small build also [`rust/small.toml`](../rust/small.toml) |
+| Optimization | `-O3 -flto` | `opt-level = 3`, link-time optimization over all crates, one codegen unit |
+| Processor | the baseline of the platform, on x86-64 at least SSE2 | on x86-64 `-Ctarget-cpu=x86-64-v2`, otherwise the baseline |
+| Semantics | `-std=c11 -fno-strict-aliasing` | panics unwind, and become a `SystemError` |
+| Visible names | only the init function (`-fvisibility=hidden`) | only the init function |
+| Debug information | none (`-g0`), on Linux no symbol table | none, stripped |
+| Linux linker | `-z relro -z now` | the defaults of `rustc` |
+
+To the C options, setuptools adds those that Python itself was compiled with, and `CFLAGS`. On Windows `setup.py` replaces them: the
+options there have the form that clang-cl takes. `_braced` checks for SSE4.2 and POPCNT at import, before the Rust module is loaded, and raises `ImportError`
+without them.
+
+### Repeating a build
+
+To build a module again from the same source, use the same of each of these:
+
+| | Where it is stated |
+|---|---|
+| Rust | pinned for the released wheels in `pyproject.toml`; in the Linux images, [`install_rust.sh`](../tools/ci/install_rust.sh) checks rustup's installer against a SHA-256 sum |
+| cibuildwheel | pinned to a commit in [`wheels.yml`](../.github/workflows/wheels.yml); its version determines the Linux images and the Python releases |
+| C compiler | not pinned by braced: the one in the Linux image, or on GitHub's macOS and Windows machines |
+| Crates of Rust's standard library, for the small build | by the lock file in the source of that version of Rust, with checksums |
+| Python | by cibuildwheel for the wheels. Its headers decide about [fast objects](#cpython-releases) |
+| System libraries | the Linux image; on macOS and Windows the SDK of GitHub's machines, not pinned |
+| `setuptools` | not pinned; `pyproject.toml` has a lower limit |
+
+The path of the Rust toolchain is replaced in the Rust module (`--remap-path-prefix`), unless it contains a space, and the small build
+has no source positions in it at all. On Windows, `/Brepro` leaves the time stamp out of the C module. Whether two builds give identical files is not tested.
 
 ## CPython releases
 
@@ -246,7 +298,7 @@ For a new patch release of a supported minor version:
 A release that is only for one system goes into a list of its own, like `BR_TESTED_ON_WINDOWS`.
 
 The versions in step 1 are examples. CI does part of step 3 by itself: on an unlisted release,
-`tools/test_installed.py` runs the tests of `loads` a second time with `BRACED_UNTESTED_OBJECTS=1`.
+`tools/test_installed.py` runs the tests of `loads` and `dumps` a second time with `BRACED_UNTESTED_OBJECTS=1`.
 
 ### A new minor version
 
@@ -257,6 +309,8 @@ A new minor version, for example 3.16, needs more than an entry in the list:
 | [`fastobj.h`](../csrc/loads/fastobj.h), `fastobj.c` | the ranges of `BR_WHITELIST`, and all structures used |
 | [`parser.c`](../csrc/loads/parser.c) | the version limits of the two private functions |
 | [`rust/braced-py/build.rs`](../rust/braced-py/build.rs) | `NEWEST`; the build refuses newer versions |
-| [`layout.rs`](../rust/braced-py/src/layout.rs) and the code that uses it | the structures `dumps` reads. A changed offset stops the build; a changed meaning does not |
+| [`layout.rs`](../rust/braced-py/src/layout.rs) and the code that uses it | the structures `dumps` reads. A changed offset stops the build; for the entries of dicts it leads to a warning and the slower way. A changed meaning does neither |
 | `pyproject.toml`, `.github/workflows`, `tools/ci/matrix.py` | the lists of versions |
 | [`test_loads_fastobj.py`](../tests/test_loads_fastobj.py) | `supported()` and the list of minor versions |
+| [`tools/inventory.py`](../tools/inventory.py) | the versions next to the private names |
+| [`bench/publish.py`](../bench/publish.py) | `PYTHON`, the version that the README shows |
