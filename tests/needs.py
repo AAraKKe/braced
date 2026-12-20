@@ -8,6 +8,7 @@ Except for `module` and `numpy`, call these inside of a test or a fixture.
 """
 
 import importlib
+import importlib.util
 import os
 import platform
 import shutil

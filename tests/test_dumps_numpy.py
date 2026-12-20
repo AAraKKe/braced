@@ -12,6 +12,7 @@ import enum
 import json
 import math
 import os
+import platform
 import subprocess
 import sys
 
@@ -449,6 +450,49 @@ def test_floats_with_few_decimals(columns):
             assert text == braced.dumps(a.tolist())
             indented = braced.dumps(a, option=NUMPY | braced.OPT_INDENT_2)
             assert indented == braced.dumps(a.tolist(), option=braced.OPT_INDENT_2)
+
+
+# For each processor: where its control register is in what `fegetenv` stores on macOS and elsewhere, the bits for
+# the other rounding modes, and those that turn subnormal numbers into 0.
+CONTROL = {"arm64": ((8, 0), (0x400000, 0x800000, 0xc00000), 0x1000000), "x86_64": ((4, 28), (0x2000, 0x4000, 0x6000), 0x8040)}
+CONTROL["aarch64"] = CONTROL["arm64"]
+
+
+@pytest.mark.skipif(sys.platform == "win32" or platform.machine() not in CONTROL, reason="control register not known")
+def test_floats_in_other_modes_of_the_processor():
+    """Set by other code in the process. Numbers next to a short one, or to 0, must not be taken for it."""
+    offsets, rounding, flush = CONTROL[platform.machine()]
+    run = f"offset, modes = {offsets[sys.platform != 'darwin']}, {[*rounding, flush, flush | rounding[0]]}" + """
+import ctypes, math, sys
+import numpy as np, braced
+lib = ctypes.CDLL(None)
+usual = ctypes.create_string_buffer(64)
+assert lib.fegetenv(usual) == 0
+short = [k / 100 for k in range(1, 2000)]
+small = [5e-324, -5e-324, 1e-310, sys.float_info.min, math.nextafter(sys.float_info.min, 0), 0.0, -0.0, 1e-5, 9e-6]
+values = short + small + [math.nextafter(v, 99) for v in short] + [math.nextafter(v, 0) for v in short]
+# each row, and so each block, begins with a number that is short in all modes
+array = np.ones((len(values), 8))
+array[:, 1] = values
+half = np.arange(1 << 16, dtype="u2").view("f2").reshape(-1, 8)
+single = np.concatenate([np.arange(8000, dtype="u4"), np.arange(8000, dtype="u4") + 0x7FE000]).view("f4")
+others = [half, single, np.float64(5e-324), np.float32(1e-45), np.float16(6e-8)]
+dump = lambda o: braced.dumps(o, option=braced.OPT_SERIALIZE_NUMPY)
+want = braced.dumps(array.tolist()), dump(others)
+results = lambda: [(1 / x).hex() for x in (3.0, -3.0, 10.0, -10.0, 1.5 * 2.0 ** 1022)]
+before = results()
+for mode in modes:
+    env = ctypes.create_string_buffer(usual.raw)
+    control = ctypes.c_uint32.from_buffer(env, offset)
+    control.value |= mode
+    assert lib.fesetenv(env) == 0
+    now = results()
+    got = dump(array), dump(others)
+    assert lib.fesetenv(usual) == 0
+    assert now != before, mode  # or the test tests nothing
+    assert got == want, mode
+"""
+    subprocess.run([sys.executable, "-c", run], check=True)
 
 
 def test_indentation_of_nested_arrays():

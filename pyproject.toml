@@ -43,7 +43,7 @@ Changelog = "https://github.com/AAraKKe/braced/blob/main/CHANGELOG.md"
 # numpy: its objects are tested with it; braced does not need it. Only where it has wheels.
 test = [
     "pytest", "pytest-xdist", "setuptools>=77", "orjson==3.13.0", "psutil", "python-dateutil", "pytz", "tzdata",
-    "numpy; platform_machine == 'x86_64' or platform_machine == 'aarch64' or platform_machine == 'arm64' or platform_machine == 'AMD64'",
+    "numpy; platform_machine == 'x86_64' or platform_machine == 'aarch64' or platform_machine == 'arm64' or platform_machine == 'AMD64' or platform_machine == 'ARM64' and python_version >= '3.11'",
 ]
 
 [tool.setuptools.packages.find]

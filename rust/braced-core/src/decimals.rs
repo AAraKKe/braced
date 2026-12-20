@@ -4,6 +4,11 @@
 //! `m / 10^6` is its shortest decimal form, without zeros at the end. Decimals of up to 15 digits are all different
 //! numbers as doubles, so that no other one of that length, and so no shorter one, gives this number. The division is
 //! of two integers that a double holds exactly, and is rounded correctly.
+//!
+//! That also holds if other code in the process has changed how the processor calculates. If it always rounds up, `m`
+//! is not below `value * 10^6`, and the division gives `value` only if that is exact; the same the other way round. If
+//! it takes very small numbers for 0, only a comparison of the bits tells them from 0. Numbers that are lost by this
+//! have the general form.
 use crate::Aligned;
 use braced_simd::U8x16;
 
@@ -34,7 +39,7 @@ pub fn decimal(value: f64) -> Option<([u8; 16], usize)> {
     let sum = abs * SCALE + INTEGERS;
     let m = sum.to_bits().wrapping_sub(INTEGERS.to_bits());
     // 1 to 9 are less than 0.00001, which has an exponent. This is also where infinity and NaN end.
-    if !((m < 1_000_000_000_000_000) & (m.wrapping_sub(1) >= 9) & ((sum - INTEGERS) / SCALE == abs)) {
+    if !((m < 1_000_000_000_000_000) & (m.wrapping_sub(1) >= 9) & (((sum - INTEGERS) / SCALE).to_bits() == abs.to_bits())) {
         return None;
     }
     // Lanes 1 to 9 are before the point, 10 to 15 after it. At least one digit stays on each side.

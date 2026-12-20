@@ -303,11 +303,13 @@ pub fn put_f32(t: &mut [u8], at: usize, value: f32) -> usize {
     let at = at + (bits >> 31) as usize;
     let d = if raw_exp != 0 && sig != 0 {
         decimal_f32(sig | 1 << 23, raw_exp)
-    } else if bits << 1 == 0 {
-        put(t, at, *b"0.0");
-        return at + 3;
     } else if raw_exp != 0 {
         Decimal::unpack(decimal_f32_rare(1 << 23, raw_exp - EXP_OFFSET_F32, raw_exp > 1))
+    } else if sig == 0 {
+        // not `bits << 1 == 0`: compilers make a comparison of floats of that, for which subnormal numbers are 0 if
+        // other code in the process has set the processor so
+        put(t, at, *b"0.0");
+        return at + 3;
     } else {
         Decimal::unpack(decimal_f32_rare(sig, 1 - EXP_OFFSET_F32, false))
     };
