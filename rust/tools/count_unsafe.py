@@ -10,6 +10,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 CRATES = ("braced-simd", "braced-tables", "braced-core", "braced-py")
 TESTS = ("fake_sys.rs", "tests.rs")
+MACROS = ("neon", "sse")  # files with a macro of the same name that contains an unsafe block
 COLUMNS = ("code lines", "blocks", "lines in them", "unsafe impl", "unsafe fn")
 
 
@@ -21,35 +22,33 @@ def unsafe_blocks(path):
     return [(b["range"]["start"]["line"], b["range"]["end"]["line"]) for b in json.loads(out)]
 
 
-def neon_uses(text):
-    """Line count of every `neon!(...)`, a macro of neon.rs that contains the unsafe block."""
-    sizes = []
-    for match in re.finditer(r"neon!\(", text):
+def macro_uses(text, name):
+    """(first, last) line of every `name!(...)`, where the macro contains the unsafe block."""
+    uses = []
+    for match in re.finditer(name + r"!\(", text):
         end, depth = match.end(), 1
         while depth:
             depth += {"(": 1, ")": -1}.get(text[end], 0)
             end += 1
-        sizes.append(text.count("\n", match.start(), end) + 1)
-    return sizes
+        uses.append((text.count("\n", 0, match.start()), text.count("\n", 0, end)))
+    return uses
 
 
 def count(path):
     text = path.read_text(encoding="utf-8")
     lines = text.splitlines()
     code = {i for i, line in enumerate(lines) if line.strip() and not line.strip().startswith("//")}
-    if path.name == "neon.rs":
-        sizes = neon_uses(text)
-        blocks, inside = len(sizes), sum(sizes)
-    else:
-        ranges = unsafe_blocks(path)
-        blocks, inside = len(ranges), len(code & {i for a, b in ranges for i in range(a, b + 1)})
+    ranges = unsafe_blocks(path)  # not the definition of a macro
+    if path.stem in MACROS:
+        ranges += macro_uses(text, path.stem)
+    inside = len(code & {i for a, b in ranges for i in range(a, b + 1)})
     source = "\n".join(lines[i] for i in sorted(code))
     functions = re.findall(r'unsafe (?:extern "C" )?fn \w', source)
-    return [len(code), blocks, inside, source.count("unsafe impl"), len(functions)]
+    return [len(code), len(ranges), inside, source.count("unsafe impl"), len(functions)]
 
 
 def show(name, row):
-    print(f"{name:26}" + "".join(f"{value:>15}" for value in row))
+    print(f"{name:30}" + "".join(f"{value:>15}" for value in row))
 
 
 def main():

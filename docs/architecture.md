@@ -92,12 +92,14 @@ collector handles that order faster.) On an error all references are released in
 
 Floats use the Eisel-Lemire algorithm, with code derived from fast_float. It takes the first 19 digits; where
 later ones decide, the number is compared exactly with the midpoint of two neighbouring floats. Integers outside
-the range of 64 bits become the nearest float.
+the range of 64 bits become the nearest float. Integers from 0 to 999 that follow one another in a list are
+read by a small loop of their own; if a document turns out to have only short rows of them, the parser stops trying.
 
 Other code in the process may have set the processor to another rounding mode, or to treat subnormal numbers as zero. The results of
 `loads` and `dumps` do not depend on that: they come from integer arithmetic, or from operations that give the right result in every
 mode. The one exception is a division for short numbers on Arm, which is used only if the processor rounds to nearest.
 
+Strings must be valid UTF-8, and lone surrogate escapes are rejected.
 Strings must be valid UTF-8, and lone surrogate escapes are rejected.
 
 ### Caches
@@ -106,7 +108,7 @@ Objects in JSON documents repeat the same keys, and creating a `str` is expensiv
 
 | Cache | Holds |
 |---|---|
-| Keys | up to 2048 keys of at most 64 bytes |
+| Keys | up to 2048 keys of at most 64 bytes. Once an object has more keys than that, the rest of them go around the cache |
 | Strings | up to 1024 ASCII values of 1 to 15 bytes, stored when seen a second time |
 | Integers | recently seen small integers |
 | Shapes | sequences of keys, see below |
@@ -175,7 +177,7 @@ Four crates separate the logic from the code that touches Python:
 |---|---|---|
 | [`braced-core`](../rust/braced-core) | traversal, options, strings, numbers, dates, output buffer | `#![forbid(unsafe_code)]` |
 | [`braced-tables`](../rust/braced-tables) | constant tables | denied, except for the attribute that places two tables in a section |
-| [`braced-simd`](../rust/braced-simd) | a 16-byte vector type with a safe interface: NEON or portable | the NEON code, and one block in `lib.rs` |
+| [`braced-simd`](../rust/braced-simd) | a 16-byte vector type with a safe interface: NEON, SSE4.1 or portable | the code for NEON and SSE4.1, and one block in `lib.rs` |
 | [`braced-py`](../rust/braced-py) | the extension module: everything that touches CPython | in five files |
 
 ```mermaid
@@ -246,6 +248,32 @@ loops of their own. The first number of a block selects the loop; each of them w
 evaluate the same offsets from the headers of the target Python, and the build fails if they differ from
 [`layout.rs`](../rust/braced-py/src/layout.rs). The C compiler checks the declared functions as well. What it
 cannot evaluate is compared at import, and a difference raises `ImportError`.
+
+The tables with the entries of dicts are the only private structures among them. `PyDict_Next`, the exported function
+for reading it, costs more than writing a short key. So entries are read directly if the table is of the kind for
+keys that are exactly `str` and if the feature `dict` of [`loads`](#fast-objects) is on: the same structure, with the
+same tests and switches. In addition, both ways are compared on one dict at import. `braced._dumps_rs.fast_dicts` says
+whether this is on. All other dicts, and all dicts on Python 3.10, are read with `PyDict_Next`.
+
+The instances of a class usually share the table with their keys, and each has only an array of values and the order in
+which they were added. Since 3.13 these are read directly, too, with a second comparison at import, and
+`braced._dumps_rs.fast_attributes` says whether that is on. Before 3.13 they are read with `PyDict_Next`, and so are
+dicts that share their keys with `OPT_INDENT_2` or `OPT_STRICT_INTEGER`, which the fast loop does not handle. The
+`__dict__` of a dataclass instance goes through the same loop as any dict, with an additional test for private names,
+and is read directly with these options, too.
+
+### Dataclasses
+
+To find out that an object is a dataclass instance, and whether its `__dict__` or the fields of its class decide what is
+written, takes several lookups. `dumps` remembers the answer for a few types until the end of the call. An answer counts
+only for the same type with the same `tp_version_tag`. CPython takes this number away from a type when an attribute of
+the type or of one of its bases changes, or the bases themselves, and does not give it to a type again. So Python code
+that runs in the middle of a call cannot make an answer wrong. The metaclass is tested each time, because the number stays
+the same when it changes. What belongs to an instance is never remembered, nor is the content of `__dataclass_fields__`.
+Neither are subclasses of `str`, `int`, `list` and `dict`: whether they count as dataclasses depends on the options.
+
+Python 3.10 starts again at the first number after 2<sup>32</sup> of them. That many changes do not happen between two
+objects of one call in practice: they would take minutes.
 
 ### Depth, stack and panics
 

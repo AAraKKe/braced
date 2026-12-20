@@ -202,6 +202,51 @@ for trigger in TRIGGERS:
                 count += 1
 assert count == len(TRIGGERS) * 300
 """,
+    "every_callback_changes_attributes": """
+# The dict of an instance shares its keys with other instances, and its values may be stored in the instance.
+NAMES = ["a", "b", "c", "d", "_e", "f"]
+def changes(o):
+    def delete(): delattr(o[0], "a")
+    def reorder(): v = o[0].a; delattr(o[0], "a"); o[0].a = v
+    def replace_all():
+        for n in NAMES: setattr(o[0], n, "new " * 20)
+    def same_size(): delattr(o[0], "f"); o[0].z = "z" * 50
+    def add(): o[0].more = "more" * 10
+    def many():
+        for i in range(60): setattr(o[0], "n%d" % i, "n" * 50)
+    def other_instances():
+        for i in range(40):
+            x = o[0].__class__(); setattr(x, "key%d" % i, 1); o.append(x)
+    def general(): vars(o[0])[1] = 2; del vars(o[0])[1]
+    def new_dict(): o[0].__dict__ = dict.fromkeys(NAMES, "other" * 9)
+    def drop_dict(): del o[0].__dict__
+    def drop_instance(): o.clear(); gc.collect(); o.append([bytearray(64) for _ in range(300)])
+    def drop_and_clear(): d = vars(o[0]); o.clear(); d.clear()
+    return (delete, reorder, replace_all, same_size, add, many, other_instances, general, new_dict, drop_dict,
+            drop_instance, drop_and_clear)
+count = 0
+for trigger in TRIGGERS:
+    for option in (0, OPT_INDENT_2, OPT_SORT_KEYS, OPT_NON_STR_KEYS):
+        for at in (0, 2, 5):
+            for m in range(12):
+                for which in range(3):
+                    o = []
+                    def act():
+                        if o and type(o[0]) is cls and "a" in vars(o[0]): changes(o)[m]()
+                    t, kwargs = trigger(act)
+                    class cls: pass  # new each time: the table for its instances never gets smaller, and can be full
+                    if which: dataclasses.dataclass(cls)
+                    x = cls()
+                    for i, n in enumerate(NAMES): setattr(x, n, t if i == at else n * 30)
+                    if at == 2:  # now a new attribute ends the sharing
+                        for i in range(40): setattr(cls(), "full%d" % i, 1)
+                    root = vars(x) if which == 0 else x if which == 1 else [x, [x, vars(x)]]
+                    o[:] = [x]
+                    del t, x  # if only the dict is written, the list has the last reference to the instance
+                    outcome(root, option=option, **kwargs)
+                    count += 1
+assert count == len(TRIGGERS) * 4 * 3 * 12 * 3
+""",
     "every_callback_mutates_as_a_key": """
 for trigger in TRIGGERS:
     for option in (OPT_NON_STR_KEYS, OPT_NON_STR_KEYS | OPT_SORT_KEYS):
@@ -371,6 +416,26 @@ class M:
 sys.modules["uuid"] = M()
 raises(JSONEncodeError, dumps, X())
 """,
+    "dataclass_changes_while_enum_is_looked_up": """
+import sys
+class M:
+    act = staticmethod(lambda: None)
+    def __getattr__(self, n): self.act(); raise AttributeError(n)
+Plain = type("Plain", (), {})
+def no_fields(): del Data.__dataclass_fields__
+def other_class(): d.__class__ = Plain
+cases = [(dataclasses.make_dataclass("Data", ["a"], slots=slots), change)
+         for slots, change in ((False, no_fields), (False, other_class), (True, no_fields))]
+module = sys.modules["enum"] = M()  # from here on, every search for EnumMeta runs __getattr__
+for Data, change in cases:
+    first, d = Data(1), Data(2)
+    def default(o):
+        if type(o) is not object: return "default"
+        def act(): module.act = lambda: None; change()
+        module.act = act
+        return "now"
+    assert dumps([first, object(), d], default=default) == b'[{"a":1},"now","default"]'
+""",
     "str_subclass": """
 class S(str):
     def __str__(self): raise ValueError
@@ -432,6 +497,60 @@ once()
 before = sys.getrefcount(leaf), sys.getrefcount(K.A), sys.getrefcount("z")
 for _ in range(200): once()
 assert (sys.getrefcount(leaf), sys.getrefcount(K.A), sys.getrefcount("z")) == before
+""",
+    "dict_changes_its_form_while_it_is_written": """
+# The entries of a dict are read from its table, which every one of these replaces or rearranges. Either the
+# size is another afterwards, or the writing goes on at the same position of the new table.
+def other_kind(d): del d["b"]; d[5] = [1]
+def deleted_and_added(d): del d["a"]; d["new"] = [1]
+def rebuilt(d): items = list(d.items()); d.clear(); junk = [bytearray(64 * i) for i in range(50)]; d.update(items)
+def replaced(d): d.clear(); d.update({"x%d" % i: i for i in range(len(KEYS))})
+def larger(d): d.update({"x%d" % i: "y" * i for i in range(1000)})
+def larger_and_back(d):
+    d.update({"x%d" % i: "y" * i for i in range(1000)})
+    for i in range(1000): del d["x%d" % i]
+def cleared(d): d.clear()
+def values_only(d):
+    for k in d: d[k] = "new"
+class Instance: pass
+def makers():
+    yield lambda t: {k: t if k == "b" else [k] for k in KEYS}
+    def shared(t):
+        o = Instance()
+        for k in KEYS: setattr(o, k, t if k == "b" else [k])
+        return vars(o)
+    yield shared
+    yield lambda t: (lambda d: (d.pop("zero"), d)[1])({"zero": 1, **{k: t if k == "b" else [k] for k in KEYS}})
+    yield lambda t: (lambda d: (d.pop(0), d)[1])({0: 1, **{k: t if k == "b" else [k] for k in KEYS}})  # the other kind
+results = []
+for n in (2, 3, 5, 6, 11, 30, 200):
+    KEYS = [chr(97 + i) if i < 26 else "k%d" % i for i in range(n)]
+    for make in makers():
+        for act in (other_kind, deleted_and_added, rebuilt, replaced, larger, larger_and_back, cleared, values_only):
+            for option in (0, OPT_INDENT_2, OPT_SORT_KEYS, OPT_NON_STR_KEYS):
+                d = make(X())
+                r = outcome([d, 1], option=option, default=lambda o: act(d))
+                results.append(repr(r))
+                if option in (OPT_SORT_KEYS, OPT_NON_STR_KEYS):  # these work on a copy
+                    assert type(r) is bytes and json.loads(r) == [{k: None if k == "b" else [k] for k in KEYS}, 1]
+                elif act in (larger, cleared): assert type(r) is RuntimeError, (act, r)
+                elif act is values_only:
+                    assert json.loads(r) == [{k: ["a"] if k == "a" else None if k == "b" else "new" for k in KEYS}, 1]
+                elif act in (rebuilt, larger_and_back) and make.__name__ != "shared" and n < 200:
+                    assert type(r) is bytes and json.loads(r)[0]["a"] == ["a"], (act, r)
+                else: assert type(r) in (bytes, JSONEncodeError), (act, r)
+            # the same from further inside, where an inner dict is open as well
+            d = make({"x": 1, "y": [{"z": X(), "zz": 2}]})
+            inner = d["b"]
+            r = outcome([d, 1], default=lambda o: (act(d), inner.clear(), act(d)) and None)
+            results.append(repr(r))
+            assert type(r) in (bytes, JSONEncodeError, RuntimeError)
+# The positions in the table are those of the exported function, so without access to it all is the same.
+import os, subprocess, zlib
+results = zlib.crc32("".join(results).encode())
+if "CHECKSUM" in os.environ: assert results == int(os.environ["CHECKSUM"])
+else: subprocess.run([sys.executable, "-c", sys.orig_argv[-1]], check=True, stdout=2,
+                     env={**os.environ, "CHECKSUM": str(results), "BRACED_SAFE_OBJECTS": "1"})
 """,
     "callbacks_under_other_threads": """
 stop = False
