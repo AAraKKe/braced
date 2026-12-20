@@ -108,12 +108,17 @@ def test_active_features():
         assert OFF == {n: "unsupported version" for n in NAMES if n not in ACTIVE}
     with pytest.raises(TypeError):
         OFF["list"] = "x"
+    # dumps reads dicts with the structure that loads writes them with, and is on and off with it
+    if braced.dumps.__module__ == "braced._dumps_rs":
+        assert braced._dumps_rs.fast_dicts is ("dict" in ACTIVE)
 
 
 SHOW = "import braced; print(braced._braced.fast_objects)"
 STATE = ("import json, braced; j = braced._braced; print(json.dumps([j.fast_objects, dict(j.fast_objects_off)]));"
          "d = [{'a': [i], 'b': {'c': i}} for i in range(200)];"
-         "assert all(braced.loads(json.dumps(d)) == d for _ in range(5))")
+         "assert all(braced.loads(json.dumps(d)) == d for _ in range(5));"
+         "r = getattr(braced, '_dumps_rs', None); assert r is None or r.fast_dicts is ('dict' in j.fast_objects);"
+         "assert json.loads(braced.dumps(d)) == d")
 
 
 def state(lib, code=STATE, **env):
@@ -123,6 +128,8 @@ def state(lib, code=STATE, **env):
 
 def test_kill_switch():
     assert child(SHOW, BRACED_SAFE_OBJECTS="1") == "()"
+    if braced.dumps.__module__ == "braced._dumps_rs":
+        assert child("import braced; print(braced._dumps_rs.fast_dicts)", BRACED_SAFE_OBJECTS="1") == "False"
     assert child(SHOW, BRACED_SAFE_OBJECTS="0", BRACED_EXPECT_NO_FAST="") == child(SHOW, BRACED_SAFE_OBJECTS="")
     assert child(SHOW, BRACED_SAFE_OBJECTS="1", BRACED_UNTESTED_OBJECTS="1") == "()"
 

@@ -133,8 +133,22 @@ unsafe extern "C" fn create(_spec: Ptr, _def: *mut ModuleDef) -> Ptr {
     if !set_known(&mut gil) {
         return null_mut();
     }
-    // SAFETY: attached; NUL-terminated.
-    unsafe { sys::PyModule_New(c"braced._dumps_rs".as_ptr()) }
+    // SAFETY: see `KNOWN`; `set_known` has just made sure that it is there.
+    let fast = unsafe { KNOWN.load(Ordering::Acquire).as_ref() }.is_some_and(Known::reads_dicts);
+    // SAFETY: attached; NUL-terminated. `True` and `False` are immortal or at least never freed, and the new
+    // reference is taken by the function itself.
+    unsafe {
+        let module = sys::PyModule_New(c"braced._dumps_rs".as_ptr());
+        if module.is_null() {
+            return module;
+        }
+        let v = if fast { &raw mut sys::_Py_TrueStruct } else { &raw mut sys::_Py_FalseStruct };
+        if sys::PyObject_SetAttrString(module, c"fast_dicts".as_ptr(), v) < 0 {
+            sys::Py_DecRef(module);
+            return null_mut();
+        }
+        module
+    }
 }
 
 /// `false`: a Python exception is set.

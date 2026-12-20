@@ -433,6 +433,60 @@ before = sys.getrefcount(leaf), sys.getrefcount(K.A), sys.getrefcount("z")
 for _ in range(200): once()
 assert (sys.getrefcount(leaf), sys.getrefcount(K.A), sys.getrefcount("z")) == before
 """,
+    "dict_changes_its_form_while_it_is_written": """
+# The entries of a dict are read from its table, which every one of these replaces or rearranges. Either the
+# size is another afterwards, or the writing goes on at the same position of the new table.
+def other_kind(d): del d["b"]; d[5] = [1]
+def deleted_and_added(d): del d["a"]; d["new"] = [1]
+def rebuilt(d): items = list(d.items()); d.clear(); junk = [bytearray(64 * i) for i in range(50)]; d.update(items)
+def replaced(d): d.clear(); d.update({"x%d" % i: i for i in range(len(KEYS))})
+def larger(d): d.update({"x%d" % i: "y" * i for i in range(1000)})
+def larger_and_back(d):
+    d.update({"x%d" % i: "y" * i for i in range(1000)})
+    for i in range(1000): del d["x%d" % i]
+def cleared(d): d.clear()
+def values_only(d):
+    for k in d: d[k] = "new"
+class Instance: pass
+def makers():
+    yield lambda t: {k: t if k == "b" else [k] for k in KEYS}
+    def shared(t):
+        o = Instance()
+        for k in KEYS: setattr(o, k, t if k == "b" else [k])
+        return vars(o)
+    yield shared
+    yield lambda t: (lambda d: (d.pop("zero"), d)[1])({"zero": 1, **{k: t if k == "b" else [k] for k in KEYS}})
+    yield lambda t: (lambda d: (d.pop(0), d)[1])({0: 1, **{k: t if k == "b" else [k] for k in KEYS}})  # the other kind
+results = []
+for n in (2, 3, 5, 6, 11, 30, 200):
+    KEYS = [chr(97 + i) if i < 26 else "k%d" % i for i in range(n)]
+    for make in makers():
+        for act in (other_kind, deleted_and_added, rebuilt, replaced, larger, larger_and_back, cleared, values_only):
+            for option in (0, OPT_INDENT_2, OPT_SORT_KEYS, OPT_NON_STR_KEYS):
+                d = make(X())
+                r = outcome([d, 1], option=option, default=lambda o: act(d))
+                results.append(repr(r))
+                if option in (OPT_SORT_KEYS, OPT_NON_STR_KEYS):  # these work on a copy
+                    assert type(r) is bytes and json.loads(r) == [{k: None if k == "b" else [k] for k in KEYS}, 1]
+                elif act in (larger, cleared): assert type(r) is RuntimeError, (act, r)
+                elif act is values_only:
+                    assert json.loads(r) == [{k: ["a"] if k == "a" else None if k == "b" else "new" for k in KEYS}, 1]
+                elif act in (rebuilt, larger_and_back) and make.__name__ != "shared" and n < 200:
+                    assert type(r) is bytes and json.loads(r)[0]["a"] == ["a"], (act, r)
+                else: assert type(r) in (bytes, JSONEncodeError), (act, r)
+            # the same from further inside, where an inner dict is open as well
+            d = make({"x": 1, "y": [{"z": X(), "zz": 2}]})
+            inner = d["b"]
+            r = outcome([d, 1], default=lambda o: (act(d), inner.clear(), act(d)) and None)
+            results.append(repr(r))
+            assert type(r) in (bytes, JSONEncodeError, RuntimeError)
+# The positions in the table are those of the exported function, so without access to it all is the same.
+import os, subprocess, zlib
+results = zlib.crc32("".join(results).encode())
+if "CHECKSUM" in os.environ: assert results == int(os.environ["CHECKSUM"])
+else: subprocess.run([sys.executable, "-c", sys.orig_argv[-1]], check=True, stdout=2,
+                     env={**os.environ, "CHECKSUM": str(results), "BRACED_SAFE_OBJECTS": "1"})
+""",
     "callbacks_under_other_threads": """
 stop = False
 shared = {"list": list(range(50)), "dict": {str(i): [i] for i in range(50)}}

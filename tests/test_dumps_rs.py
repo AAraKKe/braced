@@ -7,7 +7,9 @@ import datetime
 import enum
 import itertools
 import json
+import os
 import random
+import subprocess
 import sys
 import tracemalloc
 import typing
@@ -262,6 +264,107 @@ def test_text_of_every_width_everywhere():
             for o in (0, braced.OPT_SORT_KEYS):
                 with pytest.raises(braced.JSONEncodeError, match="surrogates"):
                     dumps(v, option=o)
+
+
+def _dicts():
+    """Dicts in all forms that CPython stores them in."""
+    class Plain:
+        pass
+
+    class Str(str):
+        pass
+
+    class Sub(dict):
+        pass
+
+    for n in (1, 2, 5, 6, 10, 11, 127, 128, 129, 300, 70_000):
+        yield {"key %d" % i: i for i in range(n)}
+        yield Sub({"key %d" % i: i for i in range(n)})
+        # with entries deleted: the first, the last, some, all but one
+        for keep in (lambda i: i, lambda i: i < n - 1, lambda i: i % 3, lambda i: i == n // 2):
+            d = {"key %d" % i: i for i in range(n)}
+            for i in range(n):
+                if not keep(i):
+                    del d["key %d" % i]
+            yield d
+            yield dict(d)
+            yield {**d, "more": None}
+    # keys that are not exactly str, which change the form of the table, and stay no longer
+    yield {Str("a"): 1, "b": 2}
+    d = {"a": 1, "b": 2, 3: 4}
+    del d[3]
+    yield d
+    # attributes of instances share their keys, also in another order and with some missing
+    for names in ("abc", "cab", "ab", "b", "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"):
+        o = Plain()
+        for name in names:
+            setattr(o, name, name)
+        yield vars(o)
+        yield dict(vars(o))
+        delattr(o, names[0])
+        yield vars(o)
+    # what loads builds, and dicts that were something else before
+    yield from braced.loads(b'[{"a":1,"b":[2]},{"a":1,"b":[2]},{"a":1,"b":[2]},{"a":{"a":1,"b":{}}}]')
+    for n in (1, 30, 31, 85, 86, 300):  # it has several ways to build them, depending on the size
+        for _ in range(3):
+            yield from braced.loads(json.dumps([{"key %d" % i: [i] for i in range(n)}] * 3))
+    d = {"key %d" % i: i for i in range(100)}
+    d.clear()
+    yield d
+    d["a"] = 1
+    yield d
+    del d["a"]
+    yield d
+    d = {"key %d" % i: i for i in range(100)}
+    for i in range(100):
+        del d["key %d" % i]
+    yield d
+    yield collections.OrderedDict(b=1, a=2)
+    yield collections.defaultdict(int, a=1)
+    yield vars(braced)["__builtins__"] and {k: None for k in vars(braced)}
+    if sys.version_info >= (3, 15):
+        yield frozendict(a=1, b=[2])  # noqa: F821
+        yield frozendict()  # noqa: F821
+        yield frozendict({1: 2})  # noqa: F821
+        yield frozendict({"key %d" % i: [i] for i in range(70_000)})  # noqa: F821
+
+
+def test_dicts_in_all_forms():
+    for d in _dicts():
+        for option in (0, braced.OPT_INDENT_2, braced.OPT_SORT_KEYS, braced.OPT_NON_STR_KEYS):
+            if any(type(k) is not str for k in d) and option != braced.OPT_NON_STR_KEYS:
+                with pytest.raises(braced.JSONEncodeError, match="^Dict key must be str$"):
+                    dumps(d, option=option)
+                continue
+            style = {"indent": 2} if option == braced.OPT_INDENT_2 else {"separators": (",", ":")}
+            # `json` does not know frozendict
+            want = json.dumps(dict(d), ensure_ascii=False, sort_keys=option == braced.OPT_SORT_KEYS, **style).encode()
+            assert dumps(d, option=option) == want
+            if option != braced.OPT_INDENT_2:
+                assert dumps([d, {"x": d, "y": 1}], option=option) == b"[" + want + b',{"x":' + want + b',"y":1}]'
+
+
+def test_order_of_ordered_dicts():
+    """As in orjson: the order of the dict itself, which `move_to_end` does not change."""
+    d = collections.OrderedDict(a=1, b=2, c=3)
+    d.move_to_end("a")
+    assert dumps(d) == b'{"a":1,"b":2,"c":3}'
+
+
+def test_dataclass_with_a_dict_of_its_own():
+    """Usually the instances of a class share the keys of their dicts."""
+    Data = dataclasses.make_dataclass("Data", ["a", "_b", "c"])
+    d = Data(1, 2, 3)
+    assert dumps(d) == b'{"a":1,"c":3}'
+    d.__dict__ = {"_b": 0, "a": [1], "_x": 0, "c": {"d": d.c}, "_y": 0}
+    for option in (0, braced.OPT_SORT_KEYS, braced.OPT_NON_STR_KEYS):
+        assert dumps([d, d], option=option) == b'[{"a":[1],"c":{"d":3}},{"a":[1],"c":{"d":3}}]'
+
+
+def test_dicts_in_all_forms_without_private_structures():
+    code = "import test_dumps_rs as t; t.test_dicts_in_all_forms()"
+    env = {**os.environ, "BRACED_SAFE_OBJECTS": "1", "PYTHONPATH": os.pathsep.join(sys.path)}
+    subprocess.run([sys.executable, "-c", code], env=env, check=True)
 
 
 def test_every_kind_next_to_every_other():

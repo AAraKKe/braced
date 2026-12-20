@@ -533,6 +533,24 @@ impl<'q> Ref<'q, host::Dict> {
         // SAFETY: R1, R3.
         unsafe { (*self.cast::<DictObject>()).used as usize }
     }
+    /// The entries as they are stored, so `None` where one was deleted. The positions are those of
+    /// [`Self::next`]. Only for the usual kind of dict: with keys of its own that are exactly `str`.
+    #[inline(always)]
+    pub fn entries(self, _: &DictLayout) -> Option<host::Entries<'q, PyHost>> {
+        let d = self.cast::<DictObject>();
+        // SAFETY: R1, R3, and `DictLayout` for the key table. A dict always has one. If it has no separate values,
+        // the table is its own, which only Python code can change, or the one that all empty dicts share, which
+        // nobody can. All `entries` of its entries are initialised, and are two pointers each, null or a
+        // reference of the dict. `Ref` is transparent around a `NonNull`, for which `None` is null.
+        unsafe {
+            let keys = (*d).keys;
+            if !(*d).values.is_null() || (*keys).kind != KEYS_UNICODE {
+                return None;
+            }
+            let table = keys.add(1).cast::<u8>().add(1 << (*keys).log2_index_bytes);
+            Some(slice::from_raw_parts(table.cast(), (*keys).entries as usize))
+        }
+    }
     #[inline(always)]
     pub fn next(self, pos: &mut DictPos) -> Option<(Ref<'q, Any>, Ref<'q, Any>)> {
         let (mut k, mut v) = (null_mut(), null_mut());
@@ -544,6 +562,39 @@ impl<'q> Ref<'q, host::Dict> {
             }
             Some((Ref::new(k)?, Ref::new(v)?))
         }
+    }
+}
+
+/// Proof that key tables have the layout [`DictKeys`] in the CPython that this runs on. Unlike those of the
+/// other structs, it is private to CPython, so it has to be known for the release and not only for the headers.
+pub struct DictLayout(());
+
+impl DictLayout {
+    /// `fast` is `_braced.fast_objects`: `_braced` builds dicts with the same layout, so it knows on which releases
+    /// that was tested, what the environment says, and whether its test at import has passed. Then "dict" is in
+    /// there. `dict` is any dict of the usual kind, to compare with the exported function.
+    ///
+    /// Who replaces that attribute before this module is imported vouches for the layout, as with the variable
+    /// `BRACED_UNTESTED_OBJECTS`.
+    pub fn check(fast: Ref<Any>, dict: Ref<Any>) -> Option<Self> {
+        let Value::Tuple(names) = fast.value() else { return None };
+        let mut names = (0..).map_while(|i| names.get(i));
+        if !DICT_ENTRIES || !names.any(|s| matches!(s.value(), Value::Ascii(s) if s.bytes() == b"dict")) {
+            return None;
+        }
+        let layout = DictLayout(());
+        let dict = dict.as_dict()?;
+        let mut pos = DictPos::default();
+        let mut found = 0;
+        for (i, &entry) in dict.entries(&layout)?.iter().enumerate() {
+            let [Some(k), Some(v)] = entry else { continue };
+            let (k2, v2) = dict.next(&mut pos)?;
+            if k.0 != k2.0 || v.0 != v2.0 || pos.0 != i as isize + 1 {
+                return None;
+            }
+            found += 1;
+        }
+        (found > 0 && found == dict.len() && dict.next(&mut pos).is_none()).then_some(layout)
     }
 }
 

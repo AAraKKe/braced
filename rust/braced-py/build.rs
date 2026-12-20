@@ -6,7 +6,11 @@
 //! 3. Has the C compiler check the declarations in `src/sys.rs`.
 //!
 //! No C code ends up in the extension.
-use std::{env, fs, path::Path, process::Command};
+use std::{
+    env, fs,
+    path::Path,
+    process::{Command, Output},
+};
 
 /// Name in `layout.rs`, C expression.
 const CONSTANTS: &[(&str, &str)] = &[
@@ -69,6 +73,40 @@ const CONSTANTS: &[(&str, &str)] = &[
     ("MOD_INTERPRETERS", "MOD_INTERPRETERS_VALUE"),
 ];
 
+/// The same for what is in CPython's private headers; written to `layout_dict.rs`. These can change in any release,
+/// so here is what `layout.rs` expects. Where the headers differ, dicts are read through the API.
+const DICT_CONSTANTS: &[(&str, &str, usize)] = &[
+    ("DICT_KEYS", "offsetof(PyDictObject, ma_keys)", 32),
+    ("DICT_VALUES", "offsetof(PyDictObject, ma_values)", 40),
+    ("KEYS", "sizeof(PyDictKeysObject)", 32),
+    ("KEYS_INDICES", "offsetof(PyDictKeysObject, dk_indices)", 32),
+    ("KEYS_LOG2_INDEX_BYTES", "offsetof(PyDictKeysObject, dk_log2_index_bytes)", 9),
+    ("KEYS_KIND", "offsetof(PyDictKeysObject, dk_kind)", 10),
+    ("KEYS_ENTRIES", "offsetof(PyDictKeysObject, dk_nentries)", 24),
+    ("KIND_UNICODE", "DICT_KEYS_UNICODE", 1),
+    ("KEYS_ENTRY", "sizeof(PyDictUnicodeEntry)", 16),
+    ("KEYS_ENTRY_KEY", "offsetof(PyDictUnicodeEntry, me_key)", 0),
+    ("KEYS_ENTRY_VALUE", "offsetof(PyDictUnicodeEntry, me_value)", 8),
+    (
+        "KEYS_FIELD_SIZES",
+        "sizeof(((PyDictObject *)0)->ma_keys) << 24 | sizeof(((PyDictKeysObject *)0)->dk_log2_index_bytes) << 16 | \
+         sizeof(((PyDictKeysObject *)0)->dk_kind) << 8 | sizeof(((PyDictKeysObject *)0)->dk_nentries)",
+        0x0801_0108,
+    ),
+];
+
+/// `Python.h` is first, because it asks the C library for types that the private headers need.
+const PRIVATE_PRELUDE: &str = r#"
+#define Py_BUILD_CORE_MODULE 1
+#include <Python.h>
+#include <stddef.h>
+#include <stdio.h>
+#if defined(_MSC_VER) && PY_VERSION_HEX < 0x030D0000 /* inline functions that nothing here calls, see fastobj.c */
+#pragma GCC diagnostic ignored "-Wincompatible-pointer-types"
+#endif
+#include "internal/pycore_dict.h"
+"#;
+
 const PRELUDE: &str = r#"
 #include <float.h>
 #include <stddef.h>
@@ -95,6 +133,7 @@ const OLDEST: u32 = 10;
 const NEWEST: u32 = 15;
 
 fn main() {
+    println!("cargo::rustc-check-cfg=cfg(dict_entries)");
     println!("cargo::rerun-if-env-changed=BRACED_PYTHON_INCLUDE");
     println!("cargo::rerun-if-env-changed=BRACED_PYTHON_LIBS");
     println!("cargo::rerun-if-env-changed=BRACED_MIRI_MINOR");
@@ -135,28 +174,32 @@ fn main() {
     let out = Path::new(&out);
     let cc = env::var("CC").unwrap_or(if windows { "clang-cl" } else { "cc" }.into());
     let target = format!("--target={}", env::var("TARGET").unwrap());
-
-    let mut c = format!("{PRELUDE}\nint main(void) {{\n");
-    for (name, expr) in CONSTANTS {
-        c += &format!("printf(\"pub const {name}: usize = %zu;\\n\", (size_t)({expr}));\n");
-    }
-    c += "return 0; }\n";
-    fs::write(out.join("layout.c"), c).unwrap();
-    let program = out.join(if windows { "layout.exe" } else { "layout" });
-    let mut cmd = Command::new(&cc);
     // optimised, so that unused inline functions of the headers disappear
-    if windows {
-        cmd.args(["/nologo", &target, "/std:c11", "/O1", "/w", "/I", &include, "-fuse-ld=lld"]).arg(out.join("layout.c"));
-        cmd.arg(format!("/Fo{}", out.join("layout.obj").display())).arg(format!("/Fe{}", program.display()));
-        // the header asks for the library, although the program uses nothing of it
-        cmd.args(["/link", &format!("/LIBPATH:{}", libs.unwrap())]);
-    } else {
-        cmd.args(["-std=c11", "-O1", "-w", "-I", &include, "-o"]).arg(&program).arg(out.join("layout.c"));
+    let compile = |source: &Path, program: &Path| {
+        let mut cmd = Command::new(&cc);
+        if windows {
+            cmd.args(["/nologo", &target, "/std:c11", "/O1", "/w", "/I", &include, "-fuse-ld=lld"]).arg(source);
+            cmd.arg(format!("/Fo{}", source.with_extension("obj").display())).arg(format!("/Fe{}", program.display()));
+            // the header asks for the library, although the program uses nothing of it
+            cmd.args(["/link", &format!("/LIBPATH:{}", libs.as_ref().unwrap())]);
+        } else {
+            cmd.args(["-std=c11", "-O1", "-w", "-I", &include, "-o"]).arg(program).arg(source);
+        }
+        cmd.output().expect("run the C compiler")
+    };
+
+    let found = evaluate(&compile, PRELUDE, CONSTANTS.iter().copied(), out, "layout_c");
+    assert!(found.is_some(), "src/layout.rs does not know this Python");
+    // Key tables have this form since 3.11.
+    if minor >= 11 {
+        let constants = DICT_CONSTANTS.iter().map(|&(name, expr, _)| (name, expr));
+        let found = evaluate(&compile, PRIVATE_PRELUDE, constants, out, "layout_dict");
+        if found.is_some_and(|v| v.iter().copied().eq(DICT_CONSTANTS.iter().map(|c| c.2))) {
+            println!("cargo::rustc-cfg=dict_entries");
+        } else {
+            println!("cargo::warning=this Python has other key tables: dumps reads dicts with PyDict_Next");
+        }
     }
-    assert!(cmd.status().is_ok_and(|s| s.success()), "src/layout.rs does not know this Python");
-    let run = Command::new(&program).output().expect("run the layout program");
-    assert!(run.status.success(), "the layout program failed: {}", run.status);
-    fs::write(out.join("layout_c.rs"), run.stdout).unwrap();
 
     fs::write(out.join("sys.c"), format!("{PRELUDE}\n{}", declarations())).unwrap();
     let mut cmd = Command::new(&cc);
@@ -168,6 +211,40 @@ fn main() {
     cmd.args(["-Werror=incompatible-pointer-types", "-Werror=int-conversion"]);
     cmd.args(["-Werror=implicit-function-declaration", "-I", &include]);
     assert!(cmd.arg(out.join("sys.c")).status().is_ok_and(|s| s.success()), "src/sys.rs does not match Python.h");
+}
+
+/// Writes `name.rs` with the values of `constants`, and returns them. `None` if the headers do not have all of them.
+fn evaluate<'a>(
+    compile: &dyn Fn(&Path, &Path) -> Output,
+    prelude: &str,
+    constants: impl Iterator<Item = (&'a str, &'a str)>,
+    out: &Path,
+    name: &str,
+) -> Option<Vec<usize>> {
+    let mut c = format!("{prelude}\nint main(void) {{\n");
+    let mut names = Vec::new();
+    for (name, expr) in constants {
+        c += &format!("printf(\"%zu\\n\", (size_t)({expr}));\n");
+        names.push(name);
+    }
+    c += "return 0; }\n";
+    let (source, program) = (out.join(name).with_extension("c"), out.join(name).with_extension("exe"));
+    fs::write(&source, c).unwrap();
+    let compiled = compile(&source, &program);
+    if !compiled.status.success() {
+        // cargo shows warnings, but not what a build script prints, unless it fails
+        let messages = [compiled.stdout, compiled.stderr].concat(); // lld-link reports in the former
+        let messages = String::from_utf8_lossy(&messages);
+        messages.lines().filter(|l| l.contains("error")).take(5).for_each(|l| println!("cargo::warning={l}"));
+        return None;
+    }
+    let run = Command::new(&program).output().expect("run the layout program");
+    assert!(run.status.success(), "the layout program failed: {}", run.status);
+    let values: Vec<usize> = String::from_utf8(run.stdout).unwrap().lines().map(|v| v.parse().unwrap()).collect();
+    assert_eq!(values.len(), names.len());
+    let line = |(name, v): (&&str, &usize)| format!("pub const {name}: usize = {v};\n");
+    fs::write(program.with_extension("rs"), names.iter().zip(&values).map(line).collect::<String>()).unwrap();
+    Some(values)
 }
 
 fn set_version(minor: u32) {
