@@ -34,4 +34,5 @@ curl --proto '=https' --tlsv1.2 -sSf -o "$tmp/rustup-init" \
     "https://static.rust-lang.org/rustup/archive/$RUSTUP/$target/rustup-init"
 echo "$sum  $tmp/rustup-init" | sha256sum -c -
 chmod +x "$tmp/rustup-init"
-"$tmp/rustup-init" -y --profile minimal --default-toolchain "$TOOLCHAIN" --component rust-src
+# The target is named because rustup would ask the kernel, which can be a 64-bit one.
+"$tmp/rustup-init" -y --default-host "$target" --profile minimal --default-toolchain "$TOOLCHAIN" --component rust-src

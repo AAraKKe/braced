@@ -83,6 +83,9 @@ repair-wheel-command = ""
 [tool.cibuildwheel.linux]
 manylinux-x86_64-image = "manylinux_2_28"
 manylinux-aarch64-image = "manylinux_2_28"
+# Arm: what a current Raspberry Pi OS has had since 2021.
+manylinux-i686-image = "manylinux_2_28"
+manylinux-armv7l-image = "manylinux_2_31"
 musllinux-x86_64-image = "musllinux_1_2"
 musllinux-aarch64-image = "musllinux_1_2"
 # The images have no Rust (GitHub's macOS and Windows machines have rustup): install the pinned

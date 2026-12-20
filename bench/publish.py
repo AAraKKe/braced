@@ -23,8 +23,9 @@ DOCUMENTS = 18
 JOBS = 3                # for each machine, or the error bars do not show how much runs differ
 MACHINES = {"macos-arm64": "macOS, Apple Silicon", "manylinux-aarch64": "Linux, Arm",
             "manylinux-x86_64": "Linux, x86-64", "macos-x86_64": "macOS, Intel",
-            "windows-x86_64": "Windows, x86-64", "windows-arm64": "Windows, Arm"}
-WHEELS = {**MACHINES, "musllinux-aarch64": "Alpine Linux, Arm", "musllinux-x86_64": "Alpine Linux, x86-64"}
+            "windows-x86_64": "Windows, x86-64", "windows-arm64": "Windows, Arm",
+            "manylinux-i686": "Linux, 32-bit x86"}
+WHEELS = {**MACHINES, "manylinux-armv7l": "Linux, 32-bit Arm", "musllinux-aarch64": "Alpine Linux, Arm", "musllinux-x86_64": "Alpine Linux, x86-64"}
 # Checked for contrast and colour-blind separation on GitHub's light and dark background.
 THEMES = {"": {"loads": "#C2410C", "dumps": "#1b4ed8", "ink": "#1F2933", "dim": "#59636e", "one": "#8b949e"},
           "-dark": {"loads": "#F0652B", "dumps": "#3987e5", "ink": "#F3F4F6", "dim": "#9198a1", "one": "#7d8590"}}
