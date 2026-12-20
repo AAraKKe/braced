@@ -19,6 +19,185 @@ pub struct Time {
     pub micros: u32,
 }
 
+impl Date {
+    /// `"YYYY-MM-DD`, with the quote.
+    #[inline(always)]
+    pub fn quoted(self) -> [u8; 11] {
+        let ([a, b], [c, d]) = (two(self.year as u32 / 100), two(self.year as u32 % 100));
+        let ([e, f], [g, h]) = (two(self.month as u32), two(self.day as u32));
+        [b'"', a, b, c, d, b'-', e, f, b'-', g, h]
+    }
+}
+
+impl Time {
+    /// `THH:MM:SS`
+    #[inline(always)]
+    pub fn text(self) -> [u8; 9] {
+        let ([a, b], [c, d], [e, f]) = (two(self.hour as u32), two(self.minute as u32), two(self.second as u32));
+        [b'T', a, b, b':', c, d, b':', e, f]
+    }
+    /// `.mmmmmm`
+    #[inline(always)]
+    pub fn fraction(self) -> [u8; 7] {
+        let ([a, b], [c, d], [e, f]) = (two(self.micros / 10_000), two(self.micros / 100 % 100), two(self.micros % 100));
+        [b'.', a, b, c, d, e, f]
+    }
+}
+
+/// Unit of a NumPy `datetime64`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Unit {
+    Year,
+    Month,
+    Week,
+    Day,
+    Hour,
+    Minute,
+    Second,
+    Milli,
+    Micro,
+    Nano,
+    Pico,
+    Femto,
+    Atto,
+    /// None: the only value without one is "not a time".
+    Generic,
+}
+
+impl Unit {
+    /// As in orjson's messages.
+    pub fn name(self) -> &'static str {
+        match self {
+            Unit::Year => "years",
+            Unit::Month => "months",
+            Unit::Week => "weeks",
+            Unit::Day => "days",
+            Unit::Hour => "hours",
+            Unit::Minute => "minutes",
+            Unit::Second => "seconds",
+            Unit::Milli => "milliseconds",
+            Unit::Micro => "microseconds",
+            Unit::Nano => "nanoseconds",
+            Unit::Pico => "picoseconds",
+            Unit::Femto => "femtoseconds",
+            Unit::Atto => "attoseconds",
+            Unit::Generic => "NaT",
+        }
+    }
+}
+
+/// How the integers of a `datetime64` count: in multiples of a unit, from 1970 on.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Ticks {
+    pub unit: Unit,
+    multiple: i64,
+    /// What has a year from 0 to 9999. Never includes [`NAT`].
+    min: i64,
+    max: i64,
+}
+
+/// "Not a time"
+pub const NAT: i64 = i64::MIN;
+
+const DAY: i64 = 86_400;
+
+impl Ticks {
+    /// `None` for units that are not supported, and for multiples below 1.
+    pub fn new(unit: Unit, multiple: i32) -> Option<Self> {
+        const FIRST: i64 = -62_167_219_200; // 0000-01-01T00:00:00
+        const LAST: i64 = 253_402_300_799; // 9999-12-31T23:59:59
+        let (min, max) = match unit {
+            Unit::Year => (-1970, 9999 - 1970),
+            Unit::Month => (-1970 * 12, (9999 - 1970) * 12 + 11),
+            _ => match unit.seconds() {
+                Some(s) => (FIRST / s, LAST / s),
+                None => {
+                    let parts = unit.parts()?;
+                    (FIRST.saturating_mul(parts), LAST.saturating_mul(parts).saturating_add(parts - 1))
+                }
+            },
+        };
+        let multiple = multiple as i64;
+        // division rounds towards 0, which is towards the inside
+        (multiple > 0).then(|| Ticks { unit, multiple, min: (min / multiple).max(-i64::MAX), max: max / multiple })
+    }
+
+    #[inline(always)]
+    pub fn contains(&self, v: i64) -> bool {
+        self.min <= v && v <= self.max
+    }
+
+    /// `None` if out of range. Parts of a microsecond are dropped.
+    #[inline]
+    pub fn moment(&self, v: i64) -> Option<(Date, Time)> {
+        if !self.contains(v) {
+            return None;
+        }
+        let v = v.wrapping_mul(self.multiple); // within the limits of a multiple of 1
+        let (seconds, micros) = match self.unit {
+            Unit::Year => return Some((Date { year: (v + 1970) as u16, month: 1, day: 1 }, MIDNIGHT)),
+            Unit::Month => {
+                let v = (v + 1970 * 12) as u32;
+                return Some((Date { year: (v / 12) as u16, month: (v % 12) as u8 + 1, day: 1 }, MIDNIGHT));
+            }
+            // one arm each, so that the divisions are by constants
+            Unit::Milli => (v.div_euclid(1000), v.rem_euclid(1000) * 1000),
+            Unit::Micro => (v.div_euclid(1_000_000), v.rem_euclid(1_000_000)),
+            Unit::Nano => (v.div_euclid(1_000_000_000), v.rem_euclid(1_000_000_000) / 1000),
+            unit => (v * unit.seconds()?, 0),
+        };
+        let second = seconds.rem_euclid(DAY) as u32;
+        let time = Time {
+            hour: (second / 3600) as u8,
+            minute: (second / 60 % 60) as u8,
+            second: (second % 60) as u8,
+            micros: micros as u32,
+        };
+        Some((civil(seconds.div_euclid(DAY)), time))
+    }
+}
+
+const MIDNIGHT: Time = Time { hour: 0, minute: 0, second: 0, micros: 0 };
+
+impl Unit {
+    #[inline(always)]
+    fn seconds(self) -> Option<i64> {
+        Some(match self {
+            Unit::Week => 7 * DAY,
+            Unit::Day => DAY,
+            Unit::Hour => 3600,
+            Unit::Minute => 60,
+            Unit::Second => 1,
+            _ => return None,
+        })
+    }
+    /// How many are a second.
+    fn parts(self) -> Option<i64> {
+        Some(match self {
+            Unit::Milli => 1000,
+            Unit::Micro => 1_000_000,
+            Unit::Nano => 1_000_000_000,
+            _ => return None,
+        })
+    }
+}
+
+/// The date `days` after 1970-01-01, in the Gregorian calendar, for years from 0 to 9999. (Howard
+/// Hinnant, "chrono-Compatible Low-Level Date Algorithms")
+#[inline]
+fn civil(days: i64) -> Date {
+    const ERA: u32 = 146_097; // days in 400 years
+    // since March 1 of 400 years before year 0, so that nothing is negative
+    let z = (days + 719_468 + ERA as i64) as u32;
+    let day = z % ERA;
+    let year = (day - day / 1460 + day / 36_524 - day / 146_096) / 365;
+    let day = day - (365 * year + year / 4 - year / 100);
+    let m = (5 * day + 2) / 153; // from March
+    let month = if m < 10 { m + 3 } else { m - 9 };
+    let year = z / ERA * 400 + year + (month <= 2) as u32 - 400;
+    Date { year: year as u16, month: month as u8, day: (day - (153 * m + 2) / 5 + 1) as u8 }
+}
+
 /// Short text that needs no escaping.
 pub struct Short {
     buf: [u8; Short::SIZE],
@@ -152,6 +331,87 @@ mod tests {
         }
         assert_eq!(text(|s| s.offset(0, true)), "Z");
         assert_eq!(text(|s| s.offset(60, true)), "+00:01");
+    }
+
+    #[test]
+    fn ticks() {
+        let at = |v, unit, multiple| {
+            let (d, t) = Ticks::new(unit, multiple)?.moment(v)?;
+            Some(text(|s| {
+                s.date(b' ', d);
+                s.time(b'T', t, true);
+            }))
+        };
+        for (v, unit, multiple, want) in [
+            (0, Unit::Year, 1, "1970-01-01T00:00:00"),
+            (-1970, Unit::Year, 1, "0000-01-01T00:00:00"),
+            (4014, Unit::Year, 2, "9998-01-01T00:00:00"),
+            (-1, Unit::Month, 1, "1969-12-01T00:00:00"),
+            (-23_640, Unit::Month, 1, "0000-01-01T00:00:00"),
+            (96_359, Unit::Month, 1, "9999-12-01T00:00:00"),
+            (-1, Unit::Week, 1, "1969-12-25T00:00:00"),
+            (3, Unit::Day, 7, "1970-01-22T00:00:00"),
+            (-719_528, Unit::Day, 1, "0000-01-01T00:00:00"),
+            (-719_469, Unit::Day, 1, "0000-02-29T00:00:00"),
+            (-719_468, Unit::Day, 1, "0000-03-01T00:00:00"),
+            (11_016, Unit::Day, 1, "2000-02-29T00:00:00"),
+            (2_932_896, Unit::Day, 1, "9999-12-31T00:00:00"),
+            (-1, Unit::Hour, 1, "1969-12-31T23:00:00"),
+            (-1, Unit::Minute, 15, "1969-12-31T23:45:00"),
+            (253_402_300_799, Unit::Second, 1, "9999-12-31T23:59:59"),
+            (-62_167_219_200_000, Unit::Milli, 1, "0000-01-01T00:00:00"),
+            (253_402_300_799_999_999, Unit::Micro, 1, "9999-12-31T23:59:59.999999"),
+            (-1, Unit::Micro, 1, "1969-12-31T23:59:59.999999"),
+            (-1, Unit::Nano, 1, "1969-12-31T23:59:59.999999"),
+            (i64::MAX, Unit::Nano, 1, "2262-04-11T23:47:16.854775"),
+            (-i64::MAX, Unit::Nano, 1, "1677-09-21T00:12:43.145224"),
+        ] {
+            assert_eq!(at(v, unit, multiple).as_deref(), Some(&*format!(" {want}")), "{v} {unit:?}");
+        }
+        for (v, unit, multiple) in [
+            (-1971, Unit::Year, 1),
+            (8030, Unit::Year, 1),
+            (4015, Unit::Year, 2),
+            (-23_641, Unit::Month, 1),
+            (96_360, Unit::Month, 1),
+            (-719_529, Unit::Day, 1),
+            (2_932_897, Unit::Day, 1),
+            (253_402_300_800, Unit::Second, 1),
+            (253_402_300_800_000_000, Unit::Micro, 1),
+            (i64::MAX, Unit::Nano, 2),
+            (0, Unit::Pico, 1),
+            (0, Unit::Generic, 1),
+            (0, Unit::Day, 0),
+            (0, Unit::Day, -1),
+        ] {
+            assert_eq!(at(v, unit, multiple), None, "{v} {unit:?}");
+        }
+        let units = [
+            Unit::Year, Unit::Month, Unit::Week, Unit::Day, Unit::Hour, Unit::Minute, Unit::Second, Unit::Milli,
+            Unit::Micro, Unit::Nano,
+        ];
+        for unit in units {
+            for multiple in [1, 2, 7, 1000, i32::MAX] {
+                let t = Ticks::new(unit, multiple).unwrap();
+                for v in [NAT, i64::MAX, -i64::MAX, t.min, t.max, t.min.saturating_sub(1), t.max.saturating_add(1)] {
+                    assert_eq!(t.moment(v).is_some(), v != NAT && (t.min..=t.max).contains(&v), "{v} {unit:?} {multiple}");
+                }
+            }
+        }
+        // each day follows the one before it
+        let t = Ticks::new(Unit::Day, 1).unwrap();
+        let mut last = t.moment(t.min).unwrap().0;
+        for v in (t.min + 1)..=(if cfg!(miri) { t.min + 800 } else { t.max }) {
+            let d = t.moment(v).unwrap().0;
+            let leap = last.year % 4 == 0 && (last.year % 100 != 0 || last.year % 400 == 0);
+            let days = [31, 28 + leap as u8, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][last.month as usize - 1];
+            last = match (last.day == days, last.month) {
+                (false, _) => Date { day: last.day + 1, ..last },
+                (true, 12) => Date { year: last.year + 1, month: 1, day: 1 },
+                (true, month) => Date { month: month + 1, day: 1, ..last },
+            };
+            assert_eq!(d, last);
+        }
     }
 
     #[test]
