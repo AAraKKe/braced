@@ -60,29 +60,92 @@ const uint64_t br_pow10_u64[17] = {
     10000000000000ULL, 100000000000000ULL, 1000000000000000ULL, 10000000000000000ULL,
 };
 
+#if BR_DIVIDE
 const double br_pow10_f64[16] = {
     1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15,
 };
+#endif
 
-/* 768 significant digits decide any halfway case; beyond that only "is the rest
+/* The midpoint of two doubles has at most 768 significant digits; beyond that only "is the rest
  * non-zero" matters. */
 #define MAX_DIGITS 800
 
-/* Correctly rounded conversion of digits[0..n) * 10**q. Returns -1 with a Python
- * exception set only if CPython runs out of memory. */
-static BR_COLD double exact_double(char *buf, size_t n, int64_t q)
+/* Integers for the comparison below, least significant word first. Both sides have the same size up
+ * to a factor of two, and the larger of D and (2 * m + 1) * 5**1123 has less than 2700 bits. */
+#define BIG_WORDS 48
+typedef struct {
+    size_t n;
+    uint64_t w[BIG_WORDS];
+} big;
+
+/* b = b * f + c */
+static void big_mul_add(big *b, uint64_t f, uint64_t c)
 {
-    /* Anything outside this range is 0 or infinity whatever the digits are; clamping
-     * keeps the exponent printable. */
-    if (q > 100000) {
-        q = 100000;
+    for (size_t i = 0; i < b->n; i++) {
+        uint64_t hi;
+        const uint64_t lo = br_mul128(b->w[i], f, &hi) + c;
+        b->w[i] = lo;
+        c = hi + (lo < c);
     }
-    if (q < -100000) {
-        q = -100000;
+    if (c != 0 && b->n < BIG_WORDS) {
+        b->w[b->n++] = c;
     }
-    PyOS_snprintf(buf + n, 24, "e%lld", (long long)q);
-    char *endptr;
-    return PyOS_string_to_double(buf, &endptr, NULL);
+}
+
+static void big_mul_pow5(big *b, int64_t k)
+{
+    for (; k >= 27; k -= 27) {
+        big_mul_add(b, 7450580596923828125ULL, 0); /* 5**27 */
+    }
+    uint64_t f = 1;
+    for (; k > 0; k--) {
+        f *= 5;
+    }
+    big_mul_add(b, f, 0);
+}
+
+static void big_shift_left(big *b, int64_t bits)
+{
+    for (; bits >= 63; bits -= 63) {
+        big_mul_add(b, 1ULL << 63, 0);
+    }
+    big_mul_add(b, 1ULL << bits, 0);
+}
+
+static int big_compare(const big *a, const big *b)
+{
+    if (a->n != b->n) {
+        return a->n < b->n ? -1 : 1;
+    }
+    for (size_t i = a->n; i-- > 0;) {
+        if (a->w[i] != b->w[i]) {
+            return a->w[i] < b->w[i] ? -1 : 1;
+        }
+    }
+    return 0;
+}
+
+/* D * 10**q, where D is digits[0..n) and the first digit is not 0, against the midpoint of the
+ * finite double with these bits and the next one: negative, 0 or positive. D * 10**q is between the
+ * two doubles, so -1123 <= q <= 308. */
+static BR_COLD int compare_to_midpoint(const char *digits, size_t n, int64_t q, uint64_t bits)
+{
+    const int64_t e = (int64_t)(bits >> 52);
+    const uint64_t m = (bits & ((1ULL << 52) - 1)) | (uint64_t)(e != 0) << 52;
+    big value = {0}, middle = {1, {2 * m + 1}}; /* the midpoint is (2 * m + 1) * 2**shift */
+    int64_t shift = (e != 0 ? e : 1) - 1075 - 1;
+    for (size_t i = 0; i < n;) {
+        uint64_t part = 0, scale = 1;
+        for (; i < n && scale < 10000000000000000000ULL; i++) { /* at most 19 digits */
+            part = part * 10 + (uint64_t)(digits[i] - '0');
+            scale *= 10;
+        }
+        big_mul_add(&value, scale, part);
+    }
+    big_mul_pow5(q < 0 ? &middle : &value, q < 0 ? -q : q);
+    shift -= q;
+    big_shift_left(shift < 0 ? &value : &middle, shift < 0 ? -shift : shift);
+    return big_compare(&value, &middle);
 }
 
 PyObject *br_number_slow(br_ctx *c, const uint8_t *start)
@@ -160,7 +223,7 @@ PyObject *br_number_slow(br_ctx *c, const uint8_t *start)
     }
 
     /* Collect significant digits: the first 19 in w, the first MAX_DIGITS in buf. */
-    char buf[MAX_DIGITS + 32];
+    char buf[MAX_DIGITS];
     size_t nbuf = 0;
     uint64_t w = 0;
     int nw = 0;
@@ -187,34 +250,19 @@ PyObject *br_number_slow(br_ctx *c, const uint8_t *start)
             }
         }
     }
-    double d;
-    if (w == 0) {
-        d = 0.0;
-    }
-    else {
+    uint64_t bits = 0;
+    if (w != 0) {
         const int64_t total = (int64_t)nbuf + dropped;
         const int64_t qw = q + (total - nw); /* value is w.xxx * 10**qw */
-        d = br_eisel_lemire(w, qw);
-        if (total > nw && !isnan(d)) {
-            /* The true value lies in [w, w + 1) * 10**qw. */
-            if (d != br_eisel_lemire(w + 1, qw)) {
-                d = NAN;
-            }
+        bits = br_eisel_lemire(w, qw);
+        /* The true value lies in [w, w + 1) * 10**qw, so the result is this double or the next. */
+        if (total > nw && bits != br_eisel_lemire(w + 1, qw)) {
+            const int order = compare_to_midpoint(buf, nbuf, q + dropped, bits);
+            bits += order > 0 || (order == 0 && (sticky || (bits & 1)));
         }
-        if (isnan(d)) {
-            int64_t qb = q + dropped;
-            if (sticky) {
-                buf[nbuf++] = '1';
-                qb--;
-            }
-            d = exact_double(buf, nbuf, qb);
-            if (d == -1.0 && PyErr_Occurred()) {
-                return NULL;
-            }
-        }
-        if (isinf(d)) {
+        if (bits == BR_INF_BITS) {
             return br_fail(c, BR_E_INF, start);
         }
     }
-    return PyFloat_FromDouble(neg ? -d : d);
+    return PyFloat_FromDouble(br_make_double(bits | (uint64_t)neg << 63));
 }
