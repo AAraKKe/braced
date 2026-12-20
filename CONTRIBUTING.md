@@ -142,5 +142,15 @@ The C `dumps` in `csrc/dumps` is only a test oracle. It does not need to support
 
 ### Performance
 
-State how you measured it. [docs/benchmarks.md](docs/benchmarks.md) describes the method and
-[`bench/bench.py`](bench/bench.py) does the work. A faster path must not remove one of the checks above.
+A claim about speed needs a direct comparison of the two builds with error bars, as
+[docs/benchmarks.md](docs/benchmarks.md#did-a-change-make-braced-faster) describes. For a pull request that changes code, the workflow
+`compare` makes one; for a branch, start it with `gh workflow run compare.yml --ref BRANCH`. On your own machine:
+
+```sh
+make build && mkdir -p build/base && cp -R src/braced build/base/       # before the change
+make build && PYTHONPATH=src python bench/bench.py --base build/base     # after it
+```
+
+There are three possible results for each document: **faster** (the whole error bar is above 1), **slower** (below 1) and
+**no measurable difference** (the bar contains 1). Use these words, and give the ratio with its bar, the processor and the Python
+version. State what became slower as well. A faster path must not remove one of the checks above.
