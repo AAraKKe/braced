@@ -266,6 +266,75 @@ def test_text_of_every_width_everywhere():
                     dumps(v, option=o)
 
 
+def test_escapes_everywhere():
+    """Escapes are written 16 bytes at a time and clean text 64, so every length, position and neighbour counts."""
+    def check(s):
+        want = json.dumps(s, ensure_ascii=False).encode()
+        assert dumps({s: s}) == b"{" + want + b":" + want + b"}", s
+        assert dumps([s]) == b"[" + want + b"]", s
+
+    special = [chr(c) for c in range(32)] + ['"', "\\"]
+    for n in [*range(1, 40), *range(60, 70), *range(76, 84), *range(124, 148)]:
+        text = "".join(chr(ord("a") + i % 26) for i in range(n))
+        for i in range(n):
+            # one, of a kind that depends on the position; with two characters, with six, and at both ends
+            check(text[:i] + special[(n + i) % 34] + text[i + 1:])
+            check(text[:i] + "\n" + text[i + 1:])
+            check(text[:i] + "\x01" + text[i + 1:])
+            check('"' + text[:i] + "\\" + text[i:] + "\t")
+        check("\n" * n)
+        check("\x1f" * n)
+    for c in special:
+        for d in special:
+            check("ab" + c + d + "c")
+            check("0123456789abcd" + c + d + "c")
+    rng = random.Random(5)
+    for k in range(20000):
+        check("".join(rng.choices('a\n"\\\x00\x7f ', weights=[rng.choice([1, 10, 100]), 1, 1, 1, rng.choice([0, 0, 1]), 1, 5],
+                                  k=rng.randrange(300))))
+
+
+def test_escapes_among_stored_utf8():
+    """Strings with a stored UTF-8 form are written from that, with the code for long and short ASCII strings."""
+    rng = random.Random(6)
+    special = [chr(c) for c in range(32)] + ['"', "\\"]
+    for n in [*range(1, 70), *range(120, 150)] * 12:
+        chars = rng.choices("a\x7f\u00e9\u07ff\u0800\uffff\U00010000\U0010ffff", weights=[rng.choice([2, 60])] + [1] * 7, k=n)
+        for i in rng.sample(range(n), min(n, rng.choice([0, 1, 1, 2, 9]))):
+            chars[i] = rng.choice(special)
+        s = "".join(chars)
+        want = json.dumps(s, ensure_ascii=False).encode()
+        doc = [s, {s: s}]
+        for _ in range(2):  # the second time, the form is there
+            assert dumps(doc, option=braced.OPT_CACHE_UTF8) == b"[" + want + b",{" + want + b":" + want + b"}]"
+            assert dumps(s) == want
+
+
+@pytest.mark.parametrize("extra", ["", "\u00e9"])
+def test_escapes_in_strings_larger_than_a_segment(extra):
+    """The space for a long string is made for the text without escapes, so it has to grow in the middle."""
+    n = 200_000
+    for s in ("\n\n" + "a" * n, "a" * n + "\n\x01", "\x01" * n, "\n" * n, ("a" * 20 + "\x01") * (n // 20), ("a" * 99 + "\n") * (n // 99)):
+        s += extra
+        want = json.dumps(s, ensure_ascii=False).encode()
+        for _ in range(2):
+            assert dumps([s, s], option=braced.OPT_CACHE_UTF8) == b"[" + want + b"," + want + b"]"
+
+
+def test_escapes_at_the_end_of_the_output_segment():
+    """Every write checks its space: the first segment has 16 KB, and an escape makes the text up to six times as long."""
+    texts = ["\n" * 5, "a" * 11 + '"', "\x01" * 16, "\x01" * 100, "b" * 70 + "\n" + "c" * 90, "\\" * 100, "d" * 40 + "\x02" * 40]
+    wants = [json.dumps(t).encode() for t in texts]
+    for t, want in zip(texts, wants):
+        for free in range(len(want) + 130):
+            fill = "x" * (16 * 1024 - free - 5)
+            assert dumps([fill, t, 1]) == b'["' + fill.encode() + b'",' + want + b",1]"
+            # UTF-8 that was stored in the string takes another way
+            t8 = t + "\u00e9"
+            assert dumps([fill, t8], option=braced.OPT_CACHE_UTF8) == dumps([fill, t8]) == json.dumps(
+                [fill, t8], ensure_ascii=False, separators=(",", ":")).encode()
+
+
 def _dicts():
     """Dicts in all forms that CPython stores them in."""
     class Plain:
