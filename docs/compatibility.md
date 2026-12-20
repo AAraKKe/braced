@@ -54,9 +54,10 @@ mark, lone surrogate escapes and empty input are errors. The exception has `msg`
 | `enum.Enum` members | their value |
 | subclasses of `str`, `int`, `list`, `dict` | like the base type |
 | `Fragment` | its contents, unchanged and unchecked |
+| NumPy arrays and scalars, with `OPT_SERIALIZE_NUMPY` | see [NumPy](#numpy) |
 
 Everything else goes to `default`, or raises `JSONEncodeError` without one. That includes named tuples and
-other subclasses of `tuple`, subclasses of `float`, `set`, `bytes`, `decimal.Decimal` and NumPy arrays.
+other subclasses of `tuple`, subclasses of `float`, `set`, `bytes` and `decimal.Decimal`.
 
 ### Options
 
@@ -76,7 +77,7 @@ Combine options with `|`.
 | `OPT_STRICT_INTEGER` | limits integers to 53 bits |
 | `OPT_UTC_Z` | writes `Z` instead of `+00:00` |
 | `OPT_SERIALIZE_DATACLASS`, `OPT_SERIALIZE_UUID` | accepted, no effect: both are always on |
-| `OPT_SERIALIZE_NUMPY` | accepted, **no effect**: see below |
+| `OPT_SERIALIZE_NUMPY` | writes NumPy arrays and scalars, see [NumPy](#numpy) |
 | `OPT_CACHE_UTF8` | only in braced, see below |
 
 An unknown option bit raises `JSONEncodeError`.
@@ -99,11 +100,46 @@ with the option is slower, since it has to create the copies, and copies are onl
 
 ASCII strings are not affected; for them both forms are the same memory.
 
+### NumPy
+
+With `OPT_SERIALIZE_NUMPY`, `dumps` writes these objects of NumPy 1 and 2. Without it, they go to `default`.
+
+| NumPy object | Output |
+|---|---|
+| `numpy.ndarray` | array, nested once for each dimension |
+| `bool` | `true`, `false` |
+| `int8` to `int64`, `uint8` to `uint64` | number; `OPT_STRICT_INTEGER` limits it to 53 bits |
+| `float64` | like a Python `float` |
+| `float32`, `float16` | shortest form that reads back as the same `float32`; `nan` and infinities become `null` |
+| `datetime64` | RFC 3339 string |
+
+The types below the first are supported as scalars and as the data type of an array. `numpy.intp`, `numpy.intc` and similar
+names are mostly other names for them. Where NumPy has a separate type, for example `numpy.longlong` next to a `numpy.int64` of the same
+size, arrays of it are supported, and scalars go to `default`.
+
+- **Arrays** must be C contiguous, have at least one dimension and the byte order of the machine. braced reads their memory
+  directly and makes no Python objects of the elements.
+- **Other arrays** go to `default`: those that are not contiguous, those without dimensions, those of another data type
+  (strings, objects, records, complex numbers, `timedelta64`, `longdouble` where it is larger than a `float64`), and subclasses of
+  `ndarray`. `default=lambda o: o.tolist()` writes many of them. Arrays in the other byte order are an error in any
+  case.
+- **`datetime64`** has no time zone. `OPT_NAIVE_UTC`, `OPT_UTC_Z` and `OPT_OMIT_MICROSECONDS` apply as they do to a
+  `datetime.datetime`. Digits after the microseconds are dropped. Units from years to nanoseconds work, with multiples such as
+  `datetime64[15m]`; smaller units are an error. Years 0 to 9999 can be written, with nanoseconds only 1677 to 2262, the range of 64 bits. `NaT` and
+  values outside of these are an error, also if there is a `default`.
+- **Keys** of dicts cannot be NumPy scalars, not even with `OPT_NON_STR_KEYS`.
+- **Arrays without elements** are written as the lists that they correspond to. One whose empty brackets would
+  take more than 64 MiB is an error: an array of shape `(10**9, 0)` has no data but a text of 3 GB.
+
+NumPy is not a dependency. braced never imports it, and recognizes its types when it meets them. There are no wheels of NumPy
+for 32-bit Linux; the tests there use one that is built from source.
+
 ## Differences
 
 | Subject | braced |
 |---|---|
-| NumPy | not supported. With or without `OPT_SERIALIZE_NUMPY`, arrays and numbers go to `default` or raise `JSONEncodeError`. `default=lambda o: o.tolist()` is a replacement for arrays |
+| NumPy integers | `OPT_STRICT_INTEGER` applies to them, in arrays as well |
+| NumPy arrays | their dimensions count towards the nesting limit; the size of those without elements is limited; error messages say what is not supported |
 | UTF-8 forms of strings | not stored unless requested, see above |
 | Names | `__module__`, `repr()` and the error text about `Fragment` say `braced` |
 | `Fragment` | an ordinary class with a read-only attribute `contents`, not a kind of tuple |
@@ -164,20 +200,17 @@ python tools/run_orjson_suite.py --lib orjson -q   # for comparison: orjson itse
 The tests are not part of this repository. CI runs the suite on each supported Python version, and against each
 wheel.
 
-The script leaves out:
+The script leaves out three tests that compare a name with the string `orjson`: `test_dumps_module_str` and
+`test_loads_module_str` in `test_api.py`, and `test_fragment_repr` in `test_fragment.py`.
 
-- `test_numpy.py`, because braced does not serialize NumPy objects
-- three tests that compare a name with the string `orjson`: `test_dumps_module_str` and `test_loads_module_str` in
-  `test_api.py`, and `test_fragment_repr` in `test_fragment.py`
-
-**24 tests are skipped** by conditions in the suite itself (16 on Python 3.15), when the packages of the dependency group
+**22 tests are skipped** by conditions in the suite itself (14 on Python 3.15), when the packages of the dependency group
 `test` are installed:
 
 | Reason | Tests |
 |---|---|
 | `frozendict` needs Python 3.15 | 8 |
 | pendulum is not installed | 7 |
-| NumPy is not installed | 3 |
+| the suite turns the test off (`test_numpy.py`) | 1 |
 | pandas is not installed | 2 |
 | only for a library without `memoryview` or `bytearray` support | 2 |
 | Faker is not installed | 1 |

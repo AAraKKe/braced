@@ -720,3 +720,154 @@ fn cache_utf8_frees() {
         }
     }
 }
+
+const NUMPY: u32 = flag::SERIALIZE_NUMPY;
+
+unsafe fn numbers(shape: &[isize], strides: &[isize], values: &[i64]) -> Ptr {
+    let bytes: Vec<u8> = values.iter().flat_map(|v| v.to_ne_bytes()).collect();
+    unsafe { array(shape, strides, descr("<i8", 9), &bytes) }
+}
+
+#[test]
+fn numpy_scalars() {
+    let _s = Session::new();
+    unsafe {
+        let o = list(&[
+            scalar(2u8, &raw mut NpBool),
+            scalar(0u8, &raw mut NpBool),
+            scalar(-128i8, &raw mut NpInt8),
+            scalar(i64::MIN, &raw mut NpInt64),
+            scalar(u64::MAX, &raw mut NpUint64),
+            scalar(0x3c01u16, &raw mut NpFloat16),
+            scalar(0.1f32, &raw mut NpFloat32),
+            scalar(f64::NAN, &raw mut NpFloat64),
+            moment(-1, 10, 1),
+            moment(3, 4, 7),
+        ]);
+        let want = "[true,false,-128,-9223372036854775808,18446744073709551615,1.0009766,0.1,null,\
+                    \"1969-12-31T23:59:59.999999\",\"1970-01-22T00:00:00\"]";
+        for _ in 0..2 {
+            assert_eq!(dumps(o, None, NUMPY).unwrap(), want);
+        }
+        assert_eq!(dumps(o, None, 0).unwrap_err(), "Type is not JSON serializable: numpy.bool");
+        Py_DecRef(o);
+
+        for (o, msg) in [
+            (moment(i64::MIN, 7, 1), "unrepresentable numpy.datetime64: -9223372036854775808 seconds"),
+            (moment(1 << 40, 4, 7), "unrepresentable numpy.datetime64: 1099511627776 times 7 days"),
+            (moment(0, 14, 1), "unsupported numpy.datetime64 unit: NaT"),
+            // types that are not what their names say
+            (scalar(1u8, &raw mut NpUint8), "Type is not JSON serializable: numpy.uint8"),
+            (scalar(1i32, &raw mut NpInt32), "Type is not JSON serializable: numpy.int32"),
+            (scalar(1i16, &raw mut NpInt16), "Type is not JSON serializable: numpy.int16 <- TypeError"),
+            (scalar((), &raw mut NpUint16), "Type is not JSON serializable: numpy.uint16"),
+            (scalar(1i64, &raw mut HeapInt64), "Type is not JSON serializable: numpy.int64"),
+            (dict(&[(scalar(1i64, &raw mut NpInt64), none())]), "Dict key must be str"),
+        ] {
+            for _ in 0..2 {
+                assert_eq!(dumps(o, None, NUMPY).unwrap_err(), msg);
+            }
+            Py_DecRef(o);
+        }
+        let o = dict(&[(scalar(1i64, &raw mut NpInt64), none())]);
+        let msg = "Dict key must a type serializable with OPT_NON_STR_KEYS";
+        assert_eq!(dumps(o, None, NUMPY | flag::NON_STR_KEYS).unwrap_err(), msg);
+        Py_DecRef(o);
+    }
+}
+
+#[test]
+fn numpy_arrays() {
+    let _s = Session::new();
+    unsafe {
+        let many: Vec<i64> = (0..150).map(|i| i * i * i - 1000).collect();
+        let row = |v: &[i64]| format!("{v:?}").replace(' ', "");
+        for (o, want) in [
+            (numbers(&[3], &[8], &[1, 2, 3]), "[1,2,3]".to_string()),
+            (numbers(&[2, 1, 2], &[16, 0, 8], &[1, 2, 3, 4]), "[[[1,2]],[[3,4]]]".into()),
+            (numbers(&[150], &[8], &many), row(&many)),
+            (numbers(&[2, 75], &[600, 8], &many), format!("[{},{}]", row(&many[..75]), row(&many[75..]))),
+            (numbers(&[0], &[8], &[]), "[]".into()),
+            (numbers(&[2, 0, isize::MAX / 2], &[0, 0, 0], &[]), "[[],[]]".into()),
+            (array(&[6], &[1], descr("|b1", 0), &[0, 1, 2, 0, 255, 0]), "[false,true,true,false,true,false]".into()),
+            (array(&[3], &[1], descr("|u1", 2), &[0, 1, 255]), "[0,1,255]".into()),
+            (array(&[2], &[2], descr("<f2", 23), &[0, 0x3c, 0, 0x7e].map(|b: u8| b)), "[1.0,null]".into()),
+            (array(&[1], &[8], descr("<f8", 12), &0.1f64.to_ne_bytes()), "[0.1]".into()),
+            (array(&[1], &[8], descr("<M8[10ms]", 21), &101i64.to_ne_bytes()), "[\"1970-01-01T00:00:01.010000\"]".into()),
+        ] {
+            assert_eq!(dumps(o, None, NUMPY).unwrap(), want);
+            let mut pretty = dumps(o, None, NUMPY | flag::INDENT_2).unwrap();
+            pretty.retain(|c| !c.is_whitespace());
+            assert_eq!(pretty, want);
+            Py_DecRef(o);
+        }
+        let layout = "numpy array is not C contiguous; use ndarray.tolist() in default";
+        let f = function(|_| str("d"));
+        for (o, msg, to_default) in [
+            (numbers(&[], &[], &[1]), "numpy array has no dimensions; use ndarray.item() in default", true),
+            (numbers(&[2], &[16], &[1, 2, 3]), layout, true),
+            (numbers(&[2], &[-8], &[1, 2]), layout, true),
+            (numbers(&[2, 2], &[8, 16], &[1, 2, 3, 4]), layout, true),
+            (numbers(&[-1], &[8], &[1]), "unsupported datatype in numpy array", true),
+            (numbers(&[1], &[8], &[]), "unsupported datatype in numpy array", true),
+            (array(&[1], &[16], descr("<c16", 15), &[0; 16]), "unsupported datatype in numpy array", true),
+            (array(&[1], &[8], descr("<M8[x]", 21), &[0; 8]), "unsupported datatype in numpy array", true),
+            (array(&[1], &[8], descr(">i8", 9), &[0; 8]), "numpy array is not native-endianness", false),
+            (array(&[1], &[8], descr("<M8[ps]", 21), &[0; 8]), "unsupported numpy.datetime64 unit: picoseconds", false),
+        ] {
+            assert_eq!(dumps(o, None, NUMPY).unwrap_err(), msg);
+            let r = dumps(o, Some(f), NUMPY);
+            assert_eq!(r, if to_default { Ok("\"d\"".into()) } else { Err(msg.into()) });
+            Py_DecRef(o);
+        }
+        Py_DecRef(f);
+    }
+}
+
+/// Arrays that change while Python code runs between two reads of them.
+#[test]
+fn numpy_arrays_change() {
+    let _s = Session::new();
+    unsafe {
+        let a = numbers(&[200], &[8], &[7; 200]);
+        let set = move |o: Ptr| {
+            assert_eq!((*o).ty, &raw mut OtherType);
+            array_set(a, &[1], &[8], descr("<i8", 9), &5i64.to_ne_bytes());
+            own(a)
+        };
+        let f = function(set);
+        let o = list(&[own(a), other(), own(a)]);
+        let want = format!("[[{}],[5],[5]]", vec!["7"; 200].join(","));
+        assert_eq!(dumps(o, Some(f), NUMPY).unwrap(), want);
+        Py_DecRef(o);
+        Py_DecRef(f);
+        Py_DecRef(a);
+
+        // the array is freed by the callback it is the argument of
+        let o = list(&[numbers(&[2], &[16], &[1, 2, 3]), int(1)]);
+        let f = function(move |_| {
+            list_clear(o);
+            int(2)
+        });
+        assert_eq!(dumps(o, Some(f), NUMPY).unwrap(), "[2]");
+        Py_DecRef(o);
+        Py_DecRef(f);
+
+        // Another data type while the units are read, possibly at the address of the old one.
+        for (text, number, len) in [("<M8[ns]", 21, 8), ("<i8", 9, 8), ("<c16", 15, 0)] {
+            let a = array(&[1], &[8], descr("<M8[25s]", 21), &2i64.to_ne_bytes());
+            let o = list(&[own(a)]);
+            let change = move || array_set(a, &[1], &[8], descr(text, number), &vec![1; len]);
+            ON_DTYPE.set(Some(Rc::new(change)));
+            let r = dumps(o, None, NUMPY);
+            ON_DTYPE.set(None);
+            if number == 9 {
+                assert_eq!(r.unwrap(), format!("[[{}]]", 0x0101_0101_0101_0101u64));
+            } else {
+                assert_eq!(r.unwrap_err(), "unsupported datatype in numpy array");
+            }
+            Py_DecRef(o);
+            Py_DecRef(a);
+        }
+    }
+}

@@ -20,6 +20,8 @@ ROOT = Path(__file__).resolve().parent.parent
 PYTHON = "cp315"        # the one in the README
 OLDEST = {"windows-arm64": "cp311"}      # elsewhere cp310; as in tools/ci/matrix.py
 DOCUMENTS = 18
+NUMPY = 24              # the cases of numpy_cases.py
+NO_NUMPY = ("manylinux-i686",)     # there are no wheels of it
 JOBS = 3                # for each machine, or the error bars do not show how much runs differ
 MACHINES = {"macos-arm64": "macOS, Apple Silicon", "manylinux-aarch64": "Linux, Arm",
             "manylinux-x86_64": "Linux, x86-64", "macos-x86_64": "macOS, Intel",
@@ -81,8 +83,9 @@ def check(machines, sizes):
             sys.exit(f"{m.name}: {len(m.runs)} jobs, not {JOBS}. Start ci.yml by hand: see the top of this file")
         for op in OPS:
             measured = {doc for o, doc in documents(m.ratios) if o == op}
-            if len(measured) != DOCUMENTS or not measured.issuperset(REAL):
-                sys.exit(f"{m.name}: {len(measured)} documents for {op}, not {DOCUMENTS}")
+            expected = DOCUMENTS if op != "numpy" else 0 if m.name.startswith(NO_NUMPY) else NUMPY
+            if len(measured) != expected or op != "numpy" and not measured.issuperset(REAL):
+                sys.exit(f"{m.name}: {len(measured)} documents for {op}, not {expected}")
     expected = {f"{name}-{python}" for name in MACHINES for python in (OLDEST.get(name, "cp310"), PYTHON)}
     if {m.name for m in machines} != expected:
         sys.exit(f"machines without a result, or unknown ones: {sorted({m.name for m in machines} ^ expected)}")
@@ -111,7 +114,7 @@ def main(src):
 
     def summary(kind):
         return merge.table(["Machine", "Processor", "`loads`", "`dumps`", "`dumps`, new objects"],
-                           [[MACHINES[m.machine], m.processor] + [m.ratios[op, kind][0].marked() for op in OPS] for m in shown], 3)
+                           [[MACHINES[m.machine], m.processor] + [m.ratios[op, kind][0].marked() for op in ("loads", "dumps", "dumps_fresh")] for m in shown], 3)
     replace("README.md", "bench", "\n\n".join([
         f"All {DOCUMENTS} documents:", summary("all"), "The four real documents among them:", summary("real"), f"{LEGEND}. In brackets: the error bar."]))
 

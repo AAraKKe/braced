@@ -16,5 +16,12 @@ docker exec py apt-get -qq update
 docker exec py apt-get -qq install -y --no-install-recommends valgrind libc6-dbg "$@"
 docker exec py tools/ci/install_rust.sh
 docker exec py python -m pip install --upgrade pip
-docker exec py python -m pip install --group test
+# A 64-bit kernel gives its own name unless asked not to, and pip would look for that machine's packages.
+# Where the processor cannot run these programs itself, QEMU gives the right name.
+docker exec py sh -c 'if setarch linux32 true 2> /dev/null; then set -- setarch linux32 "$@"; fi; exec "$@"' sh \
+    python -m pip install --group test
+# There are no wheels of NumPy, and building it takes minutes, but hours with QEMU.
+if [ "$python" = 3.14 ] && setarch linux32 true 2> /dev/null; then
+    docker exec py python -m pip install --no-binary numpy -Csetup-args=-Dallow-noblas=true numpy
+fi
 docker exec py sh -c 'uname -m; lscpu; gcc --version; python -c "import sys; print(sys.version, sys.int_info)"'

@@ -15,8 +15,7 @@ def loads(obj: bytes | bytearray | memoryview | str, /) -> Any:
 def dumps(obj: Any, /, default: Callable[[Any], Any] | None = None, option: int | None = None) -> bytes:
     """Write `obj` as JSON in UTF-8.
 
-    `default` is called with every object of a type that is not supported, NumPy arrays included,
-    and returns what to write in its place. `option` is a combination of OPT_* flags, joined with `|`.
+    `default` is called with every object of a type that is not supported, and returns what to write in its place. `option` is a combination of OPT_* flags, joined with `|`.
 
     Raises JSONEncodeError if there is an object that cannot be written.
     """
@@ -53,9 +52,11 @@ OPT_PASSTHROUGH_DATACLASS: Final[int]
 OPT_PASSTHROUGH_DATETIME: Final[int]  # datetime, date and time
 OPT_PASSTHROUGH_SUBCLASS: Final[int]  # subclasses of str, int, list and dict
 
+# NumPy
+OPT_SERIALIZE_NUMPY: Final[int]  # write arrays and scalars; otherwise they go to `default`
+
 # Accepted, without effect
 OPT_SERIALIZE_DATACLASS: Final[int]  # always on
-OPT_SERIALIZE_NUMPY: Final[int]  # NumPy is not supported: its objects go to `default`
 OPT_SERIALIZE_UUID: Final[int]  # always on
 
 # Only in braced: store the UTF-8 form of strings that are not ASCII inside them. Writing the same

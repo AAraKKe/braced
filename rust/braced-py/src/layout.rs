@@ -21,7 +21,8 @@ pub struct Var {
 pub struct Type {
     pub ob: Var,
     pub name: *const c_char,
-    pub to_flags: [*const c_void; 17],
+    pub basicsize: isize,
+    pub to_flags: [*const c_void; 16],
     pub flags: c_ulong,
     pub to_dict: [*const c_void; 11],
     pub dict: *mut Object,
@@ -131,6 +132,75 @@ pub struct DateTimeApi {
     pub tzinfo: *mut Object,
     pub utc: *mut Object,
 }
+
+/* NumPy's objects. There are no headers to compare with, as braced does not need NumPy to be built;
+ * `object::numpy` checks these at run time before it uses them. They are public: the macros in NumPy's
+ * headers compile accesses to the same fields into every extension module that uses its C API, so
+ * NumPy cannot change them without breaking those. The same from NumPy 1.7 to 2.5. */
+
+/// `PyArrayObject_fields`, without what newer versions have behind it.
+#[repr(C)]
+pub struct ArrayObject {
+    pub ob: Object,
+    pub data: *const u8,
+    pub nd: c_int,
+    pub dimensions: *const isize,
+    pub strides: *const isize,
+    pub base: *mut Object,
+    pub descr: *mut Descr,
+    pub flags: c_int,
+}
+/// The beginning of `PyArray_Descr`, which NumPy 1 and 2 have in common.
+#[repr(C)]
+pub struct Descr {
+    pub ob: Object,
+    pub typeobj: *mut Type,
+    pub kind: u8,
+    pub ty: u8,
+    pub byteorder: u8,
+    pub flags: u8,
+    pub type_num: c_int,
+}
+/// `PyInt8ScalarObject` and so on.
+#[repr(C)]
+pub struct ScalarObject<T> {
+    pub ob: Object,
+    pub value: T,
+}
+/// `PyDatetimeScalarObject`
+#[repr(C)]
+pub struct MomentObject {
+    pub ob: Object,
+    pub value: i64,
+    pub unit: c_int,
+    pub multiple: c_int,
+}
+/// `PyArrayInterface`, what `__array_struct__` gives.
+#[repr(C)]
+pub struct ArrayInterface {
+    pub two: c_int,
+    pub nd: c_int,
+    pub typekind: u8,
+    pub itemsize: c_int,
+    pub flags: c_int,
+    pub shape: *const isize,
+    pub strides: *const isize,
+    pub data: *const u8,
+    pub descr: *mut Object,
+}
+/// `NPY_ARRAY_C_CONTIGUOUS`
+pub const ARRAY_C_CONTIGUOUS: c_int = 1;
+/// With that, the flags for Fortran order, aligned and writeable.
+pub const ARRAY_FLAGS: c_int = 0x503;
+/// `NPY_DATETIME`
+pub const TYPE_NUM_DATETIME: c_int = 21;
+/// Whether C's `long double` is the same as `double`.
+pub const LONG_DOUBLE_IS_DOUBLE: bool = cfg!(any(
+    all(target_vendor = "apple", target_arch = "aarch64"),
+    target_env = "msvc",
+    target_arch = "arm"
+));
+
 #[repr(C)]
 pub struct MethodDef {
     pub name: *const c_char,
@@ -167,6 +237,7 @@ pub const STATE_ASCII: u32 = 1 << 6;
 #[cfg(not(py312))]
 pub const STATE_READY: u32 = 1 << 7;
 
+pub const FLAG_HEAPTYPE: c_ulong = 1 << 9;
 pub const FLAG_LONG: c_ulong = 1 << 24;
 pub const FLAG_LIST: c_ulong = 1 << 25;
 pub const FLAG_STR: c_ulong = 1 << 28;
@@ -195,9 +266,11 @@ mod check {
         OBJECT_TYPE = offset_of!(Object, ty);
         VAR_SIZE = offset_of!(Var, size);
         TYPE_NAME = offset_of!(Type, name);
+        TYPE_BASICSIZE = offset_of!(Type, basicsize);
         TYPE_FLAGS = offset_of!(Type, flags);
         TYPE_FLAGS_SIZE = size_of::<c_ulong>();
         TYPE_DICT = offset_of!(Type, dict);
+        FLAG_HEAPTYPE = FLAG_HEAPTYPE as usize;
         FLAG_LONG = FLAG_LONG as usize;
         FLAG_LIST = FLAG_LIST as usize;
         FLAG_STR = FLAG_STR as usize;
@@ -232,6 +305,7 @@ mod check {
         API_TIME = offset_of!(DateTimeApi, time);
         API_DELTA = offset_of!(DateTimeApi, delta);
         API_UTC = offset_of!(DateTimeApi, utc);
+        LONG_DOUBLE_IS_DOUBLE = LONG_DOUBLE_IS_DOUBLE as usize;
         METHOD = size_of::<MethodDef>();
         METHOD_FUNC = offset_of!(MethodDef, func);
         METHOD_FLAGS = offset_of!(MethodDef, flags);
