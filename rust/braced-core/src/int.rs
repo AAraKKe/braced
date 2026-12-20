@@ -2,6 +2,7 @@
 //! digit; up to 24 bytes may be touched.
 use crate::Aligned;
 use crate::out::put;
+use braced_simd::U8x16;
 use braced_tables::SMALL;
 
 pub const MAX_INT: usize = 1 + 24; // sign, 20 digits rounded up to whole 8-byte stores
@@ -112,6 +113,20 @@ pub fn put_i64(t: &mut [u8], at: usize, v: i64) -> usize {
         return put1_3(t, at, abs as u32).unwrap_or(at);
     }
     put_u64(t, at, abs)
+}
+
+/// `put_u64` for a loop in which most numbers have 17 digits or more.
+#[inline(always)]
+pub fn put_u64_large(t: &mut [u8], at: usize, v: u64) -> usize {
+    const E16: u64 = 10_000_000_000_000_000;
+    if v < E16 {
+        return put_u64(t, at, v);
+    }
+    let at = put1_8(t, at, (v / E16) as u32);
+    let mut digits = [0; 16];
+    U8x16::digits16(v % E16).or(U8x16::splat(b'0')).store(&mut digits);
+    put(t, at, digits);
+    at + 16
 }
 
 /// The one copy of the above for where a call does not matter.

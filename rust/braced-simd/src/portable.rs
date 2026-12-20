@@ -97,6 +97,11 @@ impl U8x16 {
         }
         Self(d)
     }
+    /// The 16 decimal digits (0..=9) of `hi` and `lo`, both < 10^8, most significant first.
+    #[inline(always)]
+    pub fn digits8x2(hi: u64, lo: u64) -> Self {
+        Self::digits16(hi * 100_000_000 + lo)
+    }
 }
 
 fn special(c: u32) -> bool {

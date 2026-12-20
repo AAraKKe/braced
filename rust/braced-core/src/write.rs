@@ -1,12 +1,12 @@
 //! Traversal.
 use crate::Aligned;
 use core::mem::ManuallyDrop;
-use crate::float::{MAX_FLOAT, float, put_float};
-use crate::host::{self, Any, AsciiStr, DictPos, Fields, Host, Kind, Number, Text, Value, Zone};
+use crate::float::{MAX_FLOAT, float, put_float, put_float32};
+use crate::host::{self, Any, AsciiStr, DictPos, Fields, Host, Kind, Number, Numpy, Refusal, Scalar, Text, Units, Value, Zone};
 use crate::int::{MAX_INT, int, put_i64};
 use crate::out::{Fail, Free, Out, Step, Storage, token};
 use crate::string::{self, Unit};
-use crate::time::Short;
+use crate::time::{self, Short, Ticks};
 
 /// Open containers.
 pub const MAX_DEPTH: u32 = 254;
@@ -19,6 +19,7 @@ pub mod flag {
     pub const NAIVE_UTC: u32 = 1 << 1;
     pub const NON_STR_KEYS: u32 = 1 << 2;
     pub const OMIT_MICROSECONDS: u32 = 1 << 3;
+    pub const SERIALIZE_NUMPY: u32 = 1 << 4;
     pub const SORT_KEYS: u32 = 1 << 5;
     pub const STRICT_INTEGER: u32 = 1 << 6;
     pub const UTC_Z: u32 = 1 << 7;
@@ -49,6 +50,13 @@ pub enum Error<E> {
     TimeWithZone,
     FragmentType,
     DictResized,
+    Array(Refusal),
+    /// An array without elements whose text would be large all the same.
+    EmptyArray,
+    /// Of a `datetime64`: not supported.
+    Unit(time::Unit),
+    /// A `datetime64` that has no date with a year from 0 to 9999.
+    Moment(i64, time::Unit, i32),
 }
 
 /// Code size matters here, so only lists and dicts exist twice. `FAST` is the version with what is
@@ -85,12 +93,12 @@ const ANY_DICT: u8 = 0;
 const SHARED: u8 = 1;
 const CLASS: u8 = 2;
 
-struct Sink<'b, H: Host> {
-    out: Out<'b, H::Memory>,
+pub(crate) struct Sink<'b, H: Host> {
+    pub out: Out<'b, H::Memory>,
     /// Set before a `Fail` is returned; `None` means that memory ran out.
     error: &'b mut Option<Error<H::Error>>,
-    flags: u32,
-    depth: u32,
+    pub flags: u32,
+    pub depth: u32,
     /// Written strings whose UTF-8 form is to be stored at the end, for `CACHE_UTF8`. None of them
     /// has surrogates.
     uncached: Vec<H::Held<host::Str>>,
@@ -178,7 +186,7 @@ fn run<H: Host>(
 impl<'b, H: Host> Sink<'b, H> {
     #[cold]
     #[inline(never)]
-    fn fail<T>(&mut self, e: Error<H::Error>) -> Result<T, Fail> {
+    pub fn fail<T>(&mut self, e: Error<H::Error>) -> Result<T, Fail> {
         *self.error = Some(e);
         Err(Fail)
     }
@@ -193,7 +201,7 @@ impl<'b, H: Host> Sink<'b, H> {
 
     /// Writes one byte.
     #[inline(always)]
-    fn byte(&mut self, free: Free<'b>, c: u8) -> Step<'b> {
+    pub fn byte(&mut self, free: Free<'b>, c: u8) -> Step<'b> {
         Ok(token!(self.out, free, 1, |t| {
             *t = [c];
             1
@@ -201,7 +209,7 @@ impl<'b, H: Host> Sink<'b, H> {
     }
 
     #[inline(always)]
-    fn empty(&mut self, free: Free<'b>, pre: u8, [a, b]: [u8; 2]) -> Step<'b> {
+    pub fn empty(&mut self, free: Free<'b>, pre: u8, [a, b]: [u8; 2]) -> Step<'b> {
         Ok(token!(self.out, free, 3, |t| {
             *t = [pre, a, b];
             3
@@ -228,13 +236,13 @@ impl<'b, H: Host> Sink<'b, H> {
      * next token writes in front of itself; with INDENT_2 that byte is the last space. */
 
     #[inline(always)]
-    fn pretty(&self) -> bool {
+    pub fn pretty(&self) -> bool {
         self.flags & flag::INDENT_2 != 0
     }
 
     /// Before an element: `c` is the opening bracket or a comma. Returns the element's prefix.
     #[inline]
-    fn item(&mut self, free: Free<'b>, c: u8) -> Result<(Free<'b>, u8), Fail> {
+    pub fn item(&mut self, free: Free<'b>, c: u8) -> Result<(Free<'b>, u8), Fail> {
         if self.pretty() {
             let spaces = 2 * self.depth as usize - 1;
             if spaces > 32 {
@@ -263,7 +271,7 @@ impl<'b, H: Host> Sink<'b, H> {
     /// were any elements; a dataclass may have had private fields only. The blank line in the
     /// indented form of that is orjson's.
     #[inline(never)]
-    fn close(&mut self, mut free: Free<'b>, c: u8, bracket: u8) -> Step<'b> {
+    pub fn close(&mut self, mut free: Free<'b>, c: u8, bracket: u8) -> Step<'b> {
         if c != b',' {
             free = if self.pretty() {
                 self.line(free, &[c, b'\n'], 2 * self.depth as usize + 2, b"")?
@@ -331,7 +339,7 @@ impl<'b, H: Host> Sink<'b, H> {
     }
 
     #[inline(never)]
-    fn number(&mut self, free: Free<'b>, v: Number, pre: u8) -> Step<'b> {
+    pub fn number(&mut self, free: Free<'b>, v: Number, pre: u8) -> Step<'b> {
         let strict = self.flags & flag::STRICT_INTEGER != 0;
         match v.parts() {
             Some((negative, abs)) if !strict || abs < 1 << 53 => Ok(token!(self.out, free, 1 + MAX_INT, |t| {
@@ -340,6 +348,47 @@ impl<'b, H: Host> Sink<'b, H> {
                 1 + int(t, negative, abs)
             })),
             _ => self.fail(if strict { Error::IntRange53 } else { Error::IntRange }),
+        }
+    }
+
+    #[inline(never)]
+    pub fn constant(&mut self, free: Free<'b>, i: u8, pre: u8) -> Step<'b> {
+        Ok(token!(self.out, free, 9, |t| {
+            t[0] = pre;
+            t[1..].copy_from_slice(&CONSTS[(i & 3) as usize]);
+            5 + (i >> 1) as usize
+        }))
+    }
+
+    #[inline(never)]
+    pub fn float(&mut self, free: Free<'b>, v: f64, pre: u8) -> Step<'b> {
+        Ok(token!(self.out, free, 1 + MAX_FLOAT, |t| {
+            let [p, t @ ..] = t;
+            *p = pre;
+            1 + float(t, v)
+        }))
+    }
+
+    #[inline(never)]
+    pub fn float32(&mut self, free: Free<'b>, v: f32, pre: u8) -> Step<'b> {
+        Ok(token!(self.out, free, 1 + MAX_FLOAT, |t| {
+            t[0] = pre;
+            put_float32(t, 1, v)
+        }))
+    }
+
+    #[inline(always)]
+    fn scalar(&mut self, free: Free<'b>, v: Scalar, pre: u8) -> Step<'b> {
+        match v {
+            Scalar::Bool(v) => self.constant(free, if v { 1 } else { 2 }, pre),
+            Scalar::Int(v) => self.number(free, Number::Int(v), pre),
+            Scalar::Big(v) => self.number(free, Number::Big(v), pre),
+            Scalar::Float(v) => self.float(free, v, pre),
+            Scalar::Float32(v) => self.float32(free, v, pre),
+            Scalar::Moment(v, unit, multiple) => match Ticks::new(unit, multiple) {
+                Some(ticks) => self.moment(free, &self.moments(ticks, multiple), v, pre),
+                None => self.fail(Error::Unit(unit)),
+            },
         }
     }
 
@@ -867,10 +916,13 @@ impl<'b, H: Host> State<'b, '_, H> {
         Ok(())
     }
 
-    /// `key` becomes the value of an enum member. Passthrough options do not apply to keys.
+    /// `key` becomes the value of an enum member. Passthrough options do not apply to keys, and
+    /// NumPy objects cannot be keys.
     fn convert_key(&mut self, key: &mut H::Held<Any>) -> Result<Key<H>, Fail> {
-        const PASSTHROUGH: u32 =
-            flag::PASSTHROUGH_SUBCLASS | flag::PASSTHROUGH_DATETIME | flag::PASSTHROUGH_DATACLASS;
+        const NOT_FOR_KEYS: u32 = flag::PASSTHROUGH_SUBCLASS
+            | flag::PASSTHROUGH_DATETIME
+            | flag::PASSTHROUGH_DATACLASS
+            | flag::SERIALIZE_NUMPY;
         for _ in 0..=MAX_CHAIN {
             if let Some(s) = self.host.as_str(self.host.borrow(key)) {
                 return Ok(Key::Str(self.host.hold(s)));
@@ -884,7 +936,7 @@ impl<'b, H: Host> State<'b, '_, H> {
                 Value::HugeInt => Number::Huge,
                 Value::Float(v) => return self.push_text(Short::float(v).bytes()),
                 Value::Other => {
-                    let r = self.host.classify(key, self.sink.flags & !PASSTHROUGH);
+                    let r = self.host.classify(key, self.sink.flags & !NOT_FOR_KEYS);
                     match self.sink.check(r)? {
                         Kind::Str(s) => return Ok(Key::Str(s)),
                         Kind::Int(v) => v,
@@ -902,7 +954,7 @@ impl<'b, H: Host> State<'b, '_, H> {
                             self.release(h);
                             return self.sink.fail(Error::KeyKind);
                         }
-                        Kind::Dataclass | Kind::Fragment | Kind::Unknown => return self.sink.fail(Error::KeyKind),
+                        Kind::Dataclass | Kind::Fragment | Kind::Unknown | Kind::Numpy => return self.sink.fail(Error::KeyKind),
                         kind => {
                             let text = self.short(key, kind)?;
                             return self.push_text(text.unquoted());
@@ -997,8 +1049,27 @@ impl<'b, H: Host> State<'b, '_, H> {
 
     /* Everything that is not an exact basic type. */
 
-    #[inline(never)]
+    /// Two functions, so that nobody without the flag for NumPy pays for it.
+    #[inline(always)]
     fn other(&mut self, free: Free<'b>, obj: &H::Held<Any>, pre: u8) -> Step<'b> {
+        if self.sink.flags & flag::SERIALIZE_NUMPY != 0 {
+            self.scalar_or_classified(free, obj, pre)
+        } else {
+            self.classified(free, obj, pre)
+        }
+    }
+
+    /// Most NumPy scalars do not need to be classified.
+    #[inline(never)]
+    fn scalar_or_classified(&mut self, free: Free<'b>, obj: &H::Held<Any>, pre: u8) -> Step<'b> {
+        match self.host.scalar(self.host.borrow(obj)) {
+            Some(v) => self.sink.scalar(free, v, pre),
+            None => self.classified(free, obj, pre),
+        }
+    }
+
+    #[inline(never)]
+    fn classified(&mut self, free: Free<'b>, obj: &H::Held<Any>, pre: u8) -> Step<'b> {
         let kind = self.host.classify(obj, self.sink.flags);
         match self.sink.check(kind)? {
             Kind::Str(h) => {
@@ -1042,11 +1113,47 @@ impl<'b, H: Host> State<'b, '_, H> {
                 r
             }
             Kind::Unknown => self.unknown(free, obj, pre),
+            Kind::Numpy => self.numpy(free, obj, pre),
             kind => {
                 let text = self.short(obj, kind)?;
                 self.sink.short(free, &text, pre)
             }
         }
+    }
+
+    #[inline(never)]
+    fn numpy(&mut self, free: Free<'b>, obj: &H::Held<Any>, pre: u8) -> Step<'b> {
+        let found = self.host.numpy(obj);
+        match self.sink.check(found)? {
+            Numpy::Scalar(v) => self.sink.scalar(free, v, pre),
+            Numpy::Array(h, units) => {
+                let r = self.array(free, obj, &h, units.as_ref(), pre);
+                if let Some(units) = units {
+                    self.release(units.dtype);
+                }
+                self.release(h);
+                r
+            }
+            Numpy::No => self.classified(free, obj, pre),
+        }
+    }
+
+    fn array(
+        &mut self,
+        free: Free<'b>,
+        obj: &H::Held<Any>,
+        array: &H::Held<host::Array>,
+        units: Option<&Units<H>>,
+        pre: u8,
+    ) -> Step<'b> {
+        let refusal = match self.host.array(array, units.map(|u| &u.dtype)) {
+            Ok(view) => return self.sink.array(free, &view, units.map(|u| (u.unit, u.multiple)), pre),
+            Err(refusal) => refusal,
+        };
+        if refusal == Refusal::ByteOrder || !self.host.has_default() {
+            return self.sink.fail(Error::Array(refusal));
+        }
+        self.unknown(free, obj, pre)
     }
 
     /// A date, time or UUID, in quotes.
