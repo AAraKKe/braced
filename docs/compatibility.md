@@ -42,7 +42,7 @@ mark, lone surrogate escapes and empty input are errors. The exception has `msg`
 | Type | Output |
 |---|---|
 | `str` | string; text with lone surrogates is an error |
-| `int` | number from -2^63 to 2^64-1, or 53 bits with `OPT_STRICT_INTEGER`; larger values are an error |
+| `int` | number from -2^63 to 2^64-1, with `OPT_STRICT_INTEGER` from -(2^53 - 1) to 2^53 - 1; others are an error |
 | `float` | shortest form that reads back as the same value; `nan` and infinities become `null` |
 | `bool`, `None` | `true`, `false`, `null` |
 | `list`, `tuple` | array |
@@ -59,6 +59,33 @@ mark, lone surrogate escapes and empty input are errors. The exception has `msg`
 Everything else goes to `default`, or raises `JSONEncodeError` without one. That includes named tuples and
 other subclasses of `tuple`, subclasses of `float`, `set`, `bytes` and `decimal.Decimal`.
 
+The UTC offset of a `datetime` is asked for in one of three ways. The first that fits the time zone object is used:
+
+| The time zone has an attribute | Call | Meant for |
+|---|---|---|
+| `convert` | `utcoffset()` of the `datetime` | pendulum |
+| `normalize` | `normalize(datetime)` of the time zone, then `utcoffset()` of the result | pytz |
+| `dst` | `utcoffset(datetime)` of the time zone | `zoneinfo`, `datetime.timezone`, dateutil |
+
+`datetime.timezone.utc` needs no call. An object with none of these attributes is an error.
+
+### Exceptions
+
+| Function | Exception | When |
+|---|---|---|
+| `dumps` | `JSONEncodeError` | anything that cannot be serialized, wrong arguments and options |
+| | `RuntimeError` | a dict changed its size during the call |
+| | `RecursionError` | too little stack is left, or Python's recursion limit is reached |
+| `loads` | `JSONDecodeError` | an invalid document, or an object that cannot be read |
+| | `TypeError` | a wrong number of arguments |
+| | what the `__buffer__` method of the input raised | if it is not derived from `Exception`, for example `KeyboardInterrupt` |
+| both | `MemoryError` | an allocation failed |
+| `import braced` | `ImportError` | [platforms](#platforms), and a [check](architecture.md#checking-cpythons-layouts) that failed |
+
+`dumps` turns every exception of a `default` function, a property or a time zone into a `JSONEncodeError` with the original as
+its `__cause__`. That includes `KeyboardInterrupt` and `SystemExit`, so a program that is interrupted during such a call sees a
+`JSONEncodeError`. A `SystemError` would be a bug in braced: see [security.md](security.md).
+
 ### Options
 
 Combine options with `|`.
@@ -74,7 +101,7 @@ Combine options with `|`.
 | `OPT_PASSTHROUGH_DATETIME` | gives `datetime`, `date` and `time` objects to `default` |
 | `OPT_PASSTHROUGH_SUBCLASS` | gives subclasses of built-in types to `default` |
 | `OPT_SORT_KEYS` | sorts the keys of dicts |
-| `OPT_STRICT_INTEGER` | limits integers to 53 bits |
+| `OPT_STRICT_INTEGER` | limits integers to 53 bits, except in keys |
 | `OPT_UTC_Z` | writes `Z` instead of `+00:00` |
 | `OPT_SERIALIZE_DATACLASS`, `OPT_SERIALIZE_UUID` | accepted, no effect: both are always on |
 | `OPT_SERIALIZE_NUMPY` | writes NumPy arrays and scalars, see [NumPy](#numpy) |
@@ -140,9 +167,11 @@ wheels for 32-bit Linux. braced is tested there with one built from source, for 
 |---|---|
 | NumPy integers | `OPT_STRICT_INTEGER` applies to them, in arrays as well |
 | NumPy arrays | their dimensions count towards the nesting limit; the size of those without elements is limited; error messages say what is not supported |
-| UTF-8 forms of strings | not stored unless requested, see above |
-| Names | `__module__`, `repr()` and the error text about `Fragment` say `braced` |
-| `Fragment` | an ordinary class with a read-only attribute `contents`, not a kind of tuple |
+| UTF-8 forms of strings | not stored by `dumps` unless requested, see above. `loads` of a `str` that is not ASCII stores the form in it, as [CPython does](architecture.md#input) |
+| Names | `repr()` and the error text about `Fragment` say `braced`, and `__module__` begins with it |
+| `Fragment` | has a read-only attribute `contents`; the type annotations do not call it a tuple |
+| `JSONEncodeError` | a class of its own, derived from `TypeError`. In orjson it is another name for `TypeError`, so an `except` clause with it catches more there |
+| Input of `loads` | subclasses of `bytes` and other objects with a contiguous buffer are accepted as well |
 | Options | `OPT_CACHE_UTF8` exists only in braced; orjson does not know its value |
 
 ### Details that braced defines
@@ -164,7 +193,7 @@ Code should not depend on how another library handles these cases. braced does t
 
 ## Platforms
 
-braced is a proof of concept without a release. This is what it is built for and tested on.
+braced is a proof of concept. This is what it is built for and tested on.
 
 | | Works | Does not work |
 |---|---|---|
@@ -204,8 +233,8 @@ wheel.
 The script leaves out three tests that compare a name with the string `orjson`: `test_dumps_module_str` and
 `test_loads_module_str` in `test_api.py`, and `test_fragment_repr` in `test_fragment.py`.
 
-**22 tests are skipped** by conditions in the suite itself (14 on Python 3.15), when the packages of the dependency group
-`test` are installed:
+**22 tests are skipped** by conditions in the suite itself (14 on Python 3.15), when all packages of the dependency group
+`test` are installed (NumPy has none for Python 3.10 on Windows for Arm):
 
 | Reason | Tests |
 |---|---|

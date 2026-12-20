@@ -5,8 +5,8 @@ Bug reports and pull requests are welcome. **Do not report security problems in 
 counts as a security problem.
 
 Useful reading: [docs/architecture.md](docs/architecture.md) for the structure,
-[docs/security.md](docs/security.md) for the rules the code has to keep, [docs/building.md](docs/building.md) for all
-build switches.
+[docs/security.md](docs/security.md) for the rules the code has to keep, [docs/verification.md](docs/verification.md) for what
+each test can find, [docs/building.md](docs/building.md) for all build switches.
 
 ## Set up
 
@@ -127,6 +127,8 @@ For every change:
 
 - A test that fails without it.
 - `make test` and orjson's test suite pass.
+- A change to `unsafe` code, to a `SAFETY` comment or to the use of CPython's structures, in Rust or C, needs a run of
+  `python tools/inventory.py`, which updates [docs/inventory.md](docs/inventory.md). A test fails without it.
 - One subject per pull request. Update the documentation if behaviour, options or switches change.
 
 ### `loads` and the other C code (`csrc/`)
