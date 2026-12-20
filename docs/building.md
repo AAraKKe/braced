@@ -119,8 +119,8 @@ selects 64-bit arithmetic in the C `dumps`.
 
 | Variable | Effect |
 |---|---|
-| `BRACED_SAFE_OBJECTS=1` | turns the direct construction of objects off |
-| `BRACED_UNTESTED_OBJECTS=1` | permits it on a final CPython release that is not listed as tested; at your own risk |
+| `BRACED_SAFE_OBJECTS=1` | turns off the direct construction of objects in `loads` and the direct reading of dicts in `dumps` |
+| `BRACED_UNTESTED_OBJECTS=1` | permits both on a final CPython release that is not listed as tested; at your own risk |
 | `BRACED_DUMPS=c` | uses the C `dumps`; only in a build that has it |
 
 For the first two, an empty value and `0` count as not set.
@@ -294,7 +294,7 @@ For a new patch release of a supported minor version:
 A release that is only for one system goes into a list of its own, like `BR_TESTED_ON_WINDOWS`.
 
 The versions in step 1 are examples. CI does part of step 3 by itself: on an unlisted release,
-`tools/test_installed.py` runs the tests of `loads` a second time with `BRACED_UNTESTED_OBJECTS=1`.
+`tools/test_installed.py` runs the tests of `loads` and `dumps` a second time with `BRACED_UNTESTED_OBJECTS=1`.
 
 ### A new minor version
 
@@ -305,7 +305,7 @@ A new minor version, for example 3.16, needs more than an entry in the list:
 | [`fastobj.h`](../csrc/loads/fastobj.h), `fastobj.c` | the ranges of `BR_WHITELIST`, and all structures used |
 | [`parser.c`](../csrc/loads/parser.c) | the version limits of the two private functions |
 | [`rust/braced-py/build.rs`](../rust/braced-py/build.rs) | `NEWEST`; the build refuses newer versions |
-| [`layout.rs`](../rust/braced-py/src/layout.rs) and the code that uses it | the structures `dumps` reads. A changed offset stops the build; a changed meaning does not |
+| [`layout.rs`](../rust/braced-py/src/layout.rs) and the code that uses it | the structures `dumps` reads. A changed offset stops the build; for the entries of dicts it leads to a warning and the slower way. A changed meaning does neither |
 | `pyproject.toml`, `.github/workflows`, `tools/ci/matrix.py` | the lists of versions |
 | [`test_loads_fastobj.py`](../tests/test_loads_fastobj.py) | `supported()` and the list of minor versions |
 | [`tools/inventory.py`](../tools/inventory.py) | the versions next to the private names |

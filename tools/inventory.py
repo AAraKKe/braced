@@ -58,7 +58,7 @@ STRUCTURES = (
 OWN_MEMBERS = {"keys", "n", "name", "why", "first", "last"}      # of structures that fastobj.c or fastobj.h defines
 C_FILES = ("csrc/common/*.[ch]", "csrc/loads/*.[ch]")
 # Names with a leading underscore or from internal headers that the C code uses: kind, versions, what for.
-PRIVATE_NAME = r"\b(?:_Py\w+|DK_\w+|DICT_KEYS_\w+|SHARED_KEYS_\w+)"
+PRIVATE_NAME = r"\b(?:_Py\w+|DK_\w+|DICT_KEYS_\w+|SHARED_KEYS_\w+|get_insertion_order_array)"
 PRIVATE_C = {
     "_PyDict_NewPresized": ("exported function", "3.10 to 3.15", "a dict with room for its items"),
     "_PyDict_SetItem_Take2": ("exported function", "3.14, 3.15", "`PyDict_SetItem` that takes over both references"),
@@ -75,6 +75,8 @@ PRIVATE_C = {
 PRIVATE_RUST = {
     "_Py_NoneStruct": ("exported object", "all", "`None`; `Py_None` is a macro for its address"),
     "_Py_TrueStruct": ("exported object", "all", "`True`; `Py_True` is a macro for its address"),
+    "_Py_FalseStruct": ("exported object", "all", "`False`; `Py_False` is a macro for its address"),
+    "_PyObject_LookupAttr": ("exported function", "3.10 to 3.12", "an attribute that may be missing; later versions have `PyObject_GetOptionalAttr`"),
     "_PyBytes_Resize": ("exported function, documented", "all", "cuts the `bytes` object of the output to its final size"),
 }
 
@@ -82,6 +84,9 @@ PRIVATE_RUST = {
 PRIVATE_BUILD = {
     "_PyLong_NON_SIZE_BITS": ("constant", "3.12 and later", "compared with the one that `dumps` uses, see below"),
     "_PyLong_SIGN_MASK": ("constant", "3.12 and later", "the same"),
+    "DICT_KEYS_UNICODE": ("constant", "3.11 and later", "the same"),
+    "DICT_KEYS_SPLIT": ("constant", "3.13 and later", "the same"),
+    "get_insertion_order_array": ("inline function", "3.13 and later", "to compare where `dumps` looks for the order of a dict that shares its keys"),
 }
 
 
@@ -358,9 +363,11 @@ def cpython_section():
     # What build.rs compares with the headers: {structure: [members]}, other constants
     build = read(ROOT / "rust/braced-py/build.rs")
     constants = re.findall(r'^    \("(\w+)", "(.+)"\),$', build, re.M)
+    # and those in private headers, with the value that it expects
+    private_constants = re.findall(r'^    \(\s*"\w+",\s*"((?:[^"\\]|\\.)+)",\s*\w+,?\s*\),$', build, re.M | re.S)
     structures, other = {}, []
     for _, c in constants:
-        if m := re.fullmatch(r"offsetof\((\w+), (\w+)\)", c):
+        if m := re.fullmatch(r"offsetof\((?:struct )?(\w+), ([\w.]+)\)", c):
             structures.setdefault(m[1], []).append(m[2])
         elif m := re.fullmatch(r"sizeof\((Py\w+)\)", c):
             structures.setdefault(m[1], []).append("")
@@ -370,13 +377,16 @@ def cpython_section():
     # Shorthands that build.rs defines: what they stand for in the newer versions, where they are not 0.
     short = {a: b.strip("()") for a, b in reversed(re.findall(r"^#define (\w+_VALUE) (.+)$", build, re.M))}
     other = [short.get(c, c) for c in other]
-    private = set(re.findall(r"\b_Py[A-Z]\w+", build))
+    private = set(re.findall(PRIVATE_NAME, build))
     if private != set(PRIVATE_BUILD):
         raise Problem(f"private names in build.rs: {sorted(private)}, described: {sorted(PRIVATE_BUILD)}")
     layout = []
     for name, fields in structures.items():
         size = "yes" if "" in fields else ""
         layout.append([f"`{name}`", ", ".join(f"`{real.get(f, f)}`" for f in fields if f), size])
+    hidden = [re.sub(r"\\\n\s*", "", c) for c in private_constants]
+    if len(hidden) != len(re.findall(r"^    \(", build, re.M)) - len(constants):
+        raise Problem("constants in build.rs that tools/inventory.py cannot read")
     releases = re.findall(r"\{0x[0-9A-F]+, 0x[0-9A-F]+\},\s*/\* (.+?) \*/", read(ROOT / "csrc/loads/fastobj.h"))
     windows, everywhere = [r for r in releases if " to " not in r and "," not in r], [r for r in releases if " to " in r or "," in r]
     written = [[f"`{name}`", re.sub(r"[\w/]+\.h", r"`\g<0>`", header), feature,
@@ -387,6 +397,7 @@ def cpython_section():
         "releases": f"- on all systems: {'; '.join(everywhere)}\n- on Windows also: {'; '.join(windows)}",
         "layouts": table(["Structure", "Offsets compared", "Size compared"], layout)
         + "\n\nBesides structures, these values are compared: " + ", ".join(f"`{cell(c)}`" for c in other) + ".",
+        "dicts": "\n".join(f"- `{c}`" for c in hidden),
     }
 
 

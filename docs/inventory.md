@@ -55,16 +55,16 @@ in the script covers them, and the exceptions are in the last table of this sect
 | [`braced-tables/lib.rs`](../rust/braced-tables/src/lib.rs) | 0 | 0 | 0 | 1 |
 | [`braced-tables/pow10.rs`](../rust/braced-tables/src/pow10.rs) | 0 | 0 | 0 | 1 |
 | [`braced-simd/lib.rs`](../rust/braced-simd/src/lib.rs) | 1 | 1 | 0 | 0 |
-| [`braced-simd/neon.rs`](../rust/braced-simd/src/neon.rs) | 30 | 1 | 0 | 0 |
-| [`braced-simd/sse.rs`](../rust/braced-simd/src/sse.rs) | 29 | 1 | 0 | 0 |
-| [`braced-py/lib.rs`](../rust/braced-py/src/lib.rs) | 11 | 5 | 1 | 1 |
+| [`braced-simd/neon.rs`](../rust/braced-simd/src/neon.rs) | 32 | 1 | 0 | 0 |
+| [`braced-simd/sse.rs`](../rust/braced-simd/src/sse.rs) | 33 | 1 | 0 | 0 |
+| [`braced-py/lib.rs`](../rust/braced-py/src/lib.rs) | 12 | 5 | 1 | 1 |
 | [`braced-py/object/numpy.rs`](../rust/braced-py/src/object/numpy.rs) | 21 | 3 | 0 | 0 |
-| [`braced-py/object.rs`](../rust/braced-py/src/object.rs) | 68 | 7 | 3 | 0 |
+| [`braced-py/object.rs`](../rust/braced-py/src/object.rs) | 76 | 8 | 3 | 0 |
 | [`braced-py/stack.rs`](../rust/braced-py/src/stack.rs) | 4 | 0 | 0 | 0 |
 | [`braced-py/sys.rs`](../rust/braced-py/src/sys.rs) | 7 | 5 | 0 | 0 |
-| Total | 171 | 23 | 4 | 3 |
+| Total | 186 | 24 | 4 | 3 |
 
-Files without any: [`braced-core/array.rs`](../rust/braced-core/src/array.rs), [`braced-core/decimals.rs`](../rust/braced-core/src/decimals.rs), [`braced-core/float.rs`](../rust/braced-core/src/float.rs), [`braced-core/host.rs`](../rust/braced-core/src/host.rs), [`braced-core/int.rs`](../rust/braced-core/src/int.rs), [`braced-core/lib.rs`](../rust/braced-core/src/lib.rs), [`braced-core/out.rs`](../rust/braced-core/src/out.rs), [`braced-core/string.rs`](../rust/braced-core/src/string.rs), [`braced-core/time.rs`](../rust/braced-core/src/time.rs), [`braced-core/write.rs`](../rust/braced-core/src/write.rs), [`braced-simd/portable.rs`](../rust/braced-simd/src/portable.rs), [`braced-py/dumps.rs`](../rust/braced-py/src/dumps.rs), [`braced-py/host.rs`](../rust/braced-py/src/host.rs), [`braced-py/layout.rs`](../rust/braced-py/src/layout.rs).
+Files without any: [`braced-core/array.rs`](../rust/braced-core/src/array.rs), [`braced-core/decimals.rs`](../rust/braced-core/src/decimals.rs), [`braced-core/float/direct.rs`](../rust/braced-core/src/float/direct.rs), [`braced-core/float/late.rs`](../rust/braced-core/src/float/late.rs), [`braced-core/float.rs`](../rust/braced-core/src/float.rs), [`braced-core/host.rs`](../rust/braced-core/src/host.rs), [`braced-core/int.rs`](../rust/braced-core/src/int.rs), [`braced-core/lib.rs`](../rust/braced-core/src/lib.rs), [`braced-core/out.rs`](../rust/braced-core/src/out.rs), [`braced-core/string.rs`](../rust/braced-core/src/string.rs), [`braced-core/time.rs`](../rust/braced-core/src/time.rs), [`braced-core/write.rs`](../rust/braced-core/src/write.rs), [`braced-simd/portable.rs`](../rust/braced-simd/src/portable.rs), [`braced-py/dumps.rs`](../rust/braced-py/src/dumps.rs), [`braced-py/host.rs`](../rust/braced-py/src/host.rs), [`braced-py/layout.rs`](../rust/braced-py/src/layout.rs).
 
 #### [`braced-tables/lib.rs`](../rust/braced-tables/src/lib.rs)
 
@@ -89,7 +89,7 @@ Files without any: [`braced-core/array.rs`](../rust/braced-core/src/array.rs), [
 
 | Where | What | Relies on |
 | --- | --- | --- |
-| `neon!` (the macro, 29 uses) | block | This module is compiled only when NEON is part of the target's baseline. Loads/stores: the pointer is derived from a reference to an array of the full width. |
+| `neon!` (the macro, 31 uses) | block | This module is compiled only when NEON is part of the target's baseline. Loads/stores: the pointer is derived from a reference to an array of the full width. |
 | `tail` | block | The bytes are readable. The compiler does not look into the instruction, so that its result is whatever is in memory, where an ordinary load of uninitialised bytes is undefined behaviour. `options` describes a plain load. |
 | `tail` | `fn` | The 16 bytes before `end` belong to one live object. Some may be uninitialised, like padding. |
 
@@ -97,7 +97,7 @@ Files without any: [`braced-core/array.rs`](../rust/braced-core/src/array.rs), [
 
 | Where | What | Relies on |
 | --- | --- | --- |
-| `sse!` (the macro, 28 uses) | block | This module is compiled only when SSE4.1 is part of the target's baseline. Loads/stores: the pointer is derived from a reference to an array of the full width, and the instructions have no alignment requirement. |
+| `sse!` (the macro, 32 uses) | block | This module is compiled only when SSE4.1 is part of the target's baseline. Loads/stores: the pointer is derived from a reference to an array of the full width, and the instructions have no alignment requirement. |
 | `tail` | block | The bytes are readable. The compiler does not look into the instruction, so that its result is whatever is in memory, where an ordinary load of uninitialised bytes is undefined behaviour. `options` describes a plain load. |
 | `tail` | `fn` | The 16 bytes before `end` belong to one live object. Some may be uninitialised, like padding. |
 
@@ -110,7 +110,8 @@ Files without any: [`braced-core/array.rs`](../rust/braced-core/src/array.rs), [
 | `py_dumps` | block | Still attached, and the panic ended every use of the first `Gil`. |
 | `internal_error` | block | Given. |
 | `create` | block | CPython calls this with the thread attached. |
-| `create` | block | Attached; NUL-terminated. |
+| `create` | block | See `KNOWN`; `set_known` has just made sure that it is there. |
+| `create` | block | Attached; NUL-terminated. `True` and `False` are immortal or at least never freed, and the new reference is taken by the function itself. |
 | `set_known` | block | From `Box::into_raw`, and not shared. |
 | `set_known` | block | That is how it is declared. |
 | `release_known` | block | Given. |
@@ -166,7 +167,11 @@ Files without any: [`braced-core/array.rs`](../rust/braced-core/src/array.rs), [
 | `Ref::ty` | block | R1, R3. |
 | `Ref::flags` | block | R1, R3. |
 | `Ref::dict` | block | R1, R3: null or a dict that lives as long as the type. |
+| `Ref::version` | block | R1, R3. |
+| `Ref<'q, Any>::member` | block | R1, R3. The definition lives as long as the type to which it belongs, which the descriptor keeps alive. That this is `self` means that `self` is a type. |
+| `Ref<'q, Any>::get` | block | R1. `m.version` contains the type, which `m` keeps alive, so `self` is an instance of it, and all its instances have a reference or null at this offset. Only Python code can change it. |
 | `Ref<'q, Any>::value` | block | R1, R3, and the type was just checked. |
+| `Ref<'q, Any>::as_float` | block | R1, R3, and the type was just checked. |
 | `Ref<'q, Any>::as_bytes` | block | R1, R3, and the type was just checked: `size` immutable bytes follow the header. |
 | `Ref<'q, Any>::type_name` | block | R1, R3; `tp_name` is a NUL-terminated string that lives as long as the type, which the object keeps alive. |
 | `Ref<'_, Int>::size` | block | R1, R3. |
@@ -183,6 +188,9 @@ Files without any: [`braced-core/array.rs`](../rust/braced-core/src/array.rs), [
 | `Ref<'q, host::List>::items` | block | As above. `items` can be null if there are none, which a slice must not be. `Ref` is transparent around a `NonNull`, for which `None` is null. |
 | `Ref<'q, host::Tuple>::get` | block | R1, R3: as for lists, with the entries inside the object. |
 | `Ref<'q, host::Dict>::len` | block | R1, R3. |
+| `Ref<'q, host::Dict>::entries` | block | R1, R3, and `DictLayout` for the key table. A dict always has one. If it has no separate values, the table is its own, which only Python code can change, or the one that all empty dicts share, which nobody can. All `entries` of its entries are initialised, and are two pointers each, null or a reference of the dict. `Ref` is transparent around a `NonNull`, for which `None` is null. |
+| `Ref<'q, host::Dict>::shared` | block | As for `entries`, except that the table belongs to several dicts, all of which keep it alive. Keys are only added behind those that are there, and only by Python code. There is room for `capacity` values, of which those that have a key are initialised, as the garbage collector visits them all. Then follow the positions, of which `size` are in use. |
+| `Ref<'q, host::Dict>::table` | block | See `entries`. |
 | `Ref<'q, host::Dict>::next` | block | R1. PyDict_Next runs no Python code and checks `pos` against the current state of the dict. On success the dict owns `k` and `v` and cannot change during 'q. |
 | `DateTimeTypes::read` | block | R1, R3, and the type was just checked. `tz` is only there if `has_tz`. |
 | `DateTimeTypes::read` | block | As above. |
@@ -200,6 +208,7 @@ Files without any: [`braced-core/array.rs`](../rust/braced-core/src/array.rs), [
 | `Gil::call` | block | R2 for both; no `Ref` exists because `self` is borrowed mutably. |
 | `Gil::call_method` | block | As above. |
 | `Gil::get_attr` | block | As above. |
+| `Gil::get_optional_attr` | block | As above. `v` is set to a new reference, or to null. |
 | `Gil::has_attr` | block | As above. |
 | `Gil::contains` | block | As above. This may call `__eq__` of keys in the dict, which is why the dict has to be owned. |
 | `Gil::import` | block | Attached; the name is NUL-terminated. |
@@ -231,6 +240,7 @@ Files without any: [`braced-core/array.rs`](../rust/braced-core/src/array.rs), [
 | `incref` | `fn` | `o` is alive and the thread is attached. |
 | `decref_shared` | `fn` | The thread is attached. The caller gives away a reference to `o` if this returns true. |
 | `Ref<'q, Any>::new` | `fn` | `p` is null or points to an object that satisfies R1 for `'q`. |
+| `Ref<'q, host::Dict>::table` | `fn` | `keys` is the table of a dict that stays as it is for `'q`, with keys that are exactly `str`. |
 | `Owned<Any>::new` | `fn` | `p` is null or a reference that the caller owns and gives away. |
 | `Args::new` | `fn` | The arguments CPython passed to such a function, which has just been entered. `get` and `name` are not called after the first use of the `Gil` by `&mut`, other than to raise. |
 | `Gil::assume` | `fn` | The thread is attached, and until it returns to Python no Python code runs except through the result. `owed` outlives the result; it may be shared with other `Gil`s of this thread. |
@@ -265,7 +275,7 @@ Files without any: [`braced-core/array.rs`](../rust/braced-core/src/array.rs), [
 | `call_method` | `fn` | Attached thread, valid objects. |
 | `take_raised` | `fn` | Attached thread. |
 | `set_raised` | `fn` | Attached thread; `e` is an exception instance, and the caller gives away a reference to it. |
-| `(module)` | `extern` | Declares 56 functions and objects of CPython; `build.rs` has the C compiler compare them with `Python.h` |
+| `(module)` | `extern` | Declares 61 functions and objects of CPython; `build.rs` has the C compiler compare them with `Python.h` |
 
 #### Functions that take the `Gil` by `&mut` and do not call `settle` first
 
@@ -286,8 +296,10 @@ Files without any: [`braced-core/array.rs`](../rust/braced-core/src/array.rs), [
 
 ### Private structures
 
-Only [`fastobj.c`](../csrc/loads/fastobj.c) uses them, for the three [features](architecture.md#fast-objects) `list`, `dict`
+In the C code, only [`fastobj.c`](../csrc/loads/fastobj.c) uses them, for the three [features](architecture.md#fast-objects) `list`, `dict`
 and `gc`.
+
+`dumps` [reads](#entries-of-dicts) some of the structures for dicts as well.
 
 <!-- structures:start -->
 | Structure | Header | Feature | Members | For |
@@ -344,9 +356,14 @@ The names with a leading underscore or from CPython's internal headers, for `dum
 | `SHARED_KEYS_MAX_SIZE` | constant | 3.13 and later, as the feature `dict` | `loads`, [`fastobj.c`](../csrc/loads/fastobj.c) | the most keys that such a table can have |
 | `_Py_NoneStruct` | exported object | all | `dumps`, [`sys.rs`](../rust/braced-py/src/sys.rs) | `None`; `Py_None` is a macro for its address |
 | `_Py_TrueStruct` | exported object | all | `dumps`, [`sys.rs`](../rust/braced-py/src/sys.rs) | `True`; `Py_True` is a macro for its address |
+| `_Py_FalseStruct` | exported object | all | `dumps`, [`sys.rs`](../rust/braced-py/src/sys.rs) | `False`; `Py_False` is a macro for its address |
+| `_PyObject_LookupAttr` | exported function | 3.10 to 3.12 | `dumps`, [`sys.rs`](../rust/braced-py/src/sys.rs) | an attribute that may be missing; later versions have `PyObject_GetOptionalAttr` |
 | `_PyBytes_Resize` | exported function, documented | all | `dumps`, [`sys.rs`](../rust/braced-py/src/sys.rs) | cuts the `bytes` object of the output to its final size |
 | `_PyLong_NON_SIZE_BITS` | constant | 3.12 and later | the build of `dumps`, [`build.rs`](../rust/braced-py/build.rs) | compared with the one that `dumps` uses, see below |
 | `_PyLong_SIGN_MASK` | constant | 3.12 and later | the build of `dumps`, [`build.rs`](../rust/braced-py/build.rs) | the same |
+| `DICT_KEYS_UNICODE` | constant | 3.11 and later | the build of `dumps`, [`build.rs`](../rust/braced-py/build.rs) | the same |
+| `DICT_KEYS_SPLIT` | constant | 3.13 and later | the build of `dumps`, [`build.rs`](../rust/braced-py/build.rs) | the same |
+| `get_insertion_order_array` | inline function | 3.13 and later | the build of `dumps`, [`build.rs`](../rust/braced-py/build.rs) | to compare where `dumps` looks for the order of a dict that shares its keys |
 <!-- names:end -->
 
 `_PyDict_NewPresized` and `_PyDict_SetItem_Take2` are not guarded by the list of releases. The version limits are in
@@ -355,8 +372,8 @@ The names with a leading underscore or from CPython's internal headers, for `dum
 
 ## What `dumps` uses of CPython
 
-`dumps` reads the fields of objects directly, on every supported version. In objects that it did not create it writes to one
-field, the reference count. The structures are declared in [`layout.rs`](../rust/braced-py/src/layout.rs). They are in
+`dumps` reads the fields of objects directly, on every supported version. The [entries of dicts](#entries-of-dicts) are the exception,
+with guards of their own. In objects that it did not create it writes to one field, the reference count. The structures are declared in [`layout.rs`](../rust/braced-py/src/layout.rs). They are in
 CPython's installed headers, and [`build.rs`](../rust/braced-py/build.rs) has the C compiler evaluate these offsets and
 sizes, which `layout.rs` compares with its own when it is compiled:
 
@@ -365,7 +382,7 @@ sizes, which `layout.rs` compares with its own when it is compiled:
 | --- | --- | --- |
 | `PyObject` | `ob_type` | yes |
 | `PyVarObject` | `ob_size` |  |
-| `PyTypeObject` | `tp_name`, `tp_basicsize`, `tp_flags`, `tp_dict` |  |
+| `PyTypeObject` | `tp_name`, `tp_basicsize`, `tp_flags`, `tp_dict`, `tp_version_tag` |  |
 | `PyFloatObject` | `ob_fval` |  |
 | `PyLongObject` | `ob_digit`, `lv_tag` |  |
 | `PyASCIIObject` | `length`, `state` | yes |
@@ -374,6 +391,8 @@ sizes, which `layout.rs` compares with its own when it is compiled:
 | `PyListObject` | `ob_item` |  |
 | `PyTupleObject` | `ob_item` |  |
 | `PyDictObject` | `ma_used` |  |
+| `PyMemberDescrObject` | `d_common.d_type`, `d_member` |  |
+| `PyMemberDef` | `type`, `offset`, `flags` |  |
 | `PyBytesObject` | `ob_sval` |  |
 | `PyDateTime_Date` | `data` |  |
 | `PyDateTime_Time` | `hastzinfo`, `data` |  |
@@ -384,7 +403,7 @@ sizes, which `layout.rs` compares with its own when it is compiled:
 | `PyModuleDef` | `m_name`, `m_methods`, `m_slots` | yes |
 | `PyModuleDef_Slot` | `value` | yes |
 
-Besides structures, these values are compared: `sizeof(void *)`, `sizeof(((PyTypeObject *)0)->tp_flags)`, `Py_TPFLAGS_HEAPTYPE`, `Py_TPFLAGS_LONG_SUBCLASS`, `Py_TPFLAGS_LIST_SUBCLASS`, `Py_TPFLAGS_UNICODE_SUBCLASS`, `Py_TPFLAGS_DICT_SUBCLASS`, `_PyLong_NON_SIZE_BITS \| _PyLong_SIGN_MASK << 8`, `sizeof(digit)`, `PyLong_SHIFT`, `sizeof(long double) == sizeof(double) && LDBL_MANT_DIG == DBL_MANT_DIG`, `METH_FASTCALL \| METH_KEYWORDS`, `Py_mod_create`, `Py_mod_multiple_interpreters + (size_t)Py_MOD_MULTIPLE_INTERPRETERS_NOT_SUPPORTED`.
+Besides structures, these values are compared: `sizeof(void *)`, `sizeof(((PyTypeObject *)0)->tp_flags)`, `sizeof(((PyTypeObject *)0)->tp_version_tag)`, `Py_TPFLAGS_VALID_VERSION_TAG`, `Py_TPFLAGS_HEAPTYPE`, `Py_TPFLAGS_LONG_SUBCLASS`, `Py_TPFLAGS_LIST_SUBCLASS`, `Py_TPFLAGS_UNICODE_SUBCLASS`, `Py_TPFLAGS_DICT_SUBCLASS`, `_PyLong_NON_SIZE_BITS \| _PyLong_SIGN_MASK << 8`, `sizeof(digit)`, `PyLong_SHIFT`, `sizeof(((struct PyMemberDef *)0)->type)`, `sizeof(((struct PyMemberDef *)0)->flags)`, `T_OBJECT_EX`, `sizeof(long double) == sizeof(double) && LDBL_MANT_DIG == DBL_MANT_DIG`, `METH_FASTCALL \| METH_KEYWORDS`, `Py_mod_create`, `Py_mod_multiple_interpreters + (size_t)Py_MOD_MULTIPLE_INTERPRETERS_NOT_SUPPORTED`.
 <!-- layouts:end -->
 
 `lv_tag` is the number of digits and the sign of an `int` since Python 3.12; before, `ob_size` is compared in its place. The
@@ -400,10 +419,57 @@ Not compared during the build are the place of the reference count, which `self_
 `PyModuleDef` that the table does not name; `_dumps_rs` only fills them in, for its own module. An object whose count has reached
 2^31 may be immortal, so `dumps` leaves counting it to `Py_IncRef`.
 
-There is no list of tested patch releases for `dumps` and nothing to fall back to. What these guards cannot see is a field that
-keeps its place and type while its meaning changes, other than in the cases that `self_check` covers.
+There is no list of tested patch releases for these structures and nothing to fall back to. What these guards cannot see is a field
+that keeps its place and type while its meaning changes, other than in the cases that `self_check` covers.
 
-`dumps` also relies on three undocumented names of the standard library, which it looks up as attributes: `_field_type` of the
+### Type versions
+
+`dumps` [remembers](architecture.md#dataclasses) what it found out about a type until `tp_version_tag` changes. That relies on
+CPython giving a type another number after every change of the type or its bases, and before 3.13 on `Py_TPFLAGS_VALID_VERSION_TAG`
+for whether the number is valid. The place and the size of both are compared, their meaning is not. The same number guards the one
+attribute that is read at an offset from a `PyMemberDescrObject`: `_field_type` of the fields of a dataclass.
+
+### Entries of dicts
+
+The table with the entries of a dict is [read directly](architecture.md#checking-cpythons-layouts), and so are the values of a dict that
+shares its keys. Their structures, `PyDictKeysObject`, `PyDictUnicodeEntry` and `PyDictValues`, are in CPython's private headers, and
+are the same that the feature `dict` of `loads` uses. `build.rs` compares these values with those that `layout.rs` is written for:
+
+<!-- dicts:start -->
+- `offsetof(PyDictObject, ma_keys)`
+- `offsetof(PyDictObject, ma_values)`
+- `sizeof(PyDictKeysObject)`
+- `offsetof(PyDictKeysObject, dk_indices)`
+- `offsetof(PyDictKeysObject, dk_log2_index_bytes)`
+- `offsetof(PyDictKeysObject, dk_kind)`
+- `offsetof(PyDictKeysObject, dk_nentries)`
+- `DICT_KEYS_UNICODE`
+- `sizeof(PyDictUnicodeEntry)`
+- `offsetof(PyDictUnicodeEntry, me_key)`
+- `offsetof(PyDictUnicodeEntry, me_value)`
+- `sizeof(((PyDictObject *)0)->ma_keys) << 24 | sizeof(((PyDictKeysObject *)0)->dk_log2_index_bytes) << 16 | sizeof(((PyDictKeysObject *)0)->dk_kind) << 8 | sizeof(((PyDictKeysObject *)0)->dk_nentries)`
+- `offsetof(PyDictValues, capacity)`
+- `offsetof(PyDictValues, size)`
+- `offsetof(PyDictValues, values)`
+- `DICT_KEYS_SPLIT`
+- `sizeof(((PyDictValues *)0)->capacity) << 8 | sizeof(((PyDictValues *)0)->size)`
+- `sizeof(five.values[0])`
+- `sizeof(*get_insertion_order_array(&five))`
+- `(char *)get_insertion_order_array(&five) - (char *)&five`
+<!-- dicts:end -->
+
+| When | Guard |
+|---|---|
+| Compilation | Python 3.11 or newer, and 3.13 for dicts that share their keys. If a value differs or the header is missing, the build prints a warning and leaves the direct reading out. |
+| Import | The feature `dict` of `loads` must be on, which includes the [list of releases](#private-structures) and `BRACED_SAFE_OBJECTS`. |
+| | `DictLayout::check` reads one dict of each kind directly and with `PyDict_Next`, and compares the results. |
+| Use | Without one of these conditions, `PyDict_Next` is used. It also reads all dicts with another kind of table. |
+
+`braced._dumps_rs.fast_dicts` and `fast_attributes` say whether the two kinds are read directly.
+
+### Names in the standard library
+
+`dumps` relies on three undocumented names of the standard library, which it looks up as attributes: `_field_type` of the
 fields of a dataclass, `dataclasses._FIELD`, which that is compared with, and the module name `_datetime`, which tells whether
 the C version of `datetime` is loaded. They can lead to a wrong selection of fields or an exception, not to a wrong access.
 

@@ -263,7 +263,8 @@ Some operations are not part of the benchmark, and its results say nothing about
 | Operation | Reason |
 |---|---|
 | `OPT_SORT_KEYS`, most of all on dicts that are already in order | all entries are copied first, each with its own references, and a sort key is prepared for each, even if nothing has to move in the end |
-| dataclasses, `UUID`, enums | they take the general path: the type is found by several checks, attributes are read through Python's interface, and each object in use is kept alive by a reference. The fast path is for plain data |
+| `UUID`, enums | they take the general path: the type is found by several checks, attributes are read through Python's interface, and each object in use is kept alive by a reference. The fast path is for plain data |
+| dataclasses | each instance is asked for its `__dict__` through Python's interface. What is known about the type is [remembered](architecture.md#dataclasses) during the call, and the `__dict__` is written like any dict. Without a `__dict__`, each attribute is looked up by its name |
 | `datetime`, `date`, `time` | the type is found by the same checks. The fields are read directly, and the offset of a time zone other than UTC through Python's interface |
 
 `OPT_INDENT_2`, `OPT_NON_STR_KEYS` and `default` callbacks are not part of it either.

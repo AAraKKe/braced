@@ -119,7 +119,7 @@ braced has to trust NumPy about the address and size of the data, as any user of
 | 4 | A cache hit compares length and bytes | `br_key_matches` and its like in [`cache.h`](../csrc/loads/cache.h) | a build in which all strings have one hash runs the tests ([`test_loads_keycache.py`](../tests/security/test_loads_keycache.py)) |
 | 5 | Every write to the output checks its own space | the types in [`out.rs`](../rust/braced-core/src/out.rs): a token gets an array of fixed size out of a slice, or the buffer grows | |
 | 6 | Reads in `loads` follow the rules of [`reader.h`](../csrc/loads/reader.h) | assertions (`BR_CHECK`) in sanitizer builds | truncation at every offset and every alignment ([`test_loads_hostile.py`](../tests/security/test_loads_hostile.py)), sanitizers, fuzzing |
-| 7 | CPython's private structures only in two places, behind checks | `inventory.py` for the C code: internal headers and the members of dicts only in `fastobj.c`, private names only as listed; the [checks](inventory.md) at build and import time | other members of structures outside of `fastobj.c`; whether a field still means the same |
+| 7 | CPython's private structures only in two places, behind checks | `inventory.py` for the C code: internal headers and the members of dicts only in `fastobj.c`, private names only as listed; the [checks](inventory.md) at build and import time, which for the entries of dicts in `dumps` include the list of releases | other members of structures outside of `fastobj.c`; whether a field still means the same |
 
 The limits that keep hostile input from using up the stack or the memory:
 
@@ -140,19 +140,19 @@ number.
 ## Where `unsafe` is
 
 [inventory.md](inventory.md) lists every block with the reason why it is sound, and is generated from the source. It counts each use
-of the `sse!` macro as a block. The following table leaves these out, so its number for `braced-simd` is smaller. It also counts
-one block of a test in `object/numpy.rs`, and not one in `neon.rs`.
+of the macros `neon!` and `sse!` as a block, as does the following table. The table also counts one block of a test in
+`object/numpy.rs`.
 
 The compiler does not check the memory safety of `unsafe` Rust, so its amount and place matter. Counted with
 [`count_unsafe.py`](../rust/tools/count_unsafe.py), without tests:
 
 | Crate | Code lines | `unsafe` blocks | Lines in them | Used for |
 |---|---|---|---|---|
-| `braced-core` | 3643 | 0 | 0 | forbidden by the compiler |
+| `braced-core` | 3644 | 0 | 0 | forbidden by the compiler |
 | `braced-tables` | 654 | 0 | 0 | two `unsafe` attributes that place constant tables |
 | `braced-simd` | 718 | 66 | 179 | NEON and SSE instructions |
 | `braced-py` | 2902 | 121 | 338 | CPython: 76 in `object.rs`, 12 in `lib.rs`, 7 in `sys.rs`, 4 in `stack.rs`; NumPy: 22 in `object/numpy.rs` |
-| Total | 7917 | 187 | 517 | |
+| Total | 7918 | 187 | 517 | |
 
 There are also 24 `unsafe fn` and 4 `unsafe impl`. The numbers describe the current source; run the script for
 those of another version. The invariants that the blocks rely on are listed at the top of

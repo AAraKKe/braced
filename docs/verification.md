@@ -40,7 +40,7 @@ others did. In a pull request the benchmarks may be left out, and `ok` accepts t
 The version in the row of the Rust tests is the Python whose headers the crates are compiled with. The tests on the wheels are
 those of the default build without the ones that compile a variant of the C module
 ([`test_installed.py`](../tools/test_installed.py)). On a CPython release that is not
-[listed as tested](building.md#cpython-releases), the tests of `loads` run twice there, the second time with fast objects on.
+[listed as tested](building.md#cpython-releases), the tests of `loads` and `dumps` run twice there, the second time with fast objects on.
 
 [`fuzz.yml`](../.github/workflows/fuzz.yml) runs the fuzzing harness every week for 45 minutes on each of the four systems
 with Linux or Windows, and again on both Linux systems with sanitizers, on Python 3.14.

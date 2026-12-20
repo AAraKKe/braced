@@ -176,7 +176,8 @@ braced._braced.fast_objects_off   # the others, with the reason
 
 Two environment variables, read at import, change the decision:
 
-- `BRACED_SAFE_OBJECTS=1` turns all three features off. It wins over the other one.
+- `BRACED_SAFE_OBJECTS=1` turns all three features off, and with them the
+  [direct reading of dicts](#checking-cpythons-layouts) in `dumps`. It wins over the other one.
 - `BRACED_UNTESTED_OBJECTS=1` drops condition 2 for final releases of a listed minor version. It is meant for
   testing a new release ([procedure](building.md#listing-a-new-cpython-release-as-tested)).
 
@@ -325,8 +326,8 @@ becomes `SystemError`.
 
 **Threads.** Neither function releases the GIL, so a long document blocks other threads while it is processed. They can run
 when a call executes Python code: in `dumps` for example a `default` function or a finalizer, in `loads` the methods
-`__buffer__` and `__release_buffer__` of an input object, the creation of an exception, and, before Python 3.12, finalizers when an allocation starts the garbage
-collector. Caches and other static variables are changed only with the GIL, and `loads` and `dumps` can be called again from
+`__buffer__` and `__release_buffer__` of an input object, the creation of an exception, and, before Python 3.12, finalizers when
+an allocation starts the garbage collector. Caches and other static variables are changed only with the GIL, and `loads` and `dumps` can be called again from
 such code. The stack and the output buffer of a call are never shared.
 
 **Without the GIL** none of that would hold. The build of `_dumps_rs` stops for a free-threaded Python, and

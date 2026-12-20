@@ -33,7 +33,8 @@ def copy(tmp_path_factory):
     return root
 
 
-OBJECT, FASTOBJ, PARSER = "rust/braced-py/src/object.rs", "csrc/loads/fastobj.c", "csrc/loads/parser.c"
+OBJECT, BUILD = "rust/braced-py/src/object.rs", "rust/braced-py/build.rs"
+FASTOBJ, PARSER = "csrc/loads/fastobj.c", "csrc/loads/parser.c"
 
 
 @pytest.mark.parametrize("file, old, new, message", [
@@ -46,6 +47,8 @@ OBJECT, FASTOBJ, PARSER = "rust/braced-py/src/object.rs", "csrc/loads/fastobj.c"
     (PARSER, "? _PyDict_NewPresized(", "? _Py_UnheardOf(", "_Py_UnheardOf"),
     (FASTOBJ, "DICT_KEYS_UNICODE", "DICT_KEYS_GENERAL", "DICT_KEYS_GENERAL"),
     (PARSER, '#include "', '#define Py_BUILD_CORE 1\n#include "', "internal headers"),
+    (BUILD, "dk_nentries)\", 24)", "dk_usable)\", 24)", "does not match"),
+    (BUILD, "DICT_KEYS_SPLIT", "DICT_KEYS_OTHER", "DICT_KEYS_OTHER"),
     ("csrc/loads/fastobj.h", "/* 3.15.2, 3.15.3 */", "/* 3.15.2 to 3.15.4 */", "does not match"),
 ])
 def test_differences_are_found(copy, file, old, new, message):

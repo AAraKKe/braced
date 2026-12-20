@@ -16,7 +16,7 @@ that braced has its own code for a method that others described. "None stated" m
 | Decimal digits to `float` | `br_eisel_lemire`, `br_eisel_lemire_small` in [`number.h`](../csrc/loads/number.h) | derived from [fast_float](https://github.com/fastfloat/fast_float) (MIT); the algorithm is by Michael Eisel and Daniel Lemire. Cases that it cannot decide go to CPython's `PyOS_string_to_double` |
 | Test for four digits at once | `br_four_digits` in `number.h` | derived from [simdjson](https://github.com/simdjson/simdjson) (MIT) |
 | Eight digits at once, in `loads` | `br_nondigits`, `br_parse8` in `number.h` | none stated |
-| `float` to shortest decimal digits | [`float.rs`](../rust/braced-core/src/float.rs) | derived from [zmij](https://github.com/dtolnay/zmij) 1.0.23 (MIT), which is based on Schubfach by Raffaello Giulietti |
+| `float` to shortest decimal digits | [`float.rs`](../rust/braced-core/src/float.rs) and the files in `float/` | derived from [zmij](https://github.com/dtolnay/zmij) 1.0.23 (MIT), which is based on Schubfach by Raffaello Giulietti |
 | Doubles with few decimals | [`decimals.rs`](../rust/braced-core/src/decimals.rs) | none stated; the reasoning why it is exact is at the top of the file |
 | Number of digits of an integer | [`int.rs`](../rust/braced-core/src/int.rs) | published: Daniel Lemire, "Computing the number of digits of an integer even faster" |
 | Digits of an integer, 8 and 16 at once | `bcd8` in `int.rs`, `digits16` in [`neon.rs`](../rust/braced-simd/src/neon.rs) | derived from zmij 1.0.23. `digits16` in [`sse.rs`](../rust/braced-simd/src/sse.rs) does the same for SSE4.1; none stated there |
