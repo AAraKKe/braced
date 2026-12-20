@@ -18,6 +18,8 @@
 #include "shape.h"
 
 #define STACK_INLINE 512
+/* So many times a row of small ints may turn out to be short before the parser stops looking for them. */
+#define ROW_CREDIT 32
 
 typedef struct {
     size_t base;     /* value stack index of the first child */
@@ -317,6 +319,35 @@ static BR_COLD void fail_value(br_ctx *c, const uint8_t *p)
 
 /* ---- parser ------------------------------------------------------------- */
 
+typedef struct { const uint8_t *p; PyObject **sp; } br_row;
+
+/* Rows of ints from 0 to 999 in a list: from the ',' at p on, stacks each one that another ',' follows, and returns
+ * where it stopped, at a ','. The general loop needs four times as many instructions for such a short token, most of
+ * them to find out what it is. Not part of br_parse, where the compiler has no registers left for it. */
+static BR_NOINLINE br_row small_ints(const uint8_t *p, const uint8_t *lim, PyObject **sp, PyObject **sp_end)
+{
+    while (sp != sp_end && lim - p >= BR_MARGIN) { /* reads at most 6 bytes */
+        const uint8_t *s = p + 1;
+        s += *s == ' ';
+        unsigned w = (unsigned)*s - '0', d;
+        if (w > 9) break;
+        s++;
+        if ((d = (unsigned)*s - '0') <= 9) {
+            if (w == 0) break; /* an error, which the general loop reports */
+            w = w * 10 + d;
+            s++;
+            if ((d = (unsigned)*s - '0') <= 9) {
+                w = w * 10 + d;
+                s++;
+            }
+        }
+        if (*s != ',') break;
+        *sp++ = Py_NewRef(br_small_ints[w]);
+        p = s;
+    }
+    return (br_row){p, sp};
+}
+
 PyObject *br_parse(const uint8_t *begin, size_t len, int credit, br_err *err, size_t *errpos)
 {
     br_ctx ctx;
@@ -346,6 +377,7 @@ PyObject *br_parse(const uint8_t *begin, size_t len, int credit, br_err *err, si
     c->p = c->errp = begin;
     c->err = BR_E_NONE;
     c->int_credit = BR_INT_CREDIT;
+    c->row_credit = ROW_CREDIT;
     c->scratch = c->scratch_stack;
     c->scratch_cap = sizeof(c->scratch_stack);
     c->scratch_heap = NULL;
@@ -534,7 +566,19 @@ open_list:
 list_item: /* p at the first byte of an element, BR_MARGIN readable */
     {
         const uint8_t cls = value_class[*p];
-        if (cls == C_NUMBER) PARSE_NUMBER();
+        if (cls == C_NUMBER) {
+            const uint8_t *const first = p;
+            PARSE_NUMBER();
+            if (c->row_credit > 0 && p - first <= 3 && *p == ',' && BR_LIKELY(sp != sp_end)) {
+                *sp++ = v;
+                const br_row r = small_ints(p, lim, sp, sp_end);
+                c->row_credit -= r.sp - sp < 4;
+                p = r.p;
+                sp = r.sp;
+                ENSURE();
+                goto list_comma;
+            }
+        }
         else if (cls == C_STRING) PARSE_STRING();
         else PARSE_OTHER(cls);
     }

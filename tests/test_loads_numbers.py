@@ -160,6 +160,77 @@ def test_integers():
                 assert braced.loads('{"k":%d}' % x) == {"k": x}
 
 
+def test_rows_of_small_integers():
+    """In a list, integers from 0 to 999 that follow one another are read by a loop of their own."""
+    r = random.Random(SEED + 6)
+    small = [*range(12), 99, 100, 101, 998, 999]
+    others = [1000, 1023, 1024, 10**6, -1, -0.5, 1.5, 12.25, 1e5, "a", "", None, True, [], [1, 2, 3, 4, 5], {}, {"1": 2}]
+
+    def check(row):
+        for separators in ((",", ":"), (", ", ": "), (" , ", ":"), (",  ", ":"), (",\n", ":")):
+            text = json.dumps(row, separators=separators)
+            for doc in (text, text + " " * 200, '{"a":%s,"b":[%s]}' % (text, text)):  # also where the copy of the end begins
+                assert repr(braced.loads(doc)) == repr(json.loads(doc)), doc
+
+    check(list(range(1100)))
+    for n in (*range(1, 12), 40, 130, 600):
+        for x in others:
+            for i in {0, 1, 2, 3, n // 2, n - 2, n - 1} & set(range(n)):
+                row = r.choices(small, k=n)
+                row[i] = x
+                check(row)
+    for _ in range(300):
+        check([r.choice(small if r.random() < 0.8 else others) for _ in range(r.randrange(60))])
+    # the room for references grows at 512 and each time that it is full
+    for n in (510, 511, 512, 513, 514, 1023, 1024, 1025, 2049, 5000):
+        check([7] * n)
+        check(["a", *[7] * n, "b"])
+        check(["a"] * n + [7, *range(700)])  # the first item of the row takes the last place
+    for item in ("1e5", "1E2", "-0", "0.5", "-1", "0"):  # as short as the integers
+        for doc in ("[%s,1,%s,2,3]" % (item, item), "[1, 2, %s, %s]" % (item, item)):
+            assert repr(braced.loads(doc)) == repr(json.loads(doc)), doc
+    # the end of the input in a buffer without a byte behind it
+    for n in range(1, 140):
+        doc = "[%s]" % ",".join(["123"] * n)
+        assert braced.loads(bytearray(doc.encode())) == [123] * n
+        with pytest.raises(braced.JSONDecodeError):
+            braced.loads(bytearray(doc[:-1].encode()))
+        with pytest.raises(braced.JSONDecodeError):
+            braced.loads(bytearray(doc[:-1].encode() + b","))
+    # many short rows first, after which the parser no longer looks for longer ones
+    check([[1, 2, 3, 4]] * 100 + [list(range(100))] * 3)
+
+
+def test_errors_in_rows_of_small_integers():
+    """The errors and their places are those that the general loop reports for the same text."""
+    bad = ["", "00", "01", "007", "1.", "1..2", "1e", "1-", "12 3", "1:2", "1}", "-", "-01", "+1", "x", "1x", "12\x00", "\u0661", "999x", ",", "]x",
+           "\x005", "\x0b5", "\x0c5", "\x1f5", "\xa05"]
+    for end in (*bad, *(b + "," for b in bad), *(b + ",5,6]" for b in bad), "5", "5,", "5 ", "]", " ]"):
+        for n in (3, 4, 10, 130, 520):
+            for pad in ("", " " * 200):
+                errors = []
+                for item in ("7,", "{},", "7, ", "{}, "):
+                    with pytest.raises(braced.JSONDecodeError) as e:
+                        braced.loads("[" + item * n + end + pad + ("]]" if pad and end in ("5", "5 ") else ""))
+                    errors.append((e.value.msg, e.value.pos - len(item) * n))
+                assert errors[0] == errors[1] and errors[2] == errors[3], (end, n)
+
+
+def test_references_to_small_integers():
+    """Each place in a list owns one reference, also if an error follows."""
+    values = [300, 301, 999]
+    held = braced.loads("[300, 301, 999, 1]")
+    before = [sys.getrefcount(v) for v in held[:3]]
+    doc = json.dumps(values * 400)
+    got = braced.loads(doc)
+    assert got[0] is held[0]
+    assert [sys.getrefcount(v) for v in held[:3]] == [n + 400 for n in before]
+    del got
+    with pytest.raises(braced.JSONDecodeError):
+        braced.loads(doc[:-1] + ", x]")
+    assert [sys.getrefcount(v) for v in held[:3]] == before
+
+
 def test_every_byte_after_every_number_of_digits():
     """The end of a number is searched in blocks of digits, so any byte may be next to any digit."""
     r = random.Random(SEED + 5)
