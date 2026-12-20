@@ -53,7 +53,8 @@ for one token, and a later write is not checked.
   is too short. A token never depends on what an earlier one left over. If a size were computed too small, the
   result would be a Rust panic, reported as `SystemError`, and not a write outside the buffer.
 - Closing brackets are tokens like any other. Nesting is limited to 254 levels.
-- braced does not serialize NumPy arrays itself, so there is no counterpart of the code in 120506.
+- The elements of NumPy arrays are written by the same code in the same way: each number, date or group of four bools
+  asks for the space that it needs at most.
 
 ### Key confusion (111182)
 
@@ -78,6 +79,30 @@ A callback may clear the list that is being serialized or drop the last referenc
 code, because the compiler rejects it ([how](architecture.md#the-rule-for-references)). Where an object is
 needed later, the code owns a reference to it.
 
+## NumPy arrays
+
+With `OPT_SERIALIZE_NUMPY`, `dumps` reads the fields of array objects and the memory that they point to. Two questions
+matter: is the object what it seems to be, and does its memory stay in place?
+
+**Recognition.** An object is never believed because of what it says about itself. Attributes such as
+`__array_struct__`, the buffer protocol, the name of a Python class and its `__class__` play no part. A type is
+considered only if it is a static type, which Python code can neither create nor rename, has the name of one of NumPy's
+types, and has instances of the expected size. The first time that braced sees such a type, it calls it to make an object with
+known contents, and compares every field that it will use. Fields that enclose the pointers are compared first, and only then
+are the pointers followed. If anything differs, objects of the type go to `default`.
+
+**Shape and strides.** They are read from the array for each use. `braced-core` gets the shape and a source of elements whose
+length is the product of the dimensions, computed with overflow checks, and which checks every position against that length.
+The strides must be those of a contiguous array.
+
+**Changes during the call.** Writing an array runs no Python code, except to ask for the unit of `datetime64` elements. That
+happens first, and everything about the array is read after it. Elements are copied in blocks and then formatted, so a thread
+that writes to the array without holding the GIL can change which values appear in the output, but not where braced writes.
+
+**Arrays without elements** can have an enormous shape and take no memory. The text for them is limited to 64 MiB.
+
+braced has to trust NumPy about the address and size of the data, as any user of an array does. See [Limits](#limits).
+
 ## Where `unsafe` is
 
 The compiler does not check the memory safety of `unsafe` Rust, so its amount and place matter. Counted with
@@ -85,21 +110,22 @@ The compiler does not check the memory safety of `unsafe` Rust, so its amount an
 
 | Crate | Code lines | `unsafe` blocks | Lines in them | Used for |
 |---|---|---|---|---|
-| `braced-core` | 2561 | 0 | 0 | forbidden by the compiler |
+| `braced-core` | 3643 | 0 | 0 | forbidden by the compiler |
 | `braced-tables` | 654 | 0 | 0 | two `unsafe` attributes that place constant tables |
-| `braced-simd` | 706 | 66 | 179 | NEON and SSE instructions |
-| `braced-py` | 2338 | 98 | 290 | CPython: 76 in `object.rs`, 12 in `lib.rs`, 6 in `sys.rs`, 4 in `stack.rs` |
-| Total | 6259 | 164 | 469 | |
+| `braced-simd` | 718 | 66 | 179 | NEON and SSE instructions |
+| `braced-py` | 2902 | 121 | 338 | CPython: 76 in `object.rs`, 12 in `lib.rs`, 7 in `sys.rs`, 4 in `stack.rs`; NumPy: 22 in `object/numpy.rs` |
+| Total | 7917 | 187 | 517 | |
 
-There are also 20 `unsafe fn` and 4 `unsafe impl`. The numbers describe the current source; run the script for
+There are also 24 `unsafe fn` and 4 `unsafe impl`. The numbers describe the current source; run the script for
 those of another version. The invariants that the blocks rely on are listed at the top of
-[`object.rs`](../rust/braced-py/src/object.rs).
+[`object.rs`](../rust/braced-py/src/object.rs) and [`object/numpy.rs`](../rust/braced-py/src/object/numpy.rs).
 
 ## How it is tested
 
 | Method | What it covers | Where |
 |---|---|---|
 | Hostile objects | callbacks, properties, enums, `tzinfo`, subclasses and finalizers that clear, shrink, grow or replace containers, raise, or call `dumps` again; each case in its own process | [`test_dumps_hostile.py`](../tests/security/test_dumps_hostile.py), [`test_dumps_rs_hostile.py`](../tests/security/test_dumps_rs_hostile.py) |
+| Hostile NumPy objects | imitations of arrays and their types, manipulated shapes and strides, arrays that are resized, replaced or freed during the call, memory maps, failing allocations | [`test_dumps_numpy_hostile.py`](../tests/security/test_dumps_numpy_hostile.py) |
 | Hostile input | truncation at every offset, every alignment to the end of the input, invalid UTF-8, deep nesting, released and changing buffers, time linear in the size (`make test-slow`) | [`test_loads_hostile.py`](../tests/security/test_loads_hostile.py) |
 | Out of memory | each allocation of a call made to fail in turn, with a check for leaks | [`test_loads_oom.py`](../tests/security/test_loads_oom.py), [`test_dumps_oom.py`](../tests/security/test_dumps_oom.py) |
 | Directly built objects | random operations on the results of `loads`, in step with the results of Python's `json` | [`test_loads_torture.py`](../tests/test_loads_torture.py) |
@@ -129,6 +155,9 @@ What is **not** guaranteed:
 - **`dumps` reads CPython's structures on every supported version.** The layouts are compared with the headers
   during the build and in part at import. Except for the entries of dicts, `dumps` has no list of tested patch
   releases and no slower path to fall back to.
+- **A NumPy array can itself be invalid.** `numpy.lib.stride_tricks.as_strided`, an `__array_interface__` with an arbitrary
+  address, and views that are left behind by `resize(refcheck=False)` create arrays whose memory does not exist. NumPy
+  crashes when it reads them, and so does braced. Do not let untrusted code or data decide these.
 - **`unsafe` Rust is reviewed, not proven.** One example: `braced-py` delays taking some references and must
   take them before any Python code runs. The borrow checker does not see a forgotten call there.
 - **Sanitizers do not cover the Rust module** in the standard setup, and Miri runs the portable code instead

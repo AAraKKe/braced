@@ -19,12 +19,14 @@ const CONSTANTS: &[(&str, &str)] = &[
     ("OBJECT_TYPE", "offsetof(PyObject, ob_type)"),
     ("VAR_SIZE", "offsetof(PyVarObject, ob_size)"),
     ("TYPE_NAME", "offsetof(PyTypeObject, tp_name)"),
+    ("TYPE_BASICSIZE", "offsetof(PyTypeObject, tp_basicsize)"),
     ("TYPE_FLAGS", "offsetof(PyTypeObject, tp_flags)"),
     ("TYPE_FLAGS_SIZE", "sizeof(((PyTypeObject *)0)->tp_flags)"),
     ("TYPE_DICT", "offsetof(PyTypeObject, tp_dict)"),
     ("TYPE_VERSION", "offsetof(PyTypeObject, tp_version_tag)"),
     ("TYPE_VERSION_SIZE", "sizeof(((PyTypeObject *)0)->tp_version_tag)"),
     ("FLAG_VERSION", "Py_TPFLAGS_VALID_VERSION_TAG"),
+    ("FLAG_HEAPTYPE", "Py_TPFLAGS_HEAPTYPE"),
     ("FLAG_LONG", "Py_TPFLAGS_LONG_SUBCLASS"),
     ("FLAG_LIST", "Py_TPFLAGS_LIST_SUBCLASS"),
     ("FLAG_STR", "Py_TPFLAGS_UNICODE_SUBCLASS"),
@@ -67,6 +69,7 @@ const CONSTANTS: &[(&str, &str)] = &[
     ("API_TIME", "offsetof(PyDateTime_CAPI, TimeType)"),
     ("API_DELTA", "offsetof(PyDateTime_CAPI, DeltaType)"),
     ("API_UTC", "offsetof(PyDateTime_CAPI, TimeZone_UTC)"),
+    ("LONG_DOUBLE_IS_DOUBLE", "sizeof(long double) == sizeof(double) && LDBL_MANT_DIG == DBL_MANT_DIG"),
     ("METHOD", "sizeof(PyMethodDef)"),
     ("METHOD_FUNC", "offsetof(PyMethodDef, ml_meth)"),
     ("METHOD_FLAGS", "offsetof(PyMethodDef, ml_flags)"),
@@ -131,9 +134,10 @@ const PRIVATE_PRELUDE: &str = r#"
 const VALUES_PRELUDE: &str = "static PyDictValues five = {.capacity = 5};\n";
 
 const PRELUDE: &str = r#"
-#include <Python.h>
+#include <float.h>
 #include <stddef.h>
 #include <stdio.h>
+#include <Python.h>
 #include <datetime.h>
 #include <structmember.h>
 #ifdef Py_GIL_DISABLED

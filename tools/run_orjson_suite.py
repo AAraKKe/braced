@@ -71,7 +71,6 @@ def main():
     env = dict(os.environ, BRACED_COMPAT_LIB=lib, PYTHONPATH=os.pathsep.join(path))
     if lib != "orjson":
         args += [a for name in NAMES for a in ("--deselect", name)]
-        args.append("--ignore=" + os.path.join(STAGE, "test", "test_numpy.py"))  # braced has no numpy support
     cmd = [sys.executable, "-m", "pytest", "-p", "no:cacheprovider", "--rootdir", STAGE,
            os.path.join(STAGE, "test")] + args
     return subprocess.call(cmd, cwd=STAGE, env=env)
