@@ -85,6 +85,7 @@ unsafe extern "C" {
     pub fn PyInterpreterState_Main() -> *mut Interpreter;
     pub fn PyInterpreterState_GetDict(interp: *mut Interpreter) -> Ptr;
     pub fn PyCapsule_New(p: *mut c_void, name: *const c_char, f: PyCapsule_Destructor) -> Ptr;
+    pub fn PyCapsule_GetPointer(o: Ptr, name: *const c_char) -> *mut c_void;
     pub fn PyDict_SetItemString(d: Ptr, k: *const c_char, v: Ptr) -> c_int;
 }
 
@@ -95,6 +96,15 @@ unsafe extern "C" {
 pub unsafe fn call(f: Ptr, a: Ptr) -> Ptr {
     // SAFETY: the variable arguments are objects, then null.
     unsafe { PyObject_CallFunctionObjArgs(f, a, null_mut::<Object>()) }
+}
+
+/// `f(a)`, or `f(a, b)` unless `b` is null
+///
+/// # Safety
+/// Attached thread, valid objects.
+pub unsafe fn call2(f: Ptr, a: Ptr, b: Ptr) -> Ptr {
+    // SAFETY: the variable arguments are objects, then null.
+    unsafe { PyObject_CallFunctionObjArgs(f, a, b, null_mut::<Object>()) }
 }
 
 /// `o.name()`, or `o.name(a)` unless `a` is null
