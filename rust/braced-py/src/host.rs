@@ -3,10 +3,13 @@
 use crate::dumps::TOO_DEEP;
 use crate::layout::DICT_ENTRIES;
 use crate::stack;
-use crate::object::{DictLayout, Ascii, BytesMemory, DateTimeTypes, Exc, Gil, Member, Moment, Once, Owned, Ref, Subclass, TypeVersion};
+use crate::object::numpy::{Data, Found, Types};
+use crate::object::{Ascii, BytesMemory, DateTimeTypes, DictLayout, Exc, Gil, Member, Moment, Once, Owned, Ref, Subclass, TypeVersion};
 use core::ffi::CStr;
 use braced_core::flag;
-use braced_core::host::{self, Any, Dict, DictPos, Fields, Host, Kind, List, Str, Text, Tuple};
+use braced_core::host::{self, Any, Array, ArrayView, Dict, DictPos, Dtype, Fields, Host, Kind, List, Refusal, Scalar, Str, Text};
+use braced_core::host::{Numpy, Tuple, Units};
+use braced_core::time::Unit;
 
 /// What the module needs from others, looked up when it is imported or on first use.
 pub struct Known {
@@ -17,6 +20,7 @@ pub struct Known {
     datetime: Once<DateTimeTypes>,
     uuid: Lazy,
     enum_meta: Lazy,
+    numpy: Types,
     /// `dataclasses._FIELD`
     field: Once<FieldTypes>,
     names: Names,
@@ -51,6 +55,8 @@ names! {
     regular_field = c"_FIELD",
     field = c"Field",
     datetime = c"_datetime",
+    dtype = c"dtype",
+    str = c"str",
 }
 
 /// From the module `dataclasses`.
@@ -149,7 +155,7 @@ impl Known {
         gil.discard(module);
         let uuid = Lazy::new(gil, c"uuid", c"UUID")?;
         let enum_meta = Lazy::new(gil, c"enum", c"EnumMeta")?;
-        Some(Known { encode_error, fragment, datetime: Once::new(), uuid, enum_meta, field: Once::new(), names, dict_layout })
+        Some(Known { encode_error, fragment, datetime: Once::new(), uuid, enum_meta, numpy: Types::new(), field: Once::new(), names, dict_layout })
     }
 
     /// The attributes `fast_dicts` and `fast_attributes` of the module.
@@ -158,7 +164,7 @@ impl Known {
     }
 
     pub fn release(self, gil: &mut Gil) {
-        let Known { encode_error, fragment, datetime, uuid, enum_meta, field, names, dict_layout: _ } = self;
+        let Known { encode_error, fragment, datetime, uuid, enum_meta, numpy: _, field, names, dict_layout: _ } = self;
         let (regular, kind) = field.into_inner().map_or((None, None), |f| (Some(f.regular), f.kind));
         let field = [regular, kind.map(Member::into_type), None];
         let optional = [[Some(encode_error), Some(fragment), None], field, uuid.into_array(), enum_meta.into_array()];
@@ -335,6 +341,38 @@ impl PyHost {
     }
 }
 
+/// Those in `dtype.str` of a `datetime64`, such as `<M8[25s]`.
+fn units(text: &[u8]) -> Option<(Unit, i32)> {
+    let [_, b'M', b'8', rest @ ..] = text else { return None };
+    if rest.is_empty() {
+        return Some((Unit::Generic, 1));
+    }
+    let rest = rest.strip_prefix(b"[")?.strip_suffix(b"]")?;
+    let digits = rest.iter().take_while(|c| c.is_ascii_digit()).count();
+    let (number, unit) = rest.split_at(digits);
+    let multiple = match number {
+        [] => 1,
+        _ => number.iter().try_fold(0i32, |n, c| n.checked_mul(10)?.checked_add((c - b'0') as i32))?,
+    };
+    let unit = match unit {
+        b"Y" => Unit::Year,
+        b"M" => Unit::Month,
+        b"W" => Unit::Week,
+        b"D" => Unit::Day,
+        b"h" => Unit::Hour,
+        b"m" => Unit::Minute,
+        b"s" => Unit::Second,
+        b"ms" => Unit::Milli,
+        b"us" => Unit::Micro,
+        b"ns" => Unit::Nano,
+        b"ps" => Unit::Pico,
+        b"fs" => Unit::Femto,
+        b"as" => Unit::Atto,
+        _ => return None,
+    };
+    Some((unit, multiple))
+}
+
 impl Host for PyHost {
     type Ref<'q, K: 'q>
         = Ref<'q, K>
@@ -343,6 +381,10 @@ impl Host for PyHost {
     type Held<K> = Owned<K>;
     type Ascii<'q>
         = Ascii<'q>
+    where
+        Self: 'q;
+    type Elements<'q>
+        = Data<'q>
     where
         Self: 'q;
     type Error = HostError;
@@ -425,6 +467,22 @@ impl Host for PyHost {
             None => r.as_str().map(Ref::text),
         }
     }
+    #[inline(always)]
+    fn scalar<'q>(&'q self, r: Ref<'q, Any>) -> Option<Scalar> {
+        self.known.numpy.scalar(&self.gil, r)
+    }
+    fn array<'q>(&'q self, array: &'q Owned<Array>, dtype: Option<&Owned<Any>>) -> Result<ArrayView<'q, Self>, Refusal> {
+        let r = array.borrow(&self.gil);
+        let view = r.view()?;
+        // `dtype` is kept alive, so it is not another one at the same address
+        if view.dtype == Dtype::Moment && !dtype.is_some_and(|d| r.dtype().is_some_and(|r| r.is(d))) {
+            return Err(Refusal::Dtype);
+        }
+        Ok(view)
+    }
+    fn has_default(&self) -> bool {
+        self.default.is_some()
+    }
 
     #[inline(always)]
     fn release<K>(&mut self, h: Owned<K>) {
@@ -462,6 +520,11 @@ impl Host for PyHost {
         {
             return Ok(Kind::Uuid);
         }
+        if flags & flag::SERIALIZE_NUMPY != 0
+            && !matches!(known.numpy.find(&self.gil, obj.borrow(&self.gil)), Found::No)
+        {
+            return Ok(Kind::Numpy);
+        }
         let r = obj.borrow(&self.gil);
         if r.type_of().is(&known.fragment) {
             return Ok(Kind::Fragment);
@@ -486,6 +549,53 @@ impl Host for PyHost {
             return Ok(Kind::Dataclass);
         }
         Ok(Kind::Unknown)
+    }
+
+    #[inline(never)]
+    fn numpy(&mut self, obj: &Owned<Any>) -> Result<Numpy<Self>, HostError> {
+        let types = &self.known.numpy;
+        if let Found::New(class) = types.find(&self.gil, obj.borrow(&self.gil))
+            && types.verify(&mut self.gil, obj, class).is_none()
+        {
+            return Err(self.unsupported(obj));
+        }
+        let array = match types.find(&self.gil, obj.borrow(&self.gil)) {
+            Found::Scalar(v) => return Ok(Numpy::Scalar(v)),
+            Found::Array(a) => a,
+            Found::No | Found::New(_) => return Ok(Numpy::No),
+        };
+        // Arrays that are refused are found out again when they are to be written.
+        if !matches!(array.view(), Ok(v) if v.dtype == Dtype::Moment) {
+            return Ok(Numpy::Array(self.gil.hold(array), None));
+        }
+        // The fields with the units differ between NumPy 1 and 2. The text is the same.
+        let dtype = self.attr(obj, &self.known.names.dtype)?;
+        let Some(text) = self.gil.get_attr(&dtype, &self.known.names.str) else {
+            let e = self.unsupported(obj);
+            self.gil.discard(dtype);
+            return Err(e);
+        };
+        let units = match text.borrow(&self.gil).as_str().map(Ref::text) {
+            Some(Text::Utf8(s)) => units(s),
+            _ => None,
+        };
+        self.gil.discard(text);
+        let units = match units {
+            Some((unit, multiple)) => Some(Units { unit, multiple, dtype }),
+            None => {
+                self.gil.discard(dtype);
+                None
+            }
+        };
+        match types.find(&self.gil, obj.borrow(&self.gil)) {
+            Found::Array(a) => Ok(Numpy::Array(self.gil.hold(a), units)),
+            _ => {
+                if let Some(units) = units {
+                    self.gil.discard(units.dtype);
+                }
+                Ok(Numpy::No)
+            }
+        }
     }
 
     #[cold]

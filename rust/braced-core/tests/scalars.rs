@@ -21,6 +21,8 @@ fn ints() {
         let mut t = [0xaa; MAX_INT];
         let n = put_u64(&mut t, 0, v);
         assert_eq!(&t[..n], v.to_string().as_bytes());
+        let n = put_u64_large(&mut t, 0, v);
+        assert_eq!(&t[..n], v.to_string().as_bytes());
         let n = put_i64(&mut t, 0, v as i64);
         assert_eq!(&t[..n], (v as i64).to_string().as_bytes());
     };
@@ -33,6 +35,53 @@ fn ints() {
     for _ in 0..N {
         let v = r.next();
         check(v >> (r.next() & 63));
+    }
+}
+
+/// The quick way for few decimals gives the text of the general one, and takes all numbers it is for.
+#[test]
+fn decimals() {
+    let general = |v: f64| {
+        let mut t = [0xaa; MAX_FLOAT];
+        let n = put_f64(&mut t, 0, v);
+        t[..n].to_vec()
+    };
+    let check = |v: f64, expected: Option<bool>| {
+        for v in [v, -v] {
+            let got = decimal(v);
+            if let Some((text, n)) = &got {
+                let sign: &[u8] = if v.is_sign_negative() { b"-" } else { b"" };
+                assert_eq!([sign, &text[..*n]].concat(), general(v), "{v:e}");
+            }
+            assert!(expected.is_none_or(|e| e == got.is_some()), "{v:e}");
+        }
+    };
+    let (first, end) = (10, 1_000_000_000_000_000u64);
+    let number = |m: u64| m as f64 / 1e6;
+    let mut r = Rng(5);
+    let mut all = |m: u64| {
+        let v = number(m);
+        check(v, Some(m == 0 || (first..end).contains(&m)));
+        // the numbers next to it, which have more digits
+        check(f64::from_bits(v.to_bits() + 1), if v == 0.0 { Some(false) } else { None });
+        check(f64::from_bits(v.to_bits().saturating_sub(1)), None);
+    };
+    (0..N.min(100_000)).for_each(&mut all);
+    for p in 0..17 {
+        for d in 1..=9 {
+            (0..3).for_each(|i| all(d * 10u64.pow(p) + i - 1));
+        }
+    }
+    for _ in 0..N {
+        let m = (r.next() % end) >> (r.next() % 50);
+        let unit = 10u64.pow((r.next() % 7) as u32); // fewer decimals
+        all(m);
+        all(m / unit * unit);
+        check(f64::from_bits(r.next()), None);
+        check(r.next() as f64 / 2f64.powi(64), None);
+    }
+    for v in [f64::NAN, f64::INFINITY, f64::MAX, f64::MIN_POSITIVE, 5e-324, 1e9, 1e15, 1e22, 9e-6, 1.5e-5 + 1e-12] {
+        check(v, Some(false));
     }
 }
 
@@ -120,6 +169,50 @@ fn floats() {
         check((r.next() % 1_000_000) as f64 / 1000.0);
         check(r.next() as i64 as f64);
     }
+}
+
+fn check_f32(v: f32) {
+    if !v.is_finite() {
+        return;
+    }
+    let mut t = [0xaa; MAX_FLOAT];
+    let n = put_f32(&mut t, 0, v);
+    let s = core::str::from_utf8(&t[..n]).unwrap();
+    assert_eq!(s.parse::<f32>().unwrap().to_bits(), v.to_bits(), "{s}");
+    if v == 0.0 {
+        return;
+    }
+    let ((ours, at), std) = (digits(s), digits(&format!("{v:e}")));
+    if (&ours, at) != (&std.0, std.1) {
+        let exact = digits(&format!("{v:.200e}")).0;
+        assert_eq!((exact, ours.len()), (format!("{ours}5"), std.0.len()), "{s}");
+        assert!(ours.as_bytes().last().unwrap() % 2 == 0, "{s}");
+    }
+    let first = at + ours.len() as i32 - 1;
+    assert_eq!(s.contains('e'), !(-6..=12).contains(&first), "{s}");
+}
+
+#[test]
+fn floats32() {
+    for v in [0.0, 0.1, 1.0, 1e-45, f32::MAX, f32::MIN_POSITIVE, 1e12, 1e13, 1e-6, 1e-7, 16_777_216.0, 8_388_608.5] {
+        check_f32(v);
+        check_f32(-v);
+    }
+    for e in 0..255u32 {
+        (0..3).for_each(|d| check_f32(f32::from_bits((e << 23 | d).wrapping_sub(1))));
+    }
+    let mut r = Rng(5);
+    for _ in 0..N {
+        check_f32(f32::from_bits(r.next() as u32));
+        check_f32((r.next() % 100_000) as f32 / 100.0);
+    }
+}
+
+/// Takes minutes: `cargo test --release floats32_all -- --ignored`
+#[test]
+#[ignore]
+fn floats32_all() {
+    (0..0x7f80_0000).for_each(|bits| check_f32(f32::from_bits(bits)));
 }
 
 fn naive(s: &str) -> Vec<u8> {

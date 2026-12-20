@@ -146,6 +146,11 @@ impl U8x16 {
     pub fn digits16(v: u64) -> Self {
         let hi = ((v as u128 * 0xabcc_7711_8461_cefd) >> 90) as u64; // v / 10^8
         let lo = v.wrapping_sub(hi.wrapping_mul(100_000_000));
+        Self::digits8x2(hi, lo)
+    }
+    /// The 16 decimal digits (0..=9) of `hi` and `lo`, both < 10^8, most significant first.
+    #[inline(always)]
+    pub fn digits8x2(hi: u64, lo: u64) -> Self {
         Self(neon!(digits16(lo << 32 | hi)))
     }
 }
