@@ -116,6 +116,11 @@ impl<T> Once<T> {
 
 pub type Value<'q> = host::Value<'q, PyHost>;
 
+/// Reference counts below this belong to ordinary objects in every supported version. Those of
+/// immortal objects must not change: they begin at 2^31 in the low half of a 64-bit count, and at
+/// 2^30 - 1 in a 32-bit one.
+const ORDINARY: u32 = if cfg!(target_pointer_width = "64") { 1 << 31 } else { 1 << 29 };
+
 /// `Py_INCREF` without a call for ordinary counts.
 ///
 /// # Safety
@@ -124,13 +129,13 @@ pub type Value<'q> = host::Value<'q, PyHost>;
 unsafe fn incref(o: Ptr) {
     if cfg!(target_endian = "little") {
         // In every supported version the low 32 bits of the first word are the (low part of the)
-        // count. From 2^31 on, the object may be immortal or the count may carry into the upper
-        // half; both are left to CPython.
+        // count. From `ORDINARY` on, the object may be immortal or the count may carry into the
+        // upper half; both are left to CPython.
         // SAFETY: the count is the first word of the object, and only touched under the GIL.
         unsafe {
             let count = o.cast::<u32>();
             let c = count.read();
-            if (c as i32) >= 0 {
+            if c < ORDINARY {
                 return count.write(c + 1);
             }
         }
@@ -150,7 +155,7 @@ unsafe fn decref_shared(o: Ptr) -> bool {
         unsafe {
             let count = o.cast::<u32>();
             let c = count.read();
-            if (c as i32) > 1 {
+            if c > 1 && c < ORDINARY {
                 count.write(c - 1);
                 return true;
             }
@@ -322,7 +327,7 @@ impl Ref<'_, Int> {
         let p = self.cast::<Long>();
         // SAFETY: R1, R3: there are `n` digits. The pointer is derived from the object, not from
         // the one-element array.
-        unsafe { *(&raw const (*p).digit).cast::<u32>().add(i) as u64 }
+        unsafe { *(&raw const (*p).digit).cast::<Digit>().add(i) as u64 }
     }
 
     #[inline(always)]
@@ -331,11 +336,17 @@ impl Ref<'_, Int> {
         if n <= 1 {
             return Number::Int(if n == 0 { 0 } else { sign * self.digit(0, n) as i64 });
         }
-        let top = if n == 3 { self.digit(2, n) } else { 0 };
-        if n > 3 || top >> 4 != 0 {
+        const TOP: usize = 60 / DIGIT_BITS; // the digit that begins at bit 60
+        let top = if n == TOP + 1 { self.digit(TOP, n) } else { 0 };
+        if n > TOP + 1 || top >> 4 != 0 {
             return Number::Huge;
         }
-        let abs = self.digit(0, n) | self.digit(1, n) << 30 | top << 60;
+        let low = if TOP == 2 {
+            self.digit(0, n) | self.digit(1, n) << 30
+        } else {
+            (0..n.min(TOP)).fold(0, |v, i| v | self.digit(i, n) << (DIGIT_BITS * i))
+        };
+        let abs = low | top << 60;
         match (sign >= 0, i64::try_from(abs)) {
             (true, Ok(v)) => Number::Int(v),
             (true, Err(_)) => Number::Big(abs),
@@ -347,10 +358,11 @@ impl Ref<'_, Int> {
     /// `None` if out of range.
     pub fn to_u128(self) -> Option<u128> {
         let (n, sign) = self.size();
-        if n > 5 || sign < 0 || (n == 5 && self.digit(4, n) >> 8 != 0) {
+        const TOP: usize = 120 / DIGIT_BITS; // the digit that begins at bit 120
+        if n > TOP + 1 || sign < 0 || (n == TOP + 1 && self.digit(TOP, n) >> 8 != 0) {
             return None;
         }
-        Some((0..n).fold(0, |v, i| v | (self.digit(i, n) as u128) << (30 * i)))
+        Some((0..n).fold(0, |v, i| v | (self.digit(i, n) as u128) << (DIGIT_BITS * i)))
     }
 }
 
@@ -1056,7 +1068,7 @@ pub fn self_check(gil: &mut Gil) -> Result<(), &'static str> {
     let o = gil.bytes(b"refcount").ok_or("out of memory")?;
     let count = |o: &Owned<Any>| {
         // SAFETY: R2, R3.
-        unsafe { (*o.0.as_ptr()).refcnt & 0xffff_ffff }
+        unsafe { (*o.0.as_ptr()).refcnt as u32 }
     };
     let before = count(&o);
     let second = o.borrow(gil).to_owned();

@@ -1,4 +1,4 @@
-//! CPython object layouts, as far as this crate reads them (64-bit builds with the GIL).
+//! CPython object layouts, as far as this crate reads them (builds with the GIL).
 //!
 //! Nothing here is trusted: build.rs has the C compiler evaluate the same offsets from the real
 //! headers, and the assertions at the end compare them, so a wrong layout does not compile. What C
@@ -36,8 +36,14 @@ pub struct Long {
     pub ob: Object,
     /// 3.12+: number of digits << 3 | sign. Before: number of digits, negative for a negative int.
     pub tag: isize,
-    pub digit: [u32; 1],
+    pub digit: [Digit; 1],
 }
+/// The digits of an `int`: 30 bits each, or 15 in a 32-bit CPython 3.10.
+#[cfg(not(digit15))]
+pub type Digit = u32;
+#[cfg(digit15)]
+pub type Digit = u16;
+pub const DIGIT_BITS: usize = if cfg!(digit15) { 15 } else { 30 };
 #[repr(C)]
 pub struct Ascii {
     pub ob: Object,
@@ -184,7 +190,7 @@ mod check {
         ($($c:ident = $rust:expr;)*) => { $(const _: () = assert!($rust == c::$c, stringify!($c));)* };
     }
     same! {
-        POINTER = 8;
+        POINTER = size_of::<usize>();
         OBJECT = size_of::<Object>();
         OBJECT_TYPE = offset_of!(Object, ty);
         VAR_SIZE = offset_of!(Var, size);
@@ -200,8 +206,8 @@ mod check {
         LONG_TAG = offset_of!(Long, tag);
         LONG_DIGIT = offset_of!(Long, digit);
         LONG_TAG_BITS = if cfg!(py312) { 3 | 3 << 8 } else { 0 };
-        DIGIT_SIZE = 4;
-        DIGIT_BITS = 30;
+        DIGIT_SIZE = size_of::<Digit>();
+        DIGIT_BITS = DIGIT_BITS;
         ASCII = size_of::<Ascii>();
         ASCII_LENGTH = offset_of!(Ascii, length);
         ASCII_STATE = offset_of!(Ascii, state);

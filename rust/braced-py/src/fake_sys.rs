@@ -13,7 +13,9 @@ use std::rc::Rc;
 
 pub type Ptr = *mut Object;
 
-const IMMORTAL: isize = 1 << 40;
+/// The smallest count of an immortal object in any version. It stays what it is, so that nobody else may
+/// change it either.
+pub const IMMORTAL: isize = if size_of::<usize>() == 8 { u32::MAX as isize } else { (1 << 30) - 1 };
 const fn ty(name: &'static CStr, flags: c_ulong, meta: *mut Type) -> Type {
     Type {
         ob: Var { ob: Object { refcnt: IMMORTAL, ty: meta }, size: 0 },
@@ -200,11 +202,11 @@ pub unsafe fn int_of(v: i128, ty: *mut Type) -> Ptr {
         let mut digits = vec![];
         let mut a = v.unsigned_abs();
         while a > 0 {
-            digits.push((a & ((1 << 30) - 1)) as u32);
-            a >>= 30;
+            digits.push((a & ((1 << DIGIT_BITS) - 1)) as Digit);
+            a >>= DIGIT_BITS;
         }
         // zero has no digit that may be read: that is so in 3.11
-        let o = new(offset_of!(Long, digit) + 4 * digits.len(), ty);
+        let o = new(offset_of!(Long, digit) + size_of::<Digit>() * digits.len(), ty);
         let n = digits.len() as isize;
         let tag = if cfg!(py312) {
             n << 3 | if v == 0 { 1 } else if v < 0 { 2 } else { 0 }
@@ -212,7 +214,7 @@ pub unsafe fn int_of(v: i128, ty: *mut Type) -> Ptr {
             n * v.signum() as isize
         };
         (&raw mut (*o.cast::<Long>()).tag).write(tag);
-        o.cast::<u8>().add(offset_of!(Long, digit)).cast::<u32>().copy_from(digits.as_ptr(), digits.len());
+        o.cast::<u8>().add(offset_of!(Long, digit)).cast::<Digit>().copy_from(digits.as_ptr(), digits.len());
         o
     }
 }
@@ -370,12 +372,12 @@ pub unsafe fn delta(days: i32, seconds: i32) -> Ptr {
 }
 
 pub unsafe fn Py_IncRef(o: Ptr) {
-    unsafe { (*o).refcnt += 1 }
+    unsafe { (*o).refcnt += ((*o).refcnt < IMMORTAL) as isize }
 }
 
 pub unsafe fn Py_DecRef(o: Ptr) {
     unsafe {
-        (*o).refcnt -= 1;
+        (*o).refcnt -= ((*o).refcnt < IMMORTAL) as isize;
         if (*o).refcnt > 0 {
             return;
         }
@@ -399,7 +401,7 @@ pub unsafe fn Py_DecRef(o: Ptr) {
             }
         } else if flags == FLAG_LONG {
             let tag = (*o.cast::<Long>()).tag;
-            offset_of!(Long, digit) + 4 * if cfg!(py312) { tag as usize >> 3 } else { tag.unsigned_abs() }
+            offset_of!(Long, digit) + size_of::<Digit>() * if cfg!(py312) { tag as usize >> 3 } else { tag.unsigned_abs() }
         } else if t == &raw mut PyFloat_Type {
             size_of::<Float>()
         } else if flags == FLAG_LIST {

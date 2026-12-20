@@ -67,6 +67,9 @@ impl Drop for Session {
     fn drop(&mut self) {
         if !std::thread::panicking() {
             assert_eq!(alive(), self.0, "leaked references");
+            // SAFETY: nobody else uses the fake interpreter, see `new`.
+            let counts = unsafe { [_Py_NoneStruct.refcnt, _Py_TrueStruct.refcnt, _Py_FalseStruct.refcnt, Utc.refcnt] };
+            assert_eq!(counts, [IMMORTAL; 4], "changed the count of an immortal object");
         }
     }
 }

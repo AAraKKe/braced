@@ -1,6 +1,7 @@
 //! Ties the crate to one Python version, using its headers.
 //!
-//! 1. Sets `cfg(py311)`, `cfg(py312)`, ... for every version up to the target's.
+//! 1. Sets `cfg(py311)`, `cfg(py312)`, ... for every version up to the target's, and `cfg(digit15)`
+//!    if its ints have digits of 15 bits.
 //! 2. Has the C compiler evaluate every constant that `src/layout.rs` assumes and writes them to
 //!    `layout_c.rs`, which `layout.rs` compares with its own structs at compile time.
 //! 3. Has the C compiler check the declarations in `src/sys.rs`.
@@ -112,7 +113,9 @@ fn main() {
     }
     if env::var_os("CARGO_CFG_MIRI").is_some() {
         // The tests run against fake_sys.rs, which uses layout.rs itself.
-        return set_version(env::var("BRACED_MIRI_MINOR").map_or(14, |v| v.parse().expect("BRACED_MIRI_MINOR")));
+        let minor = env::var("BRACED_MIRI_MINOR").map_or(14, |v| v.parse().expect("BRACED_MIRI_MINOR"));
+        set_digits(if minor == 10 && env::var("CARGO_CFG_TARGET_POINTER_WIDTH").as_deref() == Ok("32") { 15 } else { 30 });
+        return set_version(minor);
     }
 
     let include = env::var("BRACED_PYTHON_INCLUDE").expect("set BRACED_PYTHON_INCLUDE, see rust/build.py");
@@ -152,7 +155,10 @@ fn main() {
     assert!(cmd.status().is_ok_and(|s| s.success()), "src/layout.rs does not know this Python");
     let run = Command::new(&program).output().expect("run the layout program");
     assert!(run.status.success(), "the layout program failed: {}", run.status);
-    fs::write(out.join("layout_c.rs"), run.stdout).unwrap();
+    let layout = String::from_utf8(run.stdout).expect("the output of the layout program");
+    let digits = layout.lines().find_map(|l| l.strip_prefix("pub const DIGIT_BITS: usize = ")?.strip_suffix(';'));
+    set_digits(digits.and_then(|v| v.parse().ok()).expect("DIGIT_BITS"));
+    fs::write(out.join("layout_c.rs"), layout).unwrap();
 
     fs::write(out.join("sys.c"), format!("{PRELUDE}\n{}", declarations())).unwrap();
     let mut cmd = Command::new(&cc);
@@ -164,6 +170,14 @@ fn main() {
     cmd.args(["-Werror=incompatible-pointer-types", "-Werror=int-conversion"]);
     cmd.args(["-Werror=implicit-function-declaration", "-I", &include]);
     assert!(cmd.arg(out.join("sys.c")).status().is_ok_and(|s| s.success()), "src/sys.rs does not match Python.h");
+}
+
+/// CPython can be built with digits of 15 or 30 bits for its ints.
+fn set_digits(bits: u32) {
+    println!("cargo::rustc-check-cfg=cfg(digit15)");
+    if bits == 15 {
+        println!("cargo::rustc-cfg=digit15");
+    }
 }
 
 fn set_version(minor: u32) {
