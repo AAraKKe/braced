@@ -55,10 +55,10 @@ C_FILES = ("csrc/common/*.[ch]", "csrc/loads/*.[ch]")
 PRIVATE_C = {
     "_PyDict_NewPresized": ("exported function", "3.10 to 3.15", "a dict with room for its items"),
     "_PyDict_SetItem_Take2": ("exported function", "3.14, 3.15", "`PyDict_SetItem` that takes over both references"),
-    "_PyGCHead_NEXT": ("inline function or macro", "as `gc` below", "the lists of the garbage collector"),
-    "_PyGCHead_PREV": ("inline function or macro", "as `gc` below", "the same"),
-    "_PyGCHead_SET_NEXT": ("inline function or macro", "as `gc` below", "the same"),
-    "_PyGCHead_SET_PREV": ("inline function or macro", "as `gc` below", "the same"),
+    "_PyGCHead_NEXT": ("inline function or macro", "as the feature `gc`", "the lists of the garbage collector"),
+    "_PyGCHead_PREV": ("inline function or macro", "as the feature `gc`", "the same"),
+    "_PyGCHead_SET_NEXT": ("inline function or macro", "as the feature `gc`", "the same"),
+    "_PyGCHead_SET_PREV": ("inline function or macro", "as the feature `gc`", "the same"),
 }
 # The same for `dumps`, from sys.rs.
 PRIVATE_RUST = {

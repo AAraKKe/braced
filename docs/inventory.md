@@ -325,10 +325,10 @@ The names with a leading underscore, for `dumps` as well:
 | --- | --- | --- | --- | --- |
 | `_PyDict_NewPresized` | exported function | 3.10 to 3.15 | `loads`, [`parser.c`](../csrc/loads/parser.c) | a dict with room for its items |
 | `_PyDict_SetItem_Take2` | exported function | 3.14, 3.15 | `loads`, [`parser.c`](../csrc/loads/parser.c) | `PyDict_SetItem` that takes over both references |
-| `_PyGCHead_NEXT` | inline function or macro | as `gc` below | `loads`, [`fastobj.c`](../csrc/loads/fastobj.c) | the lists of the garbage collector |
-| `_PyGCHead_PREV` | inline function or macro | as `gc` below | `loads`, [`fastobj.c`](../csrc/loads/fastobj.c) | the same |
-| `_PyGCHead_SET_NEXT` | inline function or macro | as `gc` below | `loads`, [`fastobj.c`](../csrc/loads/fastobj.c) | the same |
-| `_PyGCHead_SET_PREV` | inline function or macro | as `gc` below | `loads`, [`fastobj.c`](../csrc/loads/fastobj.c) | the same |
+| `_PyGCHead_NEXT` | inline function or macro | as the feature `gc` | `loads`, [`fastobj.c`](../csrc/loads/fastobj.c) | the lists of the garbage collector |
+| `_PyGCHead_PREV` | inline function or macro | as the feature `gc` | `loads`, [`fastobj.c`](../csrc/loads/fastobj.c) | the same |
+| `_PyGCHead_SET_NEXT` | inline function or macro | as the feature `gc` | `loads`, [`fastobj.c`](../csrc/loads/fastobj.c) | the same |
+| `_PyGCHead_SET_PREV` | inline function or macro | as the feature `gc` | `loads`, [`fastobj.c`](../csrc/loads/fastobj.c) | the same |
 | `_Py_NoneStruct` | exported object | all | `dumps`, [`sys.rs`](../rust/braced-py/src/sys.rs) | `None`; `Py_None` is a macro for its address |
 | `_Py_TrueStruct` | exported object | all | `dumps`, [`sys.rs`](../rust/braced-py/src/sys.rs) | `True`; `Py_True` is a macro for its address |
 | `_PyBytes_Resize` | exported function, documented | all | `dumps`, [`sys.rs`](../rust/braced-py/src/sys.rs) | cuts the `bytes` object of the output to its final size |
@@ -383,10 +383,13 @@ guards:
 There is no list of tested patch releases for `dumps` and nothing to fall back to. What these guards cannot see is a field that
 keeps its place and type while its meaning changes, other than in the cases that `self_check` covers.
 
+`dumps` also relies on three undocumented names of the standard library, which it looks up as attributes: `_field_type` of the
+fields of a dataclass, `dataclasses._FIELD`, which that is compared with, and the module name `_datetime`, which tells whether
+the C version of `datetime` is loaded. They can lead to a wrong selection of fields or an exception, not to a wrong access.
+
 ## What `dumps` uses of NumPy
 
 These structures of NumPy's C interface: `PyArrayObject` (called `ArrayObject` in `layout.rs`), the first members of
 `PyArray_Descr` (`Descr`), `PyArrayInterface` (`ArrayInterface`), and the objects of scalars (`ScalarObject`, and `MomentObject`
-for `datetime64`). NumPy's headers are not
-used for the build, since NumPy is not needed for it. The layouts are verified when braced meets a type for the first time, on
-an object with known contents ([how](security.md#numpy-arrays)).
+for `datetime64`). NumPy's headers are not used for the build, since NumPy is not needed for it. The layouts are verified
+when braced meets a type for the first time, on an object with known contents ([how](security.md#numpy-arrays)).
