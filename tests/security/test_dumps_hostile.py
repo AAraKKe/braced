@@ -11,12 +11,13 @@ import sys
 
 import pytest
 
-# SIGILL, SIGTRAP (macOS malloc: heap corruption), SIGABRT, SIGEMT, SIGFPE, SIGBUS, SIGSEGV, SIGSYS
-FATAL = {4, 5, 6, 7, 8, 10, 11, 12}
+import needs
+
+TESTS = str(needs.ROOT / "tests")
 
 PRELUDE = """
 import functools, gc, sys, threading, time
-import braced
+import braced, stacks
 from braced import dumps, JSONEncodeError, OPT_SORT_KEYS, OPT_INDENT_2
 class X: pass
 def raises(exc, f, *a, **k):
@@ -43,10 +44,11 @@ def child_env():
 
 def run(body, timeout=600):
     code = PRELUDE + body + "\nprint('completed')\n"
-    p = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
-                       timeout=timeout, env=child_env())
+    env = child_env()
+    env["PYTHONPATH"] = os.pathsep.join([*filter(None, [env.get("PYTHONPATH")]), TESTS])
+    p = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=timeout, env=env)
     detail = f"exit status {p.returncode}\n{p.stdout[-2000:]}\n{p.stderr[-4000:]}"
-    assert p.returncode >= 0 and p.returncode not in FATAL, "memory fault: " + detail
+    assert not needs.memory_fault(p.returncode), "memory fault: " + detail
     assert "Sanitizer" not in p.stderr and "runtime error:" not in p.stderr, detail
     assert p.returncode == 0 and p.stdout.endswith("completed\n"), detail
 
@@ -265,8 +267,7 @@ for _ in range(250): doc = (doc,)
 def default(o): return dumps(doc, default=default)
 def work(): raises((JSONEncodeError, RecursionError), dumps, doc, default=default)
 for size in (256 * 1024, 1024 * 1024):
-    threading.stack_size(size)
-    t = threading.Thread(target=work); t.start(); t.join()
+    stacks.run(size, work)
 """,
     "other_threads_mutate": """
 import random

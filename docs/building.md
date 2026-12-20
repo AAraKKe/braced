@@ -8,12 +8,10 @@ How to build braced from source, for users and packagers. To work on braced itse
 | | |
 |---|---|
 | Python | CPython 3.10 to 3.15 with its headers, 64-bit, with the GIL |
-| C compiler | Clang or GCC: C11 and some GNU extensions |
+| C compiler | Clang or GCC: C11 and some GNU extensions. On Windows clang-cl, [see below](#windows) |
 | Rust | 1.89 or newer, with `cargo` |
 | Python packages | `setuptools` 77 or newer; `pip` installs it for the build |
-| System | Linux (glibc or musl) or macOS, on x86-64 (x86-64-v2: SSE4.2 and POPCNT) or 64-bit Arm |
-
-Windows is not ported.
+| System | Linux (glibc or musl), macOS or Windows, on x86-64 (x86-64-v2: SSE4.2 and POPCNT) or 64-bit Arm |
 
 A build is for one Python version and for the machine it runs on. Cross-compilation is not supported: the build
 compiles and runs a small C program to compare CPython's structures with the ones the Rust code expects. A
@@ -28,6 +26,24 @@ pip install .
 This works with any stable Rust toolchain from 1.89 on. It uses the standard library that comes with Rust. The Rust
 crates have no dependencies outside this repository, and `cargo` runs with `--locked --offline`, so it downloads
 nothing. (`pip` fetches `setuptools` unless it is told not to.)
+
+## Windows
+
+Both modules are built for the ABI of Microsoft's compiler, like Python itself, but not with it: the C code uses builtins
+and attributes of GCC and Clang. `setup.py` uses clang-cl and lld-link, and everything else that setuptools finds: the
+headers and libraries of Visual Studio and the Windows SDK. It looks for clang-cl in `CC`, on the `PATH`, in Visual Studio
+(component "C++ Clang tools for Windows") and in `C:\Program Files\LLVM`.
+
+| | |
+|---|---|
+| Visual Studio | 2022 or newer, or its Build Tools, with "Desktop development with C++" |
+| Rust | a toolchain for `x86_64-pc-windows-msvc` or `aarch64-pc-windows-msvc` |
+| Python | from python.org, NuGet or a distribution with the same ABI; not from MSYS2 |
+
+The modules depend on `python3XX.dll`, `vcruntime140.dll`, which comes with Python, and libraries of Windows.
+[`tools/check_wheel.py`](../tools/check_wheel.py) checks this, so the wheels need no repair with `delvewheel`.
+
+On Arm, a Python for x86-64 gets modules for x86-64, and one for Arm gets modules for Arm.
 
 ## Small build
 
@@ -81,10 +97,11 @@ imported.
 | `BRACED_RUST_STD=private` | small build, see above |
 | `BRACED_C_DUMPS=1` | also builds the C `dumps`, the test oracle |
 | `BRACED_NO_RUST=1` | no Rust module; needs `BRACED_C_DUMPS=1`, and the package then imports only with `BRACED_DUMPS=c` |
-| `BRACED_SANITIZE=1` | builds the C module with AddressSanitizer and UndefinedBehaviorSanitizer |
+| `BRACED_SANITIZE=1` | builds the C module with AddressSanitizer and UndefinedBehaviorSanitizer; not on Windows |
 | `BRACED_DEFINES="A B=1"` | extra preprocessor definitions for the C module, see the next table |
 
-`CC`, `CFLAGS`, `RUSTFLAGS`, `ARCHFLAGS` and `MACOSX_DEPLOYMENT_TARGET` work as usual.
+`CC`, `CFLAGS`, `RUSTFLAGS`, `ARCHFLAGS` and `MACOSX_DEPLOYMENT_TARGET` work as usual. On Windows, clang-cl takes more
+arguments from `CL` instead of `CFLAGS`.
 
 ### Definitions for `BRACED_DEFINES`
 
@@ -128,10 +145,10 @@ For the first two, an empty value and `0` count as not set.
 | `BRACED_MIRI_TOOLCHAIN` | toolchain for `rust/test.sh miri`, `nightly` by default |
 | `BRACED_MIRI_MINOR` | minor version of the Python that Miri simulates, 14 by default |
 
-### `rust/build.sh`
+### `rust/build.py`
 
-`rust/build.sh PYTHON DEST` builds only the Rust module and copies it to `DEST`. `setup.py` calls it, and so does
-`make rust`. It reads:
+`python rust/build.py DEST` builds only the Rust module, for the Python that runs it, and copies it to `DEST`. `setup.py`
+calls it, and so does `make rust`. It reads:
 
 | Variable | Effect |
 |---|---|
@@ -142,8 +159,9 @@ For the first two, an empty value and `0` count as not set.
 | `BRACED_LINK_ARGS` | more linker arguments, one per line (set by `setup.py`) |
 | `TRIPLE`, `RUSTFLAGS`, `CARGO_ARGS` | passed on to cargo |
 
-`rust/build.sh` passes the directory of Python's headers to the crate's build script in `BRACED_PYTHON_INCLUDE`. To run
-`cargo` by hand, set that variable.
+`rust/build.py` passes the directory of Python's headers to the crate's build script in `BRACED_PYTHON_INCLUDE` and, for
+Windows, that of `python3XX.lib` in `BRACED_PYTHON_LIBS`. To run `cargo` by hand, set them. On Windows also set `CC` if
+`clang-cl` is not on the `PATH`.
 
 If the directory `.rust/` exists in the repository, the scripts use the Rust toolchain in it instead of the one on the
 `PATH`.
@@ -171,6 +189,7 @@ Released wheels are built with [cibuildwheel](https://cibuildwheel.pypa.io), con
 | manylinux 2.28 | x86-64, AArch64 |
 | musllinux 1.2 | x86-64, AArch64 |
 | macOS | arm64, x86-64 |
+| Windows | x86-64, arm64 |
 
 There is one wheel for each Python version from 3.10 to 3.15. The stable ABI is not used, because both modules depend on
 structures that it does not cover. After the build,
@@ -219,6 +238,8 @@ For a new patch release of a supported minor version:
    `BRACED_UNTESTED_OBJECTS=1` is recommended; `make test-asan` sets it.
 4. Extend the range in `BR_TESTED_RELEASES`, rebuild, and check that `fast_objects` lists the features without any
    variable set.
+
+A release that is only for one system goes into a list of its own, like `BR_TESTED_ON_WINDOWS`.
 
 The versions in step 1 are examples. CI does part of step 3 by itself: on an unlisted release,
 `tools/test_installed.py` runs the tests of `loads` a second time with `BRACED_UNTESTED_OBJECTS=1`.

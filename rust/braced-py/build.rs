@@ -6,7 +6,11 @@
 //! 3. Has the C compiler check the declarations in `src/sys.rs`.
 //!
 //! No C code ends up in the extension.
-use std::{env, fs, path::Path, process::Command};
+use std::{
+    env, fs,
+    path::Path,
+    process::{Command, Output},
+};
 
 /// Name in `layout.rs`, C expression.
 const CONSTANTS: &[(&str, &str)] = &[
@@ -124,6 +128,7 @@ const NEWEST: u32 = 15;
 fn main() {
     println!("cargo::rustc-check-cfg=cfg(dict_entries)");
     println!("cargo::rerun-if-env-changed=BRACED_PYTHON_INCLUDE");
+    println!("cargo::rerun-if-env-changed=BRACED_PYTHON_LIBS");
     println!("cargo::rerun-if-env-changed=BRACED_MIRI_MINOR");
     println!("cargo::rerun-if-env-changed=CC");
     println!("cargo::rerun-if-env-changed=BRACED_LINK_ARGS");
@@ -146,22 +151,42 @@ fn main() {
         return set_version(env::var("BRACED_MIRI_MINOR").map_or(14, |v| v.parse().expect("BRACED_MIRI_MINOR")));
     }
 
-    let include = env::var("BRACED_PYTHON_INCLUDE").expect("set BRACED_PYTHON_INCLUDE, see rust/build.sh");
+    let include = env::var("BRACED_PYTHON_INCLUDE").expect("set BRACED_PYTHON_INCLUDE, see rust/build.py");
     let header = fs::read_to_string(format!("{include}/patchlevel.h")).expect("patchlevel.h");
     let minor = header.lines().find_map(|l| l.strip_prefix("#define PY_MINOR_VERSION"));
     let minor = minor.and_then(|v| v.trim().parse().ok()).expect("PY_MINOR_VERSION");
     set_version(minor);
+    let windows = env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc");
+    let libs = env::var("BRACED_PYTHON_LIBS");
+    if windows {
+        println!("cargo::rustc-link-lib=pythonXY:python3{minor}"); // see src/sys.rs
+        println!("cargo::rustc-link-search=native={}", libs.as_ref().expect("set BRACED_PYTHON_LIBS, see rust/build.py"));
+    }
 
     let out = env::var("OUT_DIR").unwrap();
     let out = Path::new(&out);
-    let cc = env::var("CC").unwrap_or("cc".into());
+    let cc = env::var("CC").unwrap_or(if windows { "clang-cl" } else { "cc" }.into());
+    let target = format!("--target={}", env::var("TARGET").unwrap());
+    // optimised, so that unused inline functions of the headers disappear
+    let compile = |source: &Path, program: &Path| {
+        let mut cmd = Command::new(&cc);
+        if windows {
+            cmd.args(["/nologo", &target, "/std:c11", "/O1", "/w", "/I", &include, "-fuse-ld=lld"]).arg(source);
+            cmd.arg(format!("/Fo{}", source.with_extension("obj").display())).arg(format!("/Fe{}", program.display()));
+            // the header asks for the library, although the program uses nothing of it
+            cmd.args(["/link", &format!("/LIBPATH:{}", libs.as_ref().unwrap())]);
+        } else {
+            cmd.args(["-std=c11", "-O1", "-w", "-I", &include, "-o"]).arg(program).arg(source);
+        }
+        cmd.output().expect("run the C compiler")
+    };
 
-    let found = evaluate(&cc, &include, PRELUDE, CONSTANTS.iter().copied(), out, "layout_c");
+    let found = evaluate(&compile, PRELUDE, CONSTANTS.iter().copied(), out, "layout_c");
     assert!(found.is_some(), "src/layout.rs does not know this Python");
     // Key tables have this form since 3.11.
     if minor >= 11 {
         let constants = DICT_CONSTANTS.iter().map(|&(name, expr, _)| (name, expr));
-        let found = evaluate(&cc, &include, PRIVATE_PRELUDE, constants, out, "layout_dict");
+        let found = evaluate(&compile, PRIVATE_PRELUDE, constants, out, "layout_dict");
         if found.is_some_and(|v| v.iter().copied().eq(DICT_CONSTANTS.iter().map(|c| c.2))) {
             println!("cargo::rustc-cfg=dict_entries");
         } else {
@@ -171,15 +196,19 @@ fn main() {
 
     fs::write(out.join("sys.c"), format!("{PRELUDE}\n{}", declarations())).unwrap();
     let mut cmd = Command::new(&cc);
-    cmd.args(["-std=c11", "-fsyntax-only", "-w", "-Werror=incompatible-pointer-types"]);
-    cmd.args(["-Werror=int-conversion", "-Werror=implicit-function-declaration", "-I", &include]);
+    if windows {
+        cmd.args(["/nologo", &target, "/std:c11", "/Zs", "/w"]);
+    } else {
+        cmd.args(["-std=c11", "-fsyntax-only", "-w"]);
+    }
+    cmd.args(["-Werror=incompatible-pointer-types", "-Werror=int-conversion"]);
+    cmd.args(["-Werror=implicit-function-declaration", "-I", &include]);
     assert!(cmd.arg(out.join("sys.c")).status().is_ok_and(|s| s.success()), "src/sys.rs does not match Python.h");
 }
 
 /// Writes `name.rs` with the values of `constants`, and returns them. `None` if the headers do not have all of them.
 fn evaluate<'a>(
-    cc: &str,
-    include: &str,
+    compile: &dyn Fn(&Path, &Path) -> Output,
     prelude: &str,
     constants: impl Iterator<Item = (&'a str, &'a str)>,
     out: &Path,
@@ -192,20 +221,19 @@ fn evaluate<'a>(
         names.push(name);
     }
     c += "return 0; }\n";
-    let (source, program) = (out.join(name).with_extension("c"), out.join(name));
+    let (source, program) = (out.join(name).with_extension("c"), out.join(name).with_extension("exe"));
     fs::write(&source, c).unwrap();
-    let mut cmd = Command::new(cc);
-    // optimised, so that unused inline functions of the headers disappear
-    cmd.args(["-std=c11", "-O1", "-w", "-I", include, "-o"]).arg(&program).arg(source);
-    let compiled = cmd.output().expect("run the C compiler");
+    let compiled = compile(&source, &program);
     if !compiled.status.success() {
         // cargo shows warnings, but not what a build script prints, unless it fails
-        let messages = String::from_utf8_lossy(&compiled.stderr);
+        let messages = [compiled.stdout, compiled.stderr].concat(); // lld-link reports in the former
+        let messages = String::from_utf8_lossy(&messages);
         messages.lines().filter(|l| l.contains("error")).take(5).for_each(|l| println!("cargo::warning={l}"));
         return None;
     }
-    let printed = Command::new(&program).output().expect("run the layout program").stdout;
-    let values: Vec<usize> = String::from_utf8(printed).unwrap().lines().map(|v| v.parse().unwrap()).collect();
+    let run = Command::new(&program).output().expect("run the layout program");
+    assert!(run.status.success(), "the layout program failed: {}", run.status);
+    let values: Vec<usize> = String::from_utf8(run.stdout).unwrap().lines().map(|v| v.parse().unwrap()).collect();
     assert_eq!(values.len(), names.len());
     let line = |(name, v): (&&str, &usize)| format!("pub const {name}: usize = {v};\n");
     fs::write(program.with_extension("rs"), names.iter().zip(&values).map(line).collect::<String>()).unwrap();
@@ -224,7 +252,8 @@ fn set_version(minor: u32) {
 fn declarations() -> String {
     let rust = fs::read_to_string("src/sys.rs").unwrap();
     let block = rust.split_once("unsafe extern \"C\" {").expect("extern block").1.split_once("\n}").unwrap().0;
-    let mut c = String::new();
+    // In a function, because on Windows the address of an imported object is not a constant.
+    let mut c = String::from("void check(void) {\n");
     let mut guard = None;
     for line in block.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with("//")) {
         if let Some(cfg) = line.strip_prefix("#[cfg(").and_then(|l| l.strip_suffix(")]")) {
@@ -239,9 +268,9 @@ fn declarations() -> String {
         let item = if let Some(l) = line.strip_prefix("pub static mut ") {
             let (name, ty) = l.trim_end_matches(';').split_once(": ").unwrap();
             match ty {
-                "Type" => format!("static PyTypeObject *d{name} = &{name};\n"),
-                "Object" => format!("static PyObject *d{name} = (PyObject *)&{name};\n"),
-                "Ptr" => format!("static PyObject **d{name} = &{name};\n"),
+                "Type" => format!("PyTypeObject *d{name} = &{name};\n"),
+                "Object" => format!("PyObject *d{name} = (PyObject *)&{name};\n"),
+                "Ptr" => format!("PyObject **d{name} = &{name};\n"),
                 _ => panic!("sys.rs: {line}"),
             }
         } else if let Some(l) = line.strip_prefix("pub fn ") {
@@ -254,7 +283,7 @@ fn declarations() -> String {
                 .map(|a| if a == "..." { a } else { c_type(a.split_once(": ").expect("name: type").1) })
                 .collect();
             let args = if args.is_empty() { "void".into() } else { args.join(", ") };
-            format!("static {ret} (*f{name})({args}) = {name};\n")
+            format!("{ret} (*f{name})({args}) = {name};\n")
         } else {
             panic!("sys.rs: {line}");
         };
@@ -263,7 +292,7 @@ fn declarations() -> String {
             None => c += &item,
         }
     }
-    c
+    c + "}\n"
 }
 
 fn c_type(rust: &str) -> &'static str {
