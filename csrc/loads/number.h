@@ -13,7 +13,7 @@
 #include <math.h>
 
 /* A quotient that is rounded to more bits first, and to a double when it is stored, can be wrong. */
-#if FLT_EVAL_METHOD != 0
+#if FLT_EVAL_METHOD != 0 || (defined(__i386__) && !defined(__SSE2_MATH__)) /* Clang before 15 says 0 */
 #error "doubles have to be computed as such: on 32-bit x86, compile with -msse2 -mfpmath=sse"
 #endif
 

@@ -134,6 +134,8 @@ fn main() {
     let out = Path::new(&out);
     let cc = env::var("CC").unwrap_or(if windows { "clang-cl" } else { "cc" }.into());
     let target = format!("--target={}", env::var("TARGET").unwrap());
+    // the compiler of a 64-bit system can serve a 32-bit Python
+    let word: &[&str] = if env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("x86") { &["-m32"] } else { &[] };
 
     let mut c = format!("{PRELUDE}\nint main(void) {{\n");
     for (name, expr) in CONSTANTS {
@@ -150,7 +152,7 @@ fn main() {
         // the header asks for the library, although the program uses nothing of it
         cmd.args(["/link", &format!("/LIBPATH:{}", libs.unwrap())]);
     } else {
-        cmd.args(["-std=c11", "-O1", "-w", "-I", &include, "-o"]).arg(&program).arg(out.join("layout.c"));
+        cmd.args(word).args(["-std=c11", "-O1", "-w", "-I", &include, "-o"]).arg(&program).arg(out.join("layout.c"));
     }
     assert!(cmd.status().is_ok_and(|s| s.success()), "src/layout.rs does not know this Python");
     let run = Command::new(&program).output().expect("run the layout program");
@@ -165,7 +167,7 @@ fn main() {
     if windows {
         cmd.args(["/nologo", &target, "/std:c11", "/Zs", "/w"]);
     } else {
-        cmd.args(["-std=c11", "-fsyntax-only", "-w"]);
+        cmd.args(word).args(["-std=c11", "-fsyntax-only", "-w"]);
     }
     cmd.args(["-Werror=incompatible-pointer-types", "-Werror=int-conversion"]);
     cmd.args(["-Werror=implicit-function-declaration", "-I", &include]);
