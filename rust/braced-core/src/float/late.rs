@@ -46,6 +46,8 @@ fn digits(value: f64) -> Digits {
     Digits {
         digits,
         last: (last & short.wrapping_sub(1)) as u8,
+        // A branch, although nothing tells which doubles need a 17th digit: without one, the place of everything that
+        // follows waits for this number, which cost AMD's processors up to 45 % in the form of `direct`.
         n: if d.has_last { 17 - short as usize } else { digits.length() },
         e: d.exp + 16 - short as i32,
     }

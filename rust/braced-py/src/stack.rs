@@ -1,8 +1,6 @@
 //! How much native stack is left. Before Python 3.14, `Py_EnterRecursiveCall` counts calls against
 //! a limit that assumes a large stack and that the program can raise. Since then it compares the
 //! stack pointer with the end of the thread's stack, but leaves less room than we want.
-use core::cell::Cell;
-
 /// Stack that has to be left for going on: an eighth of it within these limits. Between two checks
 /// there are at most 16 containers, for which the lower limit is ample, or one callback. Python
 /// code in callbacks does no checks before 3.14, hence more if there is more.
@@ -11,20 +9,33 @@ const RESERVE: core::ops::RangeInclusive<usize> = 64 * 1024..=1024 * 1024;
 /// Whether there is little stack left. Where the system does not say, only Python's count helps.
 #[inline(always)]
 pub fn low() -> bool {
-    thread_local! {
-        /// Lowest address of the thread's stack (0: not asked yet) and how much to leave.
-        static END: Cell<(usize, usize)> = const { Cell::new((0, 0)) };
-    }
     let local = 0u8;
     let here = &raw const local as usize;
+    let (end, reserve) = end();
+    // on a stack other than the thread's own nothing is known
+    here.checked_sub(end).is_some_and(|left| left < reserve)
+}
+
+/// Lowest address of the thread's stack and how much to leave.
+#[cfg(not(all(windows, not(miri))))]
+#[inline(always)]
+fn end() -> (usize, usize) {
+    use core::cell::Cell;
+    thread_local! {
+        /// 0: not asked yet
+        static END: Cell<(usize, usize)> = const { Cell::new((0, 0)) };
+    }
     END.with(|end| {
         if end.get().0 == 0 {
-            end.set(find().map_or((1, 0), |(low, size)| (low, (size / 8).clamp(*RESERVE.start(), *RESERVE.end()))));
+            end.set(find().map_or((1, 0), |(low, size)| (low, reserve(size))));
         }
-        let (end, reserve) = end.get();
-        // on a stack other than the thread's own nothing is known
-        here.checked_sub(end).is_some_and(|left| left < reserve)
+        end.get()
     })
+}
+
+#[inline(always)]
+fn reserve(size: usize) -> usize {
+    (size / 8).clamp(*RESERVE.start(), *RESERVE.end())
 }
 
 #[cfg(all(target_vendor = "apple", not(miri)))]
@@ -97,7 +108,29 @@ fn may_grow(low: usize, size: usize) -> (usize, usize) {
     (low - more, size + more)
 }
 
-#[cfg(any(miri, not(any(target_vendor = "apple", target_os = "linux"))))]
+/// The same for Windows, where a thread can have several stacks, its fibers, and the system knows
+/// which one is in use. Hence nothing is remembered; asking only reads the thread's own data.
+#[cfg(all(windows, not(miri)))]
+#[inline]
+fn end() -> (usize, usize) {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetCurrentThreadStackLimits(low: *mut usize, high: *mut usize);
+        fn SetThreadStackGuarantee(size: *mut u32) -> i32;
+    }
+    /// The last pages, which catch the overflow.
+    const GUARD: usize = 3 * 4096;
+    let (mut low, mut high, mut guarantee) = (0, 0, 0);
+    // SAFETY: all are valid for writes. A guarantee of 0 changes nothing and returns the current one:
+    // what is kept for handlers of a stack overflow, at the low end.
+    unsafe {
+        GetCurrentThreadStackLimits(&mut low, &mut high);
+        SetThreadStackGuarantee(&mut guarantee);
+    }
+    (low, reserve(high.saturating_sub(low)) + guarantee as usize + GUARD)
+}
+
+#[cfg(any(miri, not(any(target_vendor = "apple", target_os = "linux", windows))))]
 /// Lowest address and size.
 fn find() -> Option<(usize, usize)> {
     None

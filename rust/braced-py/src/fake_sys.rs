@@ -4,17 +4,18 @@
 //! Everything that can run Python code in CPython can run a closure here.
 #![allow(non_upper_case_globals, non_snake_case, static_mut_refs)]
 use crate::layout::*;
-use core::ffi::{CStr, c_char, c_int, c_void};
-use core::mem::offset_of;
+use core::ffi::{CStr, c_char, c_int, c_ulong, c_void};
+use core::mem::{MaybeUninit, offset_of};
 use core::ptr::{null, null_mut};
 use std::alloc::{Layout, alloc, dealloc};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 pub type Ptr = *mut Object;
 
 const IMMORTAL: isize = 1 << 40;
-const fn ty(name: &'static CStr, flags: usize, meta: *mut Type) -> Type {
+const fn ty(name: &'static CStr, flags: c_ulong, meta: *mut Type) -> Type {
     Type {
         ob: Var { ob: Object { refcnt: IMMORTAL, ty: meta }, size: 0 },
         name: name.as_ptr(),
@@ -76,6 +77,8 @@ thread_local! {
     static ERROR: Cell<Ptr> = const { Cell::new(null_mut()) };
     pub static SUBINTERPRETER: Cell<bool> = const { Cell::new(false) };
     pub static ON_CACHE: RefCell<Option<Rc<dyn Fn() -> bool>>> = const { RefCell::new(None) };
+    /// `_braced.fast_objects`
+    pub static FAST: RefCell<Vec<&'static str>> = RefCell::new(vec!["list", "dict", "gc"]);
     static ALIVE: RefCell<isize> = const { RefCell::new(0) };
 }
 pub fn alive() -> isize {
@@ -132,7 +135,100 @@ struct FullList {
 #[repr(C)]
 struct FullDict {
     head: DictObject,
+    /// What `PyDict_Next` sees, with nulls where an entry was deleted. The key table has the same.
     entries: Vec<(Ptr, Ptr)>,
+}
+/// Number of bytes of the hash table, which nobody reads. In CPython it depends on the number of entries, too.
+fn index_bytes(entries: usize) -> usize {
+    8 << (entries % 3)
+}
+fn table_layout(entries: usize) -> Layout {
+    Layout::from_size_align(size_of::<DictKeys>() + index_bytes(entries) + 16 * entries, 8).unwrap()
+}
+/// While this is set, all dicts that can share their keys do.
+pub static SHARE_KEYS: AtomicBool = AtomicBool::new(false);
+/// Whether such a dict shares its keys with others. Its values are then somewhere else. As in CPython, the keys are
+/// `str` and there are at most 30.
+fn is_split(entries: &[(Ptr, Ptr)]) -> bool {
+    let share = entries.len() % 6 == 5 || !entries.is_empty() && SHARE_KEYS.load(Ordering::Relaxed);
+    share && entries.len() <= 30 && entries.iter().all(|e| unsafe { (*e.0).ty == &raw mut PyUnicode_Type })
+}
+/// Room for values, more than the table has keys.
+fn capacity(entries: usize) -> usize {
+    entries + 3
+}
+/// Where the key of entry `i` is: not in the order of insertion, as if another instance had got its attributes in
+/// another order. With an entry that this dict does not have.
+fn shared_position(i: usize, entries: usize) -> usize {
+    (i + 2) % (entries + 1)
+}
+/// The type has room for one value already.
+fn values_layout(capacity: usize) -> Layout {
+    Layout::from_size_align(size_of::<DictValues>() + 9 * capacity - 8, 8).unwrap()
+}
+unsafe fn separate_values(entries: &[(Ptr, Ptr)]) -> *const DictValues {
+    if !is_split(entries) {
+        return null();
+    }
+    let n = entries.len();
+    unsafe {
+        let v = alloc(values_layout(capacity(n))).cast::<DictValues>();
+        let null = null_mut::<Object>();
+        v.write(DictValues { capacity: capacity(n) as u8, size: n as u8, embedded: 0, valid: 0, values: [null] });
+        // Outside an object, CPython does not set it.
+        (&raw mut (*v).valid).cast::<MaybeUninit<u8>>().write(MaybeUninit::uninit());
+        let values = (&raw mut (*v).values).cast::<Ptr>();
+        let order = values.add(capacity(n)).cast::<u8>();
+        (0..capacity(n)).for_each(|i| values.add(i).write(null));
+        for (i, e) in entries.iter().enumerate() {
+            values.add(shared_position(i, n)).write(e.1);
+            order.add(i).write(shared_position(i, n) as u8);
+        }
+        v
+    }
+}
+unsafe fn free_values(v: *const DictValues) {
+    unsafe {
+        if !v.is_null() {
+            dealloc(v.cast_mut().cast(), values_layout((*v).capacity as usize));
+        }
+    }
+}
+/// A table for `entries`, as long as it says and not a byte longer. In dicts of two entries and more, one has
+/// been deleted.
+unsafe fn dict_table(entries: &[(Ptr, Ptr)]) -> (*const DictKeys, Vec<(Ptr, Ptr)>) {
+    let mut all = entries.to_vec();
+    if is_split(entries) {
+        all.push((null_mut(), null_mut())); // has a key, but no value
+    } else if all.len() > 1 {
+        all.insert(all.len() % 3, (null_mut(), null_mut()));
+    }
+    unsafe {
+        let exact = entries.iter().all(|e| (*e.0).ty == &raw mut PyUnicode_Type) && !is_split(entries);
+        let keys = alloc(table_layout(all.len())).cast::<DictKeys>();
+        keys.write(DictKeys {
+            refcnt: 1,
+            log2_size: 3,
+            log2_index_bytes: index_bytes(all.len()).trailing_zeros() as u8,
+            kind: if exact { KEYS_UNICODE } else { 2 * is_split(entries) as u8 },
+            version: 0,
+            usable: 0,
+            entries: all.len() as isize,
+        });
+        let first = keys.add(1).cast::<u8>().add(index_bytes(all.len())).cast::<[Ptr; 2]>();
+        if is_split(entries) {
+            for (i, e) in entries.iter().enumerate() {
+                first.add(shared_position(i, entries.len())).write([e.0, null_mut()]);
+            }
+            first.add(shared_position(entries.len(), entries.len())).write([entries[0].0, null_mut()]);
+            return (keys, all);
+        }
+        for (i, e) in all.iter().enumerate() {
+            // an entry of the other kind is larger; nobody may look at these
+            first.add(i).write(if exact { [e.0, e.1] } else { [core::ptr::without_provenance_mut(8); 2] });
+        }
+        (keys, all)
+    }
 }
 
 /// An object of `size` bytes, aligned to 8, uninitialised except for its head.
@@ -297,8 +393,12 @@ pub unsafe fn dict(entries: &[(Ptr, Ptr)]) -> Ptr {
 pub unsafe fn dict_of(entries: &[(Ptr, Ptr)], ty: *mut Type) -> Ptr {
     unsafe {
         let o = new(size_of::<FullDict>(), ty).cast::<FullDict>();
+        let (keys, all) = dict_table(entries);
         (&raw mut (*o).head.used).write(entries.len() as isize);
-        (&raw mut (*o).entries).write(entries.to_vec());
+        (&raw mut (*o).head.tag).write(0);
+        (&raw mut (*o).head.keys).write(keys);
+        (&raw mut (*o).head.values).write(separate_values(entries));
+        (&raw mut (*o).entries).write(all);
         o.cast()
     }
 }
@@ -307,9 +407,13 @@ pub unsafe fn dict_of(entries: &[(Ptr, Ptr)], ty: *mut Type) -> Ptr {
 pub unsafe fn dict_set(o: Ptr, entries: &[(Ptr, Ptr)]) {
     unsafe {
         let d = o.cast::<FullDict>();
-        let old = core::mem::replace(&mut (*d).entries, entries.to_vec());
+        let (keys, all) = dict_table(entries);
+        let old_keys = core::mem::replace(&mut (*d).head.keys, keys);
+        let old = core::mem::replace(&mut (*d).entries, all);
         (*d).head.used = entries.len() as isize;
-        for (k, v) in old {
+        free_values(core::mem::replace(&mut (*d).head.values, separate_values(entries)));
+        dealloc(old_keys.cast_mut().cast(), table_layout(old.len()));
+        for (k, v) in old.into_iter().filter(|e| !e.0.is_null()) {
             Py_DecRef(k);
             Py_DecRef(v);
         }
@@ -414,6 +518,7 @@ pub unsafe fn Py_DecRef(o: Ptr) {
             head + 8 * n
         } else if flags == FLAG_DICT {
             dict_set(o, &[]);
+            dealloc((*o.cast::<DictObject>()).keys.cast_mut().cast(), table_layout(0));
             core::ptr::drop_in_place(&raw mut (*o.cast::<FullDict>()).entries);
             size_of::<FullDict>()
         } else if t == &raw mut PyBytes_Type {
@@ -487,12 +592,12 @@ unsafe fn text(o: Ptr) -> String {
 pub unsafe fn PyDict_Next(d: Ptr, pos: *mut isize, k: *mut Ptr, v: *mut Ptr) -> c_int {
     unsafe {
         let entries = &(*d.cast::<FullDict>()).entries;
-        match entries.get(*pos as usize) {
-            None => 0,
-            Some(e) => {
+        loop {
+            let Some(e) = entries.get(*pos as usize) else { return 0 };
+            *pos += 1;
+            if !e.0.is_null() {
                 (*k, *v) = *e;
-                *pos += 1;
-                1
+                return 1;
             }
         }
     }
@@ -500,7 +605,7 @@ pub unsafe fn PyDict_Next(d: Ptr, pos: *mut isize, k: *mut Ptr, v: *mut Ptr) -> 
 /// Keys that are instances have their `__eq__` called first, as if their hash collided.
 pub unsafe fn PyDict_Contains(d: Ptr, key: Ptr) -> c_int {
     unsafe {
-        let keys: Vec<Ptr> = (*d.cast::<FullDict>()).entries.iter().map(|e| e.0).collect();
+        let keys: Vec<Ptr> = (*d.cast::<FullDict>()).entries.iter().map(|e| e.0).filter(|k| !k.is_null()).collect();
         for k in keys {
             if (*k).ty == &raw mut PyUnicode_Type {
                 if text(k) == text(key) {
@@ -544,6 +649,10 @@ pub unsafe fn PyType_IsSubtype(a: *mut Type, b: *mut Type) -> c_int {
     (a == b) as c_int
 }
 
+/// A dict that shares its keys, see `is_split`.
+pub unsafe fn attributes() -> Ptr {
+    unsafe { dict(&["a", "b", "c", "d", "e"].map(|k| (str(k), int(1)))) }
+}
 fn object(t: *mut Type) -> Attr {
     Rc::new(move |_| t.cast())
 }
@@ -553,7 +662,13 @@ pub unsafe fn PyImport_ImportModule(name: *const c_char) -> Ptr {
         match CStr::from_ptr(name).to_str().unwrap() {
             "braced._braced" => instance(
                 &raw mut OtherType,
-                &[("JSONEncodeError", encode_error), ("Fragment", object(&raw mut FragmentType))],
+                &[
+                    ("JSONEncodeError", encode_error),
+                    ("Fragment", object(&raw mut FragmentType)),
+                    ("fast_objects", Rc::new(|_| tuple(&FAST.with_borrow(|f| f.iter().map(|s| str(s)).collect::<Vec<_>>())))),
+                    ("__dict__", Rc::new(|_| dict(&[(str("a"), str("b")), (str("c"), int(1))]))),
+                    ("__spec__", Rc::new(|_| instance(&raw mut OtherType, &[("__dict__", Rc::new(|_| attributes()))]))),
+                ],
             ),
             // the marker can be any object
             "dataclasses" => instance(&raw mut OtherType, &[("_FIELD", object(&raw mut NoneType))]),
@@ -656,6 +771,10 @@ pub unsafe fn PyException_SetCause(e: Ptr, cause: Ptr) {
 }
 pub unsafe fn PyModule_New(_: *const c_char) -> Ptr {
     unsafe { other() }
+}
+pub unsafe fn PyObject_SetAttrString(_: Ptr, _: *const c_char, v: Ptr) -> c_int {
+    unsafe { assert_eq!((*v).ty, &raw mut PyBool_Type) };
+    0
 }
 pub unsafe fn PyModuleDef_Init(def: *mut ModuleDef) -> Ptr {
     def.cast()

@@ -8,8 +8,10 @@ Except for `module`, call these inside of a test or a fixture.
 """
 
 import importlib
+import importlib.util
 import os
 import shutil
+import subprocess
 import sys
 import sysconfig
 from pathlib import Path
@@ -41,8 +43,28 @@ def data():
         missing("the test data (python tools/fetch_test_data.py)")
 
 
+def memory_fault(status):
+    """Whether the exit status of a child means a crash. It may be the number of a signal, from a
+    handler that exits like that. On Windows it is the code of the exception, 0xC0000005 or so, where
+    SIGABRT is 22 and abort() may end with STATUS_FATAL_APP_EXIT."""
+    return status < 0 or status in (4, 5, 6, 7, 8, 10, 11, 12, 22, 0x40000015) or status >= 0x80000000
+
+
+def rust_build():
+    """The module rust/build.py."""
+    spec = importlib.util.spec_from_file_location("braced_rust_build", ROOT / "rust" / "build.py")
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
+
+
 def compiler():
     """Path of a C compiler."""
+    if sys.platform == "win32":
+        try:
+            return rust_build().clang_cl()
+        except SystemExit:
+            missing("clang-cl")
     cc = os.environ.get("CC") or shutil.which("cc") or shutil.which("clang") or shutil.which("gcc")
     return cc or missing("a C compiler")
 
@@ -50,8 +72,48 @@ def compiler():
 def build():
     """Whatever it takes to build the C module with setup.py."""
     module("setuptools")
-    if shutil.which((os.environ.get("CC") or sysconfig.get_config_var("CC")).split()[0]) is None:
+    if sys.platform == "win32":
+        compiler()
+    elif shutil.which((os.environ.get("CC") or sysconfig.get_config_var("CC")).split()[0]) is None:
         missing("a C compiler")
+
+
+def _build_windows(source, out, *args):
+    out = str(Path(out).absolute())
+    subprocess.run([compiler(), "/nologo", "--target=" + rust_build().target(os.environ), "/std:c11", "/O1", "/W3", "/MD",
+                    "/I" + sysconfig.get_path("include"), f"/Fo{out}.obj", f"/Fe{out}", str(source), "-fuse-ld=lld",
+                    *args, "/link", "/NOIMPLIB", "/LIBPATH:" + str(Path(sys.base_exec_prefix, "libs"))], check=True)
+    return out
+
+
+def library(source, folder):
+    """Compiles a C file that uses Python's API to a library for ctypes. Returns its path."""
+    if sys.platform == "win32":
+        return _build_windows(source, Path(folder, Path(source).stem + ".dll"), "/LD")
+    out = Path(folder, Path(source).stem + ".so")
+    link = ["-bundle", "-undefined", "dynamic_lookup"] if sys.platform == "darwin" else ["-shared"]
+    env = {k: v for k, v in os.environ.items() if not k.startswith("DYLD_")}
+    subprocess.run([compiler(), "-std=c11", "-O1", "-fPIC", *link, "-I" + sysconfig.get_path("include"),
+                    str(source), "-o", str(out)], env=env, check=True)
+    return str(out)
+
+
+def host(source, out, *flags, windows=()):
+    """Compiles a C program that embeds this Python. Returns its path. `flags` are for GCC and
+    Clang, `windows` for clang-cl."""
+    if sys.platform == "win32":
+        return _build_windows(source, f"{out}.exe", *windows)
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("DYLD_", "LD_PRELOAD"))}
+    subprocess.run([compiler(), "-O1", *flags, str(source), "-o", str(out), *libpython()], check=True, env=env)
+    return str(out)
+
+
+def host_env(env):
+    """`env`, with what a program from `host` needs to find Python."""
+    env = dict(env, PYTHONHOME=sys.base_prefix)
+    if sys.platform == "win32":
+        env["PATH"] = sys.base_prefix + os.pathsep + env.get("PATH", "")
+    return env
 
 
 def libpython():
