@@ -299,6 +299,10 @@ impl Host for PyHost {
     fn as_str<'q>(&'q self, r: Ref<'q, Any>) -> Option<Ref<'q, Str>> {
         r.as_str()
     }
+    #[inline(always)]
+    fn as_float(&self, r: Ref<'_, Any>) -> Option<f64> {
+        r.as_float()
+    }
     fn raw<'q>(&'q self, r: Ref<'q, Any>) -> Option<Text<'q>> {
         match r.as_bytes() {
             Some(b) => Some(Text::Utf8(b)),
