@@ -163,6 +163,7 @@ For the first two, an empty value and `0` count as not set.
 | `BRACED_LEAK_ROUNDS` | rounds of the slow test of memory use in `loads` |
 | `BRACED_MIRI_TOOLCHAIN` | toolchain for `rust/test.sh miri`, `nightly` by default |
 | `BRACED_MIRI_MINOR` | minor version of the Python that Miri simulates, 14 by default |
+| `BRACED_MIRI_TARGET` | target that Miri simulates, this machine by default; `i686-unknown-linux-gnu` is one with 32 bits |
 
 ### `rust/build.py`
 

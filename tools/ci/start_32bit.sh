@@ -21,7 +21,12 @@ docker exec py python -m pip install --upgrade pip
 docker exec py sh -c 'if setarch linux32 true 2> /dev/null; then set -- setarch linux32 "$@"; fi; exec "$@"' sh \
     python -m pip install --group test
 # There are no wheels of NumPy, and building it takes minutes, but hours with QEMU.
-if [ "$python" = 3.14 ] && setarch linux32 true 2> /dev/null; then
+case "$platform $(uname -m)" in
+    "linux/386 x86_64" | "linux/386 i"?86 | "linux/arm/v7 armv"*) native=true ;;
+    "linux/arm/v7 aarch64") if setarch linux32 true 2> /dev/null; then native=true; else native=false; fi ;;
+    *) native=false ;;
+esac
+if [ "$python" = 3.14 ] && $native; then
     docker exec py python -m pip install --no-binary numpy -Csetup-args=-Dallow-noblas=true numpy
 fi
 docker exec py sh -c 'uname -m; lscpu; gcc --version; python -c "import sys; print(sys.version, sys.int_info)"'

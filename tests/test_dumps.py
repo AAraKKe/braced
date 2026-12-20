@@ -259,10 +259,10 @@ def test_no_leaked_references_or_blocks():
 
 @pytest.mark.skipif(sys.version_info < (3, 12), reason="there are no immortal objects before 3.12")
 def test_counts_of_immortal_objects_do_not_change():
-    objects = [None, True, False, 0, 1, 255, "", "a", (), b"", int, str, dict, datetime.timezone.utc, datetime.datetime]
+    objects = [None, True, False, 0, 1, 255, "", "a", (), b"", int, str, dict]
 
     def counts():
-        return [sys.getrefcount(o) for o in objects[:-2]]
+        return [sys.getrefcount(o) for o in objects]
 
     before = counts()
     held = [None, True, False, 0, 1, 255, "", "a", {"a": None}, (), datetime.datetime(2020, 1, 1, tzinfo=datetime.timezone.utc)]

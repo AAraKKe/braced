@@ -36,6 +36,7 @@ INTS = ["int8", "int16", "int32", "int64", "uint8", "uint16", "uint32", "uint64"
 FLOATS = ["float16", "float32", "float64"]
 SCALARS = [*INTS, "intp", "uintp", *FLOATS]
 V2 = np.lib.NumpyVersion(np.__version__) >= "2.0.0"
+WIDE = sys.maxsize > 2**32
 
 
 def dumps(o, option=0, **kw):
@@ -455,7 +456,10 @@ def test_floats_with_few_decimals(columns):
 # For each processor: where its control register is in what `fegetenv` stores on macOS and elsewhere, the bits for
 # the other rounding modes, and those that turn subnormal numbers into 0.
 CONTROL = {"arm64": ((8, 0), (0x400000, 0x800000, 0xc00000), 0x1000000), "x86_64": ((4, 28), (0x2000, 0x4000, 0x6000), 0x8040)}
-CONTROL["aarch64"] = CONTROL["arm64"]
+CONTROL["aarch64"] = CONTROL["armv7l"] = CONTROL["armv8l"] = CONTROL["arm64"]
+if not WIDE and platform.machine() in ("x86_64", "i686", "i386"):
+    # There `fegetenv` has no room for the register, but `fesetround` sets it. The bits are its arguments.
+    CONTROL[platform.machine()] = (None, None), (0x400, 0x800, 0xc00), 0
 
 
 @pytest.mark.skipif(sys.platform not in ("darwin", "linux") or platform.machine() not in CONTROL,
@@ -463,14 +467,22 @@ CONTROL["aarch64"] = CONTROL["arm64"]
 def test_floats_in_other_modes_of_the_processor():
     """Set by other code in the process. Numbers next to a short one, or to 0, must not be taken for it."""
     offsets, rounding, flush = CONTROL[platform.machine()]
-    run = f"offset, modes = {offsets[sys.platform != 'darwin']}, {[*rounding, flush, flush | rounding[0]]}" + """
+    modes = [*rounding, flush, flush | rounding[0]] if flush else rounding
+    run = f"offset, modes, rounding, flush = {offsets[sys.platform != 'darwin']}, {modes}, {rounding[2]}, {flush}" + """
 import ctypes, math, sys
 import numpy as np, braced
 lib = ctypes.CDLL(None)
 usual = ctypes.create_string_buffer(64)
 assert lib.fegetenv(usual) == 0
-ctypes.c_uint32.from_buffer(usual, offset).value &= ~(modes[2] | modes[3])  # whatever a library may have set
-assert lib.fesetenv(usual) == 0
+def set(mode):
+    if offset is None:
+        assert lib.fesetround(mode) == 0
+        return
+    env = ctypes.create_string_buffer(usual.raw)
+    control = ctypes.c_uint32.from_buffer(env, offset)
+    control.value = control.value & ~(rounding | flush) | mode  # whatever a library may have set
+    assert lib.fesetenv(env) == 0
+set(0)
 short = [k / 100 for k in range(1, 2000)]
 small = [5e-324, -5e-324, 1e-310, sys.float_info.min, math.nextafter(sys.float_info.min, 0), 0.0, -0.0, 1e-5, 9e-6]
 values = short + small + [math.nextafter(v, 99) for v in short] + [math.nextafter(v, 0) for v in short]
@@ -489,15 +501,12 @@ def results():
 before = results()
 assert before[1] == (False, False)
 for mode in modes:
-    env = ctypes.create_string_buffer(usual.raw)
-    control = ctypes.c_uint32.from_buffer(env, offset)
-    control.value |= mode
-    assert lib.fesetenv(env) == 0
+    set(mode)
     now = results()
     got = dump(array), dump(others)
-    assert lib.fesetenv(usual) == 0
+    set(0)
     # or the test tests nothing
-    assert (now[0] != before[0]) == (mode & modes[2] != 0) and now[1] == (mode & modes[3] != 0,) * 2, mode
+    assert (now[0] != before[0]) == (mode & rounding != 0) and now[1] == (mode & flush != 0,) * 2, mode
     assert got == want, mode
 """
     subprocess.run([sys.executable, "-c", run], check=True)
@@ -519,7 +528,9 @@ def test_arrays_without_elements():
     """The text is limited, not the number of elements."""
     message = "numpy array without elements is too large to serialize"
     ones = 63 if V2 else 31
-    for shape in [(2**40, 0), (2**31, 2**20, 0), (10**7 * 3, 0), (10**6,) + (1,) * (ones - 1) + (0,), (2**50, 0, 5)]:
+    # NumPy limits the product of the dimensions that are not 0
+    large = [(2**40, 0), (2**31, 2**20, 0), (2**50, 0, 5)] if WIDE else [(2**30, 0), (2**10, 2**20, 0), (2**28, 0, 5)]
+    for shape in large + [(10**7 * 3, 0), (10**6,) + (1,) * (ones - 1) + (0,)]:
         a = np.empty(shape, "i1")
         for option in (0, OPT_INDENT_2):
             assert error(a, option) == error([a], option) == error(a, option, default=list) == message
@@ -530,7 +541,7 @@ def test_arrays_without_elements():
     for _ in range(250):
         nested = [nested]
     assert len(dumps(nested)) == 4096 * 7 + 1 + 500
-    assert len(dumps(np.empty((2, 0, 2**40)), OPT_INDENT_2)) == len(json.dumps([[], []], indent=2))
+    assert len(dumps(np.empty((2, 0, 2**40 if WIDE else 2**26)), OPT_INDENT_2)) == len(json.dumps([[], []], indent=2))
     deep = np.empty((2**16, 1, 1, 0))
     for _ in range(200):
         deep = [deep]

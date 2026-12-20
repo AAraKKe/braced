@@ -105,6 +105,7 @@ fn may_grow(low: usize, size: usize) -> (usize, usize) {
         return (low, size);
     }
     let more = (limits[0].min(128 << 20) as usize).saturating_sub(size);
+    let more = more.min(low);
     (low - more, size + more)
 }
 

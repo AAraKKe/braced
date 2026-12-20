@@ -131,8 +131,8 @@ size, arrays of it are supported, and scalars go to `default`.
 - **Arrays without elements** are written as the lists that they correspond to. One whose empty brackets would
   take more than 64 MiB is an error: an array of shape `(10**9, 0)` has no data but a text of 3 GB.
 
-NumPy is not a dependency. braced never imports it, and recognizes its types when it meets them. There are no wheels of NumPy
-for 32-bit Linux; the tests there use one that is built from source.
+NumPy is not a dependency. braced never imports it, and recognizes its types when it meets them. NumPy has no
+wheels for 32-bit Linux. braced is tested there with one built from source, for one version of Python.
 
 ## Differences
 
@@ -172,7 +172,7 @@ braced is a proof of concept without a release. This is what it is built for and
 | Interpreters | the main interpreter, also after the host has ended and restarted Python | subinterpreters: the import raises `ImportError` |
 | Wheels, 64-bit | Linux (glibc 2.28 and musl 1.2), macOS and Windows, each for x86-64 and Arm | |
 | Wheels, 32-bit | Linux with glibc: i686 from 2.28, ARMv7 with hardware floating point (armv7l) from 2.31 | musl, Windows |
-| Processors | x86-64 with SSE4.2 and POPCNT (x86-64-v2), i686 with SSSE3 and SSE4.1; every 64-bit Arm and ARMv7 | older x86 ones: the import raises `ImportError` |
+| Processors | x86-64 with SSE4.2 and POPCNT (x86-64-v2), i686 with SSSE3 and SSE4.1; every 64-bit Arm; ARMv7 with VFPv3-D16 | older x86 ones: the import raises `ImportError` |
 
 Free-threaded builds and subinterpreters are excluded because caches and exception classes are shared by the
 whole process and protected by the GIL.
