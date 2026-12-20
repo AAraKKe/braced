@@ -14,7 +14,8 @@ braced assumes that an attacker may control:
 
 braced also has to stay correct when the *application* does something unusual: passes a released
 `memoryview`, changes a `bytearray` from another thread, or has a `default` callback, property,
-`tzinfo` or `__del__` method that changes the objects being serialized.
+`tzinfo` or `__del__` method that changes the objects being serialized. The same holds when other code in the process has set
+the processor to [another floating-point mode](architecture.md#numbers-and-strings), as some numeric libraries do.
 
 For all of these the intended outcome is a correct result or a Python exception. A crash, a read or write
 outside an object, a wrong result or contents of unrelated memory in the output are security bugs.
@@ -23,7 +24,11 @@ Not covered:
 
 - Native code in the same process that breaks CPython's rules, or a modified interpreter.
 - Memory and time in proportion to the input. A large document makes a large result; limit the input size
-  in the application.
+  in the application. An invalid document costs memory, too: the attribute `doc` of the exception is a `str` of the whole input,
+  with up to four bytes for each byte of it.
+- The size of the output of `dumps` compared with the objects. An object that occurs in several places is written in each of
+  them, as in Python's `json`. Twenty lists, each holding the next one twice, become 5 MB of text, and each further one doubles
+  that. `loads` never returns such objects; they matter if an attacker can decide how the application connects its objects.
 - What the data means. Duplicate keys, for example, are accepted and the last one wins, as in Python's `json`.
 
 ## Published orjson advisories
@@ -103,18 +108,52 @@ that writes to the array without holding the GIL can change which values appear 
 
 braced has to trust NumPy about the address and size of the data, as any user of an array does. See [Limits](#limits).
 
+## The rules and what enforces them
+
+[AGENTS.md](../AGENTS.md#rules) has the rules that every change must keep. The ones about safety, and where each is kept:
+
+| | Rule | Enforced by | Left to review and tests |
+|---|---|---|---|
+| 1 | The outcome is a correct result or an exception, never a crash | everything on this page | whether it is enough |
+| 2 | No `unsafe` in `braced-core` | the compiler: `#![forbid(unsafe_code)]` in [`lib.rs`](../rust/braced-core/src/lib.rs) | |
+| 3 | What can run Python code ends all borrows | the compiler, for users of the `Host` trait: such methods take `&mut self` ([compile-fail tests](../rust/braced-core/src/host.rs)). In `braced-py`, `Owned::ptr` needs a token that `Gil::settle` returns, and [`inventory.py`](../tools/inventory.py) looks for functions that take the `Gil` by `&mut` and have `unsafe` code but not that call | that a function which can run Python code takes the `Gil` by `&mut`; that `object.rs` and `object/numpy.rs`, which can also read the pointer in an `Owned` without the token, do so only where no Python code can run |
+| 4 | A cache hit compares length and bytes | `br_key_matches` and its like in [`cache.h`](../csrc/loads/cache.h) | a build in which all strings have one hash runs the tests ([`test_loads_keycache.py`](../tests/security/test_loads_keycache.py)) |
+| 5 | Every write to the output checks its own space | the types in [`out.rs`](../rust/braced-core/src/out.rs): a token gets an array of fixed size out of a slice, or the buffer grows | |
+| 6 | Reads in `loads` follow the rules of [`reader.h`](../csrc/loads/reader.h) | assertions (`BR_CHECK`) in sanitizer builds | truncation at every offset and every alignment ([`test_loads_hostile.py`](../tests/security/test_loads_hostile.py)), sanitizers, fuzzing |
+| 7 | CPython's private structures only in two places, behind checks | `inventory.py` for the C code: internal headers and the members of dicts only in `fastobj.c`, private names only as listed; the [checks](inventory.md) at build and import time, which for the entries of dicts in `dumps` include the list of releases | other members of structures outside of `fastobj.c`; whether a field still means the same |
+
+The limits that keep hostile input from using up the stack or the memory:
+
+| Limit | Value | Where | Beyond it |
+|---|---|---|---|
+| Nesting in `loads` | 1024 | `BR_LOADS_MAX_DEPTH` in [`braced.h`](../csrc/common/braced.h) | `JSONDecodeError` |
+| Nesting in `dumps` | 254 | `MAX_DEPTH` in [`write.rs`](../rust/braced-core/src/write.rs) | `JSONEncodeError` |
+| `default` calls inside of each other | 255 | `MAX_CHAIN` in `write.rs` | `JSONEncodeError` |
+| Enum members whose value is an enum member | 255 | the same | `JSONEncodeError` |
+| Remaining stack in `dumps`, on Linux, macOS and Windows | an eighth of the thread's stack, at least 64 KiB and at most 1 MiB, on Windows also the pages that the system keeps for handling an overflow; looked at every 16 levels, at every `default` call and for every enum member | `RESERVE` in [`stack.rs`](../rust/braced-py/src/stack.rs) | `RecursionError` |
+| Text for NumPy arrays without elements | 64 MiB | `MAX_EMPTY` in [`array.rs`](../rust/braced-core/src/array.rs) | `JSONEncodeError` |
+| Dimensions of a NumPy array | 64, as in NumPy itself | `MAX_DIMENSIONS` in [`host.rs`](../rust/braced-core/src/host.rs) | treated as an array of an unsupported type |
+| Caches of `loads` | a fixed number of entries of limited size, together less than 4 MiB | `cache.h`, [`shape.h`](../csrc/loads/shape.h), [`number.h`](../csrc/loads/number.h) | a new key, string or integer replaces an old one; the shapes are all dropped before the next document |
+
+Everything else grows in proportion to the input or the output. There is no limit for the length of a document, a string or a
+number.
+
 ## Where `unsafe` is
+
+[inventory.md](inventory.md) lists every block with the reason why it is sound, and is generated from the source. It counts each use
+of the macros `neon!` and `sse!` as a block, as does the following table. The table also counts one block of a test in
+`object/numpy.rs`.
 
 The compiler does not check the memory safety of `unsafe` Rust, so its amount and place matter. Counted with
 [`count_unsafe.py`](../rust/tools/count_unsafe.py), without tests:
 
 | Crate | Code lines | `unsafe` blocks | Lines in them | Used for |
 |---|---|---|---|---|
-| `braced-core` | 3643 | 0 | 0 | forbidden by the compiler |
+| `braced-core` | 3644 | 0 | 0 | forbidden by the compiler |
 | `braced-tables` | 654 | 0 | 0 | two `unsafe` attributes that place constant tables |
 | `braced-simd` | 718 | 66 | 179 | NEON and SSE instructions |
 | `braced-py` | 2902 | 121 | 338 | CPython: 76 in `object.rs`, 12 in `lib.rs`, 7 in `sys.rs`, 4 in `stack.rs`; NumPy: 22 in `object/numpy.rs` |
-| Total | 7917 | 187 | 517 | |
+| Total | 7918 | 187 | 517 | |
 
 There are also 24 `unsafe fn` and 4 `unsafe impl`. The numbers describe the current source; run the script for
 those of another version. The invariants that the blocks rely on are listed at the top of
@@ -139,8 +178,8 @@ The fuzzing harness has a suite each for generated values in `dumps`, hostile ob
 documents in `loads`, and the key cache. It runs the library in child processes, and treats a crash, a hang
 and a result that differs from the reference as failures.
 
-CI runs all of this for every change, with a short run of the fuzzing harness, and starts a long one every week.
-[CONTRIBUTING.md](../CONTRIBUTING.md) has the commands to do it by hand.
+The normal build also runs under Valgrind, which covers the Rust module as well. [verification.md](verification.md) says on which
+systems and Python versions CI does each of these, what they can and cannot find, and what is not checked at all.
 
 ## Limits
 
@@ -159,12 +198,13 @@ What is **not** guaranteed:
   address, and views that are left behind by `resize(refcheck=False)` create arrays whose memory does not exist. NumPy
   crashes when it reads them, and so does braced. Do not let untrusted code or data decide these.
 - **`unsafe` Rust is reviewed, not proven.** One example: `braced-py` delays taking some references and must
-  take them before any Python code runs. The borrow checker does not see a forgotten call there.
+  take them before any Python code runs. The compiler finds a forgotten call only where an owned object is passed on with
+  `Owned::ptr`.
 - **Sanitizers do not cover the Rust module** in the standard setup, and Miri runs the portable code instead
-  of the NEON and SSE code.
+  of the NEON and SSE code. Valgrind runs both, with a small number of cases.
 - **Recursion limits.** `loads` accepts 1024 nested containers and `dumps` 254; beyond that they raise
   `JSONDecodeError` and `JSONEncodeError`. A `default` callback may return an object that needs `default`
-  again, up to a fixed limit. `dumps` also measures the remaining stack on Linux, macOS and Windows, and raises
+  again, up to 255 times. `dumps` also measures the remaining stack on Linux, macOS and Windows, and raises
   `RecursionError`. On other systems only Python's own recursion count applies.
 - **`loads` uses about 60 KiB of stack** whatever the input is, and does not check that it is there. Threads
   with a smaller stack than that are not supported.
