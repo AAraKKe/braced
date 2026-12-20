@@ -4,7 +4,7 @@
 //! headers, and the assertions at the end compare them, so a wrong layout does not compile. What C
 //! cannot evaluate at compile time (bit fields) is checked by `object::self_check` when the module
 //! is imported.
-use core::ffi::{c_char, c_int, c_void};
+use core::ffi::{c_char, c_int, c_ulong, c_void};
 
 #[repr(C)]
 pub struct Object {
@@ -23,7 +23,7 @@ pub struct Type {
     pub name: *const c_char,
     pub basicsize: isize,
     pub to_flags: [*const c_void; 16],
-    pub flags: usize,
+    pub flags: c_ulong,
     pub to_dict: [*const c_void; 11],
     pub dict: *mut Object,
 }
@@ -231,11 +231,11 @@ pub const STATE_ASCII: u32 = 1 << 6;
 #[cfg(not(py312))]
 pub const STATE_READY: u32 = 1 << 7;
 
-pub const FLAG_HEAPTYPE: usize = 1 << 9;
-pub const FLAG_LONG: usize = 1 << 24;
-pub const FLAG_LIST: usize = 1 << 25;
-pub const FLAG_STR: usize = 1 << 28;
-pub const FLAG_DICT: usize = 1 << 29;
+pub const FLAG_HEAPTYPE: c_ulong = 1 << 9;
+pub const FLAG_LONG: c_ulong = 1 << 24;
+pub const FLAG_LIST: c_ulong = 1 << 25;
+pub const FLAG_STR: c_ulong = 1 << 28;
+pub const FLAG_DICT: c_ulong = 1 << 29;
 
 pub const METH_FASTCALL_KEYWORDS: c_int = 0x80 | 0x02;
 pub const MOD_CREATE: c_int = if cfg!(py315) { 84 } else { 1 };
@@ -262,13 +262,13 @@ mod check {
         TYPE_NAME = offset_of!(Type, name);
         TYPE_BASICSIZE = offset_of!(Type, basicsize);
         TYPE_FLAGS = offset_of!(Type, flags);
-        TYPE_FLAGS_SIZE = 8;
+        TYPE_FLAGS_SIZE = size_of::<c_ulong>();
         TYPE_DICT = offset_of!(Type, dict);
-        FLAG_HEAPTYPE = FLAG_HEAPTYPE;
-        FLAG_LONG = FLAG_LONG;
-        FLAG_LIST = FLAG_LIST;
-        FLAG_STR = FLAG_STR;
-        FLAG_DICT = FLAG_DICT;
+        FLAG_HEAPTYPE = FLAG_HEAPTYPE as usize;
+        FLAG_LONG = FLAG_LONG as usize;
+        FLAG_LIST = FLAG_LIST as usize;
+        FLAG_STR = FLAG_STR as usize;
+        FLAG_DICT = FLAG_DICT as usize;
         FLOAT_VALUE = offset_of!(Float, value);
         LONG_TAG = offset_of!(Long, tag);
         LONG_DIGIT = offset_of!(Long, digit);

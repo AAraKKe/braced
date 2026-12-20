@@ -169,7 +169,7 @@ braced is a proof of concept without a release. This is what it is built for and
 |---|---|---|
 | Python | CPython 3.10 to 3.15 with the GIL | free-threaded builds (rejected at build time), PyPy, GraalPy |
 | Interpreters | the main interpreter, also after the host has ended and restarted Python | subinterpreters: the import raises `ImportError` |
-| Wheels | Linux (glibc 2.28 and musl 1.2) and macOS, each for x86-64 and 64-bit Arm | Windows: not ported |
+| Wheels | Linux (glibc 2.28 and musl 1.2), macOS and Windows, each for x86-64 and 64-bit Arm | |
 | Word size | 64-bit | 32-bit |
 
 Free-threaded builds and subinterpreters are excluded because caches and exception classes are shared by the

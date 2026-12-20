@@ -3,10 +3,6 @@
 Two rules are under test: an object that is not NumPy's own is never read as if it were, and what is
 read of an array is what the array is at that moment, whatever Python code has run in between."""
 
-import subprocess
-import sys
-import sysconfig
-
 import pytest
 
 import needs
@@ -14,7 +10,6 @@ import needs
 import braced
 
 from test_dumps_hostile import run
-from test_dumps_oom import ROOT
 
 np = needs.numpy()
 
@@ -323,12 +318,13 @@ m = mmap.mmap(-1, 4096); m[:2] = b"ab"
 a = np.frombuffer(m, "u1")
 assert dump(a).startswith(b"[97,98,0,0,")
 raises(BufferError, m.close)
-with tempfile.NamedTemporaryFile() as f:
-    f.write(bytes(8000)); f.flush()
-    a = np.memmap(f.name, "i8", "r")
+with tempfile.TemporaryDirectory() as folder:
+    name = folder + "/numbers"
+    with open(name, "wb") as f: f.write(bytes(8000))
+    a = np.memmap(name, "i8", "r")
     assert message(a) == NOT + "memmap"         # a subclass
     assert dump(a.view(np.ndarray)) == b"[" + b"0," * 999 + b"0]"
-    del a
+    del a; gc.collect()                         # Windows does not delete the file of a mapping
 """,
     "moments": """
 # in integers: NumPy's own conversions overflow, and what they do then depends on the version
@@ -437,12 +433,9 @@ def test_dumps_numpy_hostile(name):
 
 def test_allocation_failures(tmp_path):
     """Memory runs out at each point of the first calls that see NumPy's types, and of later ones."""
-    so = tmp_path / "oom.so"
-    link = ["-bundle", "-undefined", "dynamic_lookup"] if sys.platform == "darwin" else ["-shared"]
-    subprocess.run([needs.compiler(), "-std=c11", "-O1", "-fPIC", *link, "-I" + sysconfig.get_path("include"),
-                    "fuzz/alloc_failures.c", "-o", str(so)], cwd=ROOT, check=True)
+    library = needs.library(needs.ROOT / "fuzz" / "alloc_failures.c", tmp_path)
     run(TOOLS + f"""
-lib = ctypes.PyDLL({str(so)!r})
+lib = ctypes.PyDLL({library!r})
 lib.oom_call.restype = ctypes.py_object
 lib.oom_call.argtypes = [ctypes.py_object, ctypes.py_object, ctypes.py_object, ctypes.c_long, ctypes.c_int]
 """ + """

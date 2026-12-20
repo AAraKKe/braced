@@ -33,7 +33,7 @@ pub enum Value<'q, H: Host + ?Sized + 'q> {
     Ascii(H::Ascii<'q>),
     Int(i64),
     /// 0: null, 1: true, 2: false.
-    Const(u8),
+    Const(u32),
     Float(f64),
     /// An empty container, as JSON. (Containers below may be empty, too.)
     Empty([u8; 2]),
@@ -287,6 +287,8 @@ pub trait Host {
     /* Cannot run foreign code. */
 
     fn value<'q>(&'q self, r: Self::Ref<'q, Any>) -> Value<'q, Self>;
+    /// The same if `r` is a list or a dict, and otherwise `None`. Finds out sooner than `value`.
+    fn container<'q>(&'q self, r: Self::Ref<'q, Any>) -> Option<Value<'q, Self>>;
     fn text<'q>(&'q self, r: Self::Ref<'q, Str>) -> Text<'q>;
     fn hold<'q, K>(&'q self, r: Self::Ref<'q, K>) -> Self::Held<K>;
     fn borrow<'q, K>(&'q self, h: &'q Self::Held<K>) -> Self::Ref<'q, K>;

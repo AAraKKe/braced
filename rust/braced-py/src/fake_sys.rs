@@ -4,7 +4,7 @@
 //! Everything that can run Python code in CPython can run a closure here.
 #![allow(non_upper_case_globals, non_snake_case, static_mut_refs)]
 use crate::layout::*;
-use core::ffi::{CStr, c_char, c_int, c_void};
+use core::ffi::{CStr, c_char, c_int, c_ulong, c_void};
 use core::mem::offset_of;
 use core::ptr::{null, null_mut};
 use std::alloc::{Layout, alloc, dealloc};
@@ -14,10 +14,10 @@ use std::rc::Rc;
 pub type Ptr = *mut Object;
 
 const IMMORTAL: isize = 1 << 40;
-const fn ty(name: &'static CStr, flags: usize, meta: *mut Type) -> Type {
+const fn ty(name: &'static CStr, flags: c_ulong, meta: *mut Type) -> Type {
     sized(name, 0, flags, meta)
 }
-const fn sized(name: &'static CStr, basicsize: usize, flags: usize, meta: *mut Type) -> Type {
+const fn sized(name: &'static CStr, basicsize: usize, flags: c_ulong, meta: *mut Type) -> Type {
     Type {
         ob: Var { ob: Object { refcnt: IMMORTAL, ty: meta }, size: 0 },
         name: name.as_ptr(),

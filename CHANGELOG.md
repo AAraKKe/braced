@@ -11,5 +11,5 @@ First version, a proof of concept that is not ready for use.
   `JSONEncodeError` and `JSONDecodeError`. The differences are listed in [docs/compatibility.md](docs/compatibility.md).
 - `OPT_SERIALIZE_NUMPY` writes NumPy arrays and scalars. NumPy itself is neither required nor imported.
 - `OPT_CACHE_UTF8`, which orjson does not have: keeps the UTF-8 form of non-ASCII strings for later calls.
-- CPython 3.10 to 3.15 on Linux (glibc and musl) and macOS, on x86-64 (x86-64-v2, 2009 and later) and arm64.
-- Not supported: Windows, free-threaded Python and subinterpreters.
+- CPython 3.10 to 3.15 on Linux (glibc and musl), macOS and Windows, on x86-64 (x86-64-v2, 2009 and later) and arm64.
+- Not supported: free-threaded Python and subinterpreters.

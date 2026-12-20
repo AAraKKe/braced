@@ -133,6 +133,8 @@ def load_arrays(only):
 # Parts of the instruction set that JSON libraries use or that tell processors apart.
 FLAGS = ("sse4_2", "avx", "avx2", "bmi2", "avx512f", "avx512bw", "avx512vl", "avx512_vbmi", "avx512_vbmi2",
          "erms", "fsrm", "asimd", "asimddp", "sve", "sve2", "FEAT_DotProd", "FEAT_SHA3", "FEAT_SVE", "FEAT_SME")
+# The numbers of those that Windows tells, from winnt.h (PF_SSE4_2_INSTRUCTIONS_AVAILABLE and so on)
+WINDOWS_FLAGS = {"sse4_2": 38, "avx": 39, "avx2": 40, "avx512f": 41, "erms": 42, "asimd": 19, "asimddp": 43, "sve": 46, "sve2": 47}
 
 
 def _output(*command):
@@ -144,6 +146,13 @@ def _output(*command):
 
 def processor():
     """Its name, because CI runs on whatever machine is free. "" if unknown."""
+    if sys.platform == "win32":
+        import winreg
+        try:
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"HARDWARE\DESCRIPTION\System\CentralProcessor\0") as key:
+                return winreg.QueryValueEx(key, "ProcessorNameString")[0].strip()
+        except OSError:
+            return ""
     if sys.platform == "darwin":
         return _output("sysctl", "-n", "machdep.cpu.brand_string").strip()
     found = re.search(r"Model name:\s*(.+)", _output("lscpu"))
@@ -151,8 +160,11 @@ def processor():
 
 
 def processor_flags():
-    """Those of FLAGS that this processor has."""
-    if sys.platform == "darwin":
+    """Those of FLAGS that this processor has. Windows does not tell all of them."""
+    if sys.platform == "win32":
+        import ctypes
+        have = {f for f, number in WINDOWS_FLAGS.items() if ctypes.windll.kernel32.IsProcessorFeaturePresent(number)}
+    elif sys.platform == "darwin":
         # "hw.optional.arm.FEAT_SVE: 1" on Arm, one line with all names in capitals on Intel
         text = _output("sysctl", "hw.optional", "machdep.cpu.features", "machdep.cpu.leaf7_features")
         have = {m.lower() for m in re.findall(r"(\w+): 1$", text, re.M)}

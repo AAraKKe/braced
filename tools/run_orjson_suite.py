@@ -61,7 +61,11 @@ def main():
     data = os.path.join(STAGE, "data")
     if os.path.islink(data):
         os.remove(data)
-    os.symlink(os.path.join(REF, "data"), data)
+    shutil.rmtree(data, ignore_errors=True)
+    try:
+        os.symlink(os.path.join(REF, "data"), data)
+    except OSError:     # not every user of Windows may do that
+        shutil.copytree(os.path.join(REF, "data"), data)
     with open(os.path.join(STAGE, "conftest.py"), "w") as f:
         f.write(CONFTEST)
     env = dict(os.environ, BRACED_COMPAT_LIB=lib, PYTHONPATH=os.pathsep.join(path))

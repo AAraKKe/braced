@@ -298,6 +298,10 @@ impl Host for PyHost {
         r.value()
     }
     #[inline(always)]
+    fn container<'q>(&'q self, r: Ref<'q, Any>) -> Option<host::Value<'q, Self>> {
+        r.container()
+    }
+    #[inline(always)]
     fn text<'q>(&'q self, r: Ref<'q, Str>) -> Text<'q> {
         r.text()
     }

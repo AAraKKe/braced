@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Put the results of a CI run into README.md, docs/benchmarks.md and assets/charts/.
 
-    gh workflow run ci.yml -f platforms=linux-macos        # started by hand: several jobs for each machine
+    gh workflow run ci.yml        # started by hand: several jobs for each machine
     gh run download RUN -D build/results
     python bench/publish.py build/results
 
@@ -18,12 +18,13 @@ from stats import LEGEND, OPS, HARNESS, DAGGER, REAL, documents
 
 ROOT = Path(__file__).resolve().parent.parent
 PYTHON = "cp315"        # the one in the README
-PYTHONS = ("cp310", PYTHON)
+OLDEST = {"windows-arm64": "cp311"}      # elsewhere cp310; as in tools/ci/matrix.py
 DOCUMENTS = 18
 NUMPY = 24              # the cases of numpy_cases.py
 JOBS = 3                # for each machine, or the error bars do not show how much runs differ
 MACHINES = {"macos-arm64": "macOS, Apple Silicon", "manylinux-aarch64": "Linux, Arm",
-            "manylinux-x86_64": "Linux, x86-64", "macos-x86_64": "macOS, Intel"}
+            "manylinux-x86_64": "Linux, x86-64", "macos-x86_64": "macOS, Intel",
+            "windows-x86_64": "Windows, x86-64", "windows-arm64": "Windows, Arm"}
 WHEELS = {**MACHINES, "musllinux-aarch64": "Alpine Linux, Arm", "musllinux-x86_64": "Alpine Linux, x86-64"}
 # Checked for contrast and colour-blind separation on GitHub's light and dark background.
 THEMES = {"": {"loads": "#C2410C", "dumps": "#1b4ed8", "ink": "#1F2933", "dim": "#59636e", "one": "#8b949e"},
@@ -83,7 +84,7 @@ def check(machines, sizes):
             expected = NUMPY if op == "numpy" else DOCUMENTS
             if len(measured) != expected or op != "numpy" and not measured.issuperset(REAL):
                 sys.exit(f"{m.name}: {len(measured)} documents for {op}, not {expected}")
-    expected = {f"{name}-{python}" for name in MACHINES for python in PYTHONS}
+    expected = {f"{name}-{python}" for name in MACHINES for python in (OLDEST.get(name, "cp310"), PYTHON)}
     if {m.name for m in machines} != expected:
         sys.exit(f"machines without a result, or unknown ones: {sorted({m.name for m in machines} ^ expected)}")
     if len({r["commit"] for m in machines for r in m.runs}) > 1:
@@ -93,7 +94,7 @@ def check(machines, sizes):
 
 
 def wheel_size(sizes, key):
-    system, arch = key.split("-")
+    system, arch = key.replace("windows-x86_64", "windows-amd64").replace("windows", "win").split("-")
     return next((s for s in sizes if f"-{PYTHON}-" in (name := s["ours"]["file"]) and system in name and name.endswith(f"{arch}.whl")), None)
 
 

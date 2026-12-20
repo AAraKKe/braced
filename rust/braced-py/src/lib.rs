@@ -14,6 +14,10 @@ mod sys;
 mod sys;
 #[cfg(test)]
 mod tests;
+// build.rs names the library in any case, see sys.rs, and that needs somebody who uses the name.
+#[cfg(all(windows, test))]
+#[link(name = "pythonXY")]
+unsafe extern "C" {}
 
 use core::cell::UnsafeCell;
 use core::ptr::null_mut;
