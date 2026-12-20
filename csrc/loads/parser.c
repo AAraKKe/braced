@@ -249,14 +249,29 @@ BR_INLINE PyObject *parse_string(br_ctx *c, const uint8_t *s, const uint8_t **pp
     return u;
 }
 
-/* Key not found by prediction. */
-static BR_NOINLINE PyObject *parse_key(br_ctx *c, const uint8_t *s, br_key_entry **pe)
+/* A plain ASCII key of n bytes, without the cache. */
+static BR_NOINLINE PyObject *key_uncached(const uint8_t *s, size_t n)
+{
+    PyObject *k = br_str_ascii(s, n);
+    if (BR_UNLIKELY(k != NULL && PyObject_Hash(k) == -1)) { /* fills the hash cache */
+        Py_CLEAR(k);
+    }
+    return k;
+}
+
+/* Key not found by prediction. on_stack: values on the stack that belong to this object, a key and
+ * a value for each entry. An object with more keys than the cache has slots does not use it: each
+ * key would drive out another that is as unlikely to come again. */
+static BR_NOINLINE PyObject *parse_key(br_ctx *c, const uint8_t *s, br_key_entry **pe, ptrdiff_t on_stack)
 {
     BR_CHECK(c->lim - s >= BR_KEY_MAX + 16);
     const uint8_t *q = br_skip_plain(s, s + BR_KEY_MAX + 1);
     br_key_entry *prev = *pe;
     if (BR_LIKELY(*q == '"' && q - s <= BR_KEY_MAX)) {
         c->p = q + 1;
+        if (BR_UNLIKELY(on_stack >= 2 * BR_KEY_SLOTS && q != s)) {
+            return key_uncached(s, (size_t)(q - s));
+        }
         PyObject *k = br_key_get(s, (size_t)(q - s), pe);
         prev->next = (uint32_t)(*pe - br_keys);
         return k;
@@ -582,7 +597,7 @@ dict_key: /* p at the first byte of a key, BR_MARGIN readable */
             nd = next;
         }
         else {
-            PyObject *k = parse_key(c, p, &ke);
+            PyObject *k = parse_key(c, p, &ke, 0);
             if (BR_UNLIKELY(k == NULL)) goto fail;
             p = c->p;
             ENSURE();
@@ -611,7 +626,7 @@ dict_key: /* p at the first byte of a key, BR_MARGIN readable */
             p += pred->len + 1; /* leaves >= 62 of the BR_MARGIN bytes readable */
         }
         else {
-            k = parse_key(c, p, &ke);
+            k = parse_key(c, p, &ke, sp - (stack + frames[depth - 1].base));
             if (BR_UNLIKELY(k == NULL)) goto fail;
             p = c->p;
             ENSURE();
