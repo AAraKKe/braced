@@ -1,0 +1,173 @@
+# Verification
+
+What checks braced, what each check can find and what it cannot, where it runs, and what nothing checks. The design that is
+being checked is described in [security.md](security.md); how to set up a working copy in
+[CONTRIBUTING.md](../CONTRIBUTING.md).
+
+## Overview
+
+| Check | Command | Covers |
+|---|---|---|
+| [Tests](#tests) | `make test` | both modules: results, errors, hostile input and objects |
+| [Slow tests](#tests) | `make test-slow` | long races, very large documents, growth of time and memory |
+| [orjson's test suite](#orjsons-test-suite) | `PYTHONPATH=src python tools/run_orjson_suite.py -q` | the interface |
+| [Rust unit tests](#rust-unit-tests) | `make test-rust` | the crates, without Python |
+| [Compiler checks](#compiler-checks) | part of every build | lifetimes, memory safety of `braced-core`, layouts |
+| [Miri](#miri) | `make test-rust ARGS=miri` | undefined behaviour in `unsafe` Rust |
+| [Sanitizers](#sanitizers) | `make test-asan` | memory errors and undefined behaviour in C |
+| [Valgrind](#valgrind) | `make build && tools/ci/valgrind.sh` | memory errors in both modules, as released code |
+| [Fuzzing](#fuzzing) | `python verify/run_all.py --seconds 300 --seed 1` | both modules, random cases against Python's `json` |
+| [Inventory](#inventory) | `python tools/inventory.py --check` | that `unsafe` code and private CPython structures are documented |
+| [Wheels](#wheels) | `python tools/check_wheel.py dist/*.whl` | contents of the packages |
+
+## Where each check runs
+
+[`ci.yml`](../.github/workflows/ci.yml) runs for every pull request and every push to `main`. Its job `ok` succeeds only if all
+others did. In a pull request the benchmarks may be left out, and `ok` accepts that. "All" means CPython 3.10 to 3.15, each in the newest patch release that the machine offers.
+
+| Check | Linux x86-64 | Linux Arm | Windows x86-64 | Windows Arm | macOS |
+|---|---|---|---|---|---|
+| Tests and orjson's suite, default build | all | | all | 3.11 to 3.15 | |
+| The tests about NumPy again, with NumPy 1, default build | 3.10, 3.12 | | 3.10, 3.12 | | |
+| Tests and orjson's suite, on the wheels | all, glibc and musl | all, glibc and musl | all | all | all, arm64 and x86-64 |
+| Slow tests | 3.14 | | 3.14 | | |
+| Rust unit tests, with the Rust of the machine and with 1.89, the oldest supported | 3.14 | 3.14 | 3.14 | 3.14 | |
+| Miri | | layouts of 3.14 | | | |
+| Sanitizers: tests and 60 seconds of fuzzing | 3.14 | 3.14 | | | |
+| Valgrind | 3.14 | 3.14 | | | |
+| Fuzzing, 3 minutes | 3.14 | 3.14 | 3.14 | 3.14 | |
+
+The version in the row of the Rust tests is the Python whose headers the crates are compiled with. The tests on the wheels are
+those of the default build without the ones that compile a variant of the C module
+([`test_installed.py`](../tools/test_installed.py)). On a CPython release that is not
+[listed as tested](building.md#cpython-releases), the tests of `loads` and `dumps` run twice there, the second time with fast objects on.
+
+[`fuzz.yml`](../.github/workflows/fuzz.yml) runs the fuzzing harness every week for 45 minutes on each of the four systems
+with Linux or Windows, and again on both Linux systems with sanitizers, on Python 3.14.
+
+In CI, `BRACED_REQUIRE_ALL=1` turns a test that is skipped for want of a package, the data or a compiler into a failure. Tests
+for another system or Python version are skipped in any case, and reported. The tests on the wheels and the job with the
+sanitizers run without that variable.
+
+## The checks
+
+### Tests
+
+In [`tests/`](../tests); those about hostile input and objects in [`tests/security/`](../tests/security).
+[security.md](security.md#how-it-is-tested) lists the groups.
+
+- **References.** Results are compared with Python's `json`, `float()` and `int()`, with orjson, with fixed output, and with a
+  second implementation of `dumps` in C ([`csrc/dumps`](../csrc/dumps)) that exists for this purpose.
+- **Crashes.** A case that may end the interpreter runs in a process of its own, so a crash is a failed test.
+- **Variants.** Some tests compile the C module again: with one cache slot for all strings, without SIMD, without fast objects,
+  and with structures that differ from CPython's on purpose, which the self-test at import has to notice.
+- **Failing allocations.** [`fuzz/alloc_failures.c`](../fuzz/alloc_failures.c) makes CPython's allocators fail at the first,
+  second, third and every later request of a call, once or from then on. Memory that does not come from these three allocators
+  is not part of that: what the Rust standard library, the system or the C library allocate.
+
+They find wrong results in the cases that somebody thought of, or that the random documents hit. A read beyond an object
+that happens to hit readable memory goes unnoticed here. That is what the next tools are for.
+
+### orjson's test suite
+
+Runs unmodified, with braced in place of orjson. [compatibility.md](compatibility.md#how-compatibility-is-checked) has the
+exceptions. It shows that braced behaves like orjson in what orjson tests. It does not cover behaviour that is particular to
+braced.
+
+### Rust unit tests
+
+The tests of `braced-core` compare numbers and strings with the standard library of Rust, and check dates over the whole range
+of years. The tests of `braced-py` run complete calls of `dumps`, with the traversal in `braced-core`, against
+[`fake_sys.rs`](../rust/braced-py/src/fake_sys.rs): a miniature CPython with real heap objects, reference counts and callbacks
+that free the objects being written. The vector code for NEON and SSE4.1 is compared with the
+portable version, operation by operation ([`equiv.rs`](../rust/braced-simd/tests/equiv.rs)). Assertions and checks for integer
+overflow are on in these builds, unlike in a release.
+
+### Compiler checks
+
+- `#![forbid(unsafe_code)]` in `braced-core`: no access outside an object, as long as the compiler and the crates below are
+  right.
+- The documentation tests of the [`Host` trait](../rust/braced-core/src/host.rs): programs that use a borrowed object after a
+  callback must be rejected.
+- The [layouts](inventory.md#what-dumps-uses-of-cpython) of CPython's structures and the types of its functions.
+
+### Miri
+
+[Miri](https://github.com/rust-lang/miri) interprets the unit tests and reports undefined behaviour: use after free, reads of
+uninitialised memory, wrong alignment, broken aliasing rules. This covers the `unsafe` code of `braced-py`, as far as the tests
+reach it.
+
+It does not see CPython, only the miniature version of it. It uses the portable code instead of NEON and SSE, and the stack
+limits of the system are not asked for. The random tests of numbers have far fewer rounds than without Miri.
+
+### Sanitizers
+
+AddressSanitizer and UndefinedBehaviorSanitizer, with the whole test suite and the fuzzing harness. They find accesses
+outside of heap and stack objects, use after free, and undefined operations, in every case that is executed. The build also
+turns on the assertions (`BR_CHECK`) for the [reading rules](../csrc/loads/reader.h) of the parser, and uses CPython's plain
+`malloc`, so that each object has its own surroundings. A separate program,
+[`fuzz/dumps_kernels.c`](../fuzz/dumps_kernels.c), tests the functions for strings and numbers of the C `dumps`; it is part
+of the normal tests.
+
+They cover the C code only: this build has no Rust module, and `dumps` is the C version, which is not released. Python itself is
+not instrumented. Leaks are not reported by the sanitizer; tests of reference counts and memory use look for them.
+
+### Valgrind
+
+Runs the fuzzing suites `dumps`, `loads` and `hostile` on the normal build. Valgrind needs no special compilation, so this
+covers the Rust code with its vector instructions and optimizations. It finds accesses outside of heap objects, use after
+free, and decisions that depend on uninitialised memory. It does not find an access outside of an object on the stack, or
+inside of the right block but at the wrong place. It is slow, so the number of cases is small.
+
+### Fuzzing
+
+[`verify/`](../verify) generates cases from a seed, runs them in child processes, and treats a crash, a hang and a result that
+differs from Python's `json` as findings. [Its description](../verify/README.md) has the suites, the options and the differences
+between braced and `json` that are no findings. CI runs it once more with orjson as a second reference.
+
+The cases are random, with knowledge of the subject but without feedback about which code they reach. The harness does not
+measure coverage, and is not a coverage-guided fuzzer.
+
+### Inventory
+
+[inventory.md](inventory.md) lists all `unsafe` code and all uses of private structures. The test compares it with the
+source, and a block without a stated reason is an error. Whether a reason is true is for a reader to judge.
+
+### Wheels
+
+[`check_wheel.py`](../tools/check_wheel.py) checks every wheel for [what it must and must not
+contain](building.md#what-is-in-a-wheel). The source distribution is checked by building a wheel from it.
+
+### The workflows
+
+`actionlint` checks the files in `.github/workflows` for errors, and `zizmor` those in `.github` for common security mistakes of
+medium severity or higher, without access to the network. Actions are pinned
+to commits, and the workflow of the tests has a token that can only read.
+
+## What is not checked
+
+- **No proof.** The soundness of the `unsafe` code, the number algorithms and the reading rules are argued in comments, and
+  tested. They are not formally verified.
+- **No independent audit.** This repository contains no report of one.
+- **Rust under AddressSanitizer.** A cargo profile for it exists (`PROFILE=asan` in [`rust/build.py`](building.md#rustbuildpy)),
+  and CI does not use it. Valgrind and Miri cover that module instead, each with the gaps above.
+- **NEON and SSE code under Miri.**
+- **macOS beyond the wheels.** The slow tests, the Rust unit tests, Miri, the sanitizers and the fuzzing harness do not run on
+  macOS in CI. They can be run there by hand, as [CONTRIBUTING.md](../CONTRIBUTING.md#sanitizer-build) describes.
+- **The default build on Arm Linux and macOS.** The tests run on the wheels there. Slow tests run on x86-64 only, and the
+  Rust unit tests with the headers of Python 3.14 only.
+- **`loads` under sanitizers or Valgrind on Windows.** The build refuses sanitizers there.
+- **musl beyond the wheels.**
+- **Sanitizers, Valgrind, Miri, fuzzing and slow tests on Python versions other than 3.14.** The other versions have the normal
+  tests. `BRACED_MIRI_MINOR` selects another version for Miri by hand.
+- **Other systems and processors.** The portable code that they would use is tested on the processors above: for `loads` by a
+  variant without SIMD, for `dumps` by Miri. Nothing runs on a big-endian machine, on a BSD, or on an x86-64 processor
+  without SSE4.2, where the import is refused.
+- **The released Rust module under Valgrind.** The default build runs there. The [small build](building.md#small-build) of the
+  wheels has the same code with another build of Rust's standard library; the tests run on it, Valgrind and the fuzzing harness
+  do not.
+- **Data races.** ThreadSanitizer is not used. The GIL protects all shared state; tests with several threads exist, but they
+  can only find a race that happens.
+- **Timing.** Neither module tries to take the same time for all inputs, and nothing measures it.
+- **Code coverage** is not measured.
+- **Reproducible builds.** CI does not build twice and compare. See [building.md](building.md#repeating-a-build).
