@@ -15,10 +15,14 @@ pub type Ptr = *mut Object;
 
 const IMMORTAL: isize = 1 << 40;
 const fn ty(name: &'static CStr, flags: c_ulong, meta: *mut Type) -> Type {
+    sized(name, 0, flags, meta)
+}
+const fn sized(name: &'static CStr, basicsize: usize, flags: c_ulong, meta: *mut Type) -> Type {
     Type {
         ob: Var { ob: Object { refcnt: IMMORTAL, ty: meta }, size: 0 },
         name: name.as_ptr(),
-        to_flags: [null(); 17],
+        basicsize: basicsize as isize,
+        to_flags: [null(); 16],
         flags,
         to_dict: [null(); 11],
         dict: null_mut(),
@@ -59,6 +63,31 @@ types! {
     ListSub(c"L", FLAG_LIST, &raw mut TypeType);
     DictSub(c"M", FLAG_DICT, &raw mut TypeType);
 }
+macro_rules! numpy_types {
+    ($($name:ident($text:literal, $size:ty);)*) => {
+        $(pub static mut $name: Type = sized($text, size_of::<$size>(), 0, &raw mut TypeType);)*
+    };
+}
+numpy_types! {
+    NdArray(c"numpy.ndarray", FullArray);
+    DtypeType(c"numpy.dtype", FullDescr);
+    NpBool(c"numpy.bool", ScalarObject<u8>);
+    NpInt8(c"numpy.int8", ScalarObject<i8>);
+    NpInt64(c"numpy.int64", ScalarObject<i64>);
+    NpUint64(c"numpy.uint64", ScalarObject<u64>);
+    NpFloat16(c"numpy.float16", ScalarObject<u16>);
+    NpFloat32(c"numpy.float32", ScalarObject<f32>);
+    NpFloat64(c"numpy.float64", ScalarObject<f64>);
+    NpDatetime(c"numpy.datetime64", MomentObject);
+    // These are not what their names say. The first makes objects of another type, the next has
+    // values of another kind, the next raises, and the others are too small or made by Python.
+    NpUint8(c"numpy.uint8", ScalarObject<u8>);
+    NpInt32(c"numpy.int32", ScalarObject<i32>);
+    NpInt16(c"numpy.int16", ScalarObject<i16>);
+    NpUint16(c"numpy.uint16", Object);
+}
+pub static mut HeapInt64: Type = sized(c"numpy.int64", size_of::<ScalarObject<i64>>(), FLAG_HEAPTYPE, &raw mut TypeType);
+
 #[cfg(py315)]
 pub static mut PyFrozenDict_Type: Type = ty(c"frozendict", FLAG_DICT, &raw mut TypeType);
 
@@ -78,6 +107,8 @@ thread_local! {
     pub static ON_CACHE: RefCell<Option<Rc<dyn Fn() -> bool>>> = const { RefCell::new(None) };
     /// `_braced.fast_objects`
     pub static FAST: RefCell<Vec<&'static str>> = RefCell::new(vec!["list", "dict", "gc"]);
+    /// Called when a data type has its attribute `str` read.
+    pub static ON_DTYPE: RefCell<Option<Rc<dyn Fn()>>> = const { RefCell::new(None) };
     static ALIVE: RefCell<isize> = const { RefCell::new(0) };
 }
 pub fn alive() -> isize {
@@ -177,6 +208,153 @@ unsafe fn dict_table(entries: &[(Ptr, Ptr)]) -> (*const DictKeys, Vec<(Ptr, Ptr)
         }
         (keys, all)
     }
+}
+
+#[repr(C)]
+struct FullArray {
+    head: ArrayObject,
+    /// Size of the memory at `data`.
+    size: usize,
+}
+#[repr(C)]
+struct FullDescr {
+    head: Descr,
+    text: String,
+}
+
+/// A data type.
+pub unsafe fn descr(text: &str, type_num: c_int) -> Ptr {
+    unsafe {
+        let o = new(size_of::<FullDescr>(), &raw mut DtypeType).cast::<FullDescr>();
+        let byteorder = if text.starts_with('>') { b'>' } else { b'=' };
+        (&raw mut (*o).head.typeobj).write(null_mut());
+        (&raw mut (*o).head.kind).write(text.as_bytes()[1]);
+        (&raw mut (*o).head.ty).write(0);
+        (&raw mut (*o).head.byteorder).write(byteorder);
+        (&raw mut (*o).head.flags).write(0);
+        (&raw mut (*o).head.type_num).write(type_num);
+        (&raw mut (*o).text).write(text.into());
+        o.cast()
+    }
+}
+
+/// Takes over the reference to `descr`. The memory of the elements is exactly as long as `bytes`.
+pub unsafe fn array(shape: &[isize], strides: &[isize], descr: Ptr, bytes: &[u8]) -> Ptr {
+    unsafe {
+        let o = new(size_of::<FullArray>(), &raw mut NdArray);
+        (&raw mut (*o.cast::<ArrayObject>()).base).write(null_mut());
+        (&raw mut (*o.cast::<ArrayObject>()).flags).write(0x507);
+        array_fill(o, shape, strides, descr, bytes);
+        o
+    }
+}
+unsafe fn array_fill(o: Ptr, shape: &[isize], strides: &[isize], descr: Ptr, bytes: &[u8]) {
+    unsafe {
+        let a = o.cast::<ArrayObject>();
+        let data = if bytes.is_empty() {
+            null_mut()
+        } else {
+            let data = alloc(Layout::from_size_align(bytes.len(), 1).unwrap());
+            data.copy_from(bytes.as_ptr(), bytes.len());
+            data
+        };
+        (&raw mut (*a).data).write(data);
+        (&raw mut (*o.cast::<FullArray>()).size).write(bytes.len());
+        (&raw mut (*a).nd).write(shape.len() as c_int);
+        (&raw mut (*a).dimensions).write(Box::leak(shape.to_vec().into_boxed_slice()).as_mut_ptr());
+        (&raw mut (*a).strides).write(Box::leak(strides.to_vec().into_boxed_slice()).as_mut_ptr());
+        (&raw mut (*a).descr).write(descr.cast());
+    }
+}
+unsafe fn array_empty(o: Ptr) {
+    unsafe {
+        let a = o.cast::<ArrayObject>();
+        let (size, nd) = ((*o.cast::<FullArray>()).size, (*a).nd as usize);
+        if size > 0 {
+            dealloc((*a).data.cast_mut(), Layout::from_size_align(size, 1).unwrap());
+        }
+        for p in [(*a).dimensions, (*a).strides] {
+            drop(Box::from_raw(core::ptr::slice_from_raw_parts_mut(p.cast_mut(), nd)));
+        }
+        Py_DecRef((*a).descr.cast());
+    }
+}
+/// Gives an array other contents, freeing the old ones.
+pub unsafe fn array_set(o: Ptr, shape: &[isize], strides: &[isize], descr: Ptr, bytes: &[u8]) {
+    unsafe {
+        array_empty(o);
+        array_fill(o, shape, strides, descr, bytes);
+    }
+}
+pub unsafe fn scalar<T>(value: T, ty: *mut Type) -> Ptr {
+    unsafe {
+        let o = new((*ty).basicsize as usize, ty);
+        (&raw mut (*o.cast::<ScalarObject<T>>()).value).write(value);
+        o
+    }
+}
+pub unsafe fn moment(value: i64, unit: c_int, multiple: c_int) -> Ptr {
+    unsafe {
+        let o = scalar(value, &raw mut NpDatetime).cast::<MomentObject>();
+        (&raw mut (*o).unit).write(unit);
+        (&raw mut (*o).multiple).write(multiple);
+        o.cast()
+    }
+}
+
+/// What NumPy's types make when they are called, for the arguments that braced uses.
+pub unsafe fn call2(f: Ptr, a: Ptr, b: Ptr) -> Ptr {
+    unsafe {
+        let n = (*a.cast::<Long>()).digit[0];
+        let t = f.cast::<Type>();
+        match CStr::from_ptr((*t).name).to_str().unwrap() {
+            "numpy.ndarray" => {
+                assert_eq!(text(b), "M8[25s]");
+                array(&[n as isize], &[8], descr("<M8[25s]", 21), &vec![0; 8 * n as usize])
+            }
+            "numpy.datetime64" => {
+                assert_eq!(text(b), "25s");
+                moment(n as i64, 7, 25)
+            }
+            "numpy.bool" => scalar((n != 0) as u8, t),
+            "numpy.int8" => scalar(n as i8, t),
+            "numpy.int64" => scalar(n as i64, t),
+            "numpy.uint64" => scalar(n as u64, t),
+            "numpy.float16" => scalar(0x54d0u16, t),
+            "numpy.float32" => scalar(n as f32, t),
+            "numpy.float64" => scalar(n as f64, t),
+            "numpy.uint8" => other(),
+            "numpy.int32" => scalar(n as f32, t),
+            _ => raise("TypeError"),
+        }
+    }
+}
+unsafe fn array_struct(o: Ptr) -> Ptr {
+    unsafe {
+        let a = &*o.cast::<ArrayObject>();
+        let interface = Box::into_raw(Box::new(ArrayInterface {
+            two: 2,
+            nd: a.nd,
+            typekind: (*a.descr).kind,
+            itemsize: 8,
+            flags: a.flags | 0x200,
+            shape: a.dimensions,
+            strides: a.strides,
+            data: a.data,
+            descr: null_mut(),
+        }));
+        let end = method(move |_| {
+            drop(Box::from_raw(interface));
+            own(&raw mut _Py_NoneStruct)
+        });
+        instance(&raw mut OtherType, &[("pointer", method(move |_| interface.cast())), ("__del__", end)])
+    }
+}
+fn method(f: impl Fn(Ptr) -> Ptr + 'static) -> Attr {
+    Rc::new(f)
+}
+pub unsafe fn PyCapsule_GetPointer(o: Ptr, _: *const c_char) -> *mut c_void {
+    unsafe { attr(o, "pointer").map_or_else(|| raise("ValueError").cast(), |f| f(null_mut()).cast()) }
 }
 
 /// An object of `size` bytes, aligned to 8, uninitialised except for its head.
@@ -485,6 +663,14 @@ pub unsafe fn Py_DecRef(o: Ptr) {
             } else {
                 NAIVE
             }
+        } else if t == &raw mut NdArray {
+            array_empty(o);
+            size_of::<FullArray>()
+        } else if t == &raw mut DtypeType {
+            core::ptr::drop_in_place(&raw mut (*o.cast::<FullDescr>()).text);
+            size_of::<FullDescr>()
+        } else if CStr::from_ptr((*t).name).to_bytes().starts_with(b"numpy.") {
+            (*t).basicsize as usize
         } else if t == &raw mut ExceptionType {
             let e = o.cast::<Exception>();
             if !(*e).cause.is_null() {
@@ -579,6 +765,18 @@ pub unsafe fn PyObject_HasAttr(o: Ptr, name: Ptr) -> c_int {
 }
 pub unsafe fn call_method(o: Ptr, name: Ptr, a: Ptr) -> Ptr {
     unsafe {
+        match (&raw mut NdArray == (*o).ty, &*text(name)) {
+            (true, "dtype") => return own((*o.cast::<ArrayObject>()).descr.cast()),
+            (true, "__array_struct__") => return array_struct(o),
+            _ => {}
+        }
+        if (*o).ty == &raw mut DtypeType && text(name) == "str" {
+            let r = str(&(*o.cast::<FullDescr>()).text);
+            if let Some(f) = ON_DTYPE.with_borrow(Option::clone) {
+                f();
+            }
+            return r;
+        }
         match attr(o, &text(name)) {
             Some(f) => f(a),
             None => raise("AttributeError"),
