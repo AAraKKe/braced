@@ -129,6 +129,8 @@ fn values() {
         items.extend([float(0.1), float(-1e300), float(f64::NAN), tuple(&[]), tuple(&[int(1), int(2)]), list(&[])]);
         items.extend([none(), &raw mut _Py_TrueStruct, &raw mut _Py_FalseStruct]);
         items.push(dict(&[(str("a"), int(1)), (str("ключ"), list(&[int(3)]))]));
+        let constants = [&raw mut _Py_FalseStruct, &raw mut _Py_TrueStruct, none(), none(), &raw mut _Py_TrueStruct];
+        items.push(dict(&[(str("a"), list(&constants)), (str("b"), list(&[constants.as_slice(), &[int(3)]].concat()))]));
         items.extend(strs.iter().chain([&"日本語 😀\"".to_string()]).map(|s| str_of(s, &raw mut StrSub)));
         items.extend(ints.iter().map(|&v| int_of(v, &raw mut IntSub)));
         items.push(list_of(&[int(1)], &raw mut ListSub));
@@ -141,6 +143,7 @@ fn values() {
         want.push(r#""q\"","0123456789abcde\\","é","naïve café, longer than eight","日本語のテキストです","😀 x""#.into());
         want.push(format!("{ints},0.1,-1e+300,null,[],[1,2],[],null,true,false"));
         want.push(r#"{"a":1,"ключ":[3]}"#.into());
+        want.push(r#"{"a":[false,true,null,null,true],"b":[false,true,null,null,true,3]}"#.into());
         want.extend(strs.iter().map(|s| format!("{s:?}")));
         want.push(format!(r#""日本語 😀\"",{ints},[1],{{"k":null}}"#));
         let want = format!("[{}]", want.join(","));

@@ -491,7 +491,7 @@ def test_lists_of_constants_at_the_end_of_the_output():
     """Every item checks the space for itself."""
     for n in range(16000, 16800, 7):
         row = [False, None, True] * 100
-        assert dumps(["x" * n, row]) == b'["' + b"x" * n + b'",[' + b",".join([b"false,null,true"] * 100) + b"]]"
+        assert dumps({"x" * n: row}) == b'{"' + b"x" * n + b'":[' + b",".join([b"false,null,true"] * 100) + b"]}"
 
 
 def test_lists_of_constants_at_the_depth_limit():
