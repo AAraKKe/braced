@@ -363,6 +363,7 @@ PyObject *br_parse(const uint8_t *begin, size_t len, int credit, br_err *err, si
     PyObject **sp_end = stack + STACK_INLINE;
     size_t depth = 0;
     PyObject *v = NULL;
+    int small_int; /* set by PARSE_NUMBER */
     const uint8_t *p = begin;
     const uint8_t *lim = begin + len;
     br_key_entry *ke = &br_keys[BR_KEY_SLOTS];
@@ -461,7 +462,7 @@ PyObject *br_parse(const uint8_t *begin, size_t len, int credit, br_err *err, si
         if (BR_UNLIKELY(v == NULL)) goto fail;                                         \
     } while (0)
 #define PARSE_NUMBER() do {                                                            \
-        v = br_number(c, p, &p);                                                       \
+        v = br_number(c, p, &p, &small_int);                                           \
         if (BR_UNLIKELY(v == NULL)) goto fail;                                         \
     } while (0)
 #define PARSE_OTHER(cls)                                                               \
@@ -567,9 +568,8 @@ list_item: /* p at the first byte of an element, BR_MARGIN readable */
     {
         const uint8_t cls = value_class[*p];
         if (cls == C_NUMBER) {
-            const uint8_t *const first = p;
             PARSE_NUMBER();
-            if (c->row_credit > 0 && p - first <= 3 && *p == ',' && BR_LIKELY(sp != sp_end)) {
+            if (small_int && c->row_credit > 0 && *p == ',' && BR_LIKELY(sp != sp_end)) {
                 *sp++ = v;
                 const br_row r = small_ints(p, lim, sp, sp_end);
                 c->row_credit -= r.sp - sp < 4;
