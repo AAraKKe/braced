@@ -90,9 +90,15 @@ collector handles that order faster.) On an error all references are released in
 
 ### Numbers and strings
 
-Floats use the Eisel-Lemire algorithm, with code derived from fast_float; the cases it cannot decide go to CPython's own conversion. Integers
-outside the range of 64 bits become the nearest float. Strings must be valid UTF-8, and lone surrogate
-escapes are rejected.
+Floats use the Eisel-Lemire algorithm, with code derived from fast_float. It takes the first 19 digits; where
+later ones decide, the number is compared exactly with the midpoint of two neighbouring floats. Integers outside
+the range of 64 bits become the nearest float.
+
+Other code in the process may have set the processor to another rounding mode, or to treat subnormal numbers as zero. The results of
+`loads` and `dumps` do not depend on that: they come from integer arithmetic, or from operations that give the right result in every
+mode. The one exception is a division for short numbers on Arm, which is used only if the processor rounds to nearest.
+
+Strings must be valid UTF-8, and lone surrogate escapes are rejected.
 
 ### Caches
 
