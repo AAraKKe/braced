@@ -87,6 +87,7 @@ static void big_mul_add(big *b, uint64_t f, uint64_t c)
         b->w[i] = lo;
         c = hi + (lo < c);
     }
+    BR_CHECK(c == 0 || b->n < BIG_WORDS);
     if (c != 0 && b->n < BIG_WORDS) {
         b->w[b->n++] = c;
     }

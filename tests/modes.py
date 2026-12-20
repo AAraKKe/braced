@@ -7,10 +7,12 @@ which on x86-64 and Linux also sets a unit that nothing here uses. For child pro
 
 import contextlib
 import ctypes
+import math
 import os
 import platform
 import subprocess
 import sys
+from fractions import Fraction
 
 ARM = platform.machine().lower() in ("arm64", "aarch64")
 KNOWN = sys.platform in ("darwin", "linux", "win32") and (ARM or platform.machine().lower() in ("x86_64", "amd64"))
@@ -55,12 +57,24 @@ elif KNOWN:
 
 
 SMALL, LARGE = 5e-324, 1.5 * 2.0**1022  # names, because Python computes with literals when it compiles
+QUOTIENTS = (1.0, 3.0), (-1.0, 3.0), (1.0, 10.0), (-1.0, 10.0)  # rounded to nearest: toward zero, away from it
 
 
 def results():
     """Of quotients that are rounded; of one that is subnormal; of a product with a subnormal operand."""
-    return [(x / y).hex() for x, y in ((1.0, 3.0), (-1.0, 3.0), (1.0, 10.0), (-1.0, 10.0))], (
-        1 / LARGE == 0, SMALL * 4.0 == 0)
+    return [x / y for x, y in QUOTIENTS], (1 / LARGE == 0, SMALL * 4.0 == 0)
+
+
+def rounded(name):
+    """The quotients as the mode should round them, computed in the usual mode."""
+    out = []
+    for x, y in QUOTIENTS:
+        exact = Fraction(x) / Fraction(y)
+        below = x / y if Fraction(x / y) < exact else math.nextafter(x / y, -math.inf)
+        above = math.nextafter(below, math.inf)
+        up = "up" in name or (name == "toward zero" and exact < 0)
+        out.append(above if up else below if "down" in name or name == "toward zero" else x / y)
+    return out
 
 
 @contextlib.contextmanager
@@ -68,8 +82,8 @@ def mode(name):
     """Fails if the mode has no effect, because then the test tests nothing, and if the code inside changes it."""
     bits = MODES[name]
     put(0)  # whatever a library may have set
-    usual = results()
-    assert usual[1] == (False, False)
+    usual, want = results(), rounded(name)
+    assert usual[1] == (False, False) and (want != usual[0]) == (bits & ~FLUSH != 0)
     put(bits)
     try:
         now = results()
@@ -77,7 +91,7 @@ def mode(name):
         after = get()
     finally:
         put(0)
-    assert (now[0] != usual[0]) == (bits & ~FLUSH != 0) and now[1] == (bits & FLUSH != 0,) * 2, name
+    assert now[0] == want and now[1] == (bits & FLUSH != 0,) * 2, (name, now, want)
     assert after == bits, name
 
 

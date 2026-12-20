@@ -120,7 +120,6 @@ Other code in the process may have set the processor to another rounding mode, o
 mode. The one exception is a division for short numbers on Arm, which is used only if the processor rounds to nearest.
 
 Strings must be valid UTF-8, and lone surrogate escapes are rejected.
-Strings must be valid UTF-8, and lone surrogate escapes are rejected.
 
 ### Caches
 
