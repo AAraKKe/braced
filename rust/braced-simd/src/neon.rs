@@ -98,6 +98,16 @@ impl U8x16 {
     pub fn lookup(self, idx: Self) -> Self {
         Self(neon!(vqtbl1q_u8(self.0, idx.0)))
     }
+    /// `out[i] = self[idx[i]]`, 0 where `idx[i] >= 128`. Nothing is said about 16..128.
+    #[inline(always)]
+    pub fn lookup_high(self, idx: Self) -> Self {
+        self.lookup(idx)
+    }
+    /// The number of lanes up to the last one that is not 0, at least 1.
+    #[inline(always)]
+    pub fn length(self) -> usize {
+        16 - ((self.nonzero().nibbles() | 1).leading_zeros() as usize >> 2)
+    }
     /// `out[i] = (self ++ b)[idx[i]]`, 0 where `idx[i] >= 32`.
     #[inline(always)]
     pub fn lookup2(self, b: Self, idx: Self) -> Self {

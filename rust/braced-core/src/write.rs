@@ -302,10 +302,7 @@ impl<'b, H: Host> Sink<'b, H> {
                 *p = pre;
                 1 + float(t, v)
             }),
-            Value::Float(v) => token!(out, free, 1 + MAX_FLOAT, |t| {
-                t[0] = pre;
-                put_float(t, 1, v)
-            }),
+            Value::Float(v) => token!(out, free, 1 + MAX_FLOAT, |t| put_float(t, pre, v)),
             Value::Empty(text) => {
                 if self.depth >= MAX_DEPTH {
                     return self.fail(Error::Depth);

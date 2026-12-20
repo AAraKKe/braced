@@ -65,6 +65,14 @@ impl U8x16 {
         Self(idx.0.map(|i| self.0.get(i as usize).copied().unwrap_or(0)))
     }
     #[inline(always)]
+    pub fn lookup_high(self, idx: Self) -> Self {
+        self.lookup(idx)
+    }
+    #[inline(always)]
+    pub fn length(self) -> usize {
+        self.0.iter().rposition(|&b| b != 0).unwrap_or(0) + 1
+    }
+    #[inline(always)]
     pub fn lookup2(self, b: Self, idx: Self) -> Self {
         Self(idx.0.map(|i| match i {
             0..16 => self.0[i as usize],
