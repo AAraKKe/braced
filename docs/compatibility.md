@@ -139,9 +139,11 @@ NumPy is not a dependency. braced never imports it, and recognizes its types whe
 |---|---|
 | NumPy integers | `OPT_STRICT_INTEGER` applies to them, in arrays as well |
 | NumPy arrays | their dimensions count towards the nesting limit; the size of those without elements is limited; error messages say what is not supported |
-| UTF-8 forms of strings | not stored unless requested, see above |
-| Names | `__module__`, `repr()` and the error text about `Fragment` say `braced` |
-| `Fragment` | an ordinary class with a read-only attribute `contents`, not a kind of tuple |
+| UTF-8 forms of strings | not stored by `dumps` unless requested, see above. `loads` of a `str` that is not ASCII stores the form in it, as [CPython does](architecture.md#input) |
+| Names | `repr()` and the error text about `Fragment` say `braced`, and `__module__` begins with it |
+| `Fragment` | has a read-only attribute `contents`; the type annotations do not call it a tuple |
+| `JSONEncodeError` | a class of its own, derived from `TypeError`. In orjson it is another name for `TypeError`, so an `except` clause with it catches more there |
+| Input of `loads` | subclasses of `bytes` and other objects with a contiguous buffer are accepted as well |
 | Options | `OPT_CACHE_UTF8` exists only in braced; orjson does not know its value |
 
 ### Details that braced defines

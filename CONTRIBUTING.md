@@ -5,8 +5,8 @@ Bug reports and pull requests are welcome. **Do not report security problems in 
 counts as a security problem.
 
 Useful reading: [docs/architecture.md](docs/architecture.md) for the structure,
-[docs/security.md](docs/security.md) for the rules the code has to keep, [docs/building.md](docs/building.md) for all
-build switches.
+[docs/security.md](docs/security.md) for the rules the code has to keep, [docs/verification.md](docs/verification.md) for what
+each test can find, [docs/building.md](docs/building.md) for all build switches.
 
 ## Set up
 
@@ -144,6 +144,8 @@ For every change:
 ### `dumps` (`rust/`)
 
 - No `unsafe` in `braced-core`; the compiler rejects it.
+- After a change to `unsafe` code, a `SAFETY` comment or the use of CPython's structures, also in C, run
+  `python tools/inventory.py`. It updates [docs/inventory.md](docs/inventory.md), and a test fails without that.
 - New `unsafe` code elsewhere only where there is no safe way, with a `SAFETY` comment that names the invariant it relies on.
   Run `python rust/tools/count_unsafe.py` (it needs [`ast-grep`](https://ast-grep.github.io)) and state the difference in the pull request.
 - Everything in the `Host` trait that can run Python code, releasing a reference included, takes `&mut self`. In `braced-py`

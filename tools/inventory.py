@@ -1,0 +1,387 @@
+"""Write the tables of docs/inventory.md: all `unsafe` code in Rust with what it relies on, and every use of
+what CPython does not guarantee. They are read from the source, so they cannot be incomplete unnoticed.
+
+    python tools/inventory.py           writes the tables
+    python tools/inventory.py --check   exit status 1 if they are not up to date; tests/test_inventory.py does this
+
+Besides, it is an error if
+  - an `unsafe` block or `unsafe impl` has no comment of its own that begins with SAFETY,
+  - a method of `Gil` that takes `&mut self` uses `unsafe` without a call of `settle` before, and is not in NO_SETTLE,
+  - the C code uses a member of a private structure or a private function that is not described below.
+"""
+import bisect
+import re
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+DOCUMENT = ROOT / "docs" / "inventory.md"
+CRATES = ("braced-core", "braced-tables", "braced-simd", "braced-py")
+TEST_FILES = ("fake_sys.rs", "tests.rs")
+MACROS = {"neon.rs": "neon", "sse.rs": "sse"}       # each has one block, and a macro of this name around it
+
+# Methods of `Gil` that use `unsafe` without `settle` in front of it.
+NO_SETTLE = {
+    "settle_all": "is the part of `settle` that takes the references",
+    "give_back": "gives back a reference that is not the last one; `settle` comes before the one that may be",
+    "enter_recursive": "`settle` only before 3.12, where the failure can start the garbage collector; later it runs no Python code",
+    "leave_recursive": "changes a counter",
+}
+
+ATTRIBUTES = {
+    "link_section": "Puts a constant table into a section for constants",
+    "no_mangle": "Gives the function the name by which CPython looks for it",
+}
+
+# Members that fastobj.c uses: structure, CPython's header, feature, members, what for.
+STRUCTURES = (
+    ("PyListObject", "cpython/listobject.h", "`list`", "ob_item allocated", "to give a new list its items"),
+    ("PyDictObject", "cpython/dictobject.h", "`dict`", "ma_keys ma_values ma_used", "to give a new dict its keys and values"),
+    ("PyDictKeysObject", "internal/pycore_dict.h", "`dict`",
+     "dk_refcnt dk_version dk_kind dk_log2_size dk_log2_index_bytes dk_nentries dk_usable",
+     "to copy the key table that CPython made for a sequence of keys, and share or copy it again for each dict"),
+    ("PyDictUnicodeEntry", "internal/pycore_dict.h", "`dict`", "me_key me_value", "the entries of these tables"),
+    ("PyDictValues", "internal/pycore_dict.h", "`dict`, 3.13 and later", "capacity size embedded valid values",
+     "the values of a dict that shares its key table, and the order of insertion behind them"),
+    ("PyInterpreterState", "internal/pycore_interp.h; from 3.14 pycore_interp_structs.h", "`gc`", "gc", "to find the state of the collector"),
+    ("struct _gc_runtime_state", "internal/pycore_gc.h; from 3.14 pycore_interp_structs.h", "`gc`", "generations enabled collecting",
+     "whether a collection is due and may run"),
+    ("struct gc_generation", "internal/pycore_gc.h; from 3.14 pycore_interp_structs.h", "`gc`", "head threshold count", "the same, and the lists of containers"),
+    ("PyTypeObject", "cpython/object.h", "`list`, `dict`", "tp_basicsize", "self-test: the size of the structures"),
+)
+OWN_MEMBERS = {"keys", "n", "size", "name", "why", "first", "last"}      # of structures that fastobj.c or fastobj.h defines
+C_FILES = ("csrc/common/*.[ch]", "csrc/loads/*.[ch]")
+# Names with a leading underscore that the C code uses: kind, versions, what for.
+PRIVATE_C = {
+    "_PyDict_NewPresized": ("exported function", "3.10 to 3.15", "a dict with room for its items"),
+    "_PyDict_SetItem_Take2": ("exported function", "3.14, 3.15", "`PyDict_SetItem` that takes over both references"),
+    "_PyGCHead_NEXT": ("inline function or macro", "as `gc` below", "the lists of the garbage collector"),
+    "_PyGCHead_PREV": ("inline function or macro", "as `gc` below", "the same"),
+    "_PyGCHead_SET_NEXT": ("inline function or macro", "as `gc` below", "the same"),
+    "_PyGCHead_SET_PREV": ("inline function or macro", "as `gc` below", "the same"),
+}
+# The same for `dumps`, from sys.rs.
+PRIVATE_RUST = {
+    "_Py_NoneStruct": ("exported object", "all", "`None`; `Py_None` is a macro for its address"),
+    "_Py_TrueStruct": ("exported object", "all", "`True`; `Py_True` is a macro for its address"),
+    "_PyBytes_Resize": ("exported function, documented", "all", "cuts the `bytes` object of the output to its final size"),
+}
+
+
+class Problem(Exception):
+    pass
+
+
+def read(path):
+    return path.read_text(encoding="utf-8")
+
+
+def source_files():
+    for crate in CRATES:
+        for path in sorted((ROOT / "rust" / crate / "src").rglob("*.rs")):
+            if path.name not in TEST_FILES:
+                yield path
+
+
+def blank(text):
+    """`text` with comments and the contents of literals replaced by spaces, all else in place."""
+    literal = (r"//[^\n]*|/\*.*?\*/|\bb?r(#*)\".*?\"\1|\b[bc]?\"(?:\\.|[^\"\\])*\"|\"(?:\\.|[^\"\\])*\""
+               r"|\bb'(?:\\.[^']*|[^\\'])'|'(?:\\.[^']*|[^\\'])'")
+    return re.sub(literal, lambda m: re.sub(r"[^\n]", " ", m[0]), text, flags=re.S)
+
+
+def without_tests(code):
+    """Blanks modules that are only compiled for tests."""
+    for m in reversed(list(re.finditer(r"#\[cfg\(test\)\]\s*(?:pub )?mod \w+ \{", code))):
+        end = closing(code, m.end() - 1)
+        code = code[:m.start()] + re.sub(r"[^\n]", " ", code[m.start():end]) + code[end:]
+    return code
+
+
+def closing(code, at):
+    """Position behind the bracket that closes the one at `at`."""
+    pairs = {"{": "}", "(": ")", "[": "]"}
+    depth, opening, close = 0, code[at], pairs[code[at]]
+    for i in range(at, len(code)):
+        depth += (code[i] == opening) - (code[i] == close)
+        if depth == 0:
+            return i + 1
+    raise Problem("a bracket without its counterpart")
+
+
+def scopes(code):
+    """[(start, end, kind, name)] of every function, `impl` and macro with a body."""
+    out = []
+    for m in re.finditer(r"\bfn (\w+)|^(?:unsafe )?impl\b([^{;]*)|\bmacro_rules! (\w+)", code, re.M):
+        kind, name = ("fn", m[1]) if m[1] else ("impl", m[2]) if m[2] is not None else ("macro", m[3])
+        depth = 0
+        for i in range(m.end(), len(code)):
+            c = code[i]
+            depth += (c in "([") - (c in ")]")
+            if depth == 0 and c == ";":
+                break       # a declaration
+            if depth == 0 and c == "{":
+                out.append((m.start(), closing(code, i), kind, name))
+                break
+    return out
+
+
+def subject(header):
+    """The type that an `impl` is about, without its parameters."""
+    header = re.sub(r"\bwhere\b.*", "", header, flags=re.S)
+    header = header.split(" for ")[-1] if " for " in header else re.sub(r"^\s*<(?:[^<>]|<[^<>]*>)*>", "", header)
+    return re.sub(r"<.*", lambda m: "" if "Any" not in m[0] and "host::" not in m[0] and "Int" not in m[0] else m[0], header, flags=re.S).strip()
+
+
+def place(all_scopes, at):
+    """`Type::function` around a position."""
+    around = [s for s in all_scopes if s[0] <= at < s[1]]
+    names = [s[3] for s in around if s[2] == "fn"]
+    types = [subject(s[3]) for s in around if s[2] == "impl"]
+    macros = [s[3] + "!" for s in around if s[2] == "macro"]
+    if not names:
+        return macros[-1] if macros else "(module)"
+    return (types[-1] + "::" if types else "") + " in ".join(reversed(names))
+
+
+def comment(text, start, end, word):
+    """The last comment in this part that has `word`, from there on, as one line."""
+    lines = text[start:end].split("\n")
+    first = next((i for i in reversed(range(len(lines))) if re.match(rf"\s*//[/!]?\s*(# )?{word}\b", lines[i])), None)
+    if first is None:
+        return None
+    out = []
+    for line in lines[first:]:
+        m = re.match(r"\s*//[/!]?\s?(.*)", line)
+        if not m:
+            break
+        out.append(m[1].strip())
+    said = re.sub(rf"^(# )?{word}:?\s*", "", " ".join(out)).strip()
+    return said[:1].upper() + said[1:]
+
+
+def unsafe_code(path):
+    """{"block": [...], "fn": [...], "impl": [...], "extern": [...], "attribute": [...]}, with places and what they rely on."""
+    text = read(path)
+    code = without_tests(blank(text))
+    all_scopes = scopes(code)
+    starts = [0] + [m.end() for m in re.finditer("\n", text)]
+    out = {"block": [], "fn": [], "impl": [], "extern": [], "attribute": []}
+    last = 0
+    for m in re.finditer(r"\bunsafe\b\s*(\{|\(|impl\b|extern\s+(?:\"C\"|\"system\"|\s)*\s*(fn\s+\w+|fn\b|\{)|fn\s+\w+|fn\b)?", code):
+        what, at = m[1] or "", m.start()
+        line = bisect.bisect_right(starts, at)
+        where = f"{path.relative_to(ROOT)}:{line}"
+        if what == "{" or what == "impl":
+            kind = "block" if what == "{" else "impl"
+            said = comment(text, last, at, "SAFETY")
+            if not said:
+                raise Problem(f"{where}: `unsafe` without a SAFETY comment of its own")
+            if kind == "impl":
+                said = (code[at:code.index("{", at)].strip(), said)
+                out[kind].append(said)
+            else:
+                out[kind].append((place(all_scopes, at), said))
+            last = at
+        elif what == "(":
+            out["attribute"].append(text[at:closing(code, m.end() - 1)])
+        elif re.search(r"\bfn\s+\w+$", what):
+            name = re.search(r"\w+$", what)[0]
+            # the documentation is right in front of the function and its attributes
+            before = text[:starts[line - 1]].rstrip().split("\n")
+            n = 0
+            while n < len(before) and re.match(r"\s*(///|#\[)", before[-1 - n]):
+                n += 1
+            doc = "\n".join(l for l in before[len(before) - n:] if "///" in l)
+            # inside of its own body it would be named twice
+            around = place(all_scopes, at) if not any(s[0] - 25 <= at < s[0] for s in all_scopes if s[3] == name) else None
+            owner = [subject(s[3]) for s in all_scopes if s[2] == "impl" and s[0] <= at < s[1]]
+            full = (owner[-1] + "::" if owner else "") + name
+            if around and around != "(module)" and not around.endswith("::" + name) and around != name:
+                full = f"{name} in {around}"
+            out["fn"].append((full, comment(doc, 0, len(doc), "Safety")))
+        elif what.endswith("{"):
+            body = code[m.end():closing(code, m.end() - 1)]
+            out["extern"].append((place(all_scopes, at), re.findall(r"\bfn (\w+)|\bstatic (?:mut )?(\w+)", body)))
+        elif "fn" not in what:
+            raise Problem(f"{where}: an `unsafe` that tools/inventory.py does not know")
+        # else: the type of a function pointer
+    return out
+
+
+def check_settle(path):
+    """Rule 3 of AGENTS.md, the part that the compiler does not check."""
+    text = read(path)
+    code = without_tests(blank(text))
+    exempt = set()
+    for start, end, kind, header in scopes(code):
+        if kind != "impl" or subject(header) != "Gil":
+            continue
+        for s, e, k, name in scopes(code[start:end]):
+            body = code[start:end][s:e]
+            if k != "fn" or not re.search(r"&mut self\b", body.split("{", 1)[0]) or "unsafe {" not in body:
+                continue
+            settled = body.find("self.settle()")
+            # a call inside of a condition does not count
+            top = settled >= 0 and body[:settled].count("{") - body[:settled].count("}") == 1
+            if not top or settled > body.index("unsafe {"):
+                exempt.add(name)
+    return exempt
+
+
+def count_uses(text, macro):
+    return len(re.findall(rf"\b{macro}!\(", blank(text)))
+
+
+def cell(s):
+    return s.replace("|", "\\|") if s else ""
+
+
+def table(head, rows, right=()):
+    line = ["--:" if i in right else "---" for i in range(len(head))]
+    return "\n".join("| " + " | ".join(r) + " |" for r in (head, line, *rows))
+
+
+def link(path):
+    name = path.relative_to(ROOT / "rust").as_posix().replace("/src/", "/")
+    return f"[`{name}`](../{path.relative_to(ROOT).as_posix()})"
+
+
+def rust_section():
+    found = {path: unsafe_code(path) for path in source_files()}
+    exempt = set()
+    for path in found:
+        if "braced-py" in path.parts:
+            exempt |= check_settle(path)
+    if exempt != set(NO_SETTLE):
+        raise Problem(f"methods of `Gil` without `settle`: {sorted(exempt)}, described: {sorted(NO_SETTLE)}")
+
+    rows, none, sums = [], [], [0] * 4
+    for path, u in found.items():
+        blocks = len(u["block"])
+        if path.name in MACROS:
+            blocks += count_uses(read(path), MACROS[path.name]) - 1      # not the one in the definition
+        numbers = [blocks, len(u["fn"]), len(u["impl"]), len(u["attribute"])]
+        if not any(numbers) and not u["extern"]:
+            none.append(path)
+            continue
+        sums = [a + b for a, b in zip(sums, numbers)]
+        rows.append([link(path), *map(str, numbers)])
+    rows.append(["Total", *map(str, sums)])
+    parts = [table(["File", "Blocks", "`unsafe fn`", "`unsafe impl`", "Attributes"], rows, (1, 2, 3, 4)),
+             "Files without any: " + ", ".join(link(p) for p in none) + "."]
+    for path, u in found.items():
+        items = []
+        for where, said in u["block"]:
+            if where.endswith("!"):
+                where = f"{where}` (the macro, {count_uses(read(path), where[:-1])} uses)"
+            else:
+                where += "`"
+            items.append([f"`{where}", "block", cell(said)])
+        items += [[f"`{cell(what)}`", "`impl`", cell(said)] for what, said in u["impl"]]
+        items += [[f"`{name}`", "`fn`", cell(said or "Not stated: only CPython calls it")] for name, said in u["fn"]]
+        items += [[f"`{what}`", "attribute", ATTRIBUTES[what[7:].split(" ")[0].rstrip(")")]] for what in u["attribute"]]
+        for where, names in u["extern"]:
+            if path.name == "sys.rs":
+                said = f"Declares {len(names)} functions and objects of CPython; `build.rs` has the C compiler compare them with `Python.h`"
+            else:
+                said = "Declares " + (", ".join(f"`{a or b}`" for a, b in names) or "nothing, and links a library")
+            items.append([f"`{where}`", "`extern`", said])
+        if items:
+            parts.append(f"#### {link(path)}\n\n" + table(["Where", "What", "Relies on"], items))
+    parts.append("#### Methods of `Gil` that do not call `settle` first\n\n"
+                 + table(["Method", "Why"], [[f"`{k}`", v] for k, v in NO_SETTLE.items()]))
+    return "\n\n".join(parts)
+
+
+def c_code(path):
+    """Without comments and literals, but with the names in #include."""
+    return re.sub(r"/\*.*?\*/|//[^\n]*|(?<!include )\"(?:\\.|[^\"\\\n])*\"", " ", read(path), flags=re.S)
+
+
+def cpython_section():
+    files = [p for pattern in C_FILES for p in sorted(ROOT.glob(pattern))]
+    fastobj = ROOT / "csrc/loads/fastobj.c"
+    # Private names: where are they used?
+    used = {}
+    for path in files:
+        code = c_code(path)
+        for name in re.findall(r"\b_Py[A-Z]\w+", code):
+            used.setdefault(name, set()).add(path)
+        if path != fastobj and re.search(r"internal/pycore_\w+\.h\"\s*$|Py_BUILD_CORE", re.sub(r"__has_include\([^)]*\)", "", code), re.M):
+            raise Problem(f"{path.relative_to(ROOT)} uses CPython's internal headers")
+        if path != fastobj and (m := re.search(r"\b(dk_|me_|ma_)\w+", code)):
+            raise Problem(f"{path.relative_to(ROOT)} uses {m[0]}")
+    if set(used) != set(PRIVATE_C):
+        raise Problem(f"private names in the C code: {sorted(used)}, described: {sorted(PRIVATE_C)}")
+    code = c_code(fastobj)
+    members = set(re.findall(r"(?:->|[\w\])]\.)([a-z_]\w*)", re.sub(r"#\s*include.*", "", code))) - OWN_MEMBERS
+    known = {m for row in STRUCTURES for m in row[3].split()} - OWN_MEMBERS
+    if members != known:
+        raise Problem(f"members in fastobj.c: not described {sorted(members - known)}, not used {sorted(known - members)}")
+    sys_rs = blank(read(ROOT / "rust/braced-py/src/sys.rs"))
+    private = {a or b for a, b in re.findall(r"\bfn (_Py\w+)|\bstatic mut (_Py\w+)", sys_rs)}
+    if private != set(PRIVATE_RUST):
+        raise Problem(f"private names in sys.rs: {sorted(private)}, described: {sorted(PRIVATE_RUST)}")
+
+    def where(name):
+        return ", ".join(f"[`{p.name}`](../{p.relative_to(ROOT).as_posix()})" for p in sorted(used[name]))
+    names = [[f"`{k}`", kind, versions, f"`loads`, {where(k)}", what] for k, (kind, versions, what) in PRIVATE_C.items()]
+    sys_link = "[`sys.rs`](../rust/braced-py/src/sys.rs)"
+    names += [[f"`{k}`", kind, versions, f"`dumps`, {sys_link}", what] for k, (kind, versions, what) in PRIVATE_RUST.items()]
+
+    # What build.rs compares with the headers: {structure: [members]}, other constants
+    build = read(ROOT / "rust/braced-py/build.rs")
+    constants = re.findall(r'^    \("(\w+)", "(.+)"\),$', build, re.M)
+    structures, other = {}, []
+    for _, c in constants:
+        if m := re.fullmatch(r"offsetof\((\w+), (\w+)\)", c):
+            structures.setdefault(m[1], []).append(m[2])
+        elif m := re.fullmatch(r"sizeof\((Py\w+)\)", c):
+            structures.setdefault(m[1], []).append("")
+        else:
+            other.append(c)
+    real = {"LONG_DIGIT_FIELD": "ob_digit", "LONG_TAG_FIELD": "lv_tag"}
+    layout = []
+    for name, fields in structures.items():
+        size = "yes" if "" in fields else ""
+        layout.append([f"`{name}`", ", ".join(f"`{real.get(f, f)}`" for f in fields if f), size])
+    releases = re.findall(r"\{0x[0-9A-F]+, 0x[0-9A-F]+\},\s*/\* (.+?) \*/", read(ROOT / "csrc/loads/fastobj.h"))
+    windows, everywhere = [r for r in releases if " to " not in r and "," not in r], [r for r in releases if " to " in r or "," in r]
+    written = [[f"`{name}`", re.sub(r"[\w/]+\.h", r"`\g<0>`", header), feature,
+                ", ".join(f"`{m}`" for m in members.split()), what] for name, header, feature, members, what in STRUCTURES]
+    return {
+        "structures": table(["Structure", "Header", "Feature", "Members", "For"], written),
+        "names": table(["Name", "Kind", "CPython", "Used by", "For"], names),
+        "releases": f"- on all systems: {'; '.join(everywhere)}\n- on Windows also: {'; '.join(windows)}",
+        "layouts": table(["Structure", "Offsets compared", "Size compared"], layout)
+        + "\n\nBesides structures, these values are compared: " + ", ".join(f"`{cell(c)}`" for c in other) + ".",
+    }
+
+
+def render(old):
+    sections = {"unsafe": rust_section(), **cpython_section()}
+    for name, text in sections.items():
+        old, n = re.subn(rf"(<!-- {name}:start -->\n).*?(<!-- {name}:end -->)", lambda m: m[1] + text + "\n" + m[2], old, flags=re.S)
+        if n != 1:
+            raise Problem(f"{DOCUMENT.name}: {n} places for {name}")
+    return old
+
+
+def main():
+    if sys.argv[1:] not in ([], ["--check"]):
+        sys.exit(__doc__)
+    old = read(DOCUMENT)
+    try:
+        new = render(old)
+    except Problem as e:
+        sys.exit(f"tools/inventory.py: {e}")
+    if sys.argv[1:]:
+        if new != old:
+            sys.exit("docs/inventory.md does not match the source: run python tools/inventory.py")
+    else:
+        DOCUMENT.write_text(new, encoding="utf-8", newline="\n")
+
+
+if __name__ == "__main__":
+    main()

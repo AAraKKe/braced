@@ -108,7 +108,7 @@ arguments from `CL` instead of `CFLAGS`.
 | Definition | Effect |
 |---|---|
 | `BRACED_NO_FAST_OBJECTS` | leaves out the direct construction of lists and dicts ([fast objects](architecture.md#fast-objects)) |
-| `BRACED_NO_SIMD` | portable C instead of NEON |
+| `BRACED_NO_SIMD` | portable C instead of NEON or SSE2 |
 | `BRACED_TEST_HASH=0` | for tests: all cached strings share one slot |
 
 `setup.py` sets `BRACED_VERSION`, from `pyproject.toml`, and `BRACED_NO_DUMPS` when the C `dumps` is not built.
@@ -199,6 +199,49 @@ structures that it does not cover. After the build,
 - [`tools/check_wheel.py`](../tools/check_wheel.py) checks its contents.
 
 On musl, the functions that unwind a Rust panic are linked statically, so that the wheel needs no `libgcc_s`.
+
+### What is in a wheel
+
+| File | |
+|---|---|
+| `braced/__init__.py`, `braced/__init__.pyi`, `braced/py.typed` | exports and type annotations |
+| `braced/_braced.*` | the C module, without the C `dumps` |
+| `braced/_dumps_rs.*` | the Rust module |
+| `braced-*.dist-info/` | metadata, `LICENSE` and `THIRD-PARTY-NOTICES.md` |
+
+`check_wheel.py` refuses any other file in the package, a missing one, a C module that contains the C `dumps` or another version
+number, a path of the build machine in a module, a Linux wheel without a manylinux or musllinux tag, and for Windows a library that
+does not come with Python or the system.
+
+### Compiler options
+
+| | C module | Rust module |
+|---|---|---|
+| Defined in | [`setup.py`](../setup.py) | [`rust/Cargo.toml`](../rust/Cargo.toml), [`rust/build.py`](../rust/build.py), `setup.py` |
+| Optimization | `-O3 -flto` | `opt-level = 3`, link-time optimization over all crates, one codegen unit |
+| Processor | the baseline of the platform, on x86-64 at least SSE2 | on x86-64 `-Ctarget-cpu=x86-64-v2`, otherwise the baseline |
+| Semantics | `-std=c11 -fno-strict-aliasing` | panics unwind, and become a `SystemError` |
+| Visible names | only the init function (`-fvisibility=hidden`) | only the init function |
+| Debug information | none (`-g0`), on Linux no symbol table | none, stripped |
+| Linux linker | `-z relro -z now` | the defaults of `rustc` |
+
+To these, setuptools adds the options that Python itself was compiled with, and `CFLAGS`. On Windows the C options have the form
+that clang-cl takes. `_braced` checks for SSE4.2 and POPCNT at import, before the Rust module is loaded, and raises `ImportError`
+without them.
+
+### Repeating a build
+
+To build a module again from the same source, use the same of each of these:
+
+| | Where it is stated |
+|---|---|
+| Rust | pinned for the released wheels in `pyproject.toml`; in the Linux images, [`install_rust.sh`](../tools/ci/install_rust.sh) checks rustup's installer against a SHA-256 sum |
+| cibuildwheel | pinned to a commit in [`wheels.yml`](../.github/workflows/wheels.yml); its version determines the Linux images and the Python releases |
+| C compiler | not pinned by braced: the one in the Linux image, or on GitHub's macOS and Windows machines |
+| `setuptools` | not pinned; `pyproject.toml` has a lower limit |
+
+Paths of the build machine are removed from the Rust module (`--remap-path-prefix`), and on Windows `/Brepro` leaves out the time
+stamp. Whether two builds give identical files is not tested.
 
 ## CPython releases
 

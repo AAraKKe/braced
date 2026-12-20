@@ -1,7 +1,8 @@
 # Architecture
 
 How braced is built and why. For the security view of the same design see [security.md](security.md);
-for the build itself see [building.md](building.md).
+for the build itself see [building.md](building.md). [verification.md](verification.md) says how all of this is checked, and
+[provenance.md](provenance.md) where the algorithms come from.
 
 ## Overview
 
@@ -44,6 +45,11 @@ State is released when the interpreter ends, so a program that embeds Python can
 again ([`tests/test_loads_reinit.py`](../tests/test_loads_reinit.py),
 [`tests/test_dumps_rs_interpreters.py`](../tests/test_dumps_rs_interpreters.py)).
 
+At import, `_braced` first refuses a subinterpreter, then an x86-64 processor without SSE4.2 and POPCNT. It creates the
+exception classes, the options and the caches, and tests which [fast objects](#fast-objects) it can use. `_dumps_rs` is imported
+second. It [checks CPython's layouts](#checking-cpythons-layouts) and looks up the objects that it needs, such as the exception
+class and `Fragment`. What is seldom needed, such as the types of `datetime`, is looked up at first use.
+
 ## `loads`
 
 ```mermaid
@@ -64,11 +70,25 @@ flowchart TD
     F -- no --> E["exported C functions"]
 ```
 
+### The path of a call
+
+1. `br_loads` ([`loads.c`](../csrc/loads/loads.c)) gets pointer and length of the input, or makes a copy.
+2. `parse` starts the bookkeeping for shapes and, from 2 KiB of input on, for the garbage collector.
+3. `br_parse` ([`parser.c`](../csrc/loads/parser.c)) reads the document. Strings go to [`strings.h`](../csrc/loads/strings.h) and
+   `strings.c`, numbers to [`number.h`](../csrc/loads/number.h) and `number.c`, keys and short strings to
+   [`cache.h`](../csrc/loads/cache.h), and containers to [`fastobj.c`](../csrc/loads/fastobj.c) or CPython's functions.
+4. After an error, `raise_parse_error` turns the position in bytes into one in characters and makes the exception. If the input
+   is not valid UTF-8, that is the error, wherever the parser stopped.
+5. The copy is freed and the buffer given back.
+
 ### Input
 
 `bytes` and `str` cannot change, so they are parsed where they are. Anything else is read through the
 buffer protocol and copied first, because its contents could change during the parse. See
 [`loads.c`](../csrc/loads/loads.c).
+
+A `str` is parsed in its UTF-8 form. For text that is not ASCII, CPython creates that form on request and keeps it inside the
+`str` object, so parsing such a `str` makes it larger for as long as it lives.
 
 ### Bounded reading
 
@@ -102,8 +122,8 @@ Objects in JSON documents repeat the same keys, and creating a `str` is expensiv
 |---|---|
 | Keys | up to 2048 keys of at most 64 bytes |
 | Strings | up to 1024 ASCII values of 1 to 15 bytes, stored when seen a second time |
-| Integers | recently seen small integers |
-| Shapes | sequences of keys, see below |
+| Integers | 0 to 1023, created at import; and up to 2048 others whose absolute value is below 2^32, stored when seen a second time |
+| Shapes | up to 1024 sequences of keys, see below, with prepared key tables for up to 85 keys |
 
 A hash selects the cache slot and nothing else. A hit requires equal length and equal bytes, so a hash
 collision costs time and cannot change the result. See [`cache.h`](../csrc/loads/cache.h).
@@ -111,7 +131,7 @@ collision costs time and cannot change the result. See [`cache.h`](../csrc/loads
 A *shape* is a known sequence of keys. After a key, the parser compares the input with the key that followed
 last time, including its closing quote, and skips the general path if the bytes are equal. If a whole object
 has a known sequence, its dict can be built from a prepared key table. Documents without repeated structure
-switch this off for themselves. See [`shape.h`](../csrc/loads/shape.h).
+switch this off for themselves, and integers that do not repeat do the same for their cache. See [`shape.h`](../csrc/loads/shape.h).
 
 The caches live as long as the interpreter, and so do the keys and short strings in them.
 
@@ -169,7 +189,7 @@ Four crates separate the logic from the code that touches Python:
 |---|---|---|
 | [`braced-core`](../rust/braced-core) | traversal, options, strings, numbers, dates, output buffer | `#![forbid(unsafe_code)]` |
 | [`braced-tables`](../rust/braced-tables) | constant tables | denied, except for the attribute that places two tables in a section |
-| [`braced-simd`](../rust/braced-simd) | a 16-byte vector type with a safe interface: NEON or portable | the NEON code, and one block in `lib.rs` |
+| [`braced-simd`](../rust/braced-simd) | a 16-byte vector type with a safe interface: NEON, SSE4.1 or portable | the code for NEON and SSE4.1, and one block in `lib.rs` |
 | [`braced-py`](../rust/braced-py) | the extension module: everything that touches CPython | in five files |
 
 ```mermaid
@@ -179,6 +199,18 @@ flowchart TD
     Core --> Tab["braced-tables"]
     Py --> CP["CPython"]
 ```
+
+[inventory.md](inventory.md) lists the `unsafe` code block by block.
+
+### The path of a call
+
+1. CPython calls `py_dumps` ([`lib.rs`](../rust/braced-py/src/lib.rs)), which catches panics and takes the buffer of the thread.
+2. `dumps` ([`dumps.rs`](../rust/braced-py/src/dumps.rs)) reads the arguments.
+3. `braced_core::dumps` ([`write.rs`](../rust/braced-core/src/write.rs)) walks the objects. Strings, numbers, dates and NumPy
+   arrays have files of their own next to it.
+4. Whenever it needs something from an object, it asks the `Host`, which `braced-py` implements in
+   [`host.rs`](../rust/braced-py/src/host.rs) with the `unsafe` code of [`object.rs`](../rust/braced-py/src/object.rs).
+5. `dumps` makes a `bytes` object of the output, or in `report` an exception of the error.
 
 ### The `Host` trait
 
@@ -247,6 +279,29 @@ Containers may nest 254 levels deep. Before callbacks and at intervals during th
 the stack pointer with the end of the thread's stack and raises `RecursionError` while there is still room
 ([`stack.rs`](../rust/braced-py/src/stack.rs)). A Rust panic, which would be a bug in braced, is caught and
 becomes `SystemError`.
+
+## Memory and threads
+
+**Who owns what.**
+
+- The result of a call belongs to the caller. `loads` hands out new lists and dicts each time. Strings and integers, which
+  cannot change, may be shared with a cache and between results.
+- The parser of `loads` owns a reference to every finished value on its stack until it moves into a container. The caches own
+  references to their strings and integers, and a lookup returns a new reference, so replacing an entry cannot end the life
+  of something that is in use.
+- `dumps` borrows the objects of the caller as long as no Python code can run, and owns or
+  [owes](#owed-references) references otherwise. The buffer of a thread is taken by a call and put back at its end; a nested call
+  from a callback finds none and allocates its own.
+- After a Rust panic, the references that the call held are not given back. The objects stay in memory.
+
+**Threads.** Neither function releases the GIL, so a long document blocks other threads while it is processed. They can run
+when a call executes Python code: in `dumps` for example a `default` function or a finalizer, in `loads` the `__buffer__` method of
+an input object, the creation of an exception, and, before Python 3.12, finalizers when an allocation starts the garbage
+collector. Caches and other static variables are changed only with the GIL, and `loads` and `dumps` can be called again from
+such code. The stack and the output buffer of a call are never shared.
+
+**Without the GIL** none of that would hold. The build of `_dumps_rs` stops for a free-threaded Python, and
+subinterpreters are refused at import, also those that share the GIL of the main one.
 
 ## Build variants
 

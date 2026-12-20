@@ -103,10 +103,6 @@ Twenty-four cases with NumPy objects ([`numpy_cases.py`](../bench/numpy_cases.py
 6. **Control.** orjson and braced are each loaded a second time, from a copy of their files, and measured like another
    library. See [below](#the-control).
 
-Earlier results on this page came from a harness that kept the objects of all documents in memory and gave each library its own number
-of calls per batch. Full collections then took long, and the batches of one library could contain one when those of the other did not.
-The ratios of 0.57 to 0.74 for some documents in `loads` on Python 3.10 do not appear with the method above.
-
 ### The ratio
 
 ```
@@ -117,8 +113,7 @@ Above 1 the library is faster than orjson, below 1 it is slower; 2 means half th
 
 - In one process, the ratio of a case is the **median** over the rounds of the ratio of the two batches of the same round. Batches
   of the same round run right after each other, so a machine that becomes slower for a while affects both. The median ignores
-  rounds in which something interrupted one of them. Other choices, among them the fastest batch, gave nearly the same results
-  in a trial with 16 jobs.
+  rounds in which something interrupted one of them.
 - In one job, it is the geometric mean over the processes.
 - For several jobs, it is the geometric mean over the jobs.
 
@@ -153,7 +148,7 @@ No bar covers:
 
 ### Many comparisons
 
-A job compares 54 cases. If two libraries were equally fast in all of them, about 3 would still get a verdict from a single job. That is
+A job compares every document in every operation. If two libraries were equally fast in all of these cases, about 5 % would still get a verdict from a single job. That is
 why a job on its own is called provisional. That three jobs agree on the same wrong verdict has a probability of about 1 in
 30,000 for each case.
 
@@ -162,10 +157,10 @@ why a job on its own is called provisional. That three jobs agree on the same wr
 A library measured against itself must come out as 1. The second copy goes through everything that the others go through, so its error bar
 shows which differences a run could see at all: the noise floor. If the geometric mean of an operation
 differs from 1 for such a pair, by the same rule as for any other result, something other than the libraries was measured. The
-tables then say so, and `publish.py` refuses the run. (For a single job the rule is stricter, a level of 99.9 %, because it has six such means.)
+tables then say so, and `publish.py` refuses the run. (For a single job the rule is stricter, a level of 99.9 %, because it has such a mean for each operation and each pair.)
 
-The control also shows whether the error bars are honest. In a test with 16 jobs on nine types of processor, 87 of 1728
-intervals of single documents did not contain 1. That is 5.0 %, as it should be for a 95 % interval.
+The control also shows whether the error bars are honest. Of the intervals of single documents, about 5 % should not contain 1, as they
+are 95 % intervals. The column "bars without 1" of the [noise table](#noise-each-library-against-itself) has the counts for the published run.
 
 ### The cost of the loop
 
