@@ -151,6 +151,10 @@ else:
         ldflags += ["-flto"]
         if sys.platform.startswith("linux"):  # no symbol table, and the hardening that rustc uses
             ldflags += ["-Wl,-s,-z,relro,-z,now"]
+    if sys.maxsize < 2**32 and platform.machine() in ("i386", "i486", "i586", "i686", "x86_64"):
+        # The x87 unit, which the compiler would use otherwise, rounds quotients twice. The Rust module
+        # needs more than this; csrc/common/module.c checks for it before either of them runs.
+        cflags += ["-msse2", "-mfpmath=sse"]
 
 modules = [
     Extension(

@@ -57,7 +57,7 @@ BR_INLINE PyObject *br_str_ascii(const uint8_t *s, size_t n)
 #if BR_SIMD
 /* Set where the byte ends a plain ASCII run: '"', '\\', control characters and anything
  * non-ASCII. */
-BR_INLINE uint64_t br_special_mask(br_v16 v)
+BR_INLINE br_mask br_special_mask(br_v16 v)
 {
     return br_vmask(br_vor(br_vcontrol_or_high(v), br_vor(br_veq(v, '"'), br_veq(v, '\\'))));
 }
@@ -72,7 +72,7 @@ BR_INLINE int br_is_special(uint8_t b)
 BR_INLINE unsigned br_plain16(const uint8_t *s)
 {
 #if BR_SIMD
-    uint64_t m = br_special_mask(br_vload(s));
+    br_mask m = br_special_mask(br_vload(s));
     return m == 0 ? 16 : br_vfirst(m);
 #else
     unsigned i = 0;
@@ -88,7 +88,7 @@ BR_INLINE const uint8_t *br_skip_plain(const uint8_t *s, const uint8_t *lim)
 {
 #if BR_SIMD
     while (BR_LIKELY(lim - s >= 16)) {
-        uint64_t m = br_special_mask(br_vload(s));
+        br_mask m = br_special_mask(br_vload(s));
         if (m != 0) {
             return s + br_vfirst(m);
         }

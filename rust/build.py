@@ -45,7 +45,22 @@ def target(env):
         if name not in known:
             raise SystemExit(f"braced does not support {name}")
         return known[name]
-    return next(line[6:] for line in ask_rustc(env, "-vV").splitlines() if line.startswith("host: "))
+    host = next(line[6:] for line in ask_rustc(env, "-vV").splitlines() if line.startswith("host: "))
+    if sys.maxsize < 2**32:     # a 32-bit Python, perhaps on a 64-bit system with the toolchain for that
+        arch, rest = host.split("-", 1)
+        if arch == "aarch64" and rest == "unknown-linux-gnu":
+            return "armv7-unknown-linux-gnueabihf"
+        return ("i686" if arch == "x86_64" else arch) + "-" + rest
+    return host
+
+
+def processor_flags(triple):
+    """SSE4.2 and older, which every x86 CPU since 2009 has. csrc/common/module.c checks it at import."""
+    if triple.startswith("x86_64-"):
+        return ["-Ctarget-cpu=x86-64-v2"]
+    if triple.startswith("i686-"):      # no 32-bit CPU has that name
+        return ["-Ctarget-feature=+sse3,+ssse3,+sse4.1,+sse4.2,+popcnt"]
+    return []
 
 
 def clang_cl(env=os.environ):
@@ -82,9 +97,7 @@ def build(dest, env=os.environ):
         env["CC"] = clang_cl(env)
         env["BRACED_PYTHON_LIBS"] = os.path.join(sys.base_exec_prefix, "libs")
     flags = env.get("RUSTFLAGS", "").split()
-    # SSE4.2 and older, which every x86-64 CPU since 2009 has. csrc/common/module.c checks it at import.
-    if (triple or target(env)).startswith("x86_64-"):
-        flags.append("-Ctarget-cpu=x86-64-v2")
+    flags += processor_flags(triple or target(env))
     # One target directory per ABI, or cargo would rebuild braced-py for every switch. The wheels set
     # BRACED_RUST_TARGET instead: they build each ABI once, and then share the standard library.
     tag = suffix.strip(".").rsplit(".", 1)[0]

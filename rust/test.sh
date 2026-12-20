@@ -18,6 +18,7 @@ export CARGO_TARGET_DIR="$TARGET"
 cd "$ROOT/rust"
 case "$(rustc -vV | sed -n 's/^host: //p')" in     # as in build.py
     x86_64-*) export RUSTFLAGS="${RUSTFLAGS:-} -Ctarget-cpu=x86-64-v2" ;;
+    i686-*) export RUSTFLAGS="${RUSTFLAGS:-} -Ctarget-feature=+sse3,+ssse3,+sse4.1,+sse4.2,+popcnt" ;;
 esac
 export RUST_MIN_STACK=67108864   # 254 nested levels of unoptimised frames
 if [ "$1" = miri ]; then

@@ -9,7 +9,13 @@
 #define BRACED_NUMBER_H
 
 #include "reader.h"
+#include <float.h>
 #include <math.h>
+
+/* A quotient that is rounded to more bits first, and to a double when it is stored, can be wrong. */
+#if FLT_EVAL_METHOD != 0
+#error "doubles have to be computed as such: on 32-bit x86, compile with -msse2 -mfpmath=sse"
+#endif
 
 /* Ints in [0, BR_SMALL_INTS) are preallocated and shared. */
 #define BR_SMALL_INTS 1024
