@@ -37,8 +37,10 @@ def module(name):
 
 
 def numpy():
-    """NumPy. Skipped in any case where it has no wheels, see the group `test` in pyproject.toml."""
-    if platform.machine() not in ("x86_64", "aarch64", "arm64", "AMD64"):
+    """NumPy. Where it has no wheels, see the group `test` in pyproject.toml, its absence is no mistake."""
+    machine = platform.machine()
+    wheels = machine in ("x86_64", "aarch64", "arm64", "AMD64") or machine == "ARM64" and sys.version_info >= (3, 11)
+    if not wheels and importlib.util.find_spec("numpy") is None:
         pytest.skip("NumPy has no wheels for this platform", allow_module_level=True)
     return module("numpy")
 
