@@ -13,8 +13,9 @@ For the maintainer. What versions mean, and how users verify a release, is in [d
 ## Once, before the first release
 
 1. The settings of the repository: the rules for `v*` tags, immutable releases, and the environment `pypi` with the maintainer as
-   required reviewer, "Prevent self-review" off, and deployments only from tags `v*`. The environment comes before the next two steps, because
-   GitHub creates a missing one by itself, without any protection.
+   required reviewer, "Prevent self-review" off, and deployments only from tags `v*`. `release.yml` relies on both rules for tags: only
+   administrators create them, and nobody moves or deletes them. It checks anyway that the tag belongs to the commit it builds. The
+   environment comes before the next two steps, because GitHub creates a missing one by itself, without any protection.
 2. On PyPI, under **Your projects > Publishing**, add a pending publisher: project `braced`, owner `AAraKKe`, repository `braced`,
    workflow `publish.yml`, environment `pypi`. This does not reserve the name; the first upload does.
 3. When PyPI uploads may begin: **Settings > Secrets and variables > Actions > Variables**, set `PUBLISH_ENABLED` to `true`.
@@ -56,9 +57,9 @@ git push origin vX.Y.Z
 ```
 
 The tag starts `release.yml`. It stops unless the tag, the version and the changelog agree, GitHub can verify the signature of the
-tag, the commit is on `main`, and `ci` passed for it there. It then builds and tests the sdist and all wheels, writes `SHA256SUMS`,
-attests all files, and creates a draft release with the notes from the changelog. Nothing is public at that point except the
-tag and the attestations.
+tag, the tag belongs to the commit of this run, the commit is on `main`, and `ci` passed for it there. It then builds and tests the
+sdist and all wheels, writes `SHA256SUMS`, attests all files, and creates a draft release with the notes from the changelog. Nothing is
+public at that point except the tag and the attestations.
 
 **If it fails:**
 

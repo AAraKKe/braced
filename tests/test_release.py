@@ -2,15 +2,27 @@
 import datetime
 import hashlib
 import importlib.util
+import json
+import os
 import re
+import shutil
+import subprocess
+import sys
 
 import pytest
 
 import needs
 
-spec = importlib.util.spec_from_file_location("release", needs.ROOT / "tools" / "release.py")
-release = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(release)
+
+def load(path):
+    spec = importlib.util.spec_from_file_location(path.stem, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+release = load(needs.ROOT / "tools" / "release.py")
+matrix = load(needs.ROOT / "tools" / "ci" / "matrix.py")
 
 URL = release.URL
 TODAY = datetime.date(2027, 2, 3)
@@ -204,6 +216,56 @@ def test_publish_yml_takes_the_same_tags():
     pattern = re.search(r'"\$GITHUB_REF_NAME" =~ (\S+) ', text)[1].replace("$number", number)
     for tag in ("v0.1.0", "v10.20.30", "v0.1", "v0.1.0.1", "v01.0.0", "v0.1.0rc1", "0.1.0", "xv0.1.0", "v0x1x0", "latest"):
         assert bool(re.search(pattern, tag)) == bool(re.fullmatch("v" + release.NUMBER, tag)), tag
+
+
+COMMIT, OBJECT = "c" * 40, "d" * 40
+REF = {"object": {"type": "tag", "sha": OBJECT}}
+TAG = {"tag": "v0.1.0", "object": {"type": "commit", "sha": COMMIT}, "verification": {"verified": True}}
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the step runs on Linux")
+@pytest.mark.parametrize("ref, tag, accepted", [
+    (REF, TAG, True),
+    (REF, {**TAG, "verification": {"verified": False}}, False),
+    (REF, {**TAG, "tag": "v0.0.9"}, False),                                     # another tag under this name
+    (REF, {**TAG, "object": {"type": "commit", "sha": "e" * 40}}, False),       # moved after the run began
+    (REF, {**TAG, "object": {"type": "tag", "sha": COMMIT}}, False),
+    ({"object": {"type": "commit", "sha": COMMIT}}, TAG, False),                # not annotated
+    (REF, None, False),                                                         # the request fails
+])
+def test_release_yml_binds_the_tag_to_the_commit(tmp_path, ref, tag, accepted):
+    """The step of release.yml itself, with a `gh` that answers from files."""
+    for program in ("bash", "jq"):
+        if not shutil.which(program):
+            needs.missing(program)
+    step = workflow("release.yml").split("- name: The tag is signed for this commit", 1)[1].split("run: |\n", 1)[1].split("\n      - ", 1)[0]
+    for name, answer in (("ref", ref), ("tag", tag)):
+        if answer:
+            (tmp_path / name).write_text(json.dumps(answer), encoding="utf-8")
+    gh = tmp_path / "gh"
+    gh.write_text(f"""#!/bin/bash
+case "$1 $2 $3" in
+  "api repos/o/r/git/ref/tags/v0.1.0 --jq") exec jq -r "$4" '{tmp_path}/ref';;
+  "api repos/o/r/git/tags/{OBJECT} --jq") exec jq -r "$4" '{tmp_path}/tag';;
+esac
+exit 1
+""", encoding="utf-8")
+    gh.chmod(0o755)
+    env = {"PATH": f"{tmp_path}:{os.environ['PATH']}", "GITHUB_REPOSITORY": "o/r", "GITHUB_REF_NAME": "v0.1.0", "GITHUB_SHA": COMMIT}
+    p = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", step], env=env, capture_output=True, text=True)
+    assert (p.returncode == 0) == accepted, p.stdout + p.stderr
+    assert accepted or "::error::v0.1.0 is not a signed tag" in p.stdout
+
+
+def test_all_means_all_machines():
+    assert {m["os"] for m in matrix.MACHINES} == matrix.SYSTEMS["all"]
+
+
+@pytest.mark.parametrize("pythons", ["315,315", "3.15", ""])
+def test_matrix_rejects(monkeypatch, pythons):
+    monkeypatch.setattr("sys.argv", ["matrix.py", "benchmarks", "all", "--pythons", pythons])
+    with pytest.raises(SystemExit):
+        matrix.main()
 
 
 def test_command_line(capsys, monkeypatch, tmp_path):

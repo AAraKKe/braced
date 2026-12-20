@@ -56,14 +56,16 @@ jobs:
         env:
           BRANCH: ${{ github.event.repository.default_branch }}
         run: git merge-base --is-ancestor HEAD "refs/remotes/origin/$BRANCH"
-      - name: The tag is signed, and GitHub can verify the signature
+      - name: The tag is signed for this commit, and GitHub can verify the signature
         if: github.ref_type == 'tag'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           read -r type sha <<< "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$GITHUB_REF_NAME" --jq '.object.type + " " + .object.sha')"
-          if [ "$type" != tag ] || [ "$(gh api "repos/$GITHUB_REPOSITORY/git/tags/$sha" --jq .verification.verified)" != true ]; then
-            echo "::error::$GITHUB_REF_NAME is not a signed tag (git tag -s)"
+          # The tag is looked up by its name, so it could be another one than that which started this run.
+          fields='[.verification.verified, .tag, .object.type, .object.sha] | map(tostring) | join(" ")'
+          if [ "$type" != tag ] || [ "$(gh api "repos/$GITHUB_REPOSITORY/git/tags/$sha" --jq "$fields")" != "true $GITHUB_REF_NAME commit $GITHUB_SHA" ]; then
+            echo "::error::$GITHUB_REF_NAME is not a signed tag (git tag -s) of the commit $GITHUB_SHA"
             exit 1
           fi
       - name: ci passed for this commit on the default branch

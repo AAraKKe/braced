@@ -140,7 +140,8 @@ the environment and the project on PyPI that only this repository has.
 
 **Locked packages.** CI installs the Python packages for the build and the tests from `tools/ci/requirements-*.txt`, with exact versions and
 checksums. If you change a group in `pyproject.toml`, run `make locks` (it needs [`uv`](https://docs.astral.sh/uv/)) and commit the result; CI fails
-otherwise.
+otherwise. Tools that are not used for a release have a fixed version but no checksum: `actionlint` and `zizmor`, and `cibuildwheel` in
+`compare`.
 
 ## What a change must come with
 

@@ -34,8 +34,8 @@ def main():
     ap.add_argument("--jobs", type=int, default=1)      # for each machine and Python
     args = ap.parse_args()
     pythons = args.pythons.split(",")
-    if not all(re.fullmatch(r"3\d\d", p) for p in pythons):
-        ap.error("--pythons takes versions like 310,315")
+    if not all(re.fullmatch(r"3\d\d", p) for p in pythons) or len(set(pythons)) < len(pythons):
+        ap.error("--pythons takes versions like 310,315, each once")
     if args.jobs < 1:
         ap.error("--jobs must be at least 1")
     machines = [dict(m, experimental=m.get("experimental", False)) for m in MACHINES if m["os"] in SYSTEMS[args.platforms]]
@@ -49,4 +49,5 @@ def main():
     print("matrix=" + json.dumps({"include": machines}, separators=(",", ":")))
 
 
-main()
+if __name__ == "__main__":
+    main()
