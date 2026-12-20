@@ -555,6 +555,276 @@ def test_dataclasses_with_shared_keys():
                         assert got == json.dumps(like, ensure_ascii=False, **style).encode()
 
 
+def classes_with_fields():
+    """Dataclasses whose instances are written in different ways, with a function that makes an instance."""
+    Plain = dataclasses.make_dataclass("Plain", ["a", "_b", "c"])
+    Slots = dataclasses.make_dataclass("Slots", ["a", "_b", "c"], slots=True)
+    Empty = dataclasses.make_dataclass("Empty", [], slots=True)
+
+    @dataclasses.dataclass
+    class Mixed:
+        __slots__ = ("a", "c")
+        a: object
+        kind: typing.ClassVar[int] = 5
+        given: dataclasses.InitVar[int]
+        c: object
+
+        def __post_init__(self, given):
+            pass
+
+    @dataclasses.dataclass
+    class SlotsAndDict(Plain):
+        __slots__ = ("d",)
+        d: object
+
+    @dataclasses.dataclass
+    class Property:
+        __slots__ = ("a", "c")
+        a: object
+        c: object
+
+        @property
+        def __dict__(self):
+            if self.a == "no dict":
+                raise AttributeError
+            return {"a": 1, "_b": 2}
+
+    @dataclasses.dataclass
+    class Getattr:
+        __slots__ = ("a", "c")
+        a: object
+        c: object
+
+        def __getattr__(self, name):
+            if name == "__dict__" and self.a == "no dict":
+                return {"from": "getattr"}
+            raise AttributeError(name)
+
+    # Without `__slots__` in the class, the attribute `__dict__` decides.
+    del Property.__slots__, Getattr.__slots__
+    three = lambda cls: lambda v: cls(v, 2, v)
+    two = lambda cls: lambda v: cls(v, v)
+    return [
+        three(Plain), three(Slots), lambda v: Empty(), three(Mixed), lambda v: SlotsAndDict(v, 2, v, v),
+        two(Property), two(Getattr), three(dataclasses.make_dataclass("Other", ["a", "_b", "e"], slots=True)),
+    ]  # fmt: skip
+
+
+def test_what_is_known_about_a_class_is_not_used_for_another():
+    """`dumps` remembers how it wrote the instances of a class. Alone in a call, nothing is remembered yet."""
+    makers = classes_with_fields()
+    values = [1, "no dict", None, *(make(1) for make in makers), [make("no dict") for make in makers]]
+    r = random.Random(5)
+    for n in (1, 2, 3, 5, 8):
+        for _ in range(40):
+            some = r.sample(makers, n)
+            docs = [r.choice(some)(r.choice(values)) for _ in range(12)]
+            assert dumps(docs) == b"[%s]" % b",".join(map(dumps, docs))
+            kept = [dumps(d, option=braced.OPT_PASSTHROUGH_DATACLASS, default=lambda o: 7) for d in docs]
+            assert dumps(docs, option=braced.OPT_PASSTHROUGH_DATACLASS, default=lambda o: 7) == b"[%s]" % b",".join(kept)
+    assert [dumps(make(1)) for make in makers] == [
+        b'{"a":1,"c":1}', b'{"a":1,"c":1}', b"{}", b'{"a":1,"c":1}', b'{"a":1,"c":1,"d":1}',
+        b'{"a":1}', b'{"a":1,"c":1}', b'{"a":1,"e":1}',
+    ]  # fmt: skip
+    assert dumps([make("no dict") for make in makers[5:7]]) == b'[{"a":"no dict","c":"no dict"},{"from":"getattr"}]'
+
+
+@pytest.mark.parametrize("slots", [False, True])
+@pytest.mark.parametrize("where", ["class", "base"])
+def test_class_that_changes_during_the_call(slots, where):
+    other = dataclasses.fields(dataclasses.make_dataclass("O", ["b"]))[0]
+
+    def remove(cls):
+        del cls.__dataclass_fields__
+
+    def by_field(cls):  # the fields decide as soon as the class itself has `__slots__`
+        cls.__slots__ = ()
+        cls.__dataclass_fields__ = {"b": other}
+
+    def no_field(cls):
+        cls.__slots__ = ()
+        cls.__dataclass_fields__ = {"a": dataclasses.make_dataclass("O", [("a", typing.ClassVar[int])]).__dataclass_fields__["a"]}
+
+    def with_dict(cls):
+        if "__slots__" in vars(cls):
+            del cls.__slots__
+        cls.__getattribute__ = lambda self, name: {"new": 1} if name == "__dict__" else object.__getattribute__(self, name)
+
+    for change in (remove, by_field, no_field, with_dict):
+        for before in (1, 3):
+
+            def make():
+                Base = dataclasses.make_dataclass("Base", ["a", "b"], slots=slots)
+                return Base if where == "class" else dataclasses.make_dataclass("Data", [], bases=(Base,), slots=slots)
+
+            def default(o):
+                if type(o) is object:
+                    change(Data.__mro__[0 if where == "class" else 1])
+                    return None
+                return "default"
+
+            Data = make()
+            docs = [Data(1, 2) for _ in range(before)] + [object()] + [Data(1, 2), Data(3, 4)]
+            got = json.loads(dumps(docs, default=default))
+            # The class has changed by now, and a new call knows nothing about it.
+            assert got[before + 1 :] == [json.loads(dumps(d, default=default)) for d in docs[before + 1 :]], change
+            Data = make()
+            docs = [Data(1, 2) for _ in range(before)]
+            assert got[:before] == [json.loads(dumps(d, default=default)) for d in docs]
+
+
+@pytest.mark.parametrize("error", [AttributeError, ValueError])
+def test_dataclass_with_a_dict_that_cannot_be_read(error):
+    def fail(self):
+        raise error
+
+    Data = dataclasses.make_dataclass("Data", ["a"], namespace={"__dict__": property(fail)})
+    d = Data(1)
+    assert dumps([d, 2, d, d]) == b'[{"a":1},2,{"a":1},{"a":1}]'
+
+
+def test_dataclass_without_dict_whose_attribute_fails():
+    """Like no `__dict__`, and nobody is told about the exception."""
+
+    @dataclasses.dataclass
+    class Data:
+        __slots__ = ("a",)
+        a: int
+
+        @property
+        def __dict__(self):
+            calls.append(self.a)
+            raise ValueError
+
+    calls, reported = [], []
+    hook, sys.unraisablehook = sys.unraisablehook, reported.append
+    try:
+        assert dumps([Data(1), Data(2)]) == b'[{"a":1},{"a":2}]'
+    finally:
+        sys.unraisablehook = hook
+    assert (calls, reported) == ([1, 2], [])
+
+
+@pytest.mark.parametrize("slots", [False, True])
+def test_dataclass_that_becomes_an_enum(slots):
+    """Another metaclass is the one change of a class that its version does not show."""
+
+    class Meta(type):
+        pass
+
+    def make():
+        ns = {"__annotations__": {"a": int, "value": int}, **({"__slots__": ("a", "value")} if slots else {})}
+        return dataclasses.dataclass(Meta("Data", (), ns))
+
+    def default(o):
+        Data.__class__ = enum.EnumMeta
+        return None
+
+    Data = make()
+    try:
+        Data.__class__ = enum.EnumMeta
+    except TypeError:
+        pytest.skip("not possible in this Python version")
+    Data = make()
+    docs = [Data(1, 2), Data(3, 4), object(), Data(5, 6), Data(7, 8)]
+    assert dumps(docs, default=default) == b'[{"a":1,"value":2},{"a":3,"value":4},null,6,8]'
+
+
+def test_fields_that_differ_between_instances():
+    """Only the class can say that an object is a dataclass instance, but the fields are looked up in the instance."""
+    regular = dataclasses.make_dataclass("O", ["a"]).__dataclass_fields__["a"]
+    other = dataclasses.make_dataclass("O", [("a", typing.ClassVar[int])]).__dataclass_fields__["a"]
+
+    class Fields:
+        def __get__(self, instance, owner):
+            return {"a": instance.kind} if instance else {}
+
+    @dataclasses.dataclass
+    class Data:
+        __slots__ = ("a", "kind")
+        a: int
+        kind: object
+
+    Data.__dataclass_fields__ = Fields()
+    docs = [Data(1, regular), Data(2, other), Data(3, regular), Data(4, regular), Data(5, other)]
+    for some in (docs, docs[1:], docs[2:]):
+        assert dumps(some) == b"[%s]" % b",".join(b"{}" if d.kind is other else b'{"a":%d}' % d.a for d in some)
+
+
+def test_field_whose_type_changes_during_the_call():
+    Data = dataclasses.make_dataclass("Data", ["a", "b"], slots=True)
+    class_var = dataclasses.make_dataclass("O", [("a", typing.ClassVar[int])]).__dataclass_fields__["a"]._field_type
+
+    def default(o):
+        Data.__dataclass_fields__["a"]._field_type = class_var
+
+    docs = [Data(1, 2), Data(1, 2), object(), Data(1, 2)]
+    assert dumps(docs, default=default) == b'[{"a":1,"b":2},{"a":1,"b":2},null,{"b":2}]'
+
+
+def test_class_that_changed_often():
+    """CPython gives a class only a limited number of versions, and then none."""
+    for slots in (False, True):
+        Data = dataclasses.make_dataclass("Data", ["a"], slots=slots)
+        d = Data(1)
+        for i in range(3000):
+            Data.x = i
+            d.x
+        assert dumps([d, d, d]) == b'[{"a":1},{"a":1},{"a":1}]'
+        fields = Data.__dataclass_fields__
+        del Data.__dataclass_fields__
+        assert dumps([d, d], default=lambda o: 1) == b"[1,1]"
+        Data.__dataclass_fields__ = fields
+        docs = [d, d, object(), d]
+
+        def default(o):
+            if type(o) is object:
+                del Data.__dataclass_fields__
+            return 1
+
+        assert dumps(docs, default=default) == b'[{"a":1},{"a":1},1,1]'
+
+
+def test_class_that_changes_while_its_fields_are_looked_up():
+    """The instance is still written as a dataclass, the next one is not."""
+
+    @dataclasses.dataclass
+    class Data:
+        a: int
+
+        @property
+        def __dict__(self):
+            if "__dataclass_fields__" in vars(Data):
+                del Data.__dataclass_fields__
+                self.a  # gives the changed class a version
+            return {"b": 1}
+
+    Data.a = 5
+    d = Data.__new__(Data)
+    assert dumps([d, d, d], default=lambda o: "default") == b'[{"b":1},"default","default"]'
+
+
+@pytest.mark.parametrize("base,value,key", [(str, "k", b'"k"'), (int, 7, b'"7"')])
+def test_dataclass_that_is_a_subclass_of_a_json_type(base, value, key):
+    """With OPT_PASSTHROUGH_SUBCLASS an instance is a dataclass as a value, but a str or an int as a key."""
+
+    @dataclasses.dataclass(eq=False)
+    class Data(base):
+        a: int = 1
+
+        def __new__(cls, *args):
+            return super().__new__(cls, value)
+
+    d = Data()
+    as_value, as_key = b'{"a":1}', b"{" + key + b":0}"
+    for option in (braced.OPT_PASSTHROUGH_SUBCLASS, braced.OPT_PASSTHROUGH_SUBCLASS | braced.OPT_INDENT_2):
+        for doc, parts in [([d, {d: 0}, d, {d: 0}], [as_value, as_key] * 2), ([{d: 0}, d, {d: 0}], [as_key, as_value, as_key])]:
+            out = dumps(doc, option=option | braced.OPT_NON_STR_KEYS)
+            assert json.loads(out) == json.loads(b"[" + b",".join(parts) + b"]")
+    plain = json.dumps(value).encode()
+    assert dumps([d, {d: 0}, d], option=braced.OPT_NON_STR_KEYS) == b"[" + b",".join([plain, as_key, plain]) + b"]"
+
+
 def test_dicts_in_all_forms_without_private_structures():
     code = "import test_dumps_rs as t; t.test_dicts_in_all_forms(); t.test_dataclasses_with_shared_keys()"
     env = {**os.environ, "BRACED_SAFE_OBJECTS": "1", "PYTHONPATH": os.pathsep.join(sys.path)}

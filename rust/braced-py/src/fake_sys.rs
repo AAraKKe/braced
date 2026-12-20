@@ -27,6 +27,8 @@ const fn sized(name: &'static CStr, basicsize: usize, flags: c_ulong, meta: *mut
         flags,
         to_dict: [null(); 11],
         dict: null_mut(),
+        to_version: [null(); 14],
+        version: 0,
     }
 }
 macro_rules! types {
@@ -52,6 +54,7 @@ types! {
     DeltaType(c"datetime.timedelta", 0, &raw mut TypeType);
     // the rest are instances with attributes
     OtherType(c"X", 0, &raw mut TypeType);
+    PyMemberDescr_Type(c"member_descriptor", 0, &raw mut TypeType);
     FragmentType(c"braced.Fragment", 0, &raw mut TypeType);
     UuidType(c"UUID", 0, &raw mut TypeType);
     EnumMeta(c"EnumMeta", 0, &raw mut TypeType);
@@ -64,6 +67,20 @@ types! {
     ListSub(c"L", FLAG_LIST, &raw mut TypeType);
     DictSub(c"M", FLAG_DICT, &raw mut TypeType);
 }
+/// `dataclasses.Field`
+pub static mut FieldType: Type = Type { version: u32::MAX, ..ty(c"Field", FLAG_VERSION, &raw mut TypeType) };
+static mut FieldMemberDef: MemberDef = MemberDef {
+    name: c"_field_type".as_ptr(),
+    kind: MEMBER_OBJECT,
+    offset: offset_of!(Instance, slot) as isize,
+    flags: 0,
+};
+static mut FieldMember: MemberDescr = MemberDescr {
+    ob: Object { refcnt: IMMORTAL, ty: &raw mut PyMemberDescr_Type },
+    ty: &raw mut FieldType,
+    names: [null(); 2],
+    member: &raw const FieldMemberDef,
+};
 macro_rules! numpy_types {
     ($($name:ident($text:literal, $size:ty);)*) => {
         $(pub static mut $name: Type = sized($text, size_of::<$size>(), 0, &raw mut TypeType);)*
@@ -150,6 +167,8 @@ pub type Attr = Rc<dyn Fn(Ptr) -> Ptr>;
 #[repr(C)]
 struct Instance {
     ob: Object,
+    /// `_field_type` of a `FieldType`, which is immortal.
+    slot: Ptr,
     attrs: RefCell<Vec<(&'static str, Attr)>>,
 }
 #[repr(C)]
@@ -602,6 +621,8 @@ pub unsafe fn instance(ty: *mut Type, attrs: &[(&'static str, Attr)]) -> Ptr {
     unsafe {
         let o = new(size_of::<Instance>(), ty);
         (&raw mut (*o.cast::<Instance>()).attrs).write(RefCell::new(attrs.to_vec()));
+        let is_field = ty == &raw mut FieldType;
+        (*o.cast::<Instance>()).slot = if is_field { (attrs[0].1)(null_mut()) } else { null_mut() };
         o
     }
 }
@@ -746,7 +767,7 @@ pub unsafe fn Py_DecRef(o: Ptr) {
 unsafe fn attr(o: Ptr, name: &str) -> Option<Attr> {
     unsafe {
         let t = (*o).ty;
-        let known = [&raw mut OtherType, &raw mut FragmentType, &raw mut UuidType, &raw mut EnumType, &raw mut DataclassType];
+        let known = [&raw mut OtherType, &raw mut FieldType, &raw mut FragmentType, &raw mut UuidType, &raw mut EnumType, &raw mut DataclassType];
         if !known.contains(&t) {
             return None;
         }
@@ -810,7 +831,26 @@ pub unsafe fn PyDict_Contains(d: Ptr, key: Ptr) -> c_int {
 }
 
 pub unsafe fn PyObject_GetAttr(o: Ptr, name: Ptr) -> Ptr {
-    unsafe { call_method(o, name, null_mut()) }
+    unsafe {
+        if o == (&raw mut FieldType).cast() && text(name) == "_field_type" {
+            return &raw mut FieldMember.ob;
+        }
+        call_method(o, name, null_mut())
+    }
+}
+#[cfg(py313)]
+pub unsafe fn PyObject_GetOptionalAttr(o: Ptr, name: Ptr, v: *mut Ptr) -> c_int {
+    unsafe { optional_attr(o, name, v) }
+}
+#[cfg(not(py313))]
+pub unsafe fn _PyObject_LookupAttr(o: Ptr, name: Ptr, v: *mut Ptr) -> c_int {
+    unsafe { optional_attr(o, name, v) }
+}
+unsafe fn optional_attr(o: Ptr, name: Ptr, v: *mut Ptr) -> c_int {
+    unsafe {
+        *v = attr(o, &text(name)).map_or(null_mut(), |f| f(null_mut()));
+        !(*v).is_null() as c_int
+    }
 }
 pub unsafe fn PyObject_HasAttr(o: Ptr, name: Ptr) -> c_int {
     unsafe { attr(o, &text(name)).is_some() as c_int }
@@ -869,7 +909,7 @@ pub unsafe fn PyImport_ImportModule(name: *const c_char) -> Ptr {
                 ],
             ),
             // the marker can be any object
-            "dataclasses" => instance(&raw mut OtherType, &[("_FIELD", object(&raw mut NoneType))]),
+            "dataclasses" => instance(&raw mut OtherType, &[("_FIELD", object(&raw mut NoneType)), ("Field", object(&raw mut FieldType))]),
             _ => raise("ImportError"),
         }
     }

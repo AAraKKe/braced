@@ -416,6 +416,26 @@ class M:
 sys.modules["uuid"] = M()
 raises(JSONEncodeError, dumps, X())
 """,
+    "dataclass_changes_while_enum_is_looked_up": """
+import sys
+class M:
+    act = staticmethod(lambda: None)
+    def __getattr__(self, n): self.act(); raise AttributeError(n)
+Plain = type("Plain", (), {})
+def no_fields(): del Data.__dataclass_fields__
+def other_class(): d.__class__ = Plain
+cases = [(dataclasses.make_dataclass("Data", ["a"], slots=slots), change)
+         for slots, change in ((False, no_fields), (False, other_class), (True, no_fields))]
+module = sys.modules["enum"] = M()  # from here on, every search for EnumMeta runs __getattr__
+for Data, change in cases:
+    first, d = Data(1), Data(2)
+    def default(o):
+        if type(o) is not object: return "default"
+        def act(): module.act = lambda: None; change()
+        module.act = act
+        return "now"
+    assert dumps([first, object(), d], default=default) == b'[{"a":1},"now","default"]'
+""",
     "str_subclass": """
 class S(str):
     def __str__(self): raise ValueError
