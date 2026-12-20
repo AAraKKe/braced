@@ -458,7 +458,8 @@ CONTROL = {"arm64": ((8, 0), (0x400000, 0x800000, 0xc00000), 0x1000000), "x86_64
 CONTROL["aarch64"] = CONTROL["arm64"]
 
 
-@pytest.mark.skipif(sys.platform == "win32" or platform.machine() not in CONTROL, reason="control register not known")
+@pytest.mark.skipif(sys.platform not in ("darwin", "linux") or platform.machine() not in CONTROL,
+                    reason="control register not known")
 def test_floats_in_other_modes_of_the_processor():
     """Set by other code in the process. Numbers next to a short one, or to 0, must not be taken for it."""
     offsets, rounding, flush = CONTROL[platform.machine()]
@@ -468,6 +469,8 @@ import numpy as np, braced
 lib = ctypes.CDLL(None)
 usual = ctypes.create_string_buffer(64)
 assert lib.fegetenv(usual) == 0
+ctypes.c_uint32.from_buffer(usual, offset).value &= ~(modes[2] | modes[3])  # whatever a library may have set
+assert lib.fesetenv(usual) == 0
 short = [k / 100 for k in range(1, 2000)]
 small = [5e-324, -5e-324, 1e-310, sys.float_info.min, math.nextafter(sys.float_info.min, 0), 0.0, -0.0, 1e-5, 9e-6]
 values = short + small + [math.nextafter(v, 99) for v in short] + [math.nextafter(v, 0) for v in short]
@@ -475,12 +478,16 @@ values = short + small + [math.nextafter(v, 99) for v in short] + [math.nextafte
 array = np.ones((len(values), 8))
 array[:, 1] = values
 half = np.arange(1 << 16, dtype="u2").view("f2").reshape(-1, 8)
-single = np.concatenate([np.arange(8000, dtype="u4"), np.arange(8000, dtype="u4") + 0x7FE000]).view("f4")
+single = np.concatenate([np.arange(0x2000, dtype="u4"), np.arange(0x2000, dtype="u4") + 0x7FF000]).view("f4")
 others = [half, single, np.float64(5e-324), np.float32(1e-45), np.float16(6e-8)]
 dump = lambda o: braced.dumps(o, option=braced.OPT_SERIALIZE_NUMPY)
 want = braced.dumps(array.tolist()), dump(others)
-results = lambda: [(1 / x).hex() for x in (3.0, -3.0, 10.0, -10.0, 1.5 * 2.0 ** 1022)]
+# quotients that are rounded, one with a subnormal result, and a product with a subnormal operand
+def results():
+    return [(x / y).hex() for x, y in ((1.0, 3.0), (-1.0, 3.0), (1.0, 10.0), (-1.0, 10.0))], (
+        1 / (1.5 * 2.0 ** 1022) == 0, small[4] * 4.0 == 0)
 before = results()
+assert before[1] == (False, False)
 for mode in modes:
     env = ctypes.create_string_buffer(usual.raw)
     control = ctypes.c_uint32.from_buffer(env, offset)
@@ -489,7 +496,8 @@ for mode in modes:
     now = results()
     got = dump(array), dump(others)
     assert lib.fesetenv(usual) == 0
-    assert now != before, mode  # or the test tests nothing
+    # or the test tests nothing
+    assert (now[0] != before[0]) == (mode & modes[2] != 0) and now[1] == (mode & modes[3] != 0,) * 2, mode
     assert got == want, mode
 """
     subprocess.run([sys.executable, "-c", run], check=True)
