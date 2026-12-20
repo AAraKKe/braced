@@ -55,7 +55,7 @@ def target(env):
 
 
 def processor_flags(triple):
-    """SSE4.2 and older, which every x86 CPU since 2009 has. csrc/common/module.c checks it at import."""
+    """SSE4.2 and older, which x86 CPUs have since 2008 to 2013. csrc/common/module.c checks it at import."""
     if triple.startswith("x86_64-"):
         return ["-Ctarget-cpu=x86-64-v2"]
     if triple.startswith("i686-"):      # no 32-bit CPU has that name
