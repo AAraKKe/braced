@@ -286,6 +286,12 @@ impl<'q> Ref<'q, Any> {
     pub fn as_str(self) -> Option<Ref<'q, host::Str>> {
         (self.ty() == &raw mut PyUnicode_Type).then(|| self.kind())
     }
+    /// The value of a `float`, not of a subclass.
+    #[inline(always)]
+    pub fn as_float(self) -> Option<f64> {
+        // SAFETY: R1, R3, and the type was just checked.
+        (self.ty() == &raw mut PyFloat_Type).then(|| unsafe { (*self.cast::<Float>()).value })
+    }
     /// An `int`, not a subclass.
     pub fn as_int(self) -> Option<Ref<'q, Int>> {
         (self.ty() == &raw mut PyLong_Type).then(|| self.kind())

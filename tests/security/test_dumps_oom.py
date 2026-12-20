@@ -19,6 +19,7 @@ def default(o): return {"d": ["x" * 2000, 1.5]}
 def bad_default(o): raise ValueError
 docs = [
     (["a" * 100] * 400, {}),
+    (["a" * 16300] + [1.5] * 9000, {}),
     ([("\\x00" * 700), "\\u65e5" * 5000, "\\xe9\\U0001f680" * 900], {}),
     ({str(i): {str(j): [i, j] for j in range(30)} for i in range(30)}, {"option": OPT_SORT_KEYS}),
     ({str(i): {str(j): [i, j] for j in range(9)} for i in range(30)}, {"option": OPT_INDENT_2}),
