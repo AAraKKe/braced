@@ -32,7 +32,7 @@ def bench_path():
     sys.path.remove(str(BENCH))
 
 
-def made_up(job, effect=1.0, control=1.0, processes=10, rounds=7, documents=("twitter", "floats"), base=None, failures=()):
+def made_up(job, effect=1.0, control=1.0, processes=10, rounds=7, documents=("twitter", "floats"), arrays=(), base=None, failures=()):
     """What bench.py writes, for libraries whose speed is known. `effect`: how many times as fast as orjson braced is."""
     r = random.Random(job)
     speed = {"orjson": 1, "orjson (control)": 1, "braced": effect, "braced (control)": effect * control}
@@ -51,7 +51,8 @@ def made_up(job, effect=1.0, control=1.0, processes=10, rounds=7, documents=("tw
             "libs": {s: {"version": "1", "fast_objects": ["list"] if "braced" in s or s == "base" else None} for s in speed},
             "overhead_ns": [20.0] * processes, "bytes": dict.fromkeys(documents, 1000),
             "cases": [{"op": op, "document": d, "calls": 10, "ns": {s: times(s) for s in speed}}
-                      for op in ("loads", "dumps", "dumps_fresh") for d in documents]}
+                      for op in ("loads", "dumps", "dumps_fresh") for d in documents]
+                     + [{"op": "numpy", "document": d, "calls": 10, "ns": {s: times(s) for s in speed}} for d in arrays]}
 
 
 def test_interval_matches_the_textbook():
@@ -158,7 +159,21 @@ def test_merge(tmp_path):
     assert "braced against itself, loads" in text
     assert "Processor 1 / Processor 2 / Processor 3" in text
     assert "| good-cp315 | loads | 2 | 0 | 0 |" in text
+    assert "NumPy" not in text
     assert "<svg" in (tmp_path / "out.html").read_text(encoding="utf-8")
+
+
+def test_merge_with_arrays(tmp_path):
+    """Arrays have a column of their own, but not next to the real documents, of which none is an array."""
+    (tmp_path / "bench-good-cp315-1.json").write_text(json.dumps(made_up(1, effect=2.0, arrays=("np_i64", "np_f64"))))
+    (tmp_path / "bench-without-cp315-1.json").write_text(json.dumps(made_up(2)))
+    subprocess.run([sys.executable, BENCH / "merge.py", tmp_path, tmp_path / "out.md", tmp_path / "out.html"], check=True)
+    every, real = (tmp_path / "out.md").read_text(encoding="utf-8").split("Geometric mean of the four real documents:")
+    real, rest = real.split("Single documents:")
+    assert "dumps, NumPy" in every and "missing" in every
+    assert "NumPy" not in real and "missing" not in real
+    assert "| good-cp315 | dumps, NumPy | 2 | 0 | 0 |" in rest and "`np_i64`" in rest
+    assert 'class="numpy"' in (tmp_path / "out.html").read_text(encoding="utf-8")
 
 
 def test_merge_says_what_is_missing(tmp_path):
@@ -192,6 +207,7 @@ def test_jobs_must_belong_together(change, message):
 
 
 DOCUMENTS = ("twitter", "github", "citm_catalog", "canada", *(f"made_up_{i}" for i in range(14)))
+ARRAYS = tuple(f"np_{i}" for i in range(24))
 
 
 MACHINES = ("macos-arm64", "macos-x86_64", "manylinux-aarch64", "manylinux-x86_64", "windows-arm64", "windows-x86_64")
@@ -199,7 +215,7 @@ MACHINES = ("macos-arm64", "macos-x86_64", "manylinux-aarch64", "manylinux-x86_6
 
 def results(folder, machines=MACHINES, jobs=3, sizes=8, last=lambda r: r, **kw):
     """The files of a whole CI run."""
-    kw = {"documents": DOCUMENTS, "processes": 3, "rounds": 2, **kw}
+    kw = {"documents": DOCUMENTS, "arrays": ARRAYS, "processes": 3, "rounds": 2, **kw}
     names = [f"{m}-{python}" for m in machines for python in ("cp311" if m == "windows-arm64" else "cp310", "cp315")]
     for k, name in enumerate(names):
         for i in range(jobs):
@@ -220,6 +236,8 @@ def results(folder, machines=MACHINES, jobs=3, sizes=8, last=lambda r: r, **kw):
     ({"machines": [m for m in MACHINES if m != "macos-x86_64"]}, "macos-x86_64-cp310"),
     ({"machines": [m for m in MACHINES if m != "windows-arm64"]}, "windows-arm64-cp311"),
     ({"documents": DOCUMENTS[:-1]}, "17 documents"),
+    ({"arrays": ARRAYS[:-1]}, "23 documents"),
+    ({"arrays": ()}, "0 documents for numpy"),
     ({"sizes": 7}, "musllinux-x86_64"),
     ({"last": lambda r: r.update(commit="other")}, "different commits"),
 ])
@@ -246,7 +264,7 @@ def test_publish(tmp_path, monkeypatch):
     assert "old" not in text and text.startswith("Text.\n") and text.endswith("More.\n")
     assert text.count("| macOS, Intel |") == text.count("| Windows, Arm |") == 3 and "missing" not in text
     assert text.count("–") == 2 * 6 * 3       # an error bar for each mean, machine and operation
-    assert "`made_up_13`" in page.read_text(encoding="utf-8")
+    assert "`made_up_13`" in page.read_text(encoding="utf-8") and "`np_23`" in page.read_text(encoding="utf-8")
     assert "with error bars" in (tmp_path / "root" / "assets" / "charts" / "speedup.svg").read_text(encoding="utf-8")
 
 
@@ -268,6 +286,28 @@ def test_measurement(tmp_path):
         assert case["ns"].keys() == slots
         assert all(len(v) == 2 and all(len(p) == 2 and min(p) > 0 for p in v) for v in case["ns"].values())
     assert "braced: how many times as fast as base" in p.stdout
+
+
+def test_measurement_with_arrays(tmp_path):
+    """Only of libraries that can write them."""
+    needs.module("orjson")
+    needs.numpy()
+    needs.data()
+    import braced
+    if braced.dumps.__module__ != "braced._dumps_rs":
+        pytest.skip("Rust dumps not in use")
+    import numpy_cases
+    import publish
+    assert len(numpy_cases.load()) == publish.NUMPY
+    out = tmp_path / "bench-x-1.json"
+    p = subprocess.run([sys.executable, BENCH / "bench.py", "--libs", "orjson,braced,json", "--filter", "np_i64_3", "--processes", "2",
+                        "--rounds", "2", "--json", out], capture_output=True, text=True)
+    assert p.returncode == 0, p.stderr
+    run = json.loads(out.read_text())
+    assert not run["failures"] and run["bytes"] == {"np_i64_3": 7} and run["numpy"]
+    (case,) = run["cases"]
+    assert (case["op"], case["document"]) == ("numpy", "np_i64_3")
+    assert case["ns"].keys() == {"orjson", "orjson (control)", "braced", "braced (control)"}
 
 
 def test_orders_differ_between_runs(tmp_path):

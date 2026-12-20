@@ -72,21 +72,22 @@ def table(header, rows, numbers=0):
 
 
 def means(machines, results, kind):
-    header = ["machine", "processor", "Python", "fast objects", "jobs", *OPS.values()]
+    ops = stats.measured([getattr(m, results) for m in machines], kind)
+    header = ["machine", "processor", "Python", "fast objects", "jobs", *(OPS[op] for op in ops)]
     return table(header, [[m.name, m.processor, m.python, m.fast, str(len(m.runs))]
-                          + [getattr(m, results)[op, kind][0].marked() if (op, kind) in getattr(m, results) else "missing" for op in OPS]
-                          for m in machines], len(OPS))
+                          + [getattr(m, results)[op, kind][0].marked() if (op, kind) in getattr(m, results) else "missing" for op in ops]
+                          for m in machines], len(ops))
 
 
 def verdicts(machines, results):
     """For each machine and operation, how many documents are faster, the same and slower, and which ones are slower."""
     rows = []
     for m in machines:
-        for op, title in OPS.items():
+        for op in stats.measured([getattr(m, results)]):
             found = {doc: r for (o, doc), (r, _) in stats.documents(getattr(m, results)).items() if o == op}
             names = {v: [f"`{d}` {r}" for d, r in found.items() if r.verdict == v] for v in (FASTER, SAME, SLOWER)}
             listed = names[SLOWER] if results == "ratios" else [f"{MARK[v]} {n}" for v in (SLOWER, FASTER) for n in names[v]]
-            rows.append([m.name, title, *(str(len(names[v])) for v in names), ", ".join(listed) or "none"])
+            rows.append([m.name, OPS[op], *(str(len(names[v])) for v in names), ", ".join(listed) or "none"])
     return table(["machine", "operation", FASTER, SAME, SLOWER, "slower" if results == "ratios" else "which"], rows)
 
 
@@ -164,7 +165,7 @@ def markdown(machines, absent=()):
               "the bar shows which differences this run could see.", noise(machines)]
     for results, title in (("changes", "Change"), ("ratios", "Against orjson")):
         shown = [m for m in machines if getattr(m, results)]
-        for op in OPS if shown else ():
+        for op in stats.measured([getattr(m, results) for m in shown]) if shown else ():
             parts.append(f"<details><summary>{title}, each document: {OPS[op]}</summary>\n\n{each(shown, results, op)}\n\n</details>")
     if stats.DAGGER in "".join(parts):
         parts.append(stats.HARNESS)
@@ -176,11 +177,13 @@ def mark(op, x, y):
         return f'<circle class="{op}" cx="{x:.1f}" cy="{y}" r="5"/>'
     if op == "dumps":
         return f'<rect class="{op}" x="{x - 4.5:.1f}" y="{y - 4.5}" width="9" height="9" rx="1.5"/>'
+    if op == "numpy":
+        return f'<path class="{op}" d="M{x:.1f},{y - 6}l6,10h-12z"/>'
     return f'<path class="{op}" d="M{x:.1f},{y - 6}l6,6l-6,6l-6,-6z"/>'
 
 
 def plot(machines, results, one):
-    width, left, right, row, top = 860, 230, 20, 54, 8
+    width, left, right, row, top = 860, 230, 20, 68, 8
     found = [getattr(m, results)[op, "all"][0] for m in machines for op in OPS if (op, "all") in getattr(m, results)]
     lo, hi = min([0.9, *(r.low for r in found)]) / 1.05, max([1.2, *(r.high for r in found)]) * 1.05
     x = lambda v: left + (width - left - right) * math.log(v / lo) / math.log(hi / lo)  # noqa: E731
@@ -198,7 +201,7 @@ def plot(machines, results, one):
         s.append(f'<g class="row"><title>{html.escape(tip)}</title><rect class="hit" x="0" y="{y - row // 2}" width="{width}" height="{row}"/>'
                  f'<text x="{left - 12}" y="{y + 4}" text-anchor="end">{html.escape(m.name)}</text>')
         for k, (op, r) in enumerate(mine.items()):
-            at = y + 14 * (k - 1)
+            at = y + 7 * (2 * k + 1 - len(mine))
             s.append(f'<line class="bar" x1="{x(r.low):.1f}" x2="{x(r.high):.1f}" y1="{at}" y2="{at}"/>' + mark(op, x(r.value), at))
         s.append("</g>")
     return "".join(s) + "</svg>"
@@ -209,15 +212,15 @@ PAGE = """<!DOCTYPE html>
 <title>{title}</title>
 <style>
 :root {{ color-scheme: light dark; --bg: #fcfcfb; --ink: #27272a; --dim: #66666e; --grid: #e4e4e7; --one: #85858d;
-  --s1: #1b4ed8; --s2: #0d9488; --s3: #d97706; }}
+  --s1: #1b4ed8; --s2: #0d9488; --s3: #d97706; --s4: #be185d; }}
 @media (prefers-color-scheme: dark) {{ :root {{ --bg: #1a1a19; --ink: #ececee; --dim: #a5a5ad; --grid: #37373b; --one: #85858d;
-  --s1: #3987e5; --s2: #199e70; --s3: #d95926; }} }}
+  --s1: #3987e5; --s2: #199e70; --s3: #d95926; --s4: #e0568f; }} }}
 body {{ background: var(--bg); color: var(--ink); font: 14px/1.5 system-ui, sans-serif; max-width: 1100px; margin: 32px auto; padding: 0 16px; }}
 h1 {{ font-size: 18px; margin: 0; }} h2 {{ font-size: 15px; margin: 28px 0 4px; }} p {{ color: var(--dim); margin: 4px 0 16px; }}
 svg {{ display: block; width: 100%; max-width: 860px; }} svg.key {{ width: 14px; height: 14px; }}
 text {{ fill: var(--ink); font-size: 12px; }} text.dim {{ fill: var(--dim); }}
 line.grid {{ stroke: var(--grid); }} line.one {{ stroke: var(--one); }} line.bar {{ stroke: var(--ink); stroke-width: 1.5; }}
-.loads {{ fill: var(--s1); }} .dumps {{ fill: var(--s2); }} .dumps_fresh {{ fill: var(--s3); }}
+.loads {{ fill: var(--s1); }} .dumps {{ fill: var(--s2); }} .dumps_fresh {{ fill: var(--s3); }} .numpy {{ fill: var(--s4); }}
 circle, path, rect.dumps {{ stroke: var(--bg); stroke-width: 2; }}
 .hit {{ fill: transparent; }} .row:hover .hit {{ fill: var(--grid); }}
 .legend {{ display: flex; gap: 18px; flex-wrap: wrap; color: var(--dim); font-size: 12px; margin-bottom: 8px; }}
@@ -249,7 +252,8 @@ def page(machines):
         shown = [m for m in machines if getattr(m, results)]
         if shown:
             body += [f"<h2>Against the {one}</h2>" if results == "changes" else f"<h2>Against {one}</h2>", plot(shown, results, one)]
-            body += [f"<h2>{html.escape(OPS[op])}</h2>" + as_html(each(shown, results, op)) for op in OPS]
+            body += [f"<h2>{html.escape(OPS[op])}</h2>" + as_html(each(shown, results, op))
+                     for op in stats.measured([getattr(m, results) for m in shown])]
     body += ["<h2>Noise: each library against itself</h2>", as_html(noise(machines))]
     m = machines[0]
     return PAGE.format(title=f"{CANDIDATE} {m.versions[CANDIDATE]} against {BASELINE} {m.versions[BASELINE]}", legend=legend, body="\n".join(body))

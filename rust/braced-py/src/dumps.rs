@@ -3,7 +3,7 @@
 use crate::host::{HostError, Known, PyHost};
 use crate::stack;
 use crate::object::{Args, Exc, Gil, Owed, Owned, Value};
-use braced_core::host::Any;
+use braced_core::host::{Any, Refusal};
 use braced_core::{Error, Output, Scratch, Storage, flag};
 use std::cell::Cell;
 
@@ -137,6 +137,16 @@ fn report(gil: &mut Gil, known: &Known, e: Error<HostError>) {
         Error::KeyIntRange => "Dict integer key must be within 64-bit range",
         Error::TimeWithZone => "datetime.time must not have tzinfo set",
         Error::FragmentType => "braced.Fragment's content is not of type bytes or str",
+        Error::Array(Refusal::Dtype) => "unsupported datatype in numpy array",
+        Error::Array(Refusal::Dimensions) => "numpy array has no dimensions; use ndarray.item() in default",
+        Error::Array(Refusal::Contiguity) => "numpy array is not C contiguous; use ndarray.tolist() in default",
+        Error::Array(Refusal::ByteOrder) => "numpy array is not native-endianness",
+        Error::EmptyArray => "numpy array without elements is too large to serialize",
+        Error::Unit(unit) => &["unsupported numpy.datetime64 unit: ", unit.name()].concat(),
+        Error::Moment(v, unit, 1) => &format!("unrepresentable numpy.datetime64: {v} {}", unit.name()),
+        Error::Moment(v, unit, multiple) => {
+            &format!("unrepresentable numpy.datetime64: {v} times {multiple} {}", unit.name())
+        }
     };
     gil.raise(encode, msg, None)
 }
