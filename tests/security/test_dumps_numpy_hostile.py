@@ -195,7 +195,7 @@ done = 0
 for name, change in changes.items():
     for size in (2, 64, 1000):
         for nest in (lambda a, x: [a, x, a], lambda a, x: {"1": a, "2": x, "3": a}, lambda a, x: [x, [a, [a]]]):
-            a = np.arange(size)
+            a = np.arange(size, dtype="i8")
             def default(o):
                 if type(o) is X:
                     try: change(a)
@@ -250,7 +250,7 @@ warnings.simplefilter("ignore")
 old = gc.get_threshold()
 results, changed = set(), 0
 def texts(dtype):  # what the elements can be written as with this data type
-    a = np.array([1, 2, 3]).view(dtype)
+    a = np.array([1, 2, 3], "i8").view(dtype)
     try: return dump([a, None])
     except JSONEncodeError as e: return str(e)
 before = texts("M8[25s]")
