@@ -4,7 +4,7 @@ use core::cell::Cell;
 
 use crate::Aligned;
 use crate::decimals::decimal;
-use crate::float::{MAX_FLOAT, put_float32, put_value};
+use crate::float::{MAX_FLOAT, put_float, put_float32};
 use crate::host::{ArrayView, Dtype, Elements, Host, MAX_DIMENSIONS};
 use crate::int::{put_i64, put_u64, put_u64_large};
 use crate::out::{Fail, Free, Step, put, token};
@@ -20,8 +20,8 @@ const MAX_EMPTY: usize = 1 << 26;
 
 /// What elements are widened to. One loop for each of these.
 trait Number64: Copy + Default {
-    /// Writes at `t[at..]`, at most `MAX_FLOAT` bytes; returns the position after the number.
-    fn put(self, t: &mut [u8], at: usize) -> usize;
+    /// Writes `pre` and the number, at most `1 + MAX_FLOAT` bytes; returns the position after it.
+    fn put(self, t: &mut [u8], pre: u8) -> usize;
     /// Whether a JavaScript number holds it, if it is an integer.
     #[inline(always)]
     fn strict(self) -> bool {
@@ -41,8 +41,9 @@ trait Number64: Copy + Default {
 }
 impl Number64 for i64 {
     #[inline(always)]
-    fn put(self, t: &mut [u8], at: usize) -> usize {
-        put_i64(t, at, self)
+    fn put(self, t: &mut [u8], pre: u8) -> usize {
+        t[0] = pre;
+        put_i64(t, 1, self)
     }
     #[inline(always)]
     fn strict(self) -> bool {
@@ -54,16 +55,18 @@ impl Number64 for i64 {
     }
     #[inline(never)]
     fn put_special<'b, H: Host, const LINES: bool>(s: &mut Sink<'b, H>, free: Free<'b>, values: &[Self], c: u8) -> Step<'b> {
-        s.numbers::<_, LINES>(free, values, c, |v, t, at| {
-            t[at] = b'-';
-            put_u64_large(t, at + (v < 0) as usize, v.unsigned_abs())
+        s.numbers::<_, LINES>(free, values, c, |v, t, pre| {
+            t[0] = pre;
+            t[1] = b'-';
+            put_u64_large(t, 1 + (v < 0) as usize, v.unsigned_abs())
         })
     }
 }
 impl Number64 for u64 {
     #[inline(always)]
-    fn put(self, t: &mut [u8], at: usize) -> usize {
-        put_u64(t, at, self)
+    fn put(self, t: &mut [u8], pre: u8) -> usize {
+        t[0] = pre;
+        put_u64(t, 1, self)
     }
     #[inline(always)]
     fn strict(self) -> bool {
@@ -75,14 +78,17 @@ impl Number64 for u64 {
     }
     #[inline(never)]
     fn put_special<'b, H: Host, const LINES: bool>(s: &mut Sink<'b, H>, free: Free<'b>, values: &[Self], c: u8) -> Step<'b> {
-        s.numbers::<_, LINES>(free, values, c, |v, t, at| put_u64_large(t, at, v))
+        s.numbers::<_, LINES>(free, values, c, |v, t, pre| {
+            t[0] = pre;
+            put_u64_large(t, 1, v)
+        })
     }
 }
 impl Number64 for f64 {
     const SPECIAL_ROW: usize = 8;
     #[inline(always)]
-    fn put(self, t: &mut [u8], at: usize) -> usize {
-        put_value(t, at, self)
+    fn put(self, t: &mut [u8], pre: u8) -> usize {
+        put_float(t, pre, self)
     }
     #[inline(always)]
     fn special(self) -> bool {
@@ -131,8 +137,9 @@ impl Number64 for f64 {
 }
 impl Number64 for f32 {
     #[inline(always)]
-    fn put(self, t: &mut [u8], at: usize) -> usize {
-        put_float32(t, at, self)
+    fn put(self, t: &mut [u8], pre: u8) -> usize {
+        t[0] = pre;
+        put_float32(t, 1, self)
     }
 }
 
@@ -419,33 +426,27 @@ impl<'b, H: Host> Sink<'b, H> {
                 if LINES {
                     (free, c) = s.item(free, c)?;
                 }
-                free = token!(s.out, free, 1 + MAX_FLOAT, |t| {
-                    t[0] = c;
-                    v.put(t, 1)
-                });
+                free = token!(s.out, free, 1 + MAX_FLOAT, |t| v.put(t, c));
                 c = b',';
             }
             Ok(free)
         })
     }
 
-    /// Writes `values` with `put`, and `c` in front of the first.
+    /// Writes `values` with `put`, which gets the byte in front of the number; that of the first is `c`.
     #[inline(always)]
     fn numbers<T: Number64, const LINES: bool>(
         &mut self,
         mut free: Free<'b>,
         values: &[T],
         mut c: u8,
-        put: impl Fn(T, &mut [u8], usize) -> usize,
+        put: impl Fn(T, &mut [u8], u8) -> usize,
     ) -> Step<'b> {
         for &v in values {
             if LINES {
                 (free, c) = self.item(free, c)?;
             }
-            free = token!(self.out, free, 1 + MAX_FLOAT, |t| {
-                t[0] = c;
-                put(v, t, 1)
-            });
+            free = token!(self.out, free, 1 + MAX_FLOAT, |t| put(v, t, c));
             c = b',';
         }
         Ok(free)
