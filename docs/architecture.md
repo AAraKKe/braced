@@ -235,11 +235,12 @@ keys that are exactly `str` and if the feature `dict` of [`loads`](#fast-objects
 same tests and switches. In addition, both ways are compared on one dict at import. `braced._dumps_rs.fast_dicts` says
 whether this is on. All other dicts, and all dicts on Python 3.10, are read with `PyDict_Next`.
 
-The instances of a class usually share the table with their keys, and each has only an array of values and the order
-in which they were added. Since 3.13 these are read directly, too, with a second comparison at import, and
-`braced._dumps_rs.fast_attributes` says whether that is on. Before 3.13, and with the options
-that the fast loop does not handle (`OPT_INDENT_2`, `OPT_STRICT_INTEGER`), they are read with `PyDict_Next`. The
-`__dict__` of a dataclass instance goes through the same loop as any dict, with an additional test for private names.
+The instances of a class usually share the table with their keys, and each has only an array of values and the order in
+which they were added. Since 3.13 these are read directly, too, with a second comparison at import, and
+`braced._dumps_rs.fast_attributes` says whether that is on. Before 3.13 they are read with `PyDict_Next`, and so are
+dicts that share their keys with `OPT_INDENT_2` or `OPT_STRICT_INTEGER`, which the fast loop does not handle. The
+`__dict__` of a dataclass instance goes through the same loop as any dict, with an additional test for private names,
+and is read directly with these options, too.
 
 ### Dataclasses
 

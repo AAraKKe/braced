@@ -628,8 +628,7 @@ impl<'b, H: Host> State<'b, '_, H> {
         self.sink.close(free, c, b']')
     }
 
-    /// `class`: the dict is the `__dict__` of a dataclass instance, whose private names are left
-    /// out. Not for `FAST`.
+    /// `WHICH` is `ANY_DICT`, `SHARED` or `CLASS`.
     ///
     /// The dict is only ever asked for "the entry after this position", so foreign code may do
     /// what it likes to it. As in Python's own iteration, a change of size is an error.
