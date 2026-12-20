@@ -455,8 +455,10 @@ docs = [(doc, want, N) for doc, want in docs]
 moments = np.arange(3000).astype("M8[25s]")
 texts = [(datetime.datetime(1970, 1, 1) + datetime.timedelta(seconds=25 * i)).isoformat() for i in range(3000)]
 numbers = np.arange(6000).reshape(60, 50, 2)
+prices = np.arange(6000).reshape(60, 100) / 8
 for option in (N, N | braced.OPT_INDENT_2):
-    docs += [(moments, braced.dumps(texts, option=option), option), (numbers, braced.dumps(numbers.tolist(), option=option), option)]
+    docs += [(moments, braced.dumps(texts, option=option), option), (numbers, braced.dumps(numbers.tolist(), option=option), option),
+             (prices, braced.dumps(prices.tolist(), option=option), option)]
 injected = 0
 for once in (0, 1):
     for doc, want, option in docs:

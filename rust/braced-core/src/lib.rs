@@ -7,6 +7,7 @@
 #![forbid(unsafe_code)]
 
 mod array;
+mod decimals;
 mod float;
 pub mod host;
 mod int;
@@ -26,6 +27,7 @@ use braced_tables::Aligned;
 /// For tests and comparison builds.
 #[doc(hidden)]
 pub mod testing {
+    pub use crate::decimals::decimal;
     pub use crate::float::{MAX_FLOAT, put_f32, put_f64};
     pub use crate::int::{MAX_INT, put_i64, put_u64, put_u64_large};
     pub use crate::out::{Fail, Free, Memory, Out, Output, Step};

@@ -3,6 +3,7 @@
 use core::cell::Cell;
 
 use crate::Aligned;
+use crate::decimals::decimal;
 use crate::float::{MAX_FLOAT, put_float, put_float32};
 use crate::host::{ArrayView, Dtype, Elements, Host, MAX_DIMENSIONS};
 use crate::int::{put_i64, put_u64, put_u64_large};
@@ -26,10 +27,16 @@ trait Number64: Copy + Default {
     fn strict(self) -> bool {
         true
     }
-    /// The same as `put`, but quicker if the number is not `strict`.
+    /// The shortest rows for which [`Number64::put_special`] is worth the call.
+    const SPECIAL_ROW: usize = 1;
+    /// Whether `put_special` is likely to be quicker for this number and those after it.
     #[inline(always)]
-    fn put_large(self, t: &mut [u8], at: usize) -> usize {
-        self.put(t, at)
+    fn special(self) -> bool {
+        false
+    }
+    /// Writes `values` like the loop of `rows`, which is for all other numbers.
+    fn put_special<'b, H: Host, const LINES: bool>(s: &mut Sink<'b, H>, free: Free<'b>, values: &[Self], c: u8) -> Step<'b> {
+        s.numbers::<_, LINES>(free, values, c, Self::put)
     }
 }
 impl Number64 for i64 {
@@ -42,9 +49,15 @@ impl Number64 for i64 {
         self.unsigned_abs() < 1 << 53
     }
     #[inline(always)]
-    fn put_large(self, t: &mut [u8], at: usize) -> usize {
-        t[at] = b'-';
-        put_u64_large(t, at + (self < 0) as usize, self.unsigned_abs())
+    fn special(self) -> bool {
+        !self.strict()
+    }
+    #[inline(never)]
+    fn put_special<'b, H: Host, const LINES: bool>(s: &mut Sink<'b, H>, free: Free<'b>, values: &[Self], c: u8) -> Step<'b> {
+        s.numbers::<_, LINES>(free, values, c, |v, t, at| {
+            t[at] = b'-';
+            put_u64_large(t, at + (v < 0) as usize, v.unsigned_abs())
+        })
     }
 }
 impl Number64 for u64 {
@@ -57,14 +70,63 @@ impl Number64 for u64 {
         self < 1 << 53
     }
     #[inline(always)]
-    fn put_large(self, t: &mut [u8], at: usize) -> usize {
-        put_u64_large(t, at, self)
+    fn special(self) -> bool {
+        !self.strict()
+    }
+    #[inline(never)]
+    fn put_special<'b, H: Host, const LINES: bool>(s: &mut Sink<'b, H>, free: Free<'b>, values: &[Self], c: u8) -> Step<'b> {
+        s.numbers::<_, LINES>(free, values, c, |v, t, at| put_u64_large(t, at, v))
     }
 }
 impl Number64 for f64 {
+    const SPECIAL_ROW: usize = 8;
     #[inline(always)]
     fn put(self, t: &mut [u8], at: usize) -> usize {
         put_float(t, at, self)
+    }
+    #[inline(always)]
+    fn special(self) -> bool {
+        // the other loop is quicker for 0
+        self != 0.0 && decimal(self).is_some()
+    }
+    /// Converts some numbers before it writes the first of them. Where a number goes depends on the length of those
+    /// before, and some processors read nothing until they know where all earlier stores go.
+    #[inline(never)]
+    fn put_special<'b, H: Host, const LINES: bool>(
+        s: &mut Sink<'b, H>,
+        mut free: Free<'b>,
+        values: &[Self],
+        mut c: u8,
+    ) -> Step<'b> {
+        let mut texts = [([0; 16], 0); 16];
+        let mut rest = values;
+        while !rest.is_empty() {
+            let mut n = 0;
+            for (text, &v) in texts.iter_mut().zip(rest) {
+                let Some(d) = decimal(v) else { break };
+                *text = d;
+                n += 1;
+            }
+            for (&(text, len), v) in texts[..n].iter().zip(rest) {
+                if LINES {
+                    (free, c) = s.item(free, c)?;
+                }
+                free = token!(s.out, free, 2 + 16, |t| {
+                    t[0] = c;
+                    t[1] = b'-';
+                    let at = 1 + v.is_sign_negative() as usize;
+                    put(t, at, text);
+                    at + len
+                });
+                c = b',';
+            }
+            let done = n == texts.len().min(rest.len());
+            rest = &rest[n..];
+            if !done {
+                break;
+            }
+        }
+        s.numbers::<_, LINES>(free, rest, c, Self::put)
     }
 }
 impl Number64 for f32 {
@@ -337,20 +399,22 @@ impl<'b, H: Host> Sink<'b, H> {
         load: impl Fn(usize, &mut [T]),
     ) -> Step<'b> {
         let strict = self.flags & flag::STRICT_INTEGER != 0;
-        // Two loops, one of them quicker for large numbers. Both write all numbers correctly, so that it is
+        // Two loops, one of them quicker for some numbers. Both write all numbers correctly, so that it is
         // enough to look at the first one of a block.
-        let large = Cell::new(false);
+        let special = Cell::new(false);
+        let long = shape.last().is_some_and(|&n| n >= T::SPECIAL_ROW);
         let load = |first, to: &mut [T]| {
             load(first, to);
-            large.set(to.first().is_some_and(|v| !v.strict()));
+            special.set(long && to.first().is_some_and(|v| v.special()));
         };
         self.blocks::<_, LINES>(free, shape, pre, load, |s, mut free, values, mut c| {
             if strict && !values.iter().all(|v| v.strict()) {
                 return s.fail(Error::IntRange53);
             }
-            if large.get() {
-                return s.large_numbers::<_, LINES>(free, values, c);
+            if special.get() {
+                return T::put_special::<_, LINES>(s, free, values, c);
             }
+            // not a call of `numbers`, which makes this loop slower
             for &v in values {
                 if LINES {
                     (free, c) = s.item(free, c)?;
@@ -365,16 +429,22 @@ impl<'b, H: Host> Sink<'b, H> {
         })
     }
 
-    /// The loop of `rows` for large numbers.
-    #[inline(never)]
-    fn large_numbers<T: Number64, const LINES: bool>(&mut self, mut free: Free<'b>, values: &[T], mut c: u8) -> Step<'b> {
+    /// Writes `values` with `put`, and `c` in front of the first.
+    #[inline(always)]
+    fn numbers<T: Number64, const LINES: bool>(
+        &mut self,
+        mut free: Free<'b>,
+        values: &[T],
+        mut c: u8,
+        put: impl Fn(T, &mut [u8], usize) -> usize,
+    ) -> Step<'b> {
         for &v in values {
             if LINES {
                 (free, c) = self.item(free, c)?;
             }
             free = token!(self.out, free, 1 + MAX_FLOAT, |t| {
                 t[0] = c;
-                v.put_large(t, 1)
+                put(v, t, 1)
             });
             c = b',';
         }

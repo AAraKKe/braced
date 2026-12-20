@@ -37,6 +37,53 @@ fn ints() {
     }
 }
 
+/// The quick way for few decimals gives the text of the general one, and takes all numbers it is for.
+#[test]
+fn decimals() {
+    let general = |v: f64| {
+        let mut t = [0xaa; MAX_FLOAT];
+        let n = put_f64(&mut t, 0, v);
+        t[..n].to_vec()
+    };
+    let check = |v: f64, expected: Option<bool>| {
+        for v in [v, -v] {
+            let got = decimal(v);
+            if let Some((text, n)) = &got {
+                let sign: &[u8] = if v.is_sign_negative() { b"-" } else { b"" };
+                assert_eq!([sign, &text[..*n]].concat(), general(v), "{v:e}");
+            }
+            assert!(expected.is_none_or(|e| e == got.is_some()), "{v:e}");
+        }
+    };
+    let (first, end) = (10, 1_000_000_000_000_000u64);
+    let number = |m: u64| m as f64 / 1e6;
+    let mut r = Rng(5);
+    let mut all = |m: u64| {
+        let v = number(m);
+        check(v, Some(m == 0 || (first..end).contains(&m)));
+        // the numbers next to it, which have more digits
+        check(f64::from_bits(v.to_bits() + 1), if v == 0.0 { Some(false) } else { None });
+        check(f64::from_bits(v.to_bits().saturating_sub(1)), None);
+    };
+    (0..N.min(100_000)).for_each(&mut all);
+    for p in 0..17 {
+        for d in 1..=9 {
+            (0..3).for_each(|i| all(d * 10u64.pow(p) + i - 1));
+        }
+    }
+    for _ in 0..N {
+        let m = (r.next() % end) >> (r.next() % 50);
+        let unit = 10u64.pow((r.next() % 7) as u32); // fewer decimals
+        all(m);
+        all(m / unit * unit);
+        check(f64::from_bits(r.next()), None);
+        check(r.next() as f64 / 2f64.powi(64), None);
+    }
+    for v in [f64::NAN, f64::INFINITY, f64::MAX, f64::MIN_POSITIVE, 5e-324, 1e9, 1e15, 1e22, 9e-6, 1.5e-5 + 1e-12] {
+        check(v, Some(false));
+    }
+}
+
 /// Significant digits and the exponent of the last one.
 fn digits(s: &str) -> (String, i32) {
     let (m, e) = s.split_once('e').unwrap_or((s, "0"));

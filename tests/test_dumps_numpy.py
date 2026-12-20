@@ -435,6 +435,22 @@ def test_rows_and_blocks(dtype):
             both(a, OPT_INDENT_2)
 
 
+@pytest.mark.parametrize("columns", [1, 2, 7, 8, 9, 16, 17, 63, 64, 65, 600])
+def test_floats_with_few_decimals(columns):
+    """There is a loop for blocks that begin with one, in rows that are long enough. Other floats follow."""
+    rng = np.random.default_rng(SEED)
+    others = [0.1 + 0.2, 1 / 3, 1e-5, 9e-6, 1.5e-7, -0.0, 0.0, 1e9, 999999999.999999, 1e16, -1e300, math.nan, math.inf, -math.inf]
+    for decimals in range(8):
+        for share in (0, 0.02, 0.5):
+            a = np.round(rng.random(4200) * 10.0 ** rng.integers(-3, 11, 4200), decimals) * rng.choice([1, -1], 4200)
+            a = np.where(rng.random(4200) < share, rng.choice(others, 4200), a)
+            a = a[:4200 // columns * columns].reshape(-1, columns)
+            text = both(a)
+            assert text == braced.dumps(a.tolist())
+            indented = braced.dumps(a, option=NUMPY | braced.OPT_INDENT_2)
+            assert indented == braced.dumps(a.tolist(), option=braced.OPT_INDENT_2)
+
+
 def test_indentation_of_nested_arrays():
     """Lines that begin with few and with many spaces, which are written differently."""
     for depth in (0, 1, 13, 14, 15, 16, 17, 40, 250):
