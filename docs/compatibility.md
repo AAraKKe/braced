@@ -180,9 +180,10 @@ whole process and protected by the GIL.
 CPython patch releases that braced does not list as tested work, with a slower `loads`; see
 [fast objects](architecture.md#fast-objects).
 
-On a 32-bit system the results are the same, for integers of up to 64 bits as well. Two things differ: `loads` does not
-use the [fast objects](architecture.md#fast-objects), and a document can have at most 2 GiB, the limit of CPython for any
-object there. The address space usually runs out before that.
+On a 32-bit system the results are the same, for integers of up to 64 bits as well. Two things differ: the
+[fast objects](architecture.md#fast-objects) are off, so lists and dicts are built and dicts are read with CPython's
+functions, and a document can have at most 2 GiB, the limit of CPython for any object there. The address space usually runs
+out before that.
 
 ## How compatibility is checked
 

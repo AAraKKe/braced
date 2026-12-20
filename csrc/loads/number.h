@@ -238,12 +238,15 @@ br_digits br_long_digits(const uint8_t *s, uint64_t v, uint64_t w);
 
 /* Parse the number at p, whose first byte is '-' or a digit. Returns a new reference
  * and stores the end of the number in *pp; on failure returns NULL with c->err set.
+ * *small says whether the number is one of br_small_ints. It is a constant on each path,
+ * so a test of it after the call costs other numbers nothing.
  *
  * Budget: sign, 19 digits, '.' and a 16-byte block that starts at most 19 digits in:
  * every load ends within 1 + 20 + 1 + 32 = 54 bytes. Callers guarantee 56. The slow path
  * is bounded by c->end. */
-BR_INLINE PyObject *br_number(br_ctx *c, const uint8_t *p, const uint8_t **pp)
+BR_INLINE PyObject *br_number(br_ctx *c, const uint8_t *p, const uint8_t **pp, int *small)
 {
+    *small = 0;
     const uint8_t *const start = p;
     BR_CHECK(c->lim - p >= 56);
     const int neg = *p == '-';
@@ -334,6 +337,7 @@ BR_INLINE PyObject *br_number(br_ctx *c, const uint8_t *p, const uint8_t **pp)
         if (BR_UNLIKELY(neg)) {
             return PyLong_FromLongLong(-(long long)w);
         }
+        *small = 1;
         return Py_NewRef(br_small_ints[w]);
     }
     if (w >> 32 == 0 && BR_LIKELY(c->int_credit > 0)) {

@@ -7,7 +7,11 @@
 //! 3. Has the C compiler check the declarations in `src/sys.rs`.
 //!
 //! No C code ends up in the extension.
-use std::{env, fs, path::Path, process::Command};
+use std::{
+    env, fs,
+    path::Path,
+    process::{Command, Output},
+};
 
 /// Name in `layout.rs`, C expression.
 const CONSTANTS: &[(&str, &str)] = &[
@@ -20,6 +24,9 @@ const CONSTANTS: &[(&str, &str)] = &[
     ("TYPE_FLAGS", "offsetof(PyTypeObject, tp_flags)"),
     ("TYPE_FLAGS_SIZE", "sizeof(((PyTypeObject *)0)->tp_flags)"),
     ("TYPE_DICT", "offsetof(PyTypeObject, tp_dict)"),
+    ("TYPE_VERSION", "offsetof(PyTypeObject, tp_version_tag)"),
+    ("TYPE_VERSION_SIZE", "sizeof(((PyTypeObject *)0)->tp_version_tag)"),
+    ("FLAG_VERSION", "Py_TPFLAGS_VALID_VERSION_TAG"),
     ("FLAG_HEAPTYPE", "Py_TPFLAGS_HEAPTYPE"),
     ("FLAG_LONG", "Py_TPFLAGS_LONG_SUBCLASS"),
     ("FLAG_LIST", "Py_TPFLAGS_LIST_SUBCLASS"),
@@ -41,6 +48,14 @@ const CONSTANTS: &[(&str, &str)] = &[
     ("LIST_ITEMS", "offsetof(PyListObject, ob_item)"),
     ("TUPLE_ITEMS", "offsetof(PyTupleObject, ob_item)"),
     ("DICT_USED", "offsetof(PyDictObject, ma_used)"),
+    ("MEMBER_DESCR_TYPE", "offsetof(PyMemberDescrObject, d_common.d_type)"),
+    ("MEMBER_DESCR_MEMBER", "offsetof(PyMemberDescrObject, d_member)"),
+    ("MEMBER_KIND", "offsetof(struct PyMemberDef, type)"),
+    ("MEMBER_KIND_SIZE", "sizeof(((struct PyMemberDef *)0)->type)"),
+    ("MEMBER_OFFSET", "offsetof(struct PyMemberDef, offset)"),
+    ("MEMBER_FLAGS", "offsetof(struct PyMemberDef, flags)"),
+    ("MEMBER_FLAGS_SIZE", "sizeof(((struct PyMemberDef *)0)->flags)"),
+    ("MEMBER_OBJECT", "T_OBJECT_EX"),
     ("BYTES_DATA", "offsetof(PyBytesObject, ob_sval)"),
     ("DATE_DATA", "offsetof(PyDateTime_Date, data)"),
     ("TIME_HAS_TZ", "offsetof(PyDateTime_Time, hastzinfo)"),
@@ -70,12 +85,62 @@ const CONSTANTS: &[(&str, &str)] = &[
     ("MOD_INTERPRETERS", "MOD_INTERPRETERS_VALUE"),
 ];
 
+/// The same for what is in CPython's private headers; written to `layout_dict.rs`. These can change in any release,
+/// so here is what `layout.rs` expects. Where the headers differ, dicts are read through the API.
+const DICT_CONSTANTS: &[(&str, &str, usize)] = &[
+    ("DICT_KEYS", "offsetof(PyDictObject, ma_keys)", 32),
+    ("DICT_VALUES", "offsetof(PyDictObject, ma_values)", 40),
+    ("KEYS", "sizeof(PyDictKeysObject)", 32),
+    ("KEYS_INDICES", "offsetof(PyDictKeysObject, dk_indices)", 32),
+    ("KEYS_LOG2_INDEX_BYTES", "offsetof(PyDictKeysObject, dk_log2_index_bytes)", 9),
+    ("KEYS_KIND", "offsetof(PyDictKeysObject, dk_kind)", 10),
+    ("KEYS_ENTRIES", "offsetof(PyDictKeysObject, dk_nentries)", 24),
+    ("KIND_UNICODE", "DICT_KEYS_UNICODE", 1),
+    ("KEYS_ENTRY", "sizeof(PyDictUnicodeEntry)", 16),
+    ("KEYS_ENTRY_KEY", "offsetof(PyDictUnicodeEntry, me_key)", 0),
+    ("KEYS_ENTRY_VALUE", "offsetof(PyDictUnicodeEntry, me_value)", 8),
+    (
+        "KEYS_FIELD_SIZES",
+        "sizeof(((PyDictObject *)0)->ma_keys) << 24 | sizeof(((PyDictKeysObject *)0)->dk_log2_index_bytes) << 16 | \
+         sizeof(((PyDictKeysObject *)0)->dk_kind) << 8 | sizeof(((PyDictKeysObject *)0)->dk_nentries)",
+        0x0801_0108,
+    ),
+];
+
+/// And the values of a dict that shares its keys.
+const VALUES_CONSTANTS: &[(&str, &str, usize)] = &[
+    ("VALUES_CAPACITY", "offsetof(PyDictValues, capacity)", 0),
+    ("VALUES_SIZE", "offsetof(PyDictValues, size)", 1),
+    ("VALUES", "offsetof(PyDictValues, values)", 8),
+    ("KIND_SPLIT", "DICT_KEYS_SPLIT", 2),
+    ("VALUES_FIELD_SIZES", "sizeof(((PyDictValues *)0)->capacity) << 8 | sizeof(((PyDictValues *)0)->size)", 0x0101),
+    ("VALUES_VALUE", "sizeof(five.values[0])", 8),
+    // The order of insertion follows the values, one byte for each.
+    ("VALUES_ORDER_ITEM", "sizeof(*get_insertion_order_array(&five))", 1),
+    ("VALUES_ORDER", "(char *)get_insertion_order_array(&five) - (char *)&five", 48),
+];
+
+/// `Python.h` is first, because it asks the C library for types that the private headers need.
+const PRIVATE_PRELUDE: &str = r#"
+#define Py_BUILD_CORE_MODULE 1
+#include <Python.h>
+#include <stddef.h>
+#include <stdio.h>
+#if defined(_MSC_VER) && PY_VERSION_HEX < 0x030D0000 /* inline functions that nothing here calls, see fastobj.c */
+#pragma GCC diagnostic ignored "-Wincompatible-pointer-types"
+#endif
+#include "internal/pycore_dict.h"
+"#;
+/// Only for `VALUES_CONSTANTS`: without it, the tables with the keys can still be read.
+const VALUES_PRELUDE: &str = "static PyDictValues five = {.capacity = 5};\n";
+
 const PRELUDE: &str = r#"
 #include <float.h>
 #include <stddef.h>
 #include <stdio.h>
 #include <Python.h>
 #include <datetime.h>
+#include <structmember.h>
 #ifdef Py_GIL_DISABLED
 #error "builds without the GIL are not supported"
 #endif
@@ -96,6 +161,7 @@ const OLDEST: u32 = 10;
 const NEWEST: u32 = 15;
 
 fn main() {
+    println!("cargo::rustc-check-cfg=cfg(dict_entries, shared_entries)");
     println!("cargo::rerun-if-env-changed=BRACED_PYTHON_INCLUDE");
     println!("cargo::rerun-if-env-changed=BRACED_PYTHON_LIBS");
     println!("cargo::rerun-if-env-changed=BRACED_MIRI_MINOR");
@@ -140,31 +206,45 @@ fn main() {
     let target = format!("--target={}", env::var("TARGET").unwrap());
     // the compiler of a 64-bit system can serve a 32-bit Python
     let word: &[&str] = if env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("x86") { &["-m32"] } else { &[] };
-
-    let mut c = format!("{PRELUDE}\nint main(void) {{\n");
-    for (name, expr) in CONSTANTS {
-        c += &format!("printf(\"pub const {name}: usize = %zu;\\n\", (size_t)({expr}));\n");
-    }
-    c += "return 0; }\n";
-    fs::write(out.join("layout.c"), c).unwrap();
-    let program = out.join(if windows { "layout.exe" } else { "layout" });
-    let mut cmd = Command::new(&cc);
     // optimised, so that unused inline functions of the headers disappear
-    if windows {
-        cmd.args(["/nologo", &target, "/std:c11", "/O1", "/w", "/I", &include, "-fuse-ld=lld"]).arg(out.join("layout.c"));
-        cmd.arg(format!("/Fo{}", out.join("layout.obj").display())).arg(format!("/Fe{}", program.display()));
-        // the header asks for the library, although the program uses nothing of it
-        cmd.args(["/link", &format!("/LIBPATH:{}", libs.unwrap())]);
-    } else {
-        cmd.args(word).args(["-std=c11", "-O1", "-w", "-I", &include, "-o"]).arg(&program).arg(out.join("layout.c"));
+    let compile = |source: &Path, program: &Path| {
+        let mut cmd = Command::new(&cc);
+        if windows {
+            cmd.args(["/nologo", &target, "/std:c11", "/O1", "/w", "/I", &include, "-fuse-ld=lld"]).arg(source);
+            cmd.arg(format!("/Fo{}", source.with_extension("obj").display())).arg(format!("/Fe{}", program.display()));
+            // the header asks for the library, although the program uses nothing of it
+            cmd.args(["/link", &format!("/LIBPATH:{}", libs.as_ref().unwrap())]);
+        } else {
+            cmd.args(word).args(["-std=c11", "-O1", "-w", "-I", &include, "-o"]).arg(program).arg(source);
+        }
+        cmd.output().expect("run the C compiler")
+    };
+
+    let found = evaluate(&compile, PRELUDE, CONSTANTS.iter().copied(), out, "layout_c");
+    let found = found.expect("src/layout.rs does not know this Python");
+    let digits = CONSTANTS.iter().position(|c| c.0 == "DIGIT_BITS").expect("DIGIT_BITS");
+    set_digits(found[digits]);
+    // Key tables have this form since 3.11. Those of 32-bit systems are left to `PyDict_Next`, as `_braced` does not
+    // know their layout either.
+    if minor >= 11 && env::var("CARGO_CFG_TARGET_POINTER_WIDTH").as_deref() == Ok("64") {
+        let as_expected = |more: &str, constants: &[(&str, &str, usize)], name| {
+            let prelude = format!("{PRIVATE_PRELUDE}{more}");
+            let found = evaluate(&compile, &prelude, constants.iter().map(|c| (c.0, c.1)), out, name);
+            found.is_some_and(|v| v.iter().copied().eq(constants.iter().map(|c| c.2)))
+        };
+        let own = as_expected("", DICT_CONSTANTS, "layout_dict");
+        // Until 3.12 the order was in front of the values, and not described in a header.
+        let shared = own && minor >= 13 && as_expected(VALUES_PRELUDE, VALUES_CONSTANTS, "layout_values");
+        if own {
+            println!("cargo::rustc-cfg=dict_entries");
+        }
+        if shared {
+            println!("cargo::rustc-cfg=shared_entries");
+        }
+        if !own || !shared && minor >= 13 {
+            println!("cargo::warning=this Python stores dicts in another way: dumps reads them with PyDict_Next");
+        }
     }
-    assert!(cmd.status().is_ok_and(|s| s.success()), "src/layout.rs does not know this Python");
-    let run = Command::new(&program).output().expect("run the layout program");
-    assert!(run.status.success(), "the layout program failed: {}", run.status);
-    let layout = String::from_utf8(run.stdout).expect("the output of the layout program");
-    let digits = layout.lines().find_map(|l| l.strip_prefix("pub const DIGIT_BITS: usize = ")?.strip_suffix(';'));
-    set_digits(digits.and_then(|v| v.parse().ok()).expect("DIGIT_BITS"));
-    fs::write(out.join("layout_c.rs"), layout).unwrap();
 
     fs::write(out.join("sys.c"), format!("{PRELUDE}\n{}", declarations())).unwrap();
     let mut cmd = Command::new(&cc);
@@ -179,11 +259,45 @@ fn main() {
 }
 
 /// CPython can be built with digits of 15 or 30 bits for its ints.
-fn set_digits(bits: u32) {
+fn set_digits(bits: usize) {
     println!("cargo::rustc-check-cfg=cfg(digit15)");
     if bits == 15 {
         println!("cargo::rustc-cfg=digit15");
     }
+}
+
+/// Writes `name.rs` with the values of `constants`, and returns them. `None` if the headers do not have all of them.
+fn evaluate<'a>(
+    compile: &dyn Fn(&Path, &Path) -> Output,
+    prelude: &str,
+    constants: impl Iterator<Item = (&'a str, &'a str)>,
+    out: &Path,
+    name: &str,
+) -> Option<Vec<usize>> {
+    let mut c = format!("{prelude}\nint main(void) {{\n");
+    let mut names = Vec::new();
+    for (name, expr) in constants {
+        c += &format!("printf(\"%zu\\n\", (size_t)({expr}));\n");
+        names.push(name);
+    }
+    c += "return 0; }\n";
+    let (source, program) = (out.join(name).with_extension("c"), out.join(name).with_extension("exe"));
+    fs::write(&source, c).unwrap();
+    let compiled = compile(&source, &program);
+    if !compiled.status.success() {
+        // cargo shows warnings, but not what a build script prints, unless it fails
+        let messages = [compiled.stdout, compiled.stderr].concat(); // lld-link reports in the former
+        let messages = String::from_utf8_lossy(&messages);
+        messages.lines().filter(|l| l.contains("error")).take(5).for_each(|l| println!("cargo::warning={l}"));
+        return None;
+    }
+    let run = Command::new(&program).output().expect("run the layout program");
+    assert!(run.status.success(), "the layout program failed: {}", run.status);
+    let values: Vec<usize> = String::from_utf8(run.stdout).unwrap().lines().map(|v| v.parse().unwrap()).collect();
+    assert_eq!(values.len(), names.len());
+    let line = |(name, v): (&&str, &usize)| format!("pub const {name}: usize = {v};\n");
+    fs::write(program.with_extension("rs"), names.iter().zip(&values).map(line).collect::<String>()).unwrap();
+    Some(values)
 }
 
 fn set_version(minor: u32) {
