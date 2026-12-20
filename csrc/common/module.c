@@ -149,7 +149,8 @@ static BR_ANY_CPU int cpu_is_supported(void)
 #else
     __builtin_cpu_init();
 #ifdef __i386__
-    return __builtin_cpu_supports("sse2") && __builtin_cpu_supports("ssse3") && __builtin_cpu_supports("sse4.1");
+    return __builtin_cpu_supports("sse2") && __builtin_cpu_supports("sse3") && __builtin_cpu_supports("ssse3")
+           && __builtin_cpu_supports("sse4.1");
 #else
     return __builtin_cpu_supports("sse4.2") && __builtin_cpu_supports("popcnt");
 #endif

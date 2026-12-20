@@ -15,6 +15,9 @@ expect() {      # PROCESSOR, the last line of the output, the program
 refused="ImportError: braced needs a CPU with SSSE3 and SSE4.1"
 expect pentium3 "$refused" "import braced"      # no SSE2 either
 expect core2duo "$refused" "import braced"      # no SSE4.1
+for feature in sse2 sse3 ssse3 sse4.1; do       # each one alone is missed, too
+    expect "Penryn,-$feature" "$refused" "import braced"
+done
 expect Penryn "the same" "
 import json, braced
 text = open('bench/data/twitter.json', 'rb').read()
