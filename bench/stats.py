@@ -49,7 +49,11 @@ def interval(logs, t=T95):
     """Mean of the logarithms of independent processes, with its confidence interval."""
     mean = statistics.fmean(logs)
     half = t[min(len(logs) - 1, len(t)) - 1] * statistics.stdev(logs) / math.sqrt(len(logs))
-    return Ratio(math.exp(mean), math.exp(mean - half), math.exp(mean + half))
+    try:
+        high = math.exp(mean + half)
+    except OverflowError:       # two processes that differ a lot say nothing about the upper end
+        high = math.inf
+    return Ratio(math.exp(mean), math.exp(mean - half), high)
 
 
 def span(ratios):

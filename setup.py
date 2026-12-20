@@ -1,5 +1,5 @@
 """Builds the two extension modules: `_braced` (C: loads, exceptions, Fragment, options) and
-`_dumps_rs` (Rust: dumps). The Rust crate is a plain cdylib, which rust/build.sh builds and copies
+`_dumps_rs` (Rust: dumps). The Rust crate is a plain cdylib, which rust/build.py builds and copies
 under the right name. docs/building.md describes the builds and all variables.
 
 BRACED_RUST_STD=private builds the smaller `_dumps_rs` of the released wheels, with a standard
@@ -16,10 +16,9 @@ BRACED_DEFINES="A B=1"  extra preprocessor defines, for test variants such as BR
                       BRACED_TEST_HASH=0 (every cached string in one slot)
 """
 import glob
+import importlib.util
 import os
 import platform
-import shutil
-import subprocess
 import sys
 import sysconfig
 
@@ -36,6 +35,10 @@ from setuptools import Extension, setup  # noqa: E402
 from setuptools.command.build_ext import build_ext  # noqa: E402
 
 PACKAGE = "braced"
+
+spec = importlib.util.spec_from_file_location("braced_rust_build", "rust/build.py")
+rust_build = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(rust_build)
 
 sanitize = env.get("BRACED_SANITIZE") == "1"
 c_dumps = env.get("BRACED_C_DUMPS") == "1"
@@ -56,6 +59,23 @@ class BuildExt(build_ext):
         super().finalize_options()
         self.force = True  # the variables above are not among the dependencies that it checks
 
+    def build_extensions(self):
+        if sys.platform == "win32":
+            self.use_clang_cl()
+        super().build_extensions()
+
+    def use_clang_cl(self):
+        """In place of cl.exe, which knows neither the builtins nor the attributes that csrc/ uses.
+        Where the libraries of the system are remains the work of setuptools."""
+        compiler = self.compiler
+        if not compiler.initialized:
+            compiler.initialize()
+        compiler.cc = rust_build.clang_cl()
+        compiler.linker = os.path.join(os.path.dirname(compiler.cc), "lld-link.exe")
+        compiler.compile_options = ["/nologo", "/O2", "/DNDEBUG", "/MD", "--target=" + rust_build.target(env)]
+        # Without what is meant for link.exe: its own link-time optimisation, and a manifest.
+        compiler.ldflags_shared = ["/nologo", "/INCREMENTAL:NO", "/DLL"]
+
     def build_extension(self, ext):
         if isinstance(ext, RustExtension):
             self.build_rust(ext)
@@ -65,21 +85,16 @@ class BuildExt(build_ext):
             super().build_extension(ext)
 
     def build_rust(self, ext):
-        rustc = shutil.which("rustc")
-        if rustc is None or shutil.which("cargo") is None:
-            raise SystemExit(f"building {ext.name} needs a Rust toolchain (1.89 or newer): https://rustup.rs")
-
-        def ask(*args):
-            return subprocess.run([rustc, *args], stdout=subprocess.PIPE, text=True, check=True).stdout
-        triple = next(line[6:] for line in ask("-vV").splitlines() if line.startswith("host: "))
+        build_env = rust_build.toolchain_env(env)
+        triple = rust_build.target(build_env)
         out = os.path.abspath(self.get_ext_fullpath(ext.name))
         private = env.get("BRACED_RUST_STD") == "private"
         # With an explicit --target the flags are for the module only, not for build scripts.
         flags = env.get("RUSTFLAGS", "").split()
-        build_env = dict(env, STD="private" if private else "prebuilt", TRIPLE=triple,
+        build_env.update(STD="private" if private else "prebuilt", TRIPLE=triple,
                          BUILD=os.path.abspath(self.build_temp),
-                         CARGO_ARGS="" if private else f"--locked --offline --target {triple}")
-        sysroot = ask("--print", "sysroot").strip()
+                         CARGO_ARGS="" if private else "--locked --offline")
+        sysroot = rust_build.ask_rustc(build_env, "--print", "sysroot").strip()
         if " " not in sysroot:  # otherwise panic messages carry the path of this machine's toolchain
             flags.append(f"--remap-path-prefix={sysroot}=/rust")
         if sys.platform == "darwin":
@@ -102,9 +117,9 @@ class BuildExt(build_ext):
                 f.write("INPUT(-lgcc_eh)\n")
             build_env["BRACED_LINK_ARGS"] = "-L" + libs
         build_env["RUSTFLAGS"] = " ".join(flags)
-        subprocess.run(["sh", "rust/build.sh", sys.executable, os.path.dirname(out)], env=build_env, check=True)
-        if not os.path.exists(out):
-            raise SystemExit(f"rust/build.sh did not make {out}")
+        made = rust_build.build(os.path.dirname(out), build_env)
+        if not os.path.samefile(made, out):
+            raise SystemExit(f"rust/build.py made {made}, not {out}")
 
 
 sources = glob.glob("csrc/common/*.c") + glob.glob("csrc/loads/*.c")
@@ -114,8 +129,13 @@ if c_dumps:
 else:
     macros.append(("BRACED_NO_DUMPS", "1"))
 
-if sys.platform == "win32":  # not ported yet
-    cflags, ldflags = ["/std:c11", "/O2"], []
+if sys.platform == "win32":  # clang-cl and lld-link, see BuildExt
+    cflags = ["/std:c11", "/clang:-O3", "-flto", "/W4", "-Wshadow", "-Wno-unused-parameter",
+              "-Wno-visibility",  # in the headers of Python 3.10 and 3.11
+              "-fno-strict-aliasing", "/Brepro"]
+    ldflags = ["/OPT:LLDLTO=3", "/Brepro"]
+    if sanitize:
+        raise SystemExit("BRACED_SANITIZE is not supported on Windows")
 else:
     cflags = ["-std=c11", "-fvisibility=hidden", "-Wall", "-Wextra", "-Wshadow",
               "-Wno-unused-parameter", "-fno-strict-aliasing"]

@@ -25,6 +25,7 @@ fn ints() {
         assert_eq!(&t[..n], (v as i64).to_string().as_bytes());
     };
     (0..N.min(100_000)).for_each(&mut check);
+    (1..1100).for_each(|v: u64| check(v.wrapping_neg()));
     for p in 0..20 {
         (0..4).for_each(|d| check(10u64.pow(p).wrapping_add(d).wrapping_sub(2)));
     }

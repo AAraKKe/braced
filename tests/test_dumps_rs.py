@@ -5,9 +5,13 @@ import collections
 import dataclasses
 import datetime
 import enum
+import itertools
 import json
+import os
 import random
+import subprocess
 import sys
+import tracemalloc
 import typing
 import uuid
 import zoneinfo
@@ -200,6 +204,42 @@ def test_sort_large_dicts():
                     assert dumps(d, option=braced.OPT_SORT_KEYS) == dumps(want)
 
 
+def test_lists_that_begin_with_containers():
+    """They have a loop of their own, which gives up at the first item that is neither a list nor a dict."""
+
+    class Text(str):
+        pass
+
+    class List(list):
+        pass
+
+    items = [[], {}, [1], {"a": [2]}, [[], {}], [{}, 3], 4, 0.5, "text", "é", None, True, (), ([5],), Text("s"), List([[6]])]
+    for option in (0, braced.OPT_NON_STR_KEYS, braced.OPT_INDENT_2):
+        style = {"indent": 2} if option == braced.OPT_INDENT_2 else {"separators": (",", ":")}
+        for n in (1, 2, 3):
+            for some in itertools.product(items, repeat=n):
+                doc = list(some)
+                assert dumps(doc, option=option) == json.dumps(doc, ensure_ascii=False, **style).encode()
+    for n in range(1, 400, 7):
+        doc = [items[i % 6] for i in range(n)] + [items[i % len(items)] for i in range(n)]
+        assert dumps({"a": doc}) == json.dumps({"a": doc}, ensure_ascii=False, separators=(",", ":")).encode()
+
+
+def test_lists_that_begin_with_containers_at_the_depth_limit():
+    for inner in ([], {}, [[]], [{}], [[1]], [1], [[], 1, []], [{"a": 1}, {}], {"a": []}):
+        text = dumps(inner)
+        levels = max(itertools.accumulate((c in b"[{") - (c in b"]}") for c in text))
+        for depth in range(250 - levels, 258 - levels):
+            doc = inner
+            for _ in range(depth):
+                doc = [doc, 2]
+            if depth + levels <= 254:
+                assert dumps(doc) == b"[" * depth + text + b",2]" * depth
+            else:
+                with pytest.raises(braced.JSONEncodeError, match="Recursion limit reached"):
+                    dumps(doc)
+
+
 def test_indent_at_any_depth():
     for n in range(1, 60):
         for make in (lambda v: [v, 1], lambda v: (v, 1), lambda v: {"a": v, "b": 1}):
@@ -293,6 +333,208 @@ def test_escapes_at_the_end_of_the_output_segment():
             t8 = t + "\u00e9"
             assert dumps([fill, t8], option=braced.OPT_CACHE_UTF8) == dumps([fill, t8]) == json.dumps(
                 [fill, t8], ensure_ascii=False, separators=(",", ":")).encode()
+
+
+def _dicts():
+    """Dicts in all forms that CPython stores them in."""
+    class Plain:
+        pass
+
+    class Str(str):
+        pass
+
+    class Sub(dict):
+        pass
+
+    for n in (1, 2, 5, 6, 10, 11, 127, 128, 129, 300, 70_000):
+        yield {"key %d" % i: i for i in range(n)}
+        yield Sub({"key %d" % i: i for i in range(n)})
+        # with entries deleted: the first, the last, some, all but one
+        for keep in (lambda i: i, lambda i: i < n - 1, lambda i: i % 3, lambda i: i == n // 2):
+            d = {"key %d" % i: i for i in range(n)}
+            for i in range(n):
+                if not keep(i):
+                    del d["key %d" % i]
+            yield d
+            yield dict(d)
+            yield {**d, "more": None}
+    # keys that are not exactly str, which change the form of the table, and stay no longer
+    yield {Str("a"): 1, "b": 2}
+    d = {"a": 1, "b": 2, 3: 4}
+    del d[3]
+    yield d
+    # attributes of instances share their keys, also in another order and with some missing
+    for names in ("abc", "cab", "ab", "b", "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"):
+        o = Plain()
+        for name in names:
+            setattr(o, name, name)
+        yield vars(o)
+        yield dict(vars(o))
+        delattr(o, names[0])
+        yield vars(o)
+    # what loads builds, and dicts that were something else before
+    yield from braced.loads(b'[{"a":1,"b":[2]},{"a":1,"b":[2]},{"a":1,"b":[2]},{"a":{"a":1,"b":{}}}]')
+    for n in (1, 30, 31, 85, 86, 300):  # it has several ways to build them, depending on the size
+        for _ in range(3):
+            yield from braced.loads(json.dumps([{"key %d" % i: [i] for i in range(n)}] * 3))
+    d = {"key %d" % i: i for i in range(100)}
+    d.clear()
+    yield d
+    d["a"] = 1
+    yield d
+    del d["a"]
+    yield d
+    d = {"key %d" % i: i for i in range(100)}
+    for i in range(100):
+        del d["key %d" % i]
+    yield d
+    yield collections.OrderedDict(b=1, a=2)
+    yield collections.defaultdict(int, a=1)
+    yield vars(braced)["__builtins__"] and {k: None for k in vars(braced)}
+    if sys.version_info >= (3, 15):
+        yield frozendict(a=1, b=[2])  # noqa: F821
+        yield frozendict()  # noqa: F821
+        yield frozendict({1: 2})  # noqa: F821
+        yield frozendict({"key %d" % i: [i] for i in range(70_000)})  # noqa: F821
+
+
+def test_dicts_in_all_forms():
+    for d in _dicts():
+        for option in (0, braced.OPT_INDENT_2, braced.OPT_SORT_KEYS, braced.OPT_NON_STR_KEYS):
+            if any(type(k) is not str for k in d) and option != braced.OPT_NON_STR_KEYS:
+                with pytest.raises(braced.JSONEncodeError, match="^Dict key must be str$"):
+                    dumps(d, option=option)
+                continue
+            style = {"indent": 2} if option == braced.OPT_INDENT_2 else {"separators": (",", ":")}
+            # `json` does not know frozendict
+            want = json.dumps(dict(d), ensure_ascii=False, sort_keys=option == braced.OPT_SORT_KEYS, **style).encode()
+            assert dumps(d, option=option) == want
+            if option != braced.OPT_INDENT_2:
+                assert dumps([d, {"x": d, "y": 1}], option=option) == b"[" + want + b',{"x":' + want + b',"y":1}]'
+
+
+def test_order_of_ordered_dicts():
+    """As in orjson: the order of the dict itself, which `move_to_end` does not change."""
+    d = collections.OrderedDict(a=1, b=2, c=3)
+    d.move_to_end("a")
+    assert dumps(d) == b'{"a":1,"b":2,"c":3}'
+
+
+def test_dataclass_with_a_dict_of_its_own():
+    """Usually the instances of a class share the keys of their dicts."""
+    Data = dataclasses.make_dataclass("Data", ["a", "_b", "c"])
+    d = Data(1, 2, 3)
+    assert dumps(d) == b'{"a":1,"c":3}'
+    d.__dict__ = {"_b": 0, "a": [1], "_x": 0, "c": {"d": d.c}, "_y": 0}
+    for option in (0, braced.OPT_SORT_KEYS, braced.OPT_NON_STR_KEYS):
+        assert dumps([d, d], option=option) == b'[{"a":[1],"c":{"d":3}},{"a":[1],"c":{"d":3}}]'
+
+
+def test_dataclasses_with_shared_keys():
+    """The dict of an instance has only values; keys and their order are somewhere else."""
+    for n in (0, 1, 2, 5, 28, 29, 30, 31, 40):  # more than 30 are not shared
+        names = [f"{'_' if i % 7 == 3 else ''}field{i}" for i in range(n)]
+        Data = dataclasses.make_dataclass("Data", names)
+        first = Data(*range(n))
+        for change in ("nothing", "other order", "deleted", "added", "values", "general",
+                       "again", "copied", "detached", "all private"):
+            d = Data(*range(n))
+            if change == "other order":
+                d = Data.__new__(Data)
+                for name in reversed(names):
+                    setattr(d, name, [name])
+            elif change == "deleted":
+                for name in names[::3]:
+                    delattr(d, name)
+            elif change == "added":
+                for i in range(3):
+                    setattr(d, f"extra{i}", {"é": i})
+                    setattr(d, f"_extra{i}", i)
+            elif change == "values":
+                for name in names:
+                    setattr(d, name, vars(first))
+            elif change == "general":
+                vars(d)[1.5] = 1
+                del vars(d)[1.5]
+            elif change == "again":
+                for name in names[::2]:
+                    value = getattr(d, name)
+                    delattr(d, name)
+                    setattr(d, name, [value])
+            elif change == "copied":
+                d.__dict__ = vars(d).copy()
+            elif change == "detached":
+                values = vars(d)
+                d = Data.__new__(Data)
+                d.__dict__ = values
+                del values
+            elif change == "all private":
+                for name in names:
+                    delattr(d, name)
+                    setattr(d, f"_{name}", 1)
+            for option in (0, braced.OPT_NON_STR_KEYS, braced.OPT_INDENT_2, braced.OPT_STRICT_INTEGER,
+                           braced.OPT_SORT_KEYS):
+                def in_order(value):  # OPT_SORT_KEYS is for dicts only: fields keep their order
+                    if option != braced.OPT_SORT_KEYS or not isinstance(value, dict):
+                        return value
+                    return {k: in_order(value[k]) for k in sorted(value)}
+
+                def fields(instance):
+                    return {k: in_order(v) for k, v in vars(instance).items() if not k.startswith("_")}
+
+                style = {"indent": 2} if option == braced.OPT_INDENT_2 else {"separators": (",", ":")}
+                for doc, like in ((d, fields(d)), ([d, first, vars(d)], [fields(d), fields(first), in_order(vars(d))])):
+                    got = dumps(doc, option=option)
+                    if option == braced.OPT_INDENT_2 and names and not fields(d):  # has a line for no fields
+                        assert json.loads(got) == json.loads(json.dumps(like))
+                    else:
+                        assert got == json.dumps(like, ensure_ascii=False, **style).encode()
+
+
+def test_dicts_in_all_forms_without_private_structures():
+    code = "import test_dumps_rs as t; t.test_dicts_in_all_forms(); t.test_dataclasses_with_shared_keys()"
+    env = {**os.environ, "BRACED_SAFE_OBJECTS": "1", "PYTHONPATH": os.pathsep.join(sys.path)}
+    subprocess.run([sys.executable, "-c", code], env=env, check=True)
+
+
+def test_every_kind_next_to_every_other():
+    """The loops over lists and dicts decide for each value what it is; nothing is left over from the one before."""
+    kinds = [None, True, False, 0, 1, -1, 2**63, 0.0, 1.5, "", "a", "\u00e9", [], {}, (), [None], {"k": True}, (False,)]
+    for option in (0, braced.OPT_INDENT_2):
+        indent, separators = (2, (",", ": ")) if option else (None, (",", ":"))
+        for a, b in itertools.product(kinds, repeat=2):
+            for doc in ([a, b, a], {"x": a, "y": b, "z": a}, (b, a)):
+                want = json.dumps(doc, indent=indent, separators=separators, ensure_ascii=False).encode()
+                assert dumps(doc, option=option) == want, doc
+        # the same with types that are only found after all of these; the text is that of the value
+        sub = [type("S", (t,), {})(v) for t, v in [(int, 1), (int, 0), (str, "s"), (list, [1]), (dict, {"a": 1})]]
+        objects = [*sub, datetime.date(2020, 1, 2), uuid.UUID(int=1), enum.Enum("E", {"A": True}).A, object()]
+        default = {datetime.date: str, uuid.UUID: str, object: lambda o: None}
+        plain = lambda o: o.value if isinstance(o, enum.Enum) else default.get(type(o), lambda o: o)(o)  # noqa: E731
+        for a, b in itertools.product(kinds, objects):
+            for doc in ([a, b, a, b], {"x": b, "y": a, "z": b}):
+                want = json.dumps(doc, indent=indent, separators=separators, ensure_ascii=False, default=plain).encode()
+                assert dumps(doc, option=option, default=lambda o: None) == want, doc
+        number = type("F", (float,), {})(1.5)  # not written as a float, as in orjson
+        assert json.loads(dumps([None, number, True, number], option=option, default=repr)) == [None, "1.5", True, "1.5"]
+        keys = {None: 1, True: 2, False: 3}
+        want = json.dumps(keys, indent=indent, separators=separators).encode()
+        assert dumps(keys, option=option | braced.OPT_NON_STR_KEYS) == want
+        constants = random.Random(1).choices([None, True, False], k=5000)
+        assert dumps(constants, option=option) == json.dumps(constants, indent=indent, separators=separators).encode()
+
+
+def test_floats_with_16_and_17_digits():
+    """Which of the two a float needs decides about the last digit and the zeros before it."""
+    rng = random.Random(2)
+    values = [1.0000000000000002, 1.1, 0.3, 0.1 + 0.2, 1e16, 1e15, 123456789012345680.0, 5e-324, 1.7976931348623157e308, 1e22, 1e23]
+    values += [rng.uniform(-1, 1) * 10.0 ** rng.randrange(-8, 18) for _ in range(20000)]
+    values += [round(v, 3) for v in values[:5000]]
+    assert json.loads(dumps(values)) == values
+    for v in values:
+        text = dumps(v).decode()
+        digits = lambda t: t.lower().split("e")[0].replace(".", "").replace("-", "").strip("0")  # noqa: E731
+        assert digits(text) == digits(repr(v)), v
 
 
 def test_strict_integer():
@@ -450,3 +692,30 @@ def test_random_documents_like_orjson():
         assert dumps(doc, option=option | CACHE, default=default) == ours
         assert dumps(doc, option=option, default=default) == ours
         assert orjson.dumps(doc, option=option, default=default) == ours
+
+
+def test_output_of_changing_size():
+    """The size of one output is the guess for the next, so it must not matter if it is wrong."""
+    kb = 1 << 10
+    sizes = [100, 17 * kb, 20 * kb, 300 * kb, 18 * kb, 1100 * kb, 16 * kb, 60 * kb, 59 * kb, 70 * kb, 3000 * kb, 17 * kb, 5]
+    for n in sizes + sizes[::-1]:
+        # one long string, and many short ones
+        for obj in ("x" * n, ["y" * 30, 1.5, "é"] * (n // 40 + 1)):
+            assert braced.dumps(obj) == json.dumps(obj, ensure_ascii=False, separators=(",", ":")).encode()
+
+
+def test_memory_for_output_larger_than_expected():
+    """A guess that is too low costs another block, but not one out of all proportion."""
+    sizes = [(20, 50), (50, 60), (100, 120), (20, 20)]
+    tracemalloc.start()
+    try:
+        for before, n in sizes:
+            for size in (before, before, n):
+                obj = ["x" * 95] * (size * 1024 // 98)
+                tracemalloc.reset_peak()
+                start = tracemalloc.get_traced_memory()[0]
+                dumps(obj)
+                peak = tracemalloc.get_traced_memory()[1] - start
+            assert peak < 5 * max(n, 32) * 1024, (before, n, peak)
+    finally:
+        tracemalloc.stop()
