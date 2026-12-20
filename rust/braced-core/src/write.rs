@@ -295,12 +295,7 @@ impl<'b, H: Host> Sink<'b, H> {
                 t[0] = pre;
                 put_i64(t, 1, v)
             }),
-            Value::Const(i) => token!(out, free, 9, |t| {
-                let i = (i & 3) as usize;
-                t[0] = pre;
-                t[1..].copy_from_slice(&CONSTS[i]);
-                5 + (i >> 1)
-            }),
+            Value::Const(i) => token!(out, free, 9, |t| put_const(t, pre, i)),
             Value::Float(v) if IN != LIST => token!(out, free, 1 + MAX_FLOAT, |t| {
                 let [p, t @ ..] = t;
                 *p = pre;
@@ -414,6 +409,15 @@ impl<'b, H: Host> Sink<'b, H> {
     }
 }
 
+/// Writes `pre` and `None`, `True` or `False` ([`Value::Const`]), and returns the length.
+#[inline(always)]
+fn put_const(t: &mut [u8; 9], pre: u8, i: u32) -> usize {
+    let i = (i & 3) as usize;
+    t[0] = pre;
+    t[1..].copy_from_slice(&CONSTS[i]);
+    5 + (i >> 1)
+}
+
 static CONSTS: Aligned<[[u8; 8]; 4]> = Aligned([*b"null\0\0\0\0", *b"true\0\0\0\0", *b"false\0\0\0", [0; 8]]);
 
 impl<'b, H: Host> State<'b, '_, H> {
@@ -449,6 +453,8 @@ impl<'b, H: Host> State<'b, '_, H> {
                 let r = if FAST {
                     if LOOK && self.starts_with_container(&h) {
                         self.list_of_containers(free, &h, pre)
+                    } else if LOOK && self.starts_with_constant(&h) {
+                        self.list_of_constants(free, &h, pre)
                     } else {
                         self.fast_list::<false>(free, &h, pre)
                     }
@@ -616,6 +622,39 @@ impl<'b, H: Host> State<'b, '_, H> {
             &[Some(item), ..] => self.host.container(item).is_some(),
             _ => false,
         }
+    }
+
+    /// Not for lists of fewer than four items: the test would cost coordinates more than others could gain.
+    #[inline(always)]
+    fn starts_with_constant(&self, list: &H::Held<host::List>) -> bool {
+        match self.host.list_items(list) {
+            &[Some(item), _, _, _, ..] => self.host.as_const(item).is_some(),
+            _ => false,
+        }
+    }
+
+    /// [`State::fast_list`] for lists of `None`, `True` and `False`. Which one it is cannot be predicted, so nothing
+    /// here branches on it. At the first item of another kind the other function goes on.
+    #[inline(never)]
+    fn list_of_constants(&mut self, mut free: Free<'b>, list: &H::Held<host::List>, pre: u8) -> Step<'b> {
+        let n = self.host.list_len(list);
+        self.enter()?;
+        free = self.sink.byte(free, pre)?;
+        // No foreign code runs here, so the list stays as it is.
+        let items = self.host.list_items(list);
+        let (mut c, mut i) = (b'[', 0);
+        while let Some(&Some(item)) = items.get(i)
+            && let Some(k) = self.host.as_const(item)
+        {
+            free = token!(self.sink.out, free, 9, |t| put_const(t, c, k));
+            (c, i) = (b',', i + 1);
+        }
+        if i == items.len() && i > 0 {
+            self.leave();
+            return self.sink.byte(free, b']');
+        }
+        self.rest = (n, i);
+        self.fast_list::<true>(free, list, c)
     }
 
     /// [`State::fast_list`] for lists of lists and dicts. In deeply nested documents and in those with many small lists,

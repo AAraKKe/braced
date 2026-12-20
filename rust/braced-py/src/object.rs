@@ -283,6 +283,16 @@ impl<'q> Ref<'q, Any> {
     pub fn as_str(self) -> Option<Ref<'q, host::Str>> {
         (self.ty() == &raw mut PyUnicode_Type).then(|| self.kind())
     }
+    /// The number of `None`, `True` or `False` in [`Value::Const`]. A sum, because compilers turn an "or" into branches
+    /// that cannot be predicted, and without a look at the object.
+    #[inline(always)]
+    pub fn as_const(self) -> Option<u32> {
+        let o = self.0.as_ptr();
+        let is_none = (o == &raw mut _Py_NoneStruct) as u32;
+        let is_true = (o == &raw mut _Py_TrueStruct) as u32;
+        let is_false = (o == &raw mut _Py_FalseStruct) as u32;
+        (is_none + 2 * is_true + 3 * is_false).checked_sub(1)
+    }
     /// An `int`, not a subclass.
     pub fn as_int(self) -> Option<Ref<'q, Int>> {
         (self.ty() == &raw mut PyLong_Type).then(|| self.kind())

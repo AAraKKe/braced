@@ -23,6 +23,7 @@ unsafe extern "C" {
     pub static mut PyBytes_Type: Type;
     pub static mut _Py_NoneStruct: Object;
     pub static mut _Py_TrueStruct: Object;
+    pub static mut _Py_FalseStruct: Object;
     pub static mut PyExc_RuntimeError: Ptr;
     pub static mut PyExc_RecursionError: Ptr;
     pub static mut PyExc_SystemError: Ptr;

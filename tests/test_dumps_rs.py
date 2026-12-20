@@ -458,3 +458,70 @@ def test_random_documents_like_orjson():
         assert dumps(doc, option=option | CACHE, default=default) == ours
         assert dumps(doc, option=option, default=default) == ours
         assert orjson.dumps(doc, option=option, default=default) == ours
+
+
+def test_lists_of_constants():
+    """A list of four or more items that begins with None, True or False has a loop of its own, up to the first item of
+    another kind."""
+    rng = random.Random(9)
+    constants = [None, True, False]
+    others = [0, 1, -1, 2**64 - 1, 1.5, 0.0, float("nan"), "a", "\u00e9", [], {}, [True, None], [False] * 5, {"a": None}, (True, False)]
+
+    def check(row):
+        items = b"[" + b",".join(dumps(x) for x in row) + b"]"
+        assert dumps(row) == items, row
+        assert dumps([row, row]) == b"[" + items + b"," + items + b"]"
+        assert dumps({"a": row, "b": row}) == b'{"a":' + items + b',"b":' + items + b"}"
+
+    for n in [*range(1, 12), 100]:
+        for x in constants:
+            assert dumps([x] * n) == json.dumps([x] * n, separators=(",", ":")).encode()
+        for i in range(n):
+            for other in others:
+                row = [rng.choice(constants) for _ in range(n)]
+                row[i] = other
+                check(row)
+    for _ in range(2000):
+        check([rng.choice(rng.choice((constants, constants, others))) for _ in range(rng.randrange(30))])
+    row = [True, None, False] * 3
+    assert dumps(row, option=braced.OPT_INDENT_2) == json.dumps(row, indent=2).encode()
+
+
+def test_lists_of_constants_at_the_end_of_the_output():
+    """Every item checks the space for itself."""
+    for n in range(16000, 16800, 7):
+        row = [False, None, True] * 100
+        assert dumps(["x" * n, row]) == b'["' + b"x" * n + b'",[' + b",".join([b"false,null,true"] * 100) + b"]]"
+
+
+def test_lists_of_constants_at_the_depth_limit():
+    def nested(depth):
+        row = [True] * 5
+        for _ in range(depth - 1):
+            row = [row]
+        return row
+
+    assert dumps(nested(254)) == b"[" * 254 + b"true,true,true,true,true" + b"]" * 254
+    # each of them gives its level back
+    assert dumps([[None] * 4] * 1000) == b"[" + b",".join([b"[null,null,null,null]"] * 1000) + b"]"
+    assert dumps([[None] * 4 + [1]] * 1000) == b"[" + b",".join([b"[null,null,null,null,1]"] * 1000) + b"]"
+    with pytest.raises(TypeError):
+        dumps(nested(255))
+
+
+def test_a_list_of_constants_that_changes():
+    """The loop for constants hands over to the general one, which looks at the list again after each callback."""
+    for left in (0, 5, 6, 8, 30):
+        row = [True] * 5 + [object()] + [None] * 100
+
+        def shorten(_):
+            del row[left:]  # noqa: B023
+            return 0
+        assert dumps(row, default=shorten) == b"[" + b"true," * 5 + b"0" + b",null" * max(left - 6, 0) + b"]"
+
+    row = [True] * 5 + [object()] + [None] * 5
+
+    def lengthen(_):
+        row.extend([False] * 50)
+        return 0
+    assert dumps(row, default=lengthen) == b"[" + b"true," * 5 + b"0" + b",null" * 5 + b"]"
