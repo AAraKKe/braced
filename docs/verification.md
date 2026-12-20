@@ -23,15 +23,15 @@ being checked is described in [security.md](security.md); how to set up a workin
 ## Where each check runs
 
 [`ci.yml`](../.github/workflows/ci.yml) runs for every pull request and every push to `main`. Its job `ok` succeeds only if all
-others did. "All" means CPython 3.10 to 3.15, each in the newest patch release that the machine offers.
+others did. In a pull request the benchmarks may be left out, and `ok` accepts that. "All" means CPython 3.10 to 3.15, each in the newest patch release that the machine offers.
 
 | Check | Linux x86-64 | Linux Arm | Windows x86-64 | Windows Arm | macOS |
 |---|---|---|---|---|---|
 | Tests and orjson's suite, default build | all | | all | 3.11 to 3.15 | |
-| Tests and orjson's suite, on the wheels | all, glibc and musl | all, glibc and musl | all | 3.11 to 3.15 | all, arm64 and x86-64 |
-| The same with NumPy 1 | 3.10, 3.12 | | 3.10, 3.12 | | |
+| The tests about NumPy again, with NumPy 1, default build | 3.10, 3.12 | | 3.10, 3.12 | | |
+| Tests and orjson's suite, on the wheels | all, glibc and musl | all, glibc and musl | all | all | all, arm64 and x86-64 |
 | Slow tests | 3.14 | | 3.14 | | |
-| Rust unit tests, newest and oldest supported Rust | 3.14 | 3.14 | 3.14 | 3.14 | |
+| Rust unit tests, with the Rust of the machine and with 1.89, the oldest supported | 3.14 | 3.14 | 3.14 | 3.14 | |
 | Miri | | layouts of 3.14 | | | |
 | Sanitizers: tests and 60 seconds of fuzzing | 3.14 | 3.14 | | | |
 | Valgrind | 3.14 | 3.14 | | | |
@@ -46,7 +46,8 @@ those of the default build without the ones that compile a variant of the C modu
 with Linux or Windows, and again on both Linux systems with sanitizers, on Python 3.14.
 
 In CI, `BRACED_REQUIRE_ALL=1` turns a test that is skipped for want of a package, the data or a compiler into a failure. Tests
-for another system or Python version are skipped in any case, and reported. The tests on the wheels run without that variable.
+for another system or Python version are skipped in any case, and reported. The tests on the wheels and the job with the
+sanitizers run without that variable.
 
 ## The checks
 
@@ -139,7 +140,8 @@ contain](building.md#what-is-in-a-wheel). The source distribution is checked by 
 
 ### The workflows
 
-`actionlint` and `zizmor` check the files in `.github/workflows` for errors and for common security mistakes. Actions are pinned
+`actionlint` checks the files in `.github/workflows` for errors, and `zizmor` those in `.github` for common security mistakes of
+medium severity or higher, without access to the network. Actions are pinned
 to commits, and the workflow of the tests has a token that can only read.
 
 ## What is not checked
@@ -152,6 +154,8 @@ to commits, and the workflow of the tests has a token that can only read.
 - **NEON and SSE code under Miri.**
 - **macOS beyond the wheels.** The slow tests, the Rust unit tests, Miri, the sanitizers and the fuzzing harness do not run on
   macOS in CI. They can be run there by hand, as [CONTRIBUTING.md](../CONTRIBUTING.md#sanitizer-build) describes.
+- **The default build on Arm Linux and macOS.** The tests run on the wheels there. Slow tests run on x86-64 only, and the
+  Rust unit tests with the headers of Python 3.14 only.
 - **`loads` under sanitizers or Valgrind on Windows.** The build refuses sanitizers there.
 - **musl beyond the wheels.**
 - **Sanitizers, Valgrind, Miri, fuzzing and slow tests on Python versions other than 3.14.** The other versions have the normal

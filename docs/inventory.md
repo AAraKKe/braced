@@ -14,10 +14,13 @@ python tools/inventory.py
 The script also refuses
 
 - an `unsafe` block or `unsafe impl` without a `SAFETY` comment of its own,
-- a method of `Gil` that has `unsafe` code before its call of `settle`, unless the script lists the reason, and
-- a member of a private structure, or a private function, in the C code that the script does not describe.
+- a function that takes the `Gil` by `&mut` and has `unsafe` code before its call of `settle`, unless the script lists the reason,
+  and
+- a member of a private structure, or a private name, in the C code of the wheels that the script does not describe. Outside of
+  `fastobj.c` it knows the members of dicts and key tables, and no others.
 
-It checks that a reason is given, not that the reason is right. That is what the reader is for.
+It checks that a reason is given, not that the reason is right. Nor does it notice a function that can run Python code and takes the
+`Gil` by `&`. That is what the reader is for.
 
 ## `unsafe` Rust
 
@@ -120,7 +123,6 @@ Files without any: [`braced-core/array.rs`](../rust/braced-core/src/array.rs), [
 | `release_known` | `fn` | The thread is attached, and the interpreter about to end or the import failing. |
 | `PyInit__dumps_rs` | `fn` | To be called by CPython's import system. |
 | `unsafe(no_mangle)` | attribute | Gives the function the name by which CPython looks for it |
-| `(module)` | `extern` | Declares nothing, and links a library |
 
 #### [`braced-py/object/numpy.rs`](../rust/braced-py/src/object/numpy.rs)
 
@@ -265,14 +267,19 @@ Files without any: [`braced-core/array.rs`](../rust/braced-core/src/array.rs), [
 | `set_raised` | `fn` | Attached thread; `e` is an exception instance, and the caller gives away a reference to it. |
 | `(module)` | `extern` | Declares 56 functions and objects of CPython; `build.rs` has the C compiler compare them with `Python.h` |
 
-#### Methods of `Gil` that do not call `settle` first
+#### Functions that take the `Gil` by `&mut` and do not call `settle` first
 
-| Method | Why |
+| Function | Why |
 | --- | --- |
 | `settle_all` | is the part of `settle` that takes the references |
 | `give_back` | gives back a reference that is not the last one; `settle` comes before the one that may be |
 | `enter_recursive` | `settle` only before 3.12, where the failure can start the garbage collector; later it runs no Python code |
 | `leave_recursive` | changes a counter |
+| `Once::set` | writes to a place of its own; nothing is dropped |
+| `Block::finish` | cuts the output to its size when the objects have been written; borrows none of them |
+| `self_check` | runs at import, when nothing is owed; frees its objects through `Gil` |
+| `set_known` | runs at import; only takes back memory of its own |
+| `Types::matches` | only reads the fields of the object that it made; all calls go through methods of `Gil` |
 <!-- unsafe:end -->
 
 ## What `loads` uses of CPython
@@ -293,6 +300,7 @@ and `gc`.
 | `PyInterpreterState` | `internal/pycore_interp.h`; from 3.14 `pycore_interp_structs.h` | `gc` | `gc` | to find the state of the collector |
 | `struct _gc_runtime_state` | `internal/pycore_gc.h`; from 3.14 `pycore_interp_structs.h` | `gc` | `generations`, `enabled`, `collecting` | whether a collection is due and may run |
 | `struct gc_generation` | `internal/pycore_gc.h`; from 3.14 `pycore_interp_structs.h` | `gc` | `head`, `threshold`, `count` | the same, and the lists of containers |
+| `PyGC_Head` | `internal/pycore_gc.h`; from 3.14 `pycore_interp_structs.h` | `gc` | none | its size: it is in front of every container |
 | `PyTypeObject` | `cpython/object.h` | `list`, `dict` | `tp_basicsize` | self-test: the size of the structures |
 <!-- structures:end -->
 
@@ -304,7 +312,8 @@ of a stable interface. The guards are the same for all:
 | Compilation | The declarations come from the headers of the Python that braced is built for; none is copied. |
 | | The minor version must be on a list for each feature (`BR_WHITELIST` in [`fastobj.h`](../csrc/loads/fastobj.h)). Free-threaded, debug and 32-bit builds, PyPy and GraalPy are excluded. |
 | Import | The running Python must have the minor version of the build, and both releases must be listed below. |
-| | `test_list`, `test_dict` and `test_gc` compare every member in use with objects that CPython made, reading only. After that they build objects and compare those. |
+| | `test_list`, `test_dict` and `test_gc` compare the members in use with objects that CPython made, reading only. After that they build objects and compare those. The exception is `dk_version`: it is set to 0 in copies of a key table, and not compared. |
+| | `gc` is also off on 3.14.0 to 3.14.4, which have another collector, even if the build is for a later 3.14. |
 | Use | Without one of these conditions the feature is off, and exported functions do its work. |
 
 The releases in question (`BR_TESTED_RELEASES`):
@@ -318,7 +327,7 @@ How a release gets onto the list is described in [building.md](building.md#listi
 
 ### Private names
 
-The names with a leading underscore, for `dumps` as well:
+The names with a leading underscore or from CPython's internal headers, for `dumps` as well:
 
 <!-- names:start -->
 | Name | Kind | CPython | Used by | For |
@@ -329,13 +338,20 @@ The names with a leading underscore, for `dumps` as well:
 | `_PyGCHead_PREV` | inline function or macro | as the feature `gc` | `loads`, [`fastobj.c`](../csrc/loads/fastobj.c) | the same |
 | `_PyGCHead_SET_NEXT` | inline function or macro | as the feature `gc` | `loads`, [`fastobj.c`](../csrc/loads/fastobj.c) | the same |
 | `_PyGCHead_SET_PREV` | inline function or macro | as the feature `gc` | `loads`, [`fastobj.c`](../csrc/loads/fastobj.c) | the same |
+| `DK_UNICODE_ENTRIES` | inline function or macro | as the feature `dict` | `loads`, [`fastobj.c`](../csrc/loads/fastobj.c) | the entries of a key table |
+| `DICT_KEYS_UNICODE` | constant | as the feature `dict` | `loads`, [`fastobj.c`](../csrc/loads/fastobj.c) | a key table with only `str` as keys |
+| `DICT_KEYS_SPLIT` | constant | as the feature `dict` | `loads`, [`fastobj.c`](../csrc/loads/fastobj.c) | a key table that dicts share |
+| `SHARED_KEYS_MAX_SIZE` | constant | 3.13 and later, as the feature `dict` | `loads`, [`fastobj.c`](../csrc/loads/fastobj.c) | the most keys that such a table can have |
 | `_Py_NoneStruct` | exported object | all | `dumps`, [`sys.rs`](../rust/braced-py/src/sys.rs) | `None`; `Py_None` is a macro for its address |
 | `_Py_TrueStruct` | exported object | all | `dumps`, [`sys.rs`](../rust/braced-py/src/sys.rs) | `True`; `Py_True` is a macro for its address |
 | `_PyBytes_Resize` | exported function, documented | all | `dumps`, [`sys.rs`](../rust/braced-py/src/sys.rs) | cuts the `bytes` object of the output to its final size |
+| `_PyLong_NON_SIZE_BITS` | constant | 3.12 and later | the build of `dumps`, [`build.rs`](../rust/braced-py/build.rs) | compared with the one that `dumps` uses, see below |
+| `_PyLong_SIGN_MASK` | constant | 3.12 and later | the build of `dumps`, [`build.rs`](../rust/braced-py/build.rs) | the same |
 <!-- names:end -->
 
 `_PyDict_NewPresized` and `_PyDict_SetItem_Take2` are not guarded by the list of releases. The version limits are in
-[`parser.c`](../csrc/loads/parser.c); outside of them `PyDict_New` and `PyDict_SetItem` are used.
+[`parser.c`](../csrc/loads/parser.c); outside of them `PyDict_New` and `PyDict_SetItem` are used. `parser.c` declares
+`_PyDict_SetItem_Take2` itself, since the declaration is in an internal header. No check compares the two.
 
 ## What `dumps` uses of CPython
 
@@ -368,7 +384,7 @@ sizes, which `layout.rs` compares with its own when it is compiled:
 | `PyModuleDef` | `m_name`, `m_methods`, `m_slots` | yes |
 | `PyModuleDef_Slot` | `value` | yes |
 
-Besides structures, these values are compared: `sizeof(void *)`, `sizeof(((PyTypeObject *)0)->tp_flags)`, `Py_TPFLAGS_HEAPTYPE`, `Py_TPFLAGS_LONG_SUBCLASS`, `Py_TPFLAGS_LIST_SUBCLASS`, `Py_TPFLAGS_UNICODE_SUBCLASS`, `Py_TPFLAGS_DICT_SUBCLASS`, `LONG_TAG_BITS_VALUE`, `sizeof(digit)`, `PyLong_SHIFT`, `sizeof(long double) == sizeof(double) && LDBL_MANT_DIG == DBL_MANT_DIG`, `METH_FASTCALL \| METH_KEYWORDS`, `Py_mod_create`, `MOD_INTERPRETERS_VALUE`.
+Besides structures, these values are compared: `sizeof(void *)`, `sizeof(((PyTypeObject *)0)->tp_flags)`, `Py_TPFLAGS_HEAPTYPE`, `Py_TPFLAGS_LONG_SUBCLASS`, `Py_TPFLAGS_LIST_SUBCLASS`, `Py_TPFLAGS_UNICODE_SUBCLASS`, `Py_TPFLAGS_DICT_SUBCLASS`, `_PyLong_NON_SIZE_BITS \| _PyLong_SIGN_MASK << 8`, `sizeof(digit)`, `PyLong_SHIFT`, `sizeof(long double) == sizeof(double) && LDBL_MANT_DIG == DBL_MANT_DIG`, `METH_FASTCALL \| METH_KEYWORDS`, `Py_mod_create`, `Py_mod_multiple_interpreters + (size_t)Py_MOD_MULTIPLE_INTERPRETERS_NOT_SUPPORTED`.
 <!-- layouts:end -->
 
 `lv_tag` is the number of digits and the sign of an `int` since Python 3.12; before, `ob_size` is compared in its place. The
@@ -379,6 +395,10 @@ guards:
 | Compilation | A different offset, size or constant, an unknown minor version and a free-threaded Python stop the build. |
 | | The functions and objects of CPython that `sys.rs` declares must have the types that the headers give them. |
 | Import | `self_check` reads integers of different sizes, strings of each width and a reference count through the structures. A difference raises `ImportError`. |
+
+Not compared during the build are the place of the reference count, which `self_check` covers, and those members of `PyMethodDef` and
+`PyModuleDef` that the table does not name; `_dumps_rs` only fills them in, for its own module. An object whose count has reached
+2^31 may be immortal, so `dumps` leaves counting it to `Py_IncRef`.
 
 There is no list of tested patch releases for `dumps` and nothing to fall back to. What these guards cannot see is a field that
 keeps its place and type while its meaning changes, other than in the cases that `self_check` covers.

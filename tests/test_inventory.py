@@ -40,8 +40,11 @@ OBJECT, FASTOBJ, PARSER = "rust/braced-py/src/object.rs", "csrc/loads/fastobj.c"
     (OBJECT, "// SAFETY: R4.", "// SAFETY: R4, certainly.", "does not match"),
     (OBJECT, "// SAFETY: R4.", "// R4.", "without a SAFETY comment"),
     (OBJECT, "Owned<Any>> {\n        let at = self.settle();", "Owned<Any>> {\n        let at = Settled(PhantomData);", "without `settle`"),
+    (OBJECT, "pub enum Exc<", "fn other(gil: &mut Gil) {\n    // SAFETY: none.\n    unsafe { f() }\n}\npub enum Exc<", "'other'"),
     (FASTOBJ, "o->allocated = n;", "o->allocated = n; o->other = n;", "not described ['other']"),
     (PARSER, "? _PyDict_NewPresized(", "? _PyDict_NewUnheardOf(", "_PyDict_NewUnheardOf"),
+    (PARSER, "? _PyDict_NewPresized(", "? _Py_UnheardOf(", "_Py_UnheardOf"),
+    (FASTOBJ, "DICT_KEYS_UNICODE", "DICT_KEYS_GENERAL", "DICT_KEYS_GENERAL"),
     (PARSER, '#include "', '#define Py_BUILD_CORE 1\n#include "', "internal headers"),
     ("csrc/loads/fastobj.h", "/* 3.15.2, 3.15.3 */", "/* 3.15.2 to 3.15.4 */", "does not match"),
 ])

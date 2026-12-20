@@ -122,11 +122,12 @@ Objects in JSON documents repeat the same keys, and creating a `str` is expensiv
 |---|---|
 | Keys | up to 2048 keys of at most 64 bytes |
 | Strings | up to 1024 ASCII values of 1 to 15 bytes, stored when seen a second time |
-| Integers | 0 to 1023, created at import; and up to 2048 others whose absolute value is below 2^32, stored when seen a second time |
-| Shapes | up to 1024 sequences of keys, see below, with prepared key tables for up to 85 keys |
+| Integers | 0 to 1023, created at import; and up to 2048 others with an absolute value from 1024 to 2^32 - 1, stored when seen a second time |
+| Shapes | sequences of keys, see below: a tree with up to 1023 keys, and prepared key tables for objects with up to 85 |
 
 A hash selects the cache slot and nothing else. A hit requires equal length and equal bytes, so a hash
-collision costs time and cannot change the result. See [`cache.h`](../csrc/loads/cache.h).
+collision costs time and cannot change the result. See [`cache.h`](../csrc/loads/cache.h). A new key, string or integer replaces
+the one in its slot. The tree of shapes stops growing when it is full, and is emptied before the next document.
 
 A *shape* is a known sequence of keys. After a key, the parser compares the input with the key that followed
 last time, including its closing quote, and skips the general path if the bytes are equal. If a whole object
@@ -204,12 +205,13 @@ flowchart TD
 
 ### The path of a call
 
-1. CPython calls `py_dumps` ([`lib.rs`](../rust/braced-py/src/lib.rs)), which catches panics and takes the buffer of the thread.
-2. `dumps` ([`dumps.rs`](../rust/braced-py/src/dumps.rs)) reads the arguments.
+1. CPython calls `py_dumps` ([`lib.rs`](../rust/braced-py/src/lib.rs)), which catches panics.
+2. `dumps` ([`dumps.rs`](../rust/braced-py/src/dumps.rs)) reads the arguments and takes the buffer of the thread.
 3. `braced_core::dumps` ([`write.rs`](../rust/braced-core/src/write.rs)) walks the objects. Strings, numbers, dates and NumPy
    arrays have files of their own next to it.
 4. Whenever it needs something from an object, it asks the `Host`, which `braced-py` implements in
-   [`host.rs`](../rust/braced-py/src/host.rs) with the `unsafe` code of [`object.rs`](../rust/braced-py/src/object.rs).
+   [`host.rs`](../rust/braced-py/src/host.rs) with the `unsafe` code of [`object.rs`](../rust/braced-py/src/object.rs) and, for arrays,
+   [`object/numpy.rs`](../rust/braced-py/src/object/numpy.rs).
 5. `dumps` makes a `bytes` object of the output, or in `report` an exception of the error.
 
 ### The `Host` trait
@@ -295,8 +297,8 @@ becomes `SystemError`.
 - After a Rust panic, the references that the call held are not given back. The objects stay in memory.
 
 **Threads.** Neither function releases the GIL, so a long document blocks other threads while it is processed. They can run
-when a call executes Python code: in `dumps` for example a `default` function or a finalizer, in `loads` the `__buffer__` method of
-an input object, the creation of an exception, and, before Python 3.12, finalizers when an allocation starts the garbage
+when a call executes Python code: in `dumps` for example a `default` function or a finalizer, in `loads` the methods
+`__buffer__` and `__release_buffer__` of an input object, the creation of an exception, and, before Python 3.12, finalizers when an allocation starts the garbage
 collector. Caches and other static variables are changed only with the GIL, and `loads` and `dumps` can be called again from
 such code. The stack and the output buffer of a call are never shared.
 

@@ -26,8 +26,9 @@ that braced has its own code for a method that others described. "None stated" m
 | Days to dates | [`time.rs`](../rust/braced-core/src/time.rs) | published: Howard Hinnant, "chrono-Compatible Low-Level Date Algorithms" |
 | Caches and shapes | [`cache.h`](../csrc/loads/cache.h), [`shape.h`](../csrc/loads/shape.h) | none stated |
 
-The large tables are not copied from anywhere: [`csrc/generate_tables.py`](../csrc/generate_tables.py) computes them, the
-powers with exact integer arithmetic, and a test (`test_generated_tables_are_up_to_date`) compares the files with its output.
+The values in the large tables are not copied from anywhere: [`csrc/generate_tables.py`](../csrc/generate_tables.py) computes them,
+the powers with exact integer arithmetic, and a test (`test_generated_tables_are_up_to_date`) compares the files with its output.
+What the tables of powers for `float` to digits contain is defined as in zmij.
 
 The C `dumps` in [`csrc/dumps`](../csrc/dumps), which is used for tests only, has the same origins as the Rust one.
 
@@ -39,8 +40,8 @@ Public License 2.0, which would apply to copied files.
 - **What is the same on purpose:** names, option values, the texts of error messages that programs may depend on, and the order
   in which rules apply. Most messages of `loads` are those of [yyjson](https://github.com/ibireme/yyjson) (MIT), the parser in
   orjson.
-- **What contributors may use:** orjson's documentation, its tests and the behaviour of the installed package. The rule is in
-  [AGENTS.md](../AGENTS.md): compare behaviour, not source.
+- **What contributors may use:** orjson's documentation, its tests and the behaviour of the installed package. The rule is to
+  compare behaviour, not source.
 - **What is downloaded:** [`fetch_test_data.py`](../tools/fetch_test_data.py) clones orjson's repository at a pinned commit,
   for its tests and for the benchmark documents. The clone is ignored by git, and is not part of the source distribution or
   the wheels.
@@ -59,7 +60,8 @@ No tool compares the two code bases. The rule depends on the people who write an
 
 ## What is used to build and to test
 
-None of this is in the packages, except for what the table above says.
+None of this is in the packages, except for what the table above says. The licences are those that the projects state; this
+repository has no copy of them.
 
 | Tool | Used for | Licence |
 |---|---|---|
@@ -68,9 +70,10 @@ None of this is in the packages, except for what the table above says.
 | GCC, or Clang and LLD from [LLVM](https://llvm.org) | every build | GPL 3.0 with the Runtime Library Exception; Apache-2.0 with the LLVM exception |
 | [cibuildwheel](https://github.com/pypa/cibuildwheel), with auditwheel on Linux and delocate on macOS | the wheels | BSD-2-Clause; MIT; BSD-2-Clause |
 | pytest, pytest-xdist, pytz | tests | MIT |
-| python-dateutil | tests | BSD-3-Clause |
+| python-dateutil | tests | Apache-2.0 or BSD-3-Clause |
 | psutil, NumPy | tests, NumPy also benchmarks | BSD-3-Clause; NumPy has parts under other permissive licences |
 | tzdata | tests | Apache-2.0 |
 | orjson | tests and benchmarks, as an installed package and as the downloaded test suite | MPL-2.0 and (Apache-2.0 or MIT) |
 
-The test packages are the dependency group `test` in [`pyproject.toml`](../pyproject.toml).
+The test packages are the dependency group `test` in [`pyproject.toml`](../pyproject.toml). A build for Windows also needs Microsoft's
+SDK and C runtime libraries. CI also uses `build` for the source distribution, and Valgrind, Miri, actionlint and zizmor for checks.
