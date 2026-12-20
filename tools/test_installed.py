@@ -22,6 +22,8 @@ def run(*args, **env):
     status = subprocess.call([sys.executable, *args], cwd=ROOT, env={**os.environ, **env})
     if status < 0:
         print(f"ended by {signal.Signals(-status).name}", flush=True)
+    elif status >= 0x80000000 or status == 0x40000015:     # the latter from abort()
+        print(f"ended by exception {status:#x}", flush=True)
     return status != 0
 
 
@@ -37,8 +39,8 @@ def main():
     tests = ["-m", "pytest", "-q", "-rs", "-p", "no:cacheprovider", "-n", "auto"]
     failed = run(*tests, *(sys.argv[1:] or ["tests"]))
     if "untested version" in core.fast_objects_off.values():
-        loads = [str(p.relative_to(ROOT)) for p in sorted(ROOT.glob("tests/**/test_loads*.py"))]
-        failed |= run(*tests, *loads, BRACED_UNTESTED_OBJECTS="1")
+        both = [str(p.relative_to(ROOT)) for name in ("loads", "dumps") for p in sorted(ROOT.glob(f"tests/**/test_{name}*.py"))]
+        failed |= run(*tests, *both, BRACED_UNTESTED_OBJECTS="1")
     failed |= run("tools/run_orjson_suite.py", "-q")
     sys.exit(failed)
 

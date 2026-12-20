@@ -31,7 +31,7 @@ pub enum Value<'q, H: Host + ?Sized + 'q> {
     Ascii(H::Ascii<'q>),
     Int(i64),
     /// 0: null, 1: true, 2: false.
-    Const(u8),
+    Const(u32),
     Float(f64),
     /// An empty container, as JSON. (Containers below may be empty, too.)
     Empty([u8; 2]),
@@ -154,6 +154,17 @@ pub enum Fields<H: Host + ?Sized> {
 /// }
 /// ```
 ///
+/// And for the entries of a dict:
+///
+/// ```compile_fail,E0502
+/// use braced_core::host::{Any, Dict, Host};
+/// fn bad<H: Host>(host: &mut H, dict: &H::Held<Dict>, arg: &H::Held<Any>) {
+///     for _ in host.dict_entries(dict).into_iter().flatten() {
+///         let _ = host.call_default(arg);     // may run `dict.clear()`
+///     }
+/// }
+/// ```
+///
 /// Treating one kind of object as another is a type error:
 ///
 /// ```compile_fail,E0308
@@ -178,6 +189,8 @@ pub trait Host {
     /* Cannot run foreign code. */
 
     fn value<'q>(&'q self, r: Self::Ref<'q, Any>) -> Value<'q, Self>;
+    /// The same if `r` is a list or a dict, and otherwise `None`. Finds out sooner than `value`.
+    fn container<'q>(&'q self, r: Self::Ref<'q, Any>) -> Option<Value<'q, Self>>;
     fn text<'q>(&'q self, r: Self::Ref<'q, Str>) -> Text<'q>;
     fn hold<'q, K>(&'q self, r: Self::Ref<'q, K>) -> Self::Held<K>;
     fn borrow<'q, K>(&'q self, h: &'q Self::Held<K>) -> Self::Ref<'q, K>;
@@ -197,6 +210,12 @@ pub trait Host {
         dict: &'q Self::Held<Dict>,
         pos: &mut DictPos,
     ) -> Option<(Self::Ref<'q, Any>, Self::Ref<'q, Any>)>;
+
+    /// The entries as they are now, with `None` where one was deleted; like [`Host::list_items`]. The index
+    /// after an entry is the [`DictPos`] after it. Not for every dict, but those without are read by [`Host::dict_next`].
+    fn dict_entries<'q>(&'q self, dict: &'q Self::Held<Dict>) -> Option<Entries<'q, Self>>;
+    /// The same for a dict that shares its keys with others, for which [`Host::dict_entries`] is `None`.
+    fn dict_shared<'q>(&'q self, dict: &'q Self::Held<Dict>) -> Option<Shared<'q, Self>>;
 
     /// `Ascii` or `Str`.
     fn str_value<'q>(&'q self, r: Self::Ref<'q, Str>) -> Value<'q, Self>;
@@ -238,6 +257,17 @@ pub trait Host {
     /// Accounts for 16 more levels of native recursion.
     fn enter_native(&mut self) -> Result<(), Self::Error>;
     fn leave_native(&mut self);
+}
+
+/// Keys and values, see [`Host::dict_entries`].
+pub type Entries<'q, H> = &'q [[Option<<H as Host>::Ref<'q, Any>>; 2]];
+
+/// The entries of a dict whose keys belong to several dicts, such as the attributes of the instances of a class.
+/// The entry at position i has the key `keys[order[i]][0]` and the value `values[order[i]]`.
+pub struct Shared<'q, H: Host + ?Sized + 'q> {
+    pub keys: Entries<'q, H>,
+    pub values: &'q [Option<H::Ref<'q, Any>>],
+    pub order: &'q [u8],
 }
 
 #[derive(Default)]

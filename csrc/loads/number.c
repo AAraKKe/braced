@@ -50,6 +50,10 @@ BR_NOINLINE PyObject *br_int_get(br_ctx *c, int64_t v)
     return PyLong_FromLongLong(v);
 }
 
+#ifndef br_long_digits
+BR_NOINLINE br_digits br_long_digits(const uint8_t *s, uint64_t v, uint64_t w) { return br_digits_from8(s, v, w); }
+#endif
+
 const uint64_t br_pow10_u64[17] = {
     1ULL, 10ULL, 100ULL, 1000ULL, 10000ULL, 100000ULL, 1000000ULL, 10000000ULL,
     100000000ULL, 1000000000ULL, 10000000000ULL, 100000000000ULL, 1000000000000ULL,

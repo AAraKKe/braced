@@ -49,7 +49,7 @@ def count(path):
 
 
 def show(name, row):
-    print(f"{name:26}" + "".join(f"{value:>15}" for value in row))
+    print(f"{name:30}" + "".join(f"{value:>15}" for value in row))
 
 
 def main():
@@ -57,7 +57,7 @@ def main():
     totals = {}
     for crate in CRATES:
         rows = []
-        for path in sorted((ROOT / crate / "src").glob("*.rs")):
+        for path in sorted((ROOT / crate / "src").rglob("*.rs")):
             if path.name not in TESTS:
                 rows.append(count(path))
                 show(str(path.relative_to(ROOT)), rows[-1])
