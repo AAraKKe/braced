@@ -323,12 +323,16 @@ typedef struct { const uint8_t *p; PyObject **sp; } br_row;
 
 /* Rows of ints from 0 to 999 in a list: from the ',' at p on, stacks each one that another ',' follows, and returns
  * where it stopped, at a ','. The general loop needs four times as many instructions for such a short token, most of
- * them to find out what it is. Not part of br_parse, where the compiler has no registers left for it. */
+ * them to find out what it is. Not part of br_parse, where the compiler has no registers left for it.
+ *
+ * Whether a space follows the commas is found out once: compilers add the result of such a test to the pointer,
+ * and then every int waits until the bytes of the one before are loaded. */
 static BR_NOINLINE br_row small_ints(const uint8_t *p, const uint8_t *lim, PyObject **sp, PyObject **sp_end)
 {
+    const int space = lim - p >= BR_MARGIN && p[1] == ' ';
     while (sp != sp_end && lim - p >= BR_MARGIN) { /* reads at most 6 bytes */
-        const uint8_t *s = p + 1;
-        s += *s == ' ';
+        if (space && p[1] != ' ') break;
+        const uint8_t *s = p + 1 + space;
         unsigned w = (unsigned)*s - '0', d;
         if (w > 9) break;
         s++;
