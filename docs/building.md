@@ -256,7 +256,9 @@ has no source positions in it at all. On Windows, `/Brepro` leaves the time stam
 
 `loads` fills new lists and dicts directly only on CPython releases that are listed in `BR_TESTED_RELEASES` in
 [`fastobj.h`](../csrc/loads/fastobj.h). **Both** the release used for the build and the one at run time must be listed.
-A wheel built with an unlisted release works everywhere, with the slower way of building objects.
+A wheel built with an unlisted release works everywhere, with the slower way of building objects. `dumps` reads the
+entries of dicts directly under the same condition. If the headers of the release used for the build describe another
+structure, the build prints a warning and leaves that out. Both modules decide when they are imported for the first time.
 
 ```sh
 python -c "import braced; print(braced._braced.fast_objects, dict(braced._braced.fast_objects_off))"

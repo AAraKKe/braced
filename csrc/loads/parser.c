@@ -18,6 +18,8 @@
 #include "shape.h"
 
 #define STACK_INLINE 512
+/* So many times a row of small ints may turn out to be short before the parser stops looking for them. */
+#define ROW_CREDIT 32
 
 typedef struct {
     size_t base;     /* value stack index of the first child */
@@ -249,14 +251,29 @@ BR_INLINE PyObject *parse_string(br_ctx *c, const uint8_t *s, const uint8_t **pp
     return u;
 }
 
-/* Key not found by prediction. */
-static BR_NOINLINE PyObject *parse_key(br_ctx *c, const uint8_t *s, br_key_entry **pe)
+/* A plain ASCII key of n bytes, without the cache. */
+static BR_NOINLINE PyObject *key_uncached(const uint8_t *s, size_t n)
+{
+    PyObject *k = br_str_ascii(s, n);
+    if (BR_UNLIKELY(k != NULL && PyObject_Hash(k) == -1)) { /* fills the hash cache */
+        Py_CLEAR(k);
+    }
+    return k;
+}
+
+/* Key not found by prediction. on_stack: values on the stack that belong to this object, a key and
+ * a value for each entry. An object with more keys than the cache has slots does not use it: each
+ * key would drive out another that is as unlikely to come again. */
+static BR_NOINLINE PyObject *parse_key(br_ctx *c, const uint8_t *s, br_key_entry **pe, ptrdiff_t on_stack)
 {
     BR_CHECK(c->lim - s >= BR_KEY_MAX + 16);
     const uint8_t *q = br_skip_plain(s, s + BR_KEY_MAX + 1);
     br_key_entry *prev = *pe;
     if (BR_LIKELY(*q == '"' && q - s <= BR_KEY_MAX)) {
         c->p = q + 1;
+        if (BR_UNLIKELY(on_stack >= 2 * BR_KEY_SLOTS && q != s)) {
+            return key_uncached(s, (size_t)(q - s));
+        }
         PyObject *k = br_key_get(s, (size_t)(q - s), pe);
         prev->next = (uint32_t)(*pe - br_keys);
         return k;
@@ -302,6 +319,35 @@ static BR_COLD void fail_value(br_ctx *c, const uint8_t *p)
 
 /* ---- parser ------------------------------------------------------------- */
 
+typedef struct { const uint8_t *p; PyObject **sp; } br_row;
+
+/* Rows of ints from 0 to 999 in a list: from the ',' at p on, stacks each one that another ',' follows, and returns
+ * where it stopped, at a ','. The general loop needs four times as many instructions for such a short token, most of
+ * them to find out what it is. Not part of br_parse, where the compiler has no registers left for it. */
+static BR_NOINLINE br_row small_ints(const uint8_t *p, const uint8_t *lim, PyObject **sp, PyObject **sp_end)
+{
+    while (sp != sp_end && lim - p >= BR_MARGIN) { /* reads at most 6 bytes */
+        const uint8_t *s = p + 1;
+        s += *s == ' ';
+        unsigned w = (unsigned)*s - '0', d;
+        if (w > 9) break;
+        s++;
+        if ((d = (unsigned)*s - '0') <= 9) {
+            if (w == 0) break; /* an error, which the general loop reports */
+            w = w * 10 + d;
+            s++;
+            if ((d = (unsigned)*s - '0') <= 9) {
+                w = w * 10 + d;
+                s++;
+            }
+        }
+        if (*s != ',') break;
+        *sp++ = Py_NewRef(br_small_ints[w]);
+        p = s;
+    }
+    return (br_row){p, sp};
+}
+
 PyObject *br_parse(const uint8_t *begin, size_t len, int credit, br_err *err, size_t *errpos)
 {
     br_ctx ctx;
@@ -317,6 +363,7 @@ PyObject *br_parse(const uint8_t *begin, size_t len, int credit, br_err *err, si
     PyObject **sp_end = stack + STACK_INLINE;
     size_t depth = 0;
     PyObject *v = NULL;
+    int small_int; /* set by PARSE_NUMBER */
     const uint8_t *p = begin;
     const uint8_t *lim = begin + len;
     br_key_entry *ke = &br_keys[BR_KEY_SLOTS];
@@ -331,6 +378,7 @@ PyObject *br_parse(const uint8_t *begin, size_t len, int credit, br_err *err, si
     c->p = c->errp = begin;
     c->err = BR_E_NONE;
     c->int_credit = BR_INT_CREDIT;
+    c->row_credit = ROW_CREDIT;
     c->scratch = c->scratch_stack;
     c->scratch_cap = sizeof(c->scratch_stack);
     c->scratch_heap = NULL;
@@ -414,7 +462,7 @@ PyObject *br_parse(const uint8_t *begin, size_t len, int credit, br_err *err, si
         if (BR_UNLIKELY(v == NULL)) goto fail;                                         \
     } while (0)
 #define PARSE_NUMBER() do {                                                            \
-        v = br_number(c, p, &p);                                                       \
+        v = br_number(c, p, &p, &small_int);                                           \
         if (BR_UNLIKELY(v == NULL)) goto fail;                                         \
     } while (0)
 #define PARSE_OTHER(cls)                                                               \
@@ -519,7 +567,18 @@ open_list:
 list_item: /* p at the first byte of an element, BR_MARGIN readable */
     {
         const uint8_t cls = value_class[*p];
-        if (cls == C_NUMBER) PARSE_NUMBER();
+        if (cls == C_NUMBER) {
+            PARSE_NUMBER();
+            if (small_int && c->row_credit > 0 && *p == ',' && BR_LIKELY(sp != sp_end)) {
+                *sp++ = v;
+                const br_row r = small_ints(p, lim, sp, sp_end);
+                c->row_credit -= r.sp - sp < 4;
+                p = r.p;
+                sp = r.sp;
+                ENSURE();
+                goto list_comma;
+            }
+        }
         else if (cls == C_STRING) PARSE_STRING();
         else PARSE_OTHER(cls);
     }
@@ -582,7 +641,7 @@ dict_key: /* p at the first byte of a key, BR_MARGIN readable */
             nd = next;
         }
         else {
-            PyObject *k = parse_key(c, p, &ke);
+            PyObject *k = parse_key(c, p, &ke, 0);
             if (BR_UNLIKELY(k == NULL)) goto fail;
             p = c->p;
             ENSURE();
@@ -611,7 +670,7 @@ dict_key: /* p at the first byte of a key, BR_MARGIN readable */
             p += pred->len + 1; /* leaves >= 62 of the BR_MARGIN bytes readable */
         }
         else {
-            k = parse_key(c, p, &ke);
+            k = parse_key(c, p, &ke, sp - (stack + frames[depth - 1].base));
             if (BR_UNLIKELY(k == NULL)) goto fail;
             p = c->p;
             ENSURE();

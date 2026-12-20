@@ -148,13 +148,13 @@ The compiler does not check the memory safety of `unsafe` Rust, so its amount an
 
 | Crate | Code lines | `unsafe` blocks | Lines in them | Used for |
 |---|---|---|---|---|
-| `braced-core` | 3314 | 0 | 0 | forbidden by the compiler |
+| `braced-core` | 3643 | 0 | 0 | forbidden by the compiler |
 | `braced-tables` | 654 | 0 | 0 | two `unsafe` attributes that place constant tables |
-| `braced-simd` | 663 | 31 | 79 | NEON and SSE instructions |
-| `braced-py` | 2508 | 112 | 282 | CPython: 68 in `object.rs`, 11 in `lib.rs`, 7 in `sys.rs`, 4 in `stack.rs`; NumPy: 22 in `object/numpy.rs` |
-| Total | 7139 | 143 | 361 | |
+| `braced-simd` | 718 | 66 | 179 | NEON and SSE instructions |
+| `braced-py` | 2902 | 121 | 338 | CPython: 76 in `object.rs`, 12 in `lib.rs`, 7 in `sys.rs`, 4 in `stack.rs`; NumPy: 22 in `object/numpy.rs` |
+| Total | 7917 | 187 | 517 | |
 
-There are also 23 `unsafe fn` and 4 `unsafe impl`. The numbers describe the current source; run the script for
+There are also 24 `unsafe fn` and 4 `unsafe impl`. The numbers describe the current source; run the script for
 those of another version. The invariants that the blocks rely on are listed at the top of
 [`object.rs`](../rust/braced-py/src/object.rs) and [`object/numpy.rs`](../rust/braced-py/src/object/numpy.rs).
 
@@ -187,11 +187,12 @@ What is **not** guaranteed:
 - **The C half is C.** `loads`, the exceptions and `Fragment` have no compiler-enforced memory safety. They
   rely on a small set of written rules for reading, on tests, on fuzzing and on sanitizers.
 - **Fast objects depend on CPython internals.** On listed releases `loads` writes to private structures of
-  CPython. The list of releases, the check against the headers and the self-test are there to detect a change,
-  but they cannot prove that there is none. `BRACED_SAFE_OBJECTS=1` turns this off at run time.
+  CPython, and `dumps` reads the entries of dicts from them. The list of releases, the check against the headers and
+  the self-test are there to detect a change, but they cannot prove that there is none. `BRACED_SAFE_OBJECTS=1`
+  turns both off at run time.
 - **`dumps` reads CPython's structures on every supported version.** The layouts are compared with the headers
-  during the build and in part at import. Unlike `loads`, `dumps` has no list of tested patch releases and no
-  slower path to fall back to.
+  during the build and in part at import. Except for the entries of dicts, `dumps` has no list of tested patch
+  releases and no slower path to fall back to.
 - **A NumPy array can itself be invalid.** `numpy.lib.stride_tricks.as_strided`, an `__array_interface__` with an arbitrary
   address, and views that are left behind by `resize(refcheck=False)` create arrays whose memory does not exist. NumPy
   crashes when it reads them, and so does braced. Do not let untrusted code or data decide these.
