@@ -393,7 +393,7 @@ __attribute__((aligned(64))) PyObject *br_parse(const uint8_t *begin, size_t len
                 Py_XDECREF(obj);                                                       \
                 goto fail;                                                             \
             }                                                                          \
-            ns = br_stack_realloc(stack == stack_inline ? NULL : stack,                \
+            ns = BR_STACK_REALLOC(stack == stack_inline ? NULL : stack,                \
                                   2 * cap * sizeof(PyObject *));                       \
             if (ns == NULL) {                                                          \
                 PyErr_NoMemory();                                                      \
@@ -695,7 +695,7 @@ done_root:
         FAIL(BR_E_TRAILING, p);
     }
     if (stack != stack_inline) {
-        br_stack_free(stack);
+        BR_STACK_FREE(stack);
     }
     PyMem_Free(c->scratch_heap);
     return v;
@@ -718,7 +718,7 @@ fail: /* every owned reference is on the value stack or in a frame */
         Py_DECREF(*sp);
     }
     if (stack != stack_inline) {
-        br_stack_free(stack);
+        BR_STACK_FREE(stack);
     }
     PyMem_Free(c->scratch_heap);
     *err = c->err;

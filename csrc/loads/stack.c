@@ -2,10 +2,9 @@
  * from the system and gives it back, and pays for a page fault every 4 KiB; on Windows that can
  * take as long as the parsing.
  *
- * These functions are used like the ones of CPython and are in a file of their own, so that the
- * compiler sees in the parser what it would see without them. Code that does more there, even where
- * it hardly ever runs, makes other instructions of the whole parser: some documents took 7 % longer
- * on Windows with a Cobalt 200. */
+ * The parser calls these functions like the ones of CPython, and they must not become a part of it.
+ * Code that does more there, even where it hardly ever runs, makes other instructions of the whole
+ * parser: some documents took 7 % longer on Windows with a Cobalt 200. */
 #include "stack.h"
 
 #define SPARE_MAX ((size_t)1 << 20)
@@ -20,7 +19,7 @@ static block latest; /* in use: the one that br_stack_realloc returned last */
 
 /* A call that runs inside another one, from a finalizer, finds no spare block and allocates its own. The size
  * of the outer one's block is then forgotten, so that one is neither kept nor known to be large enough. */
-void *br_stack_realloc(void *at, size_t size)
+__attribute__((noinline)) void *br_stack_realloc(void *at, size_t size)
 {
     void *new;
     if (at == NULL) {
@@ -41,7 +40,7 @@ void *br_stack_realloc(void *at, size_t size)
 }
 
 /* Keeps the larger one of this block and the spare one. */
-void br_stack_free(void *at)
+__attribute__((noinline)) void br_stack_free(void *at)
 {
     if (at != NULL && at == latest.at) {
         if (latest.size <= SPARE_MAX && latest.size > spare.size) {
@@ -58,3 +57,8 @@ void br_stack_release(void)
     PyMem_Free(spare.at);
     spare = (block){NULL, 0};
 }
+
+#ifdef _WIN32
+void *(*const volatile br_stack_realloc_at)(void *block, size_t size) = br_stack_realloc;
+void (*const volatile br_stack_free_at)(void *block) = br_stack_free;
+#endif
