@@ -243,11 +243,16 @@ def test_no_leaked_references_or_blocks():
 
     spin(3)
     gc.collect()
-    before, blocks = counts(), sys.getallocatedblocks()
-    spin(20)
-    gc.collect()
-    assert counts() == before
-    assert abs(sys.getallocatedblocks() - blocks) < 50
+    before = counts()
+    # The interpreter and pytest allocate something now and then, once. What leaks does so each time.
+    changes = []
+    while not changes or abs(changes[-1]) >= 50:
+        assert len(changes) < 3, changes
+        blocks = sys.getallocatedblocks()
+        spin(100)
+        gc.collect()
+        assert counts() == before
+        changes.append(sys.getallocatedblocks() - blocks)
 
 
 @pytest.mark.slow
