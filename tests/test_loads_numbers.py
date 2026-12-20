@@ -187,7 +187,7 @@ def test_rows_of_small_integers():
         check(["a", *[7] * n, "b"])
         check(["a"] * n + [7, *range(700)])  # the first item of the row takes the last place
     for item in ("1e5", "1E2", "-0", "0.5", "-1", "0"):  # as short as the integers
-        for doc in ("[%s,1,%s,2,3]" % (item, item), "[1, 2, %s, %s]" % (item, item)):
+        for doc in ("[1,2,3,%s,4,5]" % item, "[1, 2, 3, %s, 4, 5]" % item, "[1,2,3,%s]" % item, '["a",1,%s,%s,2]' % (item, item)):
             assert repr(braced.loads(doc)) == repr(json.loads(doc)), doc
     # the end of the input in a buffer without a byte behind it
     for n in range(1, 140):
