@@ -4,6 +4,7 @@ Speed itself is not tested here."""
 
 import json
 import math
+import os
 import random
 import shutil
 import subprocess
@@ -13,9 +14,15 @@ from pathlib import Path
 import pytest
 
 import needs
+from test_loads_common import child_env
 
 ROOT = Path(__file__).resolve().parent.parent
 BENCH = ROOT / "bench"
+
+
+def sanitized():
+    """For children that start children: otherwise the sanitizer removes itself from their environment."""
+    return child_env(ASAN_OPTIONS=os.environ.get("ASAN_OPTIONS", "") + ":strip_env=0")
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -239,7 +246,7 @@ def test_measurement(tmp_path):
     package = Path(braced.__file__).parent
     out = tmp_path / "bench-x-1.json"
     p = subprocess.run([sys.executable, BENCH / "bench.py", "--base", package.parent, "--filter", "tiny_doc", "--processes", "2",
-                        "--rounds", "2", "--json", out], capture_output=True, text=True)
+                        "--rounds", "2", "--json", out], capture_output=True, text=True, env=sanitized())
     assert p.returncode == 0, p.stderr
     run = json.loads(out.read_text())
     slots = {"orjson", "orjson (control)", "braced", "braced (control)", "base"}
@@ -259,7 +266,7 @@ def test_orders_differ_between_runs(tmp_path):
     for i in range(2):
         out = tmp_path / f"{i}.json"
         subprocess.run([sys.executable, BENCH / "bench.py", "--filter", "tiny_doc", "--ops", "loads", "--processes", "2", "--rounds", "1",
-                        "--no-control", "--json", out], capture_output=True, check=True)
+                        "--no-control", "--json", out], capture_output=True, check=True, env=sanitized())
         seeds.add(json.loads(out.read_text())["seed"])
     assert len(seeds) == 2
 
@@ -286,7 +293,7 @@ for name, (loads, dumps, *_) in libs.items():
     assert name == "base" or dumps(loads('[1,"\\u00e9"]')) == '[1,"\\u00e9"]'.encode()
 assert "braced" not in sys.modules and "orjson" not in sys.modules
 """
-    p = subprocess.run([sys.executable, "-c", code, BENCH, tmp_path / "work", base], capture_output=True, text=True)
+    p = subprocess.run([sys.executable, "-c", code, BENCH, tmp_path / "work", base], capture_output=True, text=True, env=sanitized())
     assert p.returncode == 0, p.stderr
 
 
