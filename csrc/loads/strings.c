@@ -1,6 +1,21 @@
 /* braced loads: escapes, strict UTF-8 decoding, str construction (see strings.h). */
 #include "strings.h"
 
+#if BR_SSE
+BR_NOINLINE const uint8_t *br_skip_plain_long(const uint8_t *s, const uint8_t *lim)
+{
+    while (BR_LIKELY(lim - s >= 64)) {
+        const br_v16 a = br_special(br_vload(s)), b = br_special(br_vload(s + 16));
+        const br_v16 c = br_special(br_vload(s + 32)), d = br_special(br_vload(s + 48));
+        if (br_vmask(br_vor(br_vor(a, b), br_vor(c, d))) != 0) {
+            break; /* found again below, at most four steps away */
+        }
+        s += 64;
+    }
+    return br_skip_plain(s, lim);
+}
+#endif
+
 /* ---- UTF-8 -> PyUnicode ------------------------------------------------- */
 
 typedef struct {
@@ -423,6 +438,8 @@ static int scratch_reserve(br_ctx *c, size_t need)
 }
 
 #if BR_SIMD
+/* Set for '"' and control characters. */
+BR_INLINE br_v16 quote_or_control(br_v16 v) { return br_vor(br_vcontrol(v), br_veq(v, '"')); }
 /* Set for '"', '\\' and control characters. */
 BR_INLINE uint64_t string_end_mask(br_v16 v)
 {
@@ -507,6 +524,79 @@ end:
 }
 #endif
 
+#if BR_SIMD
+/* The same for a string that ends less than 64 bytes after its first escape, at q: then the
+ * escapes, the end and the length follow from three masks, and one pass copies it. */
+static PyObject *ascii_escapes_short(br_ctx *c, const uint8_t *s, const uint8_t *q, int *handled)
+{
+    /* 64 bytes, and 16 from the last one that is copied */
+    if (c->lim - q < 80 || q[1] == 'u') {
+        return NULL;
+    }
+    const br_v16 v0 = br_vload(q), v1 = br_vload(q + 16), v2 = br_vload(q + 32), v3 = br_vload(q + 48);
+    const uint64_t back = br_vbits64(br_veq(v0, '\\'), br_veq(v1, '\\'), br_veq(v2, '\\'), br_veq(v3, '\\'));
+    /* In a run of backslashes every second one begins an escape, from the first on. Adding the
+     * first bit of a run clears it and sets the bit behind it. */
+    const uint64_t even = 0x5555555555555555ULL;
+    const uint64_t from_even = back & ~(back + (back & ~(back << 1) & even));
+    uint64_t esc = (from_even & even) | (back & ~from_even & ~even);
+    const uint64_t stop = ~(esc << 1) & br_vbits64(quote_or_control(v0), quote_or_control(v1),
+                                                  quote_or_control(v2), quote_or_control(v3));
+    if (stop == 0) {
+        return NULL;
+    }
+    const unsigned end = (unsigned)__builtin_ctzll(stop);
+    const uint64_t before = (1ULL << end) - 1;
+    if (q[end] != '"') {
+        return NULL; /* control character, reported by the general path */
+    }
+    if (br_vany_high(br_vor(br_vor(v0, v1), br_vor(v2, v3)))
+        && (before & br_vbits64(br_vhigh(v0), br_vhigh(v1), br_vhigh(v2), br_vhigh(v3))) != 0) {
+        return NULL;
+    }
+    esc &= before;
+    const size_t n = (size_t)(q - s) + end - br_popcount64(esc);
+    PyObject *u = PyUnicode_New((Py_ssize_t)n, 127);
+    if (u == NULL) {
+        *handled = 1;
+        return NULL;
+    }
+    uint8_t *d = PyUnicode_1BYTE_DATA(u);
+    uint8_t *const dend = d + n;
+    for (;;) {
+        const uint8_t *const stop_at = q + (esc != 0 ? (unsigned)__builtin_ctzll(esc) : end);
+        const size_t len = (size_t)(stop_at - s);
+        BR_CHECK(len <= (size_t)(dend - d));
+        if (BR_LIKELY(len <= 16 && dend - d >= 16)) {
+            BR_CHECK(c->lim - s >= 16);
+            br_vstore(d, br_vload(s));
+        }
+        else if (len <= 16) {
+            br_copy16(d, s, len);
+        }
+        else {
+            memcpy(d, s, len);
+        }
+        d += len;
+        if (esc == 0) {
+            break;
+        }
+        esc &= esc - 1;
+        const uint8_t r = simple_escape[stop_at[1]];
+        if (BR_UNLIKELY(r == 0)) {
+            Py_DECREF(u);
+            return NULL;
+        }
+        *d++ = r;
+        s = stop_at + 2;
+    }
+    BR_CHECK(d == dend);
+    c->p = q + end + 1;
+    *handled = 1;
+    return u;
+}
+#endif
+
 PyObject *br_string_slow(br_ctx *c, const uint8_t *s, const uint8_t *q, Py_ssize_t *raw_len)
 {
     const uint8_t *const lim = c->lim;
@@ -515,8 +605,19 @@ PyObject *br_string_slow(br_ctx *c, const uint8_t *s, const uint8_t *q, Py_ssize
     if (raw_len != NULL) {
         *raw_len = -1;
     }
-    /* No escape so far: find the end without copying. */
 #if BR_SIMD
+    if (q < lim && *q == '\\') {
+        int handled = 0;
+        PyObject *u = ascii_escapes_short(c, s, q, &handled);
+        if (handled) {
+            return u;
+        }
+        u = ascii_escapes(c, s, q, &handled);
+        if (handled) {
+            return u;
+        }
+    }
+    /* No escape so far: find the end without copying. */
     while (lim - q >= 16) {
         const uint64_t m = string_end_mask(br_vload(q));
         if (m != 0) {
@@ -542,16 +643,6 @@ PyObject *br_string_slow(br_ctx *c, const uint8_t *s, const uint8_t *q, Py_ssize
     if (*q != '\\') {
         return br_fail(c, BR_E_CONTROL, q);
     }
-
-#if BR_SIMD
-    if (q == plain_end) {
-        int handled = 0;
-        PyObject *const u = ascii_escapes(c, s, q, &handled);
-        if (handled) {
-            return u;
-        }
-    }
-#endif
 
     /* Unescape into scratch. Output never exceeds input consumed, and block copies
      * write at most 16 bytes past it, so remaining input + 16 bytes are enough. */

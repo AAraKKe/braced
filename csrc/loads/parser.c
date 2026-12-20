@@ -239,7 +239,7 @@ BR_INLINE PyObject *parse_string(br_ctx *c, const uint8_t *s, const uint8_t **pp
         }
     }
     else {
-        const uint8_t *q = br_skip_plain(s + 16, c->lim);
+        const uint8_t *q = br_skip_run(s + 16, c->lim);
         if (BR_LIKELY(q < c->lim && *q == '"')) {
             *pp = q + 1;
             return br_str_ascii(s, (size_t)(q - s));
@@ -265,7 +265,7 @@ static BR_NOINLINE PyObject *parse_key(br_ctx *c, const uint8_t *s, br_key_entry
     }
     /* Long, non-ASCII or escaped. */
     Py_ssize_t n;
-    PyObject *k = br_string_slow(c, s, br_skip_plain(q, c->lim), &n);
+    PyObject *k = br_string_slow(c, s, br_skip_run(q, c->lim), &n);
     if (BR_UNLIKELY(k == NULL)) {
         return NULL;
     }
