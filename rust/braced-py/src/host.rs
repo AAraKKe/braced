@@ -374,6 +374,10 @@ impl Host for PyHost {
         r.as_str()
     }
     #[inline(always)]
+    fn as_const(&self, r: Ref<'_, Any>) -> Option<u32> {
+        r.as_const()
+    }
+    #[inline(always)]
     fn as_float(&self, r: Ref<'_, Any>) -> Option<f64> {
         r.as_float()
     }
