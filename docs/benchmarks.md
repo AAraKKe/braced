@@ -88,6 +88,10 @@ Fourteen synthetic documents, generated with a fixed seed, each of which isolate
 6. **Control.** orjson and braced are each loaded a second time, from a copy of their files, and measured like another
    library. See [below](#the-control).
 
+Earlier results on this page came from a harness that kept the objects of all documents in memory and gave each library its own number
+of calls per batch. Full collections then took long, and the batches of one library could contain one when those of the other did not.
+The ratios of 0.57 to 0.74 for some documents in `loads` on Python 3.10 do not appear with the method above.
+
 ### The ratio
 
 ```
