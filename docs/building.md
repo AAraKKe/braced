@@ -291,7 +291,7 @@ For a new patch release of a supported minor version:
 4. Extend the range in `BR_TESTED_RELEASES`, rebuild, and check that `fast_objects` lists the features without any
    variable set.
 
-A release that is only for one system goes into a list of its own, like `BR_TESTED_ON_WINDOWS`.
+A release that was tested only on some systems goes into a list of its own, like `BR_TESTED_INSTALLERS` for Windows and macOS.
 
 The versions in step 1 are examples. CI does part of step 3 by itself: on an unlisted release,
 `tools/test_installed.py` runs the tests of `loads` and `dumps` a second time with `BRACED_UNTESTED_OBJECTS=1`.

@@ -36,8 +36,8 @@ def releases_in_header():
     """BR_TESTED_RELEASES in csrc/loads/fastobj.h: minor version -> [(first, last patch number)]."""
     text = (TESTS.parent / "csrc" / "loads" / "fastobj.h").read_text(encoding="utf-8")
     body = text.split("#define BR_TESTED_RELEASES", 1)[1].split("#endif", 1)[0]
-    if sys.platform == "win32":
-        body += text.split("#define BR_TESTED_ON_WINDOWS", 1)[1].split("#else", 1)[0]
+    if sys.platform in ("win32", "darwin"):
+        body += text.split("#define BR_TESTED_INSTALLERS", 1)[1].split("#else", 1)[0]
     out = {}
     for pair in re.findall(r"\{0x(\w{8}), 0x(\w{8})\}", body):
         first, last = (bytes.fromhex(v) for v in pair)
