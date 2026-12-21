@@ -341,7 +341,7 @@ The releases in question (`BR_TESTED_RELEASES`):
 
 <!-- releases:start -->
 - on all systems: 3.10.20 to 3.10.22; 3.11.15 to 3.11.18; 3.12.13 to 3.12.16; 3.13.14 to 3.13.18; 3.14.4 to 3.14.11; 3.15.2, 3.15.3
-- on Windows also: 3.10.11; 3.11.9; 3.12.10
+- on Windows and macOS also: 3.10.11; 3.11.9; 3.12.10
 <!-- releases:end -->
 
 How a release gets onto the list is described in [building.md](building.md#listing-a-new-cpython-release-as-tested).
