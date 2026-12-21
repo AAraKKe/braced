@@ -141,6 +141,16 @@ def outcome2(f):
 def fresh(n=40): return ["filler %d" % i * 3 for i in range(n)]
 """
 
+# The end of a case with a list `results` of texts.
+SAME_WITHOUT_TABLES = """
+# The positions in the table are those of the exported function, so without access to it all is the same.
+import os, subprocess, zlib
+results = zlib.crc32("".join(results).encode())
+if "CHECKSUM" in os.environ: assert results == int(os.environ["CHECKSUM"])
+else: subprocess.run([sys.executable, "-c", sys.orig_argv[-1]], check=True, stdout=2,
+                     env={**os.environ, "CHECKSUM": str(results), "BRACED_SAFE_OBJECTS": "1"})
+"""
+
 CASES = {
     "every_callback_mutates_every_container": """
 def mutations(box):
@@ -548,13 +558,49 @@ for n in (2, 3, 5, 6, 11, 30, 200):
             r = outcome([d, 1], default=lambda o: (act(d), inner.clear(), act(d)) and None)
             results.append(repr(r))
             assert type(r) in (bytes, JSONEncodeError, RuntimeError)
-# The positions in the table are those of the exported function, so without access to it all is the same.
-import os, subprocess, zlib
-results = zlib.crc32("".join(results).encode())
-if "CHECKSUM" in os.environ: assert results == int(os.environ["CHECKSUM"])
-else: subprocess.run([sys.executable, "-c", sys.orig_argv[-1]], check=True, stdout=2,
-                     env={**os.environ, "CHECKSUM": str(results), "BRACED_SAFE_OBJECTS": "1"})
-""",
+""" + SAME_WITHOUT_TABLES,
+    "keys_that_change_the_dict_when_they_are_compared": """
+# While a dict is written, `default` looks something up in it. This runs __hash__ and __eq__ of the keys, which change
+# the dict as well, so its table can go away in the middle of both.
+class K(str):
+    armed = None
+    def __hash__(self): self.act(); return 7
+    def __eq__(self, other): self.act(); return str.__eq__(self, other)
+    def act(self):
+        if K.armed:
+            act, K.armed = K.armed, None
+            act()
+def cleared(d): d.clear()
+def larger(d): d.update({"x%d" % i: [i] for i in range(300)})
+def rebuilt(d): items = list(d.items()); d.clear(); d.update(items)
+def replaced(d): d.clear(); d.update({i: "y" * i for i in range(300)})
+def popped(d): d.popitem(); d.popitem()
+results = []
+compared = 0
+for first in (0, 1, 3):  # position of the first key that is not a str, which is an error without OPT_NON_STR_KEYS
+    for n in (3, 5, 6, 11, 90, 180):
+        for act in (cleared, larger, rebuilt, replaced, popped):
+            for use in (lambda d, k: d.get(k), lambda d, k: d.pop(k, None), lambda d, k: d.__setitem__(k, 1), lambda d, k: k in d):
+                for skip in (0, 1, 2):  # calls of __hash__ and __eq__ before the one that changes the dict
+                    for option in (0, OPT_NON_STR_KEYS):
+                        d = {(str if i < first else K)("k%d" % i): [str(i)] if i else X() for i in range(n)}
+                        def later(calls):
+                            def run():
+                                global compared
+                                if calls: K.armed = later(calls - 1)
+                                else: compared += skip > 0; act(d)
+                            return run
+                        def default(o):
+                            K.armed = later(skip)
+                            try: use(d, K("k%d" % (n - 1)))
+                            except RuntimeError: pass
+                            finally: K.armed = None
+                        r = outcome([d, 1], default=default, option=option)
+                        results.append(repr(r))
+                        assert type(r) in (bytes, JSONEncodeError, RuntimeError), r
+                        assert type(r) is not bytes or json.loads(r)[1] == 1
+assert compared and all(any(t in r for r in results) for t in ("b'", "RuntimeError", "JSONEncodeError"))
+""" + SAME_WITHOUT_TABLES,
     "callbacks_under_other_threads": """
 stop = False
 shared = {"list": list(range(50)), "dict": {str(i): [i] for i in range(50)}}

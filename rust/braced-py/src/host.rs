@@ -1,7 +1,7 @@
 //! The Python object graph as `braced_core` sees it. No `unsafe`.
 #![forbid(unsafe_code)]
 use crate::dumps::{Local, TOO_DEEP};
-use crate::layout::DICT_ENTRIES;
+use crate::layout::{DICT_ENTRIES, DictEntry};
 use crate::stack;
 use crate::object::numpy::{Data, Found, Types};
 use crate::object::{Ascii, BytesMemory, DateTimeTypes, DictLayout, Exc, Gil, Member, Moment, NoMemory, Once, Owned, RecursionCounter, Ref, Subclass, TypeVersion};
@@ -205,6 +205,18 @@ impl Known {
         found
     }
     /// How dicts can be read directly, if they can. `None`: a Python exception is set.
+    #[cfg(not(py311))]
+    fn find_layout(gil: &mut Gil, module: &Owned<Any>, _: &Names) -> Option<Option<DictLayout>> {
+        // What `fastobj.c` says about this release, this build and the environment. The check itself clears the
+        // exceptions of the code it runs that Python code can replace: without the layout, dicts are only read
+        // otherwise. It fails only without memory.
+        let allowed = Self::get(gil, module, c"layouts_allowed")?;
+        let is_true = allowed.borrow(gil).as_const() == Some(1);
+        discard_all(gil, [allowed]);
+        if is_true { DictLayout::check(gil) } else { Some(None) }
+    }
+    /// How dicts can be read directly, if they can. `None`: a Python exception is set.
+    #[cfg(py311)]
     fn find_layout(gil: &mut Gil, module: &Owned<Any>, names: &Names) -> Option<Option<DictLayout>> {
         let [fast, dict] = all(gil, |gil, i| Self::get(gil, module, [c"fast_objects", c"__dict__"][i]))?;
         // Usually an instance of a class written in Python. Without one, only dicts with keys of their own are read
@@ -512,6 +524,7 @@ impl Host for PyHost {
     where
         Self: 'q;
     type Held<K> = Owned<K>;
+    type Entry<'q> = DictEntry<Option<Ref<'q, Any>>>;
     type Ascii<'q>
         = Ascii<'q>
     where
@@ -573,6 +586,10 @@ impl Host for PyHost {
             return None; // known to the compiler, unlike the rest
         }
         dict.borrow(&self.gil).entries(self.known.dict_layout.as_ref()?)
+    }
+    #[inline(always)]
+    fn entry<'q>(entry: &Self::Entry<'q>) -> [Option<Ref<'q, Any>>; 2] {
+        entry.item
     }
     #[inline(always)]
     fn dict_shared<'q>(&'q self, dict: &'q Owned<Dict>) -> Option<host::Shared<'q, Self>> {

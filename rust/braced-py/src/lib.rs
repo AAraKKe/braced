@@ -1,5 +1,7 @@
 //! `braced._dumps_rs`: the Python module, i.e. the two functions that CPython calls.
 #![deny(unsafe_op_in_unsafe_fn)]
+// A build that does not read the tables of dicts does not need the functions that test them.
+#![cfg_attr(not(dict_entries), allow(dead_code))]
 
 mod dumps;
 mod host;

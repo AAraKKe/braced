@@ -9,7 +9,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 CRATES = ("braced-simd", "braced-tables", "braced-core", "braced-py")
-TESTS = ("fake_sys.rs", "tests.rs")
+TESTS = ("fake_sys.rs", "fake_dict310.rs", "tests.rs")
 MACROS = ("neon", "sse")  # files with a macro of the same name that contains an unsafe block
 COLUMNS = ("code lines", "blocks", "lines in them", "unsafe impl", "unsafe fn")
 

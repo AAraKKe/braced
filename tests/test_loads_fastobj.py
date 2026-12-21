@@ -120,17 +120,20 @@ def test_active_features():
         assert OFF == {n: "unsupported version" for n in NAMES if n not in ACTIVE}
     with pytest.raises(TypeError):
         OFF["list"] = "x"
-    # dumps reads dicts with the structure that loads writes them with, and is on and off with it
+    # dumps reads dicts with the structure that loads writes them with, and is on and off with it. loads has
+    # none for 3.10, where dumps only follows the conditions for all of them.
+    assert braced._braced.layouts_allowed is ("list" in ACTIVE and not hasattr(sys, "gettotalrefcount"))
     if braced.dumps.__module__ == "braced._dumps_rs":
-        assert braced._dumps_rs.fast_dicts is ("dict" in ACTIVE)
+        assert braced._dumps_rs.fast_dicts is (braced._braced.layouts_allowed if V < (3, 11) else "dict" in ACTIVE)
         assert braced._dumps_rs.fast_attributes is ("dict" in ACTIVE and sys.version_info >= (3, 13))
 
 
 SHOW = "import braced; print(braced._braced.fast_objects)"
-STATE = ("import json, braced; j = braced._braced; print(json.dumps([j.fast_objects, dict(j.fast_objects_off)]));"
+STATE = ("import json, sys, braced; j = braced._braced; print(json.dumps([j.fast_objects, dict(j.fast_objects_off)]));"
          "d = [{'a': [i], 'b': {'c': i}} for i in range(200)];"
          "assert all(braced.loads(json.dumps(d)) == d for _ in range(5));"
-         "r = getattr(braced, '_dumps_rs', None); assert r is None or r.fast_dicts is ('dict' in j.fast_objects);"
+         "r = getattr(braced, '_dumps_rs', None); on = 'dict' in j.fast_objects if sys.version_info >= (3, 11) else j.layouts_allowed;"
+         "assert r is None or r.fast_dicts is on;"
          "assert json.loads(braced.dumps(d)) == d")
 
 

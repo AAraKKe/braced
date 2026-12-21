@@ -108,6 +108,9 @@ int br_fastobj_init(PyObject **on, PyObject **off);
 /* Whether the release this was built with is listed for this system: 1 or 0, or -1 if no feature is compiled in. A
  * wheel built with another one has every feature off wherever it is installed; tools/test_installed.py fails then. */
 int br_built_with_tested_release(void);
+/* Conditions 1 and 2 and the environment, for layouts that `dumps` knows and tests itself. Also false if this runs
+ * on a debug build of Python, which wheels do not tell from others since 3.8. */
+int br_layouts_allowed(void);
 void br_fastobj_release(void); /* everything off, back to the initial state */
 
 /* ---- lists ---------------------------------------------------------------- */
