@@ -111,12 +111,14 @@ fn size_for(n: usize) -> usize {
     (3..).map(|log2| 1 << log2).find(|&size| form(size).room >= n).unwrap()
 }
 
-/// CPython's hashes of small integers; those of strings are random numbers with 64 bits.
+/// CPython's hashes of small integers; those of strings are random numbers with 64 bits, cut to the word of a
+/// 32-bit system.
 pub unsafe fn PyObject_Hash(o: Ptr) -> isize {
     unsafe {
         if (*o).ty == &raw mut PyUnicode_Type {
-            let start = 0x5bd1_e995_9e37_79b9;
-            return text(o).bytes().fold(start, |h: isize, b| (h ^ b as isize).wrapping_mul(0x0100_0000_01b3));
+            let start = 0x5bd1_e995_9e37_79b9_u64;
+            let hash = text(o).bytes().fold(start, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3));
+            return hash as isize;
         }
         if (*o).ty != &raw mut PyLong_Type {
             return o.addr() as isize;
