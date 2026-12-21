@@ -153,8 +153,8 @@ The compiler does not check the memory safety of `unsafe` Rust, so its amount an
 | `braced-core` | 3718 | 0 | 0 | forbidden by the compiler |
 | `braced-tables` | 654 | 0 | 0 | two `unsafe` attributes that place constant tables |
 | `braced-simd` | 718 | 66 | 179 | NEON and SSE instructions |
-| `braced-py` | 3234 | 130 | 390 | CPython: 79 in `object.rs`, 13 in `lib.rs`, 9 in `sys.rs`, 7 in `stack.rs`; NumPy: 22 in `object/numpy.rs` |
-| Total | 8324 | 196 | 569 | |
+| `braced-py` | 3236 | 130 | 390 | CPython: 79 in `object.rs`, 13 in `lib.rs`, 9 in `sys.rs`, 7 in `stack.rs`; NumPy: 22 in `object/numpy.rs` |
+| Total | 8326 | 196 | 569 | |
 
 There are also 25 `unsafe fn` and 4 `unsafe impl`. The numbers describe the current source; run the script for
 those of another version. The invariants that the blocks rely on are listed at the top of
@@ -204,6 +204,7 @@ What is **not** guaranteed:
   On Python 3.10 and 3.11 it skips taking them before `Py_EnterRecursiveCall` where that call cannot fail. That rests on
   reading CPython's source for the tested releases, on a counter in the thread state, and on tests at the limit; a release
   that is not listed, or a counter that does not move as expected at import, means that they are always taken.
+  `BRACED_UNTESTED_OBJECTS=1` uses the counter on releases that are not listed, too.
 - **Sanitizers do not cover the Rust module** in the standard setup, and Miri runs the portable code instead
   of the NEON and SSE code. Valgrind runs both, with a small number of cases.
 - **Recursion limits.** `loads` accepts 1024 nested containers and `dumps` 254; beyond that they raise

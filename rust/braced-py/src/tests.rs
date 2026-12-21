@@ -785,7 +785,8 @@ fn owed_references() {
 }
 
 /// Before 3.12 a failing `Py_EnterRecursiveCall` can run Python code, so every container that is open then holds a
-/// reference of `dumps`, whether the call fails at the limit or only near it, and at each 16-level boundary.
+/// reference of `dumps`, whether the call fails at the limit or only near it, and at each 16-level boundary. Before
+/// each call the references are taken exactly when it is within the margin of 64 levels of the limit.
 #[test]
 fn recursion_limit_with_owed_references() {
     if cfg!(py312) {
@@ -796,6 +797,7 @@ fn recursion_limit_with_owed_references() {
         let limit = 200;
         set_recursion_limit(limit);
         let ran = Rc::new(Cell::new(0));
+        let (taken, owed) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
         for containers in [15, 16, 17, 31, 32, 33, 47, 48, 49] {
             // levels left before the call fails: around the limit, and around the margin of 64
             for left in [0, 1, 2, 3, 63, 64, 65, 66] {
@@ -828,6 +830,17 @@ fn recursion_limit_with_owed_references() {
                         }
                     }))
                 });
+                let (t, w, chain) = (taken.clone(), owed.clone(), open.clone());
+                ON_RECURSION_CALL.with_borrow_mut(|f| {
+                    *f = Some(Rc::new(move |depth| {
+                        // the call that enters container 16 * n - 1, inside container 16 * n - 2
+                        let n = (depth - start + 1) as usize;
+                        let near = limit - depth <= 64;
+                        assert_eq!((*chain[16 * n - 2]).refcnt, 1 + near as isize, "{containers} {left} {n}");
+                        let c = if near { &t } else { &w };
+                        c.set(c.get() + 1);
+                    }))
+                });
                 set_recursion_depth(start);
                 let before = ran.get();
                 match dumps(o, None, 0) {
@@ -837,9 +850,11 @@ fn recursion_limit_with_owed_references() {
                 assert_eq!(ran.get() - before, fails as i32, "{containers} {left}");
                 assert_eq!(recursion_depth(), start);
                 ON_RECURSION_ERROR.with_borrow_mut(|f| *f = None);
+                ON_RECURSION_CALL.with_borrow_mut(|f| *f = None);
                 Py_DecRef(open[0]);
             }
         }
+        assert!(taken.get() > 0 && owed.get() > 0);
         set_recursion_depth(0);
         set_recursion_limit(1000);
     }

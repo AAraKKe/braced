@@ -948,6 +948,8 @@ thread_local! {
     pub static RECURSION_LIMIT: Cell<c_int> = const { Cell::new(1000) };
     /// Called when `Py_EnterRecursiveCall` fails, as if making the exception had started the garbage collector.
     pub static ON_RECURSION_ERROR: RefCell<Option<Rc<dyn Fn()>>> = const { RefCell::new(None) };
+    /// Called at the start of every `Py_EnterRecursiveCall`, with the depth before it.
+    pub static ON_RECURSION_CALL: RefCell<Option<Rc<dyn Fn(c_int)>>> = const { RefCell::new(None) };
 }
 /// Sets the depth of Python code in the thread, from which `Py_EnterRecursiveCall` counts.
 pub fn set_recursion_depth(depth: c_int) {
@@ -975,6 +977,9 @@ pub unsafe fn Py_GetRecursionLimit() -> c_int {
 }
 /// As in CPython 3.10 and 3.11; since 3.12 nothing happens here that could run Python code.
 pub unsafe fn Py_EnterRecursiveCall(_: *const c_char) -> c_int {
+    if let Some(f) = ON_RECURSION_CALL.with_borrow(Option::clone) {
+        f(recursion_depth())
+    }
     let depth = recursion_depth() + 1;
     if depth > RECURSION_LIMIT.get() && cfg!(not(py312)) {
         if let Some(f) = ON_RECURSION_ERROR.with_borrow(Option::clone) {

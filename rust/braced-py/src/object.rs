@@ -1344,7 +1344,8 @@ pub struct RecursionCounter(());
 
 impl RecursionCounter {
     /// Whether "list" is in `fast`, which is `_braced.fast_objects`: then this is a release on which the public structs
-    /// were tested, and `BRACED_SAFE_OBJECTS` is not set, as for the other layouts.
+    /// were tested, or `BRACED_UNTESTED_OBJECTS` is set, and `BRACED_SAFE_OBJECTS` is not, as for the other layouts.
+    /// Listing a release as tested includes reading the functions named in [`Self::far_from_limit`] again.
     pub fn tested(fast: Ref<Any>) -> bool {
         let Value::Tuple(names) = fast.value() else { return false };
         (0..).map_while(|i| names.get(i)).any(|s| matches!(s.value(), Value::Ascii(s) if s.bytes() == b"list"))
@@ -1377,7 +1378,7 @@ impl RecursionCounter {
             Py_LeaveRecursiveCall();
             let step = if cfg!(py311) { -1 } else { 1 };
             let fits = cfg!(py311) || before < Py_GetRecursionLimit();
-            (fits && during == before + step && count() == before).then_some(RecursionCounter(()))
+            (fits && during == before.wrapping_add(step) && count() == before).then_some(RecursionCounter(()))
         }
     }
 
@@ -1396,8 +1397,9 @@ impl RecursionCounter {
     ///   tracing, no trashcan, no frame.
     /// * `_Py_MakeRecCheck` is `++tstate->recursion_depth > tstate->interp->ceval.recursion_limit` on 3.10 and
     ///   `tstate->recursion_remaining-- <= 0` on 3.11. With `USE_STACKCHECK` it also calls `_Py_CheckRecursiveCall`
-    ///   every 64 calls, for `PyOS_CheckStack`; `pythonrun.h` defines that only for 32-bit Windows (`WIN32` without
-    ///   `MS_WIN64`), and braced is built for 64 bits only (`POINTER` in `layout.rs`).
+    ///   every 64 calls, for `PyOS_CheckStack`; `pythonrun.h` defines that only for 32-bit Windows built with MSVC
+    ///   (`WIN32` and `_MSC_VER` without `MS_WIN64` or `_M_ARM`), and braced is not built for that (`POINTER` in
+    ///   `layout.rs` is 8). A CPython built with `USE_STACKCHECK` defined by hand is not covered.
     /// * Only `_Py_CheckRecursiveCall` can make an exception (a `RecursionError`, or a `MemoryError` from the stack
     ///   check) or end the process (overflowing again while one is handled, `recursion_headroom`). Making an exception
     ///   can start the garbage collector, whose callbacks and the finalizers it calls are Python code. If it is not

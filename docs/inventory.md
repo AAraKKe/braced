@@ -294,7 +294,7 @@ Files without any: [`braced-core/array.rs`](../rust/braced-core/src/array.rs), [
 | --- | --- |
 | `settle_all` | is the part of `settle` that takes the references |
 | `give_back` | gives back a reference that is not the last one; `settle` comes before the one that may be |
-| `enter_recursive` | `settle` only before 3.12, where the failure can start the garbage collector; later it runs no Python code |
+| `enter_recursive` | `settle` only before 3.12, where the failure can start the garbage collector, and only if the counter does not show that the call cannot fail; later it runs no Python code |
 | `leave_recursive` | changes a counter |
 | `Once::set` | writes to a place of its own; nothing is dropped |
 | `Block::finish` | cuts the output to its size when the objects have been written; borrows none of them |

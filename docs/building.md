@@ -281,6 +281,16 @@ For a new patch release of a supported minor version:
 
    Releases printed on the same line have the same layout. A difference has to be understood before going on. The same
    layout is not proof enough, because the meaning of a field can change; hence the next steps.
+
+   For 3.10 and 3.11, also compare `Python/ceval.c`, `Include/internal/pycore_ceval.h`, `Include/cpython/pystate.h` and
+   `Include/pythonrun.h` with those of a listed release. `dumps` skips taking references before `Py_EnterRecursiveCall`
+   on the strength of how `_Py_MakeRecCheck` and `_Py_CheckRecursiveCall` work there (see `RecursionCounter` in
+   `rust/braced-py/src/object.rs`); a change to them has to be read against that.
+
+   ```sh
+   git -C /tmp/cpython diff v3.11.18 v3.11.19 -- Python/ceval.c Include/internal/pycore_ceval.h \
+       Include/cpython/pystate.h Include/pythonrun.h
+   ```
 2. Build braced with the new release, in an environment of its own.
 3. Run the complete test suite with the direct construction on, and again with it off:
 

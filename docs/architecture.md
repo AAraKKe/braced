@@ -277,8 +277,8 @@ Every 16 levels of nesting `dumps` calls `Py_EnterRecursiveCall`. Before Python 
 `RecursionError` at once, and making it can start the garbage collector, which runs Python code. So the references are
 taken before the call if it can fail. On 3.10 and 3.11 `dumps` reads the counter that the call compares with the limit,
 in the thread state, and takes them only within 64 levels of the limit. Otherwise it would take them at every 16th level,
-which makes deeply nested documents slower. The counter is read only on the tested releases, and only if a
-test at import shows that it moves as expected. Otherwise the references are always taken. Since 3.12 the collector does
+which makes deeply nested documents slower. The counter is read only on the tested releases (or with
+`BRACED_UNTESTED_OBJECTS=1`), and only if a test at import shows that it moves as expected. Otherwise the references are always taken. Since 3.12 the collector does
 not start in the middle of the call.
 
 ### NumPy

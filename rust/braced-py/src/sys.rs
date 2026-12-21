@@ -1,6 +1,8 @@
 //! Declarations of the CPython functions and objects used. build.rs translates the `extern` block
 //! to C and has the compiler compare it with `Python.h`; keep to one item per line.
-use crate::layout::{ModuleDef, Object, ThreadState, Type};
+#[cfg(not(py312))]
+use crate::layout::ThreadState;
+use crate::layout::{ModuleDef, Object, Type};
 use core::ffi::{c_char, c_int, c_void};
 use core::ptr::null_mut;
 
