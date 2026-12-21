@@ -231,6 +231,22 @@ def test_wheels_yml_builds_those_pythons():
     assert "CIBW_BUILD:" not in workflow("wheels.yml")
 
 
+def test_cibuildwheel_checks_every_package_it_installs():
+    """cibuildwheel installs `build` and its dependencies without hashes, and pip keeps an installed package unchecked."""
+    text = (needs.ROOT / "pyproject.toml").read_text(encoding="utf-8")
+    for key in ("before-build", "before-test"):
+        command = re.search(rf"^{key} = '(.*)'$", text, re.M)[1]
+        assert "--force-reinstall" in command.split() and "--require-hashes" in command.split(), key
+
+
+@pytest.mark.skipif(not shutil.which("bash"), reason="needs bash")
+@pytest.mark.parametrize("answer, passed", [("1", True), ("3", True), ("0", False), ("null", False), ("", False), ("-1", False), ("1 2", False)])
+def test_release_yml_needs_a_successful_run_of_ci(answer, passed):
+    condition = re.search(r"^ +(if \[\[ ! \"\$passed\" =~ .*; then)$", workflow("release.yml"), re.M)[1]
+    script = f"passed=$1\n{condition} exit 1; fi"
+    assert (subprocess.run(["bash", "-c", script, "bash", answer]).returncode == 0) == passed
+
+
 def test_publish_yml_takes_the_same_tags():
     text = workflow("publish.yml")
     number = re.search(r"^ +number='(.+?)'", text, re.M)[1]

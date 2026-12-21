@@ -76,7 +76,7 @@ jobs:
         run: |
           runs="repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs"
           passed=$(gh api --method GET "$runs" -f branch="$BRANCH" -f event=push -f status=success -f head_sha="$(git rev-parse HEAD)" --jq .total_count)
-          if [ "$passed" = 0 ]; then
+          if [[ ! "$passed" =~ ^[1-9][0-9]*$ ]]; then
             echo "::error::No successful run of ci for this commit on $BRANCH. If it is still running, wait for it and run this job again."
             exit 1
           fi
