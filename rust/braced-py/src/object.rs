@@ -736,12 +736,12 @@ pub struct DictLayout {
 
 #[cfg(not(py311))]
 impl DictLayout {
-    /// For a release on which this is tested.
-    pub fn check(_gil: &mut Gil) -> Option<Self> {
+    /// For a release on which this is tested. `None`: there was no memory, and the exception is set.
+    pub fn check(_gil: &mut Gil) -> Option<Option<Self>> {
         #[cfg(dict_entries)]
-        return dict310::check(_gil).map(|lookups| DictLayout { lookups });
+        return dict310::check(_gil).map(|found| found.map(|lookups| DictLayout { lookups }));
         #[cfg(not(dict_entries))]
-        None
+        Some(None)
     }
     pub fn reads_shared(&self) -> bool {
         false

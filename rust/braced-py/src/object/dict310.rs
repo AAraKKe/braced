@@ -74,10 +74,24 @@ pub fn entries<'q>(dict: Ref<'q, host::Dict>, known: &Lookups) -> Option<host::E
 /// An object that the test has made.
 struct Made(Ptr);
 impl Made {
-    fn new(p: Ptr) -> Option<Self> {
-        if p.is_null() { None } else { Some(Made(p)) }
+    /// From a function that runs no Python code. Null: no memory, and the exception is set.
+    fn new(p: Ptr) -> Result<Self, Stop> {
+        if p.is_null() { Err(Stop::Error) } else { Ok(Made(p)) }
+    }
+    /// From a call that can run Python code. Null: as for any difference.
+    fn foreign(p: Ptr) -> Result<Self, Stop> {
+        Self::new(p).map_err(|_| Stop::Differs)
     }
 }
+
+/// Why the test ends before it has found the layout.
+enum Stop {
+    /// Something differs, or a call failed that can run Python code. Dicts are read with `PyDict_Next`.
+    Differs,
+    /// A function that runs no Python code failed, which only happens without memory. The exception is set.
+    Error,
+}
+use Stop::{Differs, Error};
 impl Drop for Made {
     fn drop(&mut self) {
         // SAFETY: a reference that this owns. Values of this type only exist during `check`, which has the `Gil`.
@@ -86,7 +100,7 @@ impl Drop for Made {
 }
 
 /// Compares the layout with what the exported functions say about dicts that CPython has made for this. Takes
-/// about 0.1 ms. `None` if there is a difference, or no memory.
+/// about 0.1 ms. `Some(None)` if there is a difference. `None` if there was no memory: then the exception is set.
 ///
 /// The order matters: a layout that differs must be found, and not cause a crash. So nothing is read that the
 /// comparisons before do not vouch for, and what is read as a reference is not followed, but compared with what
@@ -94,22 +108,28 @@ impl Drop for Made {
 ///
 /// Python code can run while the dicts are made, though not in an interpreter that nobody has tampered with:
 /// `popitem` is looked up by its name, and callbacks of the garbage collector could find the class. So nothing is
-/// borrowed then, and [`Test::compare`] takes a dict as it is and runs no Python code.
-pub fn check(gil: &mut Gil) -> Option<Lookups> {
+/// borrowed then, and [`Test::compare`] takes a dict as it is and runs no Python code. An exception from such a call
+/// counts as a difference, even `MemoryError`, because Python code can raise it.
+pub fn check(gil: &mut Gil) -> Option<Option<Lookups>> {
     gil.settle();
     // SAFETY: attached, and no reference is owed.
-    let found = unsafe { compare_all() };
-    gil.clear_error();
-    found
+    match unsafe { compare_all() } {
+        Ok(known) => Some(Some(known)),
+        Err(Differs) => {
+            gil.clear_error();
+            Some(None)
+        }
+        Err(Error) => None,
+    }
 }
 
 /// # Safety
 /// The thread is attached.
-unsafe fn compare_all() -> Option<Lookups> {
+unsafe fn compare_all() -> Result<Lookups, Stop> {
     // SAFETY: attached, and all arguments are objects that `Made` keeps alive.
     unsafe {
         if PyDict_Type.basicsize != size_of::<DictObject>() as isize {
-            return None;
+            return Err(Differs);
         }
         let test = Test { empty: [Made::new(PyDict_New())?, Made::new(PyDict_New())?] };
         let name = |i: usize| {
@@ -117,7 +137,7 @@ unsafe fn compare_all() -> Option<Lookups> {
             Made::new(PyUnicode_FromStringAndSize(name.as_ptr().cast(), name.len() as isize))
         };
         // The value is another object than the key, so that they cannot be confused.
-        let set = |d: &Made, k: &Made| (PyDict_SetItem(d.0, k.0, &raw mut _Py_NoneStruct) == 0).then_some(());
+        let set = |d: &Made, k: &Made| (PyDict_SetItem(d.0, k.0, &raw mut _Py_NoneStruct) == 0).then_some(()).ok_or(Error);
 
         // Keys that are strings, which have hashes of 64 bits. Full tables and the next larger ones.
         let d = Made::new(PyDict_New())?;
@@ -131,36 +151,36 @@ unsafe fn compare_all() -> Option<Lookups> {
                 86 => 256,
                 _ => continue,
             };
-            unicode = test.compare(&d, size, i, 0)?;
+            unicode = test.compare(&d, size, i, 0).ok_or(Differs)?;
         }
         // Without some of them, then with others, until there is no room and a new table is made.
         for i in [1, 2, 40, 86] {
             if PyDict_DelItem(d.0, name(i)?.0) != 0 {
-                return None;
+                return Err(Error);
             }
         }
-        let deleted = test.compare(&d, 256, 86, 0)?;
+        let deleted = test.compare(&d, 256, 86, 0).ok_or(Differs)?;
         for i in 101..=200 {
             set(&d, &name(i)?)?;
         }
-        test.compare(&d, 512, 182, 0)?;
+        test.compare(&d, 512, 182, 0).ok_or(Differs)?;
         // This takes an entry away without making room for another one.
         let popitem = Made::new(PyUnicode_InternFromString(c"popitem".as_ptr()))?;
-        Made::new(call_method(d.0, popitem.0, null_mut()))?;
-        test.compare(&d, 512, 181, 1)?;
+        Made::foreign(call_method(d.0, popitem.0, null_mut()))?;
+        test.compare(&d, 512, 181, 1).ok_or(Differs)?;
 
         // Keys of another type, in tables of every size up to the first one that has indices of 4 bytes.
         let mut general = null();
         for size in (3..=16).map(|log2| 1 << log2) {
             // For as many keys as there is room for, CPython takes the next larger table for some sizes.
-            let d = Made::new(_PyDict_NewPresized(places(size)?.1 as isize - 1))?;
+            let d = Made::new(_PyDict_NewPresized(places(size).ok_or(Differs)?.1 as isize - 1))?;
             for i in [1, 2, 3, 1 << 40, -1] {
                 set(&d, &Made::new(PyLong_FromLongLong(i))?)?;
             }
             if PyDict_DelItem(d.0, Made::new(PyLong_FromLongLong(2))?.0) != 0 {
-                return None;
+                return Err(Error);
             }
-            general = test.compare(&d, size, 5, 0)?;
+            general = test.compare(&d, size, 5, 0).ok_or(Differs)?;
         }
 
         // These must be left to `PyDict_Next`.
@@ -169,7 +189,7 @@ unsafe fn compare_all() -> Option<Lookups> {
         let [empty, _] = &test.empty;
         let distinct = unicode != deleted && unicode != general && deleted != general;
         let refuses = |d: &Made| entries(Ref(NonNull::new_unchecked(d.0), PhantomData), &known).is_none();
-        (distinct && refuses(empty) && refuses(&instance)).then_some(known)
+        (distinct && refuses(empty) && refuses(&instance)).then_some(known).ok_or(Differs)
     }
 }
 
@@ -260,25 +280,25 @@ impl Test {
     ///
     /// # Safety
     /// The thread is attached.
-    unsafe fn attributes(&self) -> Option<Made> {
+    unsafe fn attributes(&self) -> Result<Made, Stop> {
         // SAFETY: attached, and all arguments are objects that `Made` keeps alive.
         unsafe {
-            let class = Made::new(new_class(c"probe"))?;
-            let instance = Made::new(call(class.0, null_mut()))?;
+            let class = Made::foreign(new_class(c"probe"))?;
+            let instance = Made::foreign(call(class.0, null_mut()))?;
             for name in [c"a", c"b", c"c"] {
                 if PyObject_SetAttrString(instance.0, name.as_ptr(), &raw mut _Py_TrueStruct) != 0 {
-                    return None;
+                    return Err(Differs);
                 }
             }
             let name = Made::new(PyUnicode_InternFromString(c"__dict__".as_ptr()))?;
-            let d = Made::new(PyObject_GetAttr(instance.0, name.0))?;
+            let d = Made::foreign(PyObject_GetAttr(instance.0, name.0))?;
             if (*d.0).ty != &raw mut PyDict_Type {
-                return None;
+                return Err(Differs);
             }
             let (used, keys, values) = Self::head(&d);
             let (_, _, empty) = Self::head(&self.empty[0]);
             let split = !values.is_null() && values != empty && !keys.is_null();
-            (split && used > 0 && used == PyDict_Size(d.0)).then_some(d)
+            (split && used > 0 && used == PyDict_Size(d.0)).then_some(d).ok_or(Differs)
         }
     }
 }

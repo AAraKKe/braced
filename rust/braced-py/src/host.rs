@@ -202,12 +202,13 @@ impl Known {
     /// How dicts can be read directly, if they can. `None`: a Python exception is set.
     #[cfg(not(py311))]
     fn find_layout(gil: &mut Gil, module: &Owned<Any>, _: &Names) -> Option<Option<DictLayout>> {
-        // What `fastobj.c` says about this release, this build and the environment. The check itself clears every
-        // exception: it runs code that Python code can replace, and without the layout dicts are only read otherwise.
+        // What `fastobj.c` says about this release, this build and the environment. The check itself clears the
+        // exceptions of the code it runs that Python code can replace: without the layout, dicts are only read
+        // otherwise. It fails only without memory.
         let allowed = Self::get(gil, module, c"layouts_allowed")?;
         let is_true = allowed.borrow(gil).as_const() == Some(1);
         discard_all(gil, [allowed]);
-        Some(if is_true { DictLayout::check(gil) } else { None })
+        if is_true { DictLayout::check(gil) } else { Some(None) }
     }
     /// How dicts can be read directly, if they can. `None`: a Python exception is set.
     #[cfg(py311)]

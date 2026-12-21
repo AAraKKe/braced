@@ -515,6 +515,7 @@ fn dict_layout_of_310() {
     let owed = Owed::new();
     unsafe {
         let mut gil = Gil::assume(&owed);
+        // Whether the layout was found, or `None` if the test ended with `MemoryError`.
         let mut check = |change, memory| {
             CHANGE.set(change);
             MEMORY.set(memory);
@@ -523,24 +524,27 @@ fn dict_layout_of_310() {
             PyDict_Type.basicsize += 8 * (change == LargerDict) as isize;
             let r = DictLayout::check(&mut gil);
             PyDict_Type.basicsize = size;
+            let error = take_error();
             assert_eq!(alive(), alive_before, "leaked by the test of {change:?}");
-            assert_eq!(take_error(), None);
+            assert_eq!(error.as_deref(), r.is_none().then_some("MemoryError"));
             CHANGE.set(Nothing);
             MEMORY.set(usize::MAX);
-            r.is_some()
+            r.map(|found| found.is_some())
         };
-        assert!(check(Nothing, usize::MAX));
+        assert_eq!(check(Nothing, usize::MAX), Some(true));
         for change in [
             FieldMore, FieldLess, SizeAndCountSwapped, Log2Size, WideIndices, WideIndicesFrom32768, HashLast, ValueFirst,
             NoHash, NoHashFrom(256), NoHashFrom(1024), NoHashFrom(65536), MoreRoom, OtherHash, OtherHashEverywhere, NoUsable, LargerDict,
             DeletedKeepKey, Backwards, OneLookup, NoLookup, Shared, OwnEmpty, EmptyWithoutValues, InstancesAreNotSplit,
             NoInstanceDict,
         ] {
-            assert!(!check(change, usize::MAX), "{change:?} was not found");
+            assert_eq!(check(change, usize::MAX), Some(false), "{change:?} was not found");
         }
-        // no memory for one of the objects
-        let enough = (0..).step_by(if cfg!(miri) { 97 } else { 1 }).find(|&n| check(Nothing, n)).unwrap();
-        assert!(enough > 200, "{enough}");
+        // No memory for one of the objects: `MemoryError`, unless a call that can run Python code failed, whose
+        // exception counts as a difference.
+        let short: Vec<_> = (0..).step_by(if cfg!(miri) { 97 } else { 1 }).map(|n| check(Nothing, n)).take_while(|&r| r != Some(true)).collect();
+        assert!(short.len() > 200, "{}", short.len());
+        assert!(short.contains(&None) && short.contains(&Some(false)), "{short:?}");
     }
 }
 
@@ -554,7 +558,7 @@ fn tables_of_310_that_make_no_sense() {
     let owed = Owed::new();
     unsafe {
         let mut gil = Gil::assume(&owed);
-        let layout = DictLayout::check(&mut gil).unwrap();
+        let layout = DictLayout::check(&mut gil).unwrap().unwrap();
         let d = Owned::new(dict(&[(str("a"), int(1)), (int(2), str("c")), (str("d"), none())])).unwrap();
         let o = d.borrow(&gil).as_dict().unwrap();
         assert_eq!(o.entries(&layout).unwrap().len(), 4);
