@@ -1,6 +1,8 @@
 """Check that wheels contain what is meant to ship: two extension modules, the licenses, and nothing
 unexpected, no C `dumps`, one version number, no path of the machine that built them, and for Windows
-no libraries that a computer with Python may not have.
+no libraries that a computer with Python may not have. On Linux the modules must keep code on pages of
+its own and protect all of RELRO with the largest pages of the processor; on macOS they must have no
+local symbols.
 
     python tools/check_wheel.py dist/*.whl
 """
@@ -32,6 +34,57 @@ def imports(dll):
             table += entry
 
 
+def segments(elf):
+    """Machine, and (type, flags, offset, address, size in the file, size in memory, alignment) of each program
+    header of an ELF file."""
+    wide, order = elf[4] == 2, "<" if elf[5] == 1 else ">"
+    machine, = struct.unpack_from(order + "H", elf, 18)
+    if wide:
+        phoff, = struct.unpack_from(order + "Q", elf, 32)
+        size, count = struct.unpack_from(order + "HH", elf, 54)
+        return machine, [struct.unpack_from(order + "IIQQ8xQQQ", elf, phoff + i * size) for i in range(count)]
+    phoff, = struct.unpack_from(order + "I", elf, 28)
+    size, count = struct.unpack_from(order + "HH", elf, 42)
+    out = []
+    for i in range(count):
+        kind, offset, address, _, filesz, memsz, flags, align = struct.unpack_from(order + "8I", elf, phoff + i * size)
+        out.append((kind, flags, offset, address, filesz, memsz, align))
+    return machine, out
+
+
+def layout(elf):
+    """What is wrong with the segments of a module for Linux."""
+    machine, headers = segments(elf)
+    loads = [h for h in headers if h[0] == 1]                       # PT_LOAD
+    page = max(h[6] for h in loads)
+    if machine == 183 and page < 65536:                             # EM_AARCH64: kernels with 64 KiB pages exist
+        yield f"segments aligned to {page} bytes, not 64 KiB"
+    for kind, flags, offset, address, filesz, memsz, align in loads:
+        if offset % align != address % align:
+            yield f"the segment at {address:#x} is at {offset:#x} in the file, which is not the same modulo {align:#x}"
+        if flags & 1:                                               # executable: nothing else on its pages
+            start, end = offset // align * align, -(-(offset + filesz) // align) * align
+            if any(o < end and start < o + n for _, f, o, _, n, _, _ in loads if not f & 1 and n):
+                yield f"the code at {address:#x} shares pages of {align} bytes with other contents"
+    relro = [address + memsz for kind, _, _, address, _, memsz, _ in headers if kind == 0x6474E552]   # PT_GNU_RELRO
+    if not relro:
+        yield "no RELRO"
+    elif relro[0] % page:
+        yield f"RELRO ends at {relro[0]:#x}, within a page of {page:#x} bytes, whose rest stays writable"
+
+
+def local_symbols(macho):
+    """How many local symbols a 64-bit Mach-O file has."""
+    count, = struct.unpack_from("<I", macho, 16)
+    at = 32
+    for _ in range(count):
+        command, size = struct.unpack_from("<II", macho, at)
+        if command == 0xB:                                          # LC_DYSYMTAB: ilocalsym, nlocalsym
+            return struct.unpack_from("<I", macho, at + 12)[0]
+        at += size
+    return 0
+
+
 def problems(path):
     with zipfile.ZipFile(path) as z:
         files = {n: z.read(n) for n in z.namelist() if not n.endswith("/")}
@@ -54,6 +107,11 @@ def problems(path):
         if n.endswith((".so", ".pyd")):
             if re.search(rb"/(Users|home|project|work|root)/|[A-Z]:[\\/][\w .-]{2,40}[\\/]", data):
                 yield f"{n}: contains a path of the build machine"
+        if n.endswith(".so") and data[:4] == b"\x7fELF":
+            for problem in layout(data):
+                yield f"{n}: {problem}"
+        if n.endswith(".so") and data[:4] == b"\xcf\xfa\xed\xfe" and (count := local_symbols(data)):
+            yield f"{n}: {count} local symbols"
         if n.endswith(".pyd"):
             needs = list(imports(data))
             for dll in needs:

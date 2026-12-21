@@ -158,7 +158,7 @@ calls it, and so does `make rust`. It reads:
 | `PROFILE` | cargo profile: `release`, `checked` (with assertions and overflow checks), `asan`, `prof` |
 | `BUILD` | directory for build files |
 | `BRACED_RUST_TARGET` | cargo's target directory, to share it between Python versions |
-| `BRACED_LINK_ARGS` | more linker arguments, one per line; on macOS and musl, `setup.py` replaces them with its own |
+| `BRACED_LINK_ARGS` | more linker arguments, one per line; on macOS `setup.py` replaces them with its own, on Linux it adds its own |
 | `TRIPLE`, `RUSTFLAGS`, `CARGO_ARGS` | passed on to cargo |
 
 `rust/build.py` passes the directory of Python's headers to the crate's build script in `BRACED_PYTHON_INCLUDE` and, for
@@ -204,7 +204,9 @@ structures that it does not cover. After the build,
   installed wheel, and
 - [`tools/check_wheel.py`](../tools/check_wheel.py) checks its contents.
 
-On musl, the functions that unwind a Rust panic are linked statically, so that the wheel needs no `libgcc_s`.
+On musl, the functions that unwind a Rust panic are linked statically, so that the wheel needs no `libgcc_s`. On Windows the
+wheel is compressed again, at deflate's highest level, by [`recompress_wheel.py`](../tools/ci/recompress_wheel.py): Python
+3.14 and later for Windows use zlib-ng, whose default level makes the wheel about 4 % larger.
 
 ### Size
 
@@ -223,8 +225,8 @@ python tools/sections.py src/braced/_dumps_rs*                                # 
 
 Most of a wheel is code. What it contains beyond orjson's: two modules instead of one, each with its own headers, tables
 and page alignment; the unwind tables and landing pads that turn a panic into an exception (on musl also the unwinder,
-about 30 KB); code compiled separately for each NumPy element type and for output with and without indentation; and on Linux
-the alignment of segments.
+about 30 KB); code compiled separately for each NumPy element type and for output with and without indentation; and on Linux the
+alignment of segments that [the compiler options](#compiler-options) describe.
 
 ### What is in a wheel
 
@@ -236,8 +238,10 @@ the alignment of segments.
 | `braced-*.dist-info/` | metadata, `LICENSE` and `THIRD-PARTY-NOTICES.md` |
 
 `check_wheel.py` refuses any other file in the package, a missing one, a C module that contains the C `dumps` or another version
-number, a path of the build machine in a module, a Linux wheel without a manylinux or musllinux tag, and for Windows a library that
-does not come with Python or the system.
+number, a path of the build machine in a module, a Linux wheel without a manylinux or musllinux tag, for Windows a library that
+does not come with Python or the system, and modules that are not linked as the next section describes: on Linux, code that
+shares a page with other contents, RELRO that does not end on a page boundary, segments that are not aligned to 64 KiB on
+64-bit Arm; on macOS, local symbols. The tests check the same of the modules they use (`tests/test_sizes.py`).
 
 ### Compiler options
 
@@ -248,8 +252,17 @@ does not come with Python or the system.
 | Processor | the baseline of the platform, on x86-64 at least SSE2 | on x86-64 `-Ctarget-cpu=x86-64-v2`, otherwise the baseline |
 | Semantics | `-std=c11 -fno-strict-aliasing` | panics unwind, and become a `SystemError` |
 | Visible names | only the init function (`-fvisibility=hidden`) | only the init function |
-| Debug information | none (`-g0`), on Linux no symbol table | none, stripped |
-| Linux linker | `-z relro -z now` | the defaults of `rustc` |
+| Debug information | none (`-g0`); on Linux no symbol table, on macOS no local symbols | none, stripped |
+| Linux linker | GNU ld with `-z relro -z now -z separate-code`, pages as below | the same options; the small build links with the lld that comes with Rust |
+
+**How the modules are laid out on Linux.** Code is on pages of its own (`-z separate-code`), so that no other bytes of a module
+can be executed. After loading, the dynamic loader makes the relocated pointers read-only (`-z relro -z now`); it can only do that
+for whole pages, so this part ends on a page boundary. Both hold for the largest pages of the processor: 64 KiB on 64-bit Arm,
+where some systems use them (`-z max-page-size=65536 -z common-page-size=65536`), 4 KiB elsewhere. The alignment costs bytes in
+the file, not memory: up to a page before and after the code. GNU ld adds up to another page of zeros to end RELRO on a page
+boundary; lld does that with padding in memory only, so the small build links the Rust module with the lld that comes with Rust.
+The C module stays with GNU ld, because lld cannot read the objects of GCC's link-time optimization. On 64-bit Arm this padding
+is about 110 KB of the C module and 30 KB of the Rust module, all zeros, which take almost no space in the compressed wheel.
 
 To the C options, setuptools adds those that Python itself was compiled with, and `CFLAGS`. On Windows `setup.py` replaces them: the
 options there have the form that clang-cl takes. `_braced` checks for SSE4.2 and POPCNT at import, before the Rust module is loaded, and raises `ImportError`

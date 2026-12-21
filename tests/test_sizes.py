@@ -1,12 +1,15 @@
-"""tools/sections.py and tools/size_report.py."""
+"""The layout of the compiled modules, and tools/sections.py, tools/size_report.py and the checks of
+tools/check_wheel.py that look at it."""
 
 import re
+import struct
 import sys
 import tomllib
 import zipfile
 
 import needs
 import pytest
+from test_loads_common import SANITIZER
 
 import braced
 
@@ -14,6 +17,7 @@ if not (needs.ROOT / "tools" / "sections.py").is_file():
     pytest.skip("the source distribution has no tools", allow_module_level=True)
 sys.path.insert(0, str(needs.ROOT / "tools"))
 try:
+    import check_wheel
     import sections
     import size_report
 finally:
@@ -31,6 +35,48 @@ def test_kinds_add_up(path):
     assert kinds["code"] > len(data) // 5
     for offset, length, zeros in sections.gaps(data):
         assert 0 < offset and 0 < zeros <= length
+
+
+@pytest.mark.skipif(SANITIZER is not None, reason="the sanitizer build is linked in another way")
+@pytest.mark.parametrize("path", MODULES)
+def test_layout_of_this_build(path):
+    """What tools/check_wheel.py requires of the wheels, for the modules that the tests use."""
+    data = open(path, "rb").read()
+    if data[:4] == b"\x7fELF":
+        assert list(check_wheel.layout(data)) == []
+    elif data[:4] == b"\xcf\xfa\xed\xfe":
+        assert check_wheel.local_symbols(data) == 0
+    else:
+        pytest.skip("not ELF or Mach-O")
+
+
+def elf(loads, relro=None, machine=62):
+    """A 64-bit ELF header with program headers: loads are (flags, offset, address, size, alignment)."""
+    headers = [(1, flags, offset, address, address, size, size, align) for flags, offset, address, size, align in loads]
+    if relro:
+        headers.append((0x6474E552, 4, relro[0], relro[0], relro[0], relro[1], relro[1], 1))
+    head = b"\x7fELF\x02\x01\x01" + bytes(9) + struct.pack("<HHIQQQIHHHHHH", 3, machine, 1, 0, 64, 0, 0, 64, 56, len(headers), 0, 0, 0)
+    return head + b"".join(struct.pack("<IIQQQQQQ", *h) for h in headers)
+
+
+GOOD = [(4, 0, 0, 0x2000, 0x1000), (5, 0x3000, 0x3000, 0x5000, 0x1000), (6, 0x8100, 0x9100, 0x800, 0x1000)]
+
+
+@pytest.mark.parametrize("loads, relro, machine, problem", [
+    (GOOD, (0x9100, 0xF00), 62, None),
+    (GOOD, None, 62, "no RELRO"),
+    (GOOD, (0x9100, 0x700), 62, "RELRO ends at 0x9800"),
+    # code and constants on the same page
+    ([(4, 0, 0, 0x3100, 0x1000), *GOOD[1:]], (0x9100, 0xF00), 62, "shares pages"),
+    ([GOOD[0], (5, 0x3000, 0x3000, 0x5000, 0x1000), (6, 0x7800, 0x9800, 0x800, 0x1000)], (0x9800, 0x800), 62, "shares pages"),
+    ([GOOD[0], (5, 0x3000, 0x3800, 0x5000, 0x1000), GOOD[2]], (0x9100, 0xF00), 62, "not the same modulo"),
+    (GOOD, (0x9100, 0xF00), 183, "not 64 KiB"),       # 64-bit Arm
+    ([(4, 0, 0, 0x2000, 0x10000), (5, 0x10000, 0x10000, 0x5000, 0x10000), (6, 0x20100, 0x30100, 0x800, 0x10000)],
+     (0x30100, 0xFF00), 183, None),
+])
+def test_layout_rules(loads, relro, machine, problem):
+    found = list(check_wheel.layout(elf(loads, relro, machine)))
+    assert found == [] if problem is None else len(found) == 1 and problem in found[0], found
 
 
 def wheel(folder, tag, size):
