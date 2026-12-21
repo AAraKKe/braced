@@ -2,9 +2,13 @@
 being raised), no fault, no leak. Uses the allocator hook in fuzz/alloc_failures.c."""
 
 import os
+import sys
+
+import pytest
 
 import needs
-from test_dumps_hostile import run
+from test_dumps_hostile import PRELUDE, run
+from test_loads_common import SANITIZER
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -76,5 +80,154 @@ print("injected", injected)
 """
 
 
+# What a call needs when it is the first one of its thread, and what is only allocated now and then.
+MORE = """
+import datetime, uuid
+class Offset(datetime.tzinfo):
+    def utcoffset(self, dt): return datetime.timedelta(hours=1)
+    def dst(self, dt): return None
+class C: pass
+Long = type("N" * 500, (), {})
+import dataclasses
+@dataclasses.dataclass
+class D:
+    a: int
+    _b: int = 2
+@dataclasses.dataclass(slots=True)
+class S:
+    a: str
+d = D(1); d.extra = 3
+def nested(o): return dumps([o.__class__.__name__] * 3000).decode()[:20]
+def legacy():       # a str that is only made ready to be read when somebody asks
+    api = ctypes.pythonapi
+    api.PyUnicode_FromUnicode.restype, api.PyUnicode_FromUnicode.argtypes = ctypes.py_object, [ctypes.c_void_p, ctypes.c_ssize_t]
+    api.PyUnicode_AsUnicode.restype, api.PyUnicode_AsUnicode.argtypes = ctypes.c_void_p, [ctypes.py_object]
+    s = api.PyUnicode_FromUnicode(None, 3)
+    ctypes.memmove(api.PyUnicode_AsUnicode(s), ctypes.create_unicode_buffer("a\\xe9b"), 3 * ctypes.sizeof(ctypes.c_wchar))
+    return s
+same = lambda doc: lambda: doc
+docs = [
+    (same([1, 2]), {}), (same(["x" * 100] * 4000), {}), (same([C(), C()]), {"default": nested}),
+    (same(C()), {}), (same(Long()), {}), (same(datetime.datetime(2000, 1, 1, tzinfo=Offset())), {}),
+    (same([d, D(2), S("x"), S("y")]), {}), (same(uuid.UUID(int=5)), {}),
+]
+if sys.version_info < (3, 12):
+    import enum
+    class E(enum.Enum): A = 1
+    def key():      # a str that is a key itself has been made ready by its hash
+        E.A._value_ = legacy()
+        return {E.A: 1}
+    docs += [(legacy, {}), (lambda: braced.Fragment(legacy()), {}), (key, {"option": braced.OPT_NON_STR_KEYS}),
+             (key, {"option": braced.OPT_NON_STR_KEYS | OPT_SORT_KEYS})]
+stacks.run(0, dumps, 1)
+injected = 0
+for make, kwargs in docs:
+    try: want = dumps(make(), **kwargs)
+    except JSONEncodeError as e: want = str(e)
+    for once in (0, 1):
+        for k in range(400):
+            doc = make()
+            got = []
+            stacks.run(0, lambda: got.append(lib.oom_call(dumps, (doc,), kwargs, k, once)))
+            (result, exc, failures), = got
+            if failures == 0:
+                assert (result if exc is None else str(exc)) == want, (result, exc)
+                break
+            injected += 1
+            if exc is None: assert result == want, (result, want)
+            # what `default` raises is the cause of a JSONEncodeError
+            elif "default" in kwargs: assert isinstance(exc, (MemoryError, JSONEncodeError)), repr(exc)
+            else: assert type(exc) is MemoryError or str(exc) == want, repr(exc)
+        else: raise AssertionError("never ran out of failure points")
+assert injected > 2 * len(docs), injected
+"""
+
+# The first call of the process, which looks up what is kept from then on. A new process for each step,
+# and the parent never calls dumps. On the main thread, whose stack glibc reads from a file.
+FIRST = """
+import dataclasses, datetime, enum, os, uuid
+class E(enum.Enum): A = 5
+@dataclasses.dataclass
+class D:
+    a: int
+d = D(1); d.extra = 3
+@dataclasses.dataclass(slots=True)
+class S:
+    a: str
+docs = [([[1]], b"[[1]]"), (datetime.date(2000, 1, 2), b'"2000-01-02"'), (E.A, b"5"), (d, b'{"a":1,"extra":3}'),
+        (uuid.UUID(int=5), b'"00000000-0000-0000-0000-000000000005"'), (S("x"), b'{"a":"x"}')]
+steps = 0
+for doc, want in docs:
+    for once in (0, 1):
+        for k in range(400):
+            pid = os.fork()
+            if pid == 0:
+                status = 99
+                try:
+                    result, exc, failures = lib.oom_call(dumps, (doc,), {}, k, once)
+                    assert type(exc) is MemoryError if result is None else result == want, (repr(exc), result)
+                    del exc
+                    assert dumps(doc) == want    # nothing wrong has been kept
+                    status = 0 if failures else 100
+                except BaseException as e: print(doc, k, once, repr(e), flush=True)
+                finally: os._exit(status)
+            status = os.waitpid(pid, 0)[1]
+            assert status in (0, 100 << 8), (doc, k, once, status)
+            if status: break
+            steps += 1
+        else: raise AssertionError("never ran out of failure points")
+assert steps > 4 * len(docs), steps
+print("steps", steps)
+"""
+
+# In a new process for each step, as the module is set up once. It is loaded before, because the loader
+# of the system may end the process if there is no memory.
+IMPORT = """
+import _imp, importlib.util, os, types
+package = importlib.util.find_spec("braced")
+sys.modules["braced"] = braced = types.ModuleType("braced")     # whose own code would import the module
+braced.__path__ = package.submodule_search_locations
+import braced._braced
+spec = importlib.util.find_spec("braced._dumps_rs")
+ctypes.CDLL(spec.origin)
+steps = 0
+for once in (0, 1):
+    for k in range(2000):
+        pid = os.fork()
+        if pid == 0:
+            status = 99
+            try:
+                error = braced._braced.JSONEncodeError
+                before = sys.getrefcount(error)
+                result, exc, failures = lib.oom_call(_imp.create_dynamic, (spec,), {}, k, once)
+                assert type(exc) is MemoryError if result is None else result.dumps([1]) == b"[1]", repr(exc)
+                del exc
+                if result is None: result = _imp.create_dynamic(spec)
+                # a failed import has kept nothing, or all for the next one
+                assert sys.getrefcount(error) == before + 1, "a reference is left"
+                status = 0 if failures else 100
+            except BaseException as e: print(repr(e), flush=True)
+            finally: os._exit(status)
+        status = os.waitpid(pid, 0)[1]
+        assert status in (0, 100 << 8), (k, once, status)
+        if status: break
+        steps += 1
+    else: raise AssertionError("never ran out of failure points")
+assert steps > 60, steps     # fewer mean that it had been set up already
+"""
+
+
 def test_allocation_failures(tmp_path):
     run(BODY % needs.library(os.path.join(ROOT, "fuzz", "alloc_failures.c"), tmp_path))
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="malloc cannot be replaced from outside")
+@pytest.mark.skipif(bool(SANITIZER), reason="the sanitizer has replaced malloc")
+@pytest.mark.parametrize("name", ("calls", "first", "threads", "import"))
+def test_malloc_failures(name, tmp_path):
+    """The same for all of malloc, where the allocations of Rust and of the C library come from, too."""
+    library = needs.library(os.path.join(ROOT, "fuzz", "alloc_failures.c"), tmp_path, "-DFAIL_MALLOC")
+    setup = BODY.partition("class Y")[0]
+    body = {"calls": BODY, "first": setup + FIRST, "threads": setup + MORE, "import": setup + IMPORT}[name]
+    prelude = "import sys\n" if name == "import" else PRELUDE
+    run(body % library, prelude=prelude, PYTHONMALLOC="malloc", **needs.preload(library))
