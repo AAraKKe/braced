@@ -12,12 +12,17 @@
  * one place. Nothing here runs Python code: the only objects created or destroyed are
  * exact str, int, float, bool, None, list and dict. (On CPython < 3.12 allocating a
  * container may still start a garbage collection, hence finalizers; that is harmless
- * because all state is per call and the caches are consistent between statements.) */
+ * because all state is per call, except the caches, which are consistent between statements,
+ * and the spare value stack, which belongs to one call at a time.) */
 #include "parser.h"
 #include "number.h"
 #include "shape.h"
+#include "stack.h"
 
 #define STACK_INLINE 512
+/* RESERVE doubles the stack once, so it can reserve at most what the stack already has. The most it is
+ * asked for is the keys of a template and two more. */
+_Static_assert(BR_TMPL_MAX + 2 <= STACK_INLINE, "a reservation can be larger than the value stack");
 /* So many times a row of small ints may turn out to be short before the parser stops looking for them. */
 #define ROW_CREDIT 32
 
@@ -348,7 +353,8 @@ static BR_NOINLINE br_row small_ints(const uint8_t *p, const uint8_t *lim, PyObj
     return (br_row){p, sp};
 }
 
-PyObject *br_parse(const uint8_t *begin, size_t len, int credit, br_err *err, size_t *errpos)
+/* Aligned, or an unrelated change of the code before it can make it slower. */
+__attribute__((aligned(64))) PyObject *br_parse(const uint8_t *begin, size_t len, int credit, br_err *err, size_t *errpos)
 {
     br_ctx ctx;
     br_ctx *const c = &ctx;
@@ -438,8 +444,8 @@ PyObject *br_parse(const uint8_t *begin, size_t len, int credit, br_err *err, si
                 Py_XDECREF(obj);                                                       \
                 goto fail;                                                             \
             }                                                                          \
-            ns = PyMem_Realloc(stack == stack_inline ? NULL : stack,                   \
-                               2 * cap * sizeof(PyObject *));                          \
+            ns = BR_STACK_REALLOC(stack == stack_inline ? NULL : stack,                \
+                                  2 * cap * sizeof(PyObject *));                       \
             if (ns == NULL) {                                                          \
                 PyErr_NoMemory();                                                      \
                 Py_XDECREF(obj);                                                       \
@@ -751,7 +757,7 @@ done_root:
         FAIL(BR_E_TRAILING, p);
     }
     if (stack != stack_inline) {
-        PyMem_Free(stack);
+        BR_STACK_FREE(stack);
     }
     PyMem_Free(c->scratch_heap);
     return v;
@@ -774,7 +780,7 @@ fail: /* every owned reference is on the value stack or in a frame */
         Py_DECREF(*sp);
     }
     if (stack != stack_inline) {
-        PyMem_Free(stack);
+        BR_STACK_FREE(stack);
     }
     PyMem_Free(c->scratch_heap);
     *err = c->err;
