@@ -1,12 +1,13 @@
 """Test the installed package, not the source tree: the test-suite, then orjson's own.
 
-    python tools/test_installed.py [pytest arguments]
+    python tools/test_installed.py [--wheel] [pytest arguments]
 
 On a CPython release that csrc/loads/fastobj.h does not list, the direct construction of objects is
 off. The loads tests then run a second time with it on: if they pass, the release can be listed.
 
-Fails if the wheel was built with a release that is not listed for its system: then it has every fast
-path off wherever it is installed.
+With --wheel, which CI gives for the wheels it builds, also fails if the wheel lacks a fast path that its
+Python version has: if it was built with a release that is not listed for its system, it has every fast
+path off wherever it is installed, and a wheel built with an early release lacks those of later ones.
 """
 import os
 import platform
@@ -30,7 +31,15 @@ def run(*args, **env):
     return status != 0
 
 
+# The fast objects of the newest listed release of each version, which a wheel has to use when it is tested
+# on the release it was built with.
+NEWEST = {(3, 10): {"list"}, (3, 11): {"list", "dict"}}
+ALL = {"list", "dict", "gc"}
+
+
 def main():
+    wheel = sys.argv[1:2] == ["--wheel"]
+    args = sys.argv[1 + wheel:]
     where = Path(braced.__file__).resolve()
     if ROOT / "src" in where.parents:
         sys.exit(f"{where} is the source tree")
@@ -38,19 +47,25 @@ def main():
     print(f"{where.parent}\n{platform.platform()} {platform.machine()}, Python {sys.version}\n"
           f"fast objects {core.fast_objects}, off {dict(core.fast_objects_off)}\n"
           f"built with {core.built_with:#010x}, listed as tested: {core.built_with_tested_release}", flush=True)
-    unlisted = core.built_with_tested_release is False
     # `make test` covers the tests that rebuild the C module. Here they would take most of the time.
     os.environ["BRACED_INSTALLED_ONLY"] = "1"
     tests = ["-m", "pytest", "-q", "-rs", "-p", "no:cacheprovider", "-n", "auto"]
-    failed = run(*tests, *(sys.argv[1:] or ["tests"]))
+    failed = run(*tests, *(args or ["tests"]))
     if "untested version" in core.fast_objects_off.values():
         both = [str(p.relative_to(ROOT)) for name in ("loads", "dumps") for p in sorted(ROOT.glob(f"tests/**/test_{name}*.py"))]
         failed |= run(*tests, *both, BRACED_UNTESTED_OBJECTS="1")
     failed |= run("tools/run_orjson_suite.py", "-q")
-    if unlisted:
-        print("This wheel was built with a CPython release that csrc/loads/fastobj.h does not list for this system, so every "
-              "fast path is off in it. List the release (docs/building.md) or build with a listed one.", flush=True)
-    sys.exit(failed or unlisted)
+    missing = sorted(NEWEST.get(sys.version_info[:2], ALL) - set(core.fast_objects))
+    if wheel and core.built_with_tested_release is not True:
+        failed = True
+        print("This wheel was built with a CPython release that csrc/loads/fastobj.h does not list for this system, or "
+              "with a build that has no fast objects, so every fast path is off in it. List the release "
+              "(docs/building.md) or build with a listed one.", flush=True)
+    elif wheel and missing:
+        failed = True
+        print(f"This wheel does not use the fast objects {missing}, which later releases of Python "
+              f"{sys.version_info.major}.{sys.version_info.minor} have. Build it with one of those.", flush=True)
+    sys.exit(failed)
 
 
 if __name__ == "__main__":
