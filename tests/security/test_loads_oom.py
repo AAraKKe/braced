@@ -27,6 +27,7 @@ r = random.Random(5)
 bs = chr(92)
 docs = [
     b'{"a":{"b":[1.5,[2.5,"' + b"x" * 300 + b'"]],"c":{}},"d":[[],{}]}',
+    b"[" + b"1," * 140_000 + b"1]",     # its value stack grows many times, and is too large to be kept
     ("[" + ",".join(str(1.5 * i) for i in range(700)) + "]").encode(),
     ("[" + ",".join('"%d%s"' % (i, "e" * 30) for i in range(300)) + "]").encode(),
     ("{" + ",".join('"key%d":{"v%d":[%d]}' % (i, i, i + 5000) for i in range(120)) + "}").encode(),
@@ -78,6 +79,26 @@ print("injected", injected, seen)
 def test_allocation_failures(tmp_path):
     so = build_hook(tmp_path)
     print(run_child(OOM.replace("HOOK", repr(str(so))).replace("TESTS", repr(TESTS)).replace("STEPS", "3000")))
+
+
+def test_spare_value_stack_keeps_its_size(tmp_path):
+    """A call that takes it over allocates nothing but its result, and does not grow the stack again."""
+    run_child("""
+import ctypes, braced
+lib = ctypes.PyDLL(HOOK)
+lib.oom_call.restype = ctypes.py_object
+lib.oom_call.argtypes = [ctypes.py_object, ctypes.py_object, ctypes.py_object, ctypes.c_long, ctypes.c_int]
+doc = "[" + ",".join(["1"] * 50_000) + "]"
+def allocations():      # which one is the first that can fail without consequences: the one after the last
+    for k in range(100):
+        result, exc, failures = lib.oom_call(braced.loads, (doc,), {}, k, 1)
+        if not failures: return k
+        assert type(exc) is MemoryError
+for _ in range(3):
+    braced.loads(doc)
+    n = allocations()
+    assert 1 <= n <= 3, n       # growing the stack from 512 entries to 65536 takes 7 more
+""".replace("HOOK", repr(str(build_hook(tmp_path)))))
 
 
 def build_hook(tmp_path):

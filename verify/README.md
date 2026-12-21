@@ -28,7 +28,7 @@ that this Python imports: the one on `PYTHONPATH`, else the installed one, else 
 
 | Suite | Contents |
 |---|---|
-| [`dumps`](fuzz_dumps.py) | trees of all supported types, strings in every width, numbers at their limits, deep nesting, long runs of numbers after strings, all options. The output must be valid and give the object back |
+| [`dumps`](fuzz_dumps.py) | trees of all supported types, strings in every width, numbers at their limits, deep nesting, long runs of numbers after strings, enums of every base type, dataclasses with `__dict__`, `__slots__` or both, Fragments at any depth, keys of every type with and without sorting, time zones of zoneinfo, pytz and dateutil, NumPy arrays and scalars of every supported data type if NumPy is installed, all options. The output must be valid and give the object back, with its keys in the right order |
 | [`hostile`](fuzz_dumps_hostile.py) | `default` callbacks, properties, enums, time zones and subclasses that change the containers being serialized, raise, or call `dumps` again. Any result or exception is fine, a crash is not |
 | [`loads`](fuzz_loads.py) | invalid UTF-8, escapes, numbers, truncation, nesting, large documents, random changes to real documents, random valid documents (which must be accepted), and every type of input. The value must be the one `json` gives, to the last bit of a float |
 | [`key_cache`](test_key_cache.py) | series of documents whose keys a careless cache would mix up |
@@ -41,6 +41,10 @@ braced and `json` are known to differ in these points, which are not findings:
   of a float. braced does not.
 - Integers of more than 64 bits become the nearest float in braced.
 - `dumps` writes `null` for `NaN` and the infinities, and rounds time zone offsets to minutes.
+
+With `--ref`, sorted keys that are the same text are not compared, since braced defines their order (see
+[docs/compatibility.md](../docs/compatibility.md)), and NumPy objects are not made with `OPT_STRICT_INTEGER`, which braced
+applies to them and orjson does not.
 
 ## Findings
 
