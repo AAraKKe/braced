@@ -251,7 +251,7 @@ mod tests {
 
     /// Writes tokens until there is no more memory. Returns how many bytes that were.
     fn fill(memory: usize) -> usize {
-        let mut storage = Storage::new(None, Little(memory), 0);
+        let mut storage = Storage::new(scratch().expect("memory for the first segment"), Little(memory), 0);
         let mut n = 0;
         let (mut out, mut free) = storage.start();
         loop {
