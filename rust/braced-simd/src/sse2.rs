@@ -3,15 +3,14 @@
 //! code for the table lookups (`pshufb`), which SSE2 cannot express.
 //!
 //! The `unsafe` is for the same reasons as in the SSE4.1 backend: calling `#[target_feature]`
-//! intrinsics, whose precondition here is SSE2, part of every x86-64 target, and the loads and
-//! stores, whose pointers come from array references of the full width.
+//! intrinsics, whose precondition here is SSE2, which the `cfg` of the module requires, and the
+//! loads and stores, whose pointers come from array references of the full width.
 use core::arch::x86_64::*;
 
 macro_rules! sse2 {
     ($e:expr) => {
-        // SAFETY: SSE2 is part of every x86-64 target, the only ones this module is compiled for.
-        // Loads/stores: the pointer is derived from a reference to an array of the full width, and
-        // the instructions have no alignment requirement.
+        // SAFETY: the module is compiled only for targets with SSE2, and the intrinsics used here
+        // need nothing else.
         unsafe { $e }
     };
 }
@@ -241,7 +240,7 @@ fn digits16(halves: __m128i) -> __m128i {
     _mm_or_si128(_mm_slli_epi16::<8>(x), _mm_srli_epi16::<8>(x))
 }
 
-/// The smallest of eight signed 16-bit lanes, in every lane.
+/// The smallest of eight signed 16-bit lanes, in lanes 0 to 3. The other lanes are arbitrary.
 #[inline]
 #[target_feature(enable = "sse2")]
 fn min16(v: __m128i) -> __m128i {

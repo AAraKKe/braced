@@ -86,7 +86,9 @@ macro_rules! suite {
                     let cut: [u8; 16] = core::array::from_fn(|k| if k < n % 17 { x[k] } else { 0 });
                     let length = cut.iter().rposition(|&b| b != 0).map_or(1, |k| k + 1);
                     assert_eq!((A::load(&cut).length(), B::load(&cut).length()), (length, length));
-                    assert_eq!(a(A::from_halves(1, r.0)), b(B::from_halves(1, r.0)));
+                    let (lo, hi) = (r.next(), r.next());
+                    assert_eq!(a(A::from_halves(lo, hi)), b(B::from_halves(lo, hi)));
+                    assert_eq!((A::from_halves(lo, hi).low_half(), A::from_halves(lo, hi).high_half()), (lo, hi));
                     assert_eq!(a(A::splat(x[0])), b(B::splat(x[0])));
                     assert_eq!(a(p.lookup_or(A::load(&i), A::load(&y))), b(q.lookup_or(B::load(&i), B::load(&y))));
                     assert_eq!(a(p.widen().0.to_bytes()), b(q.widen().0.to_bytes()));
@@ -140,6 +142,46 @@ macro_rules! suite {
                 }
             }
 
+            /// The edges of the comparisons: one lane at an edge, the others ordinary.
+            #[test]
+            fn edges() {
+                const VALID: [u32; 20] = [
+                    0, 0x1f, 0x20, 0x21, 0x22, 0x5b, 0x5c, 0x5d, 0x7f, 0x80, 0x7ff, 0x800, 0xd7ff, 0xd800, 0xdfff,
+                    0xe000, 0xffff, 0x1_0000, 0x10_ffff, 0x41,
+                ];
+                const INVALID: [u32; 6] = [0x11_0000, 0x7fff_ffff, 0x8000_0000, 0x8000_001f, 0xffff_ffdf, 0xffff_ffff];
+                for &c in VALID.iter().chain(&INVALID) {
+                    for lane in 0..4 {
+                        let x: [u32; 4] = core::array::from_fn(|i| if i == lane { c } else { 0x41 });
+                        let (p, q) = (A32::load(&x), B32::load(&x));
+                        assert_eq!((p.any_special(), q.any_special()), (special(c), special(c)), "{x:x?}");
+                    }
+                }
+                for &c in &VALID {
+                    // Miri looks for undefined behaviour, not for wrong values: a few are enough
+                    for &d in VALID.iter().step_by(if cfg!(miri) { 7 } else { 1 }) {
+                        let x = [c, d, d, c];
+                        let (p, q) = (A32::load(&x), B32::load(&x));
+                        assert_eq!(wide(p.utf8_1_4()), wide_b(q.utf8_1_4()), "{x:x?}");
+                        let s: String = x.iter().map(|&c| char::from_u32(c).unwrap_or('?')).collect();
+                        if !x.iter().any(|c| (0xd800..0xe000).contains(c)) {
+                            assert_eq!(wide(p.utf8_1_4()), s.as_bytes(), "{x:x?}");
+                        }
+                    }
+                }
+                const UNITS: [u16; 16] =
+                    [0, 0x1f, 0x20, 0x22, 0x5c, 0x7f, 0x80, 0x7ff, 0x800, 0x7fff, 0x8000, 0xd7ff, 0xd800, 0xdfff, 0xe000,
+                     0xffff];
+                for c in UNITS {
+                    for lane in 0..8 {
+                        let x: [u16; 8] = core::array::from_fn(|i| if i == lane { c } else { 0x41 });
+                        let (p, q) = (A16::load(&x), B16::load(&x));
+                        assert_eq!((p.max(), p.min()), (q.max(), q.min()), "{x:x?}");
+                        assert_eq!((p.any_escape(), p.any_surrogate()), (q.any_escape(), q.any_surrogate()), "{x:x?}");
+                    }
+                }
+            }
+
             fn wide((v, code): (A, u8)) -> Vec<u8> {
                 pick(a(v), code)
             }
@@ -164,7 +206,7 @@ macro_rules! suite {
 }
 
 suite!(selected, braced_simd);
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
 suite!(sse2, braced_simd::sse2);
 
 fn tails(tail: impl Fn(*const u8, usize) -> [u8; 16]) {
@@ -186,7 +228,7 @@ fn tails_selected() {
 }
 
 /// Inline assembly, which Miri does not run.
-#[cfg(all(target_arch = "x86_64", not(miri)))]
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2", not(miri)))]
 #[test]
 fn tails_sse2() {
     // SAFETY: as in `tails_selected`.

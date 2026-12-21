@@ -145,7 +145,7 @@ number.
 ## Where `unsafe` is
 
 [inventory.md](inventory.md) lists every block with the reason why it is sound, and is generated from the source. It counts each use
-of the macros `neon!` and `sse!` as a block, as does the following table. The table also counts one block of a test in
+of the macros `neon!`, `sse!` and `sse2!` as a block, as does the following table. The table also counts one block of a test in
 `object/numpy.rs`.
 
 The compiler does not check the memory safety of `unsafe` Rust, so its amount and place matter. Counted with
@@ -155,11 +155,11 @@ The compiler does not check the memory safety of `unsafe` Rust, so its amount an
 |---|---|---|---|---|
 | `braced-core` | 3720 | 0 | 0 | forbidden by the compiler |
 | `braced-tables` | 654 | 0 | 0 | two `unsafe` attributes that place constant tables |
-| `braced-simd` | 718 | 66 | 179 | NEON and SSE instructions |
+| `braced-simd` | 1024 | 96 | 278 | NEON, SSE4.1 and SSE2 instructions |
 | `braced-py` | 3608 | 140 | 551 | CPython: 79 in `object.rs`, 15 in `lib.rs`, 10 in `sys.rs`, 7 in `object/dict310.rs`, 7 in `stack.rs`; NumPy: 22 in `object/numpy.rs` |
-| Total | 8700 | 206 | 730 | |
+| Total | 9006 | 236 | 829 | |
 
-There are also 32 `unsafe fn` and 6 `unsafe impl`. The numbers describe the current source; run the script for
+There are also 33 `unsafe fn` and 6 `unsafe impl`. The numbers describe the current source; run the script for
 those of another version. The invariants that the blocks rely on are listed at the top of
 [`object.rs`](../rust/braced-py/src/object.rs) and [`object/numpy.rs`](../rust/braced-py/src/object/numpy.rs).
 
@@ -214,7 +214,8 @@ What is **not** guaranteed:
   that is not listed, or a counter that does not move as expected at import, means that they are always taken.
   `BRACED_UNTESTED_OBJECTS=1` uses the counter on releases that are not listed, too.
 - **Sanitizers do not cover the Rust module** in the standard setup, and Miri runs the portable code instead
-  of the NEON and SSE code. Valgrind runs both, with a small number of cases.
+  of the NEON and SSE4.1 code. It runs the SSE2 code, except one load in assembly. Valgrind runs the default build, with NEON
+  or SSE4.1, with a small number of cases.
 - **Recursion limits.** `loads` accepts 1024 nested containers and `dumps` 254; beyond that they raise
   `JSONDecodeError` and `JSONEncodeError`. A `default` callback may return an object that needs `default`
   again, up to 255 times. `dumps` also measures the remaining stack on Linux, macOS and Windows, and raises
