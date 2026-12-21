@@ -1,9 +1,9 @@
 # Uploads a published GitHub Release to PyPI, through trusted publishing: no token is stored. Nothing is
 # built here. PyPI gets the files of the release, after a check that release.yml built them for this tag.
 #
-# Started by hand, on the tag:  gh workflow run publish.yml --ref vX.Y.Z
+# Started by hand, on the tag:  gh workflow run publish-pypi.yml --ref vX.Y.Z
 # Without the variable PUBLISH_ENABLED it only checks the files. See .github/RELEASING.md.
-name: publish
+name: publish-pypi
 
 on:
   workflow_dispatch:
@@ -18,7 +18,7 @@ permissions: {}
 cache-mode: none
 
 concurrency:
-  group: publish
+  group: publish-pypi
   cancel-in-progress: false
 
 defaults:

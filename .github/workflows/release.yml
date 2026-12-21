@@ -1,5 +1,5 @@
 # Builds a release from a tag vX.Y.Z and leaves it as a draft on GitHub. Publishing the draft, and then
-# the upload to PyPI (publish.yml), are separate steps by the maintainer: .github/RELEASING.md.
+# the upload to PyPI (publish-pypi.yml), are separate steps by the maintainer: .github/RELEASING.md.
 #
 # Started by hand it is a dry run: the same build from any branch, without a tag and without a release.
 # The files are then in the artifact `release` of the run.
@@ -124,7 +124,7 @@ jobs:
   # The next two jobs have tokens that can do something. They run no code of this repository.
   attest:
     needs: bundle
-    # Never for a tag unless it was pushed: publish.yml takes an attestation for a tag as proof that the
+    # Never for a tag unless it was pushed: publish-pypi.yml takes an attestation for a tag as proof that the
     # checks above passed.
     if: github.event_name == 'push' || (inputs.attest && github.ref_type == 'branch')
     runs-on: ubuntu-24.04

@@ -8,7 +8,7 @@ For the maintainer. What versions mean, and how users verify a release, is in [d
 | Signed tag `vX.Y.Z` | maintainer | no, the number is used up |
 | Build, test, attest, draft release | [`release.yml`](workflows/release.yml), started by the tag | the draft can be deleted |
 | Check and publish the draft | maintainer | no |
-| Upload to PyPI | [`publish.yml`](workflows/publish.yml), started and approved by the maintainer | no, only yanked |
+| Upload to PyPI | [`publish-pypi.yml`](workflows/publish-pypi.yml), started and approved by the maintainer | no, only yanked |
 
 ## Once, before the first release
 
@@ -16,8 +16,9 @@ For the maintainer. What versions mean, and how users verify a release, is in [d
    required reviewer, "Prevent self-review" off, and deployments only from tags `v*`. `release.yml` relies on both rules for tags: only
    administrators create them, and nobody moves or deletes them. It checks anyway that the tag belongs to the commit it builds. The
    environment comes before the next two steps, because GitHub creates a missing one by itself, without any protection.
-2. On PyPI, under **Your projects > Publishing**, add a pending publisher: project `braced`, owner `AAraKKe`, repository `braced`,
-   workflow `publish.yml`, environment `pypi`. This does not reserve the name; the first upload does.
+2. On PyPI, the project `braced` belongs to the account `CommitThatLine`. Under **Your projects > braced > Manage > Publishing** it
+   needs one trusted publisher, for GitHub: owner `AAraKKe`, repository `braced`, workflow `publish-pypi.yml`, environment `pypi`.
+   PyPI accepts uploads only from that workflow file and that environment; if one of them is renamed, change the publisher, too.
 3. When PyPI uploads may begin: **Settings > Secrets and variables > Actions > Variables**, set `PUBLISH_ENABLED` to `true`.
 
 ## Prepare
@@ -93,7 +94,7 @@ verify` finds that; the checksums alone do not. Compare the list of wheels with 
 2. When `PUBLISH_ENABLED` is set, upload to PyPI:
 
    ```sh
-   gh workflow run publish.yml --ref vX.Y.Z
+   gh workflow run publish-pypi.yml --ref vX.Y.Z
    ```
 
    It downloads the files of the release, checks them in the same way as above, and waits. Approve the job `pypi`. If the

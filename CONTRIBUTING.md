@@ -136,7 +136,7 @@ The tests in [`tests/security`](tests/security) have helpers for that.
 | [`fuzz`](.github/workflows/fuzz.yml) | every week, by hand | long fuzzing |
 | [`audit`](.github/workflows/audit.yml) | every week, by hand | the workflow files, against lists of known problems |
 | [`release`](.github/workflows/release.yml) | tags `v*`, by hand as a dry run | [a release](.github/RELEASING.md) as a draft |
-| [`publish`](.github/workflows/publish.yml) | by hand, by the maintainer | upload of a release to PyPI |
+| [`publish-pypi`](.github/workflows/publish-pypi.yml) | by hand, by the maintainer | upload of a release to PyPI |
 
 **Pull requests.** A pull request from a fork runs the complete `ci`, with a token that can only read and without secrets. The
 job `ok` sums it up and has to pass. For your first pull request, the maintainer has to start it. Nothing a pull request builds is
@@ -150,7 +150,7 @@ within it. To test another branch before you open a pull request, choose **Run w
 gh workflow run ci.yml --repo YOU/braced --ref YOUR-BRANCH -f platforms=linux      # or none, linux-macos, windows, all
 ```
 
-The weekly workflows stay off in a fork unless you enable each one. `release` ignores tags there, and `publish` can do nothing without
+The weekly workflows stay off in a fork unless you enable each one. `release` ignores tags there, and `publish-pypi` can do nothing without
 the environment and the project on PyPI that only this repository has.
 
 **Locked packages.** CI installs the Python packages for the build and the tests from `tools/ci/requirements-*.txt`, with exact versions and

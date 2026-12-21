@@ -255,8 +255,8 @@ def test_release_yml_checks_the_wheels_as_ci_yml_does():
     assert re.search(r"^  bundle:\n    needs: \[build, sizes\]$", release, re.M)
 
 
-def test_publish_yml_takes_the_same_tags():
-    text = workflow("publish.yml")
+def test_publish_pypi_yml_takes_the_same_tags():
+    text = workflow("publish-pypi.yml")
     number = re.search(r"^ +number='(.+?)'", text, re.M)[1]
     pattern = re.search(r'"\$GITHUB_REF_NAME" =~ (\S+) ', text)[1].replace("$number", number)
     for tag in ("v0.1.0", "v10.20.30", "v0.1", "v0.1.0.1", "v01.0.0", "v0.1.0rc1", "0.1.0", "xv0.1.0", "v0x1x0", "latest"):
