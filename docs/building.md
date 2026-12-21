@@ -50,9 +50,10 @@ On Arm, a Python for x86-64 gets modules for x86-64, and one for Arm gets module
 `pip install .` works on i686 and on ARMv7 with hardware floating point, for a 32-bit Python on a 64-bit kernel, too. The
 Rust toolchain needs the target of that Python: `i686-unknown-linux-gnu` or `armv7-unknown-linux-gnueabihf`.
 
-On i686, `setup.py` has the C compiler compute with SSE2 (`-msse2 -mfpmath=sse`). With the x87 registers, which are the
-default of many compilers there, some numbers would be rounded twice, and the build stops if that is the case. The Rust code
-is compiled for SSSE3 and SSE4.1. On ARMv7 nothing beyond the baseline of the target is used, so NEON is not needed.
+On i686, `setup.py` compiles the C code for SSE2 (`-msse2 -mfpmath=sse`), which many compilers do not assume there. Then
+`loads` scans strings and whitespace with SSE2 as on x86-64, and doubles are not handled in the x87 registers. The C code
+converts numbers with integer arithmetic only. The Rust code is compiled for SSSE3 and SSE4.1. On ARMv7 nothing beyond the
+baseline of the target is used, so NEON is not needed.
 
 A 64-bit machine can build and test for both in a container. This starts one with the official Python image, as CI does:
 
