@@ -36,8 +36,8 @@ def releases_in_header():
     """BR_TESTED_RELEASES in csrc/loads/fastobj.h: minor version -> [(first, last patch number)]."""
     text = (TESTS.parent / "csrc" / "loads" / "fastobj.h").read_text(encoding="utf-8")
     body = text.split("#define BR_TESTED_RELEASES", 1)[1].split("#endif", 1)[0]
-    if sys.platform == "win32":
-        body += text.split("#define BR_TESTED_ON_WINDOWS", 1)[1].split("#else", 1)[0]
+    if sys.platform in ("win32", "darwin"):
+        body += text.split("#define BR_TESTED_INSTALLERS", 1)[1].split("#else", 1)[0]
     out = {}
     for pair in re.findall(r"\{0x(\w{8}), 0x(\w{8})\}", body):
         first, last = (bytes.fromhex(v) for v in pair)
@@ -51,6 +51,18 @@ TESTED = releases_in_header()
 
 def test_every_supported_version_has_releases_in_header():
     assert list(TESTED) == [(3, minor) for minor in range(10, 16)]
+
+
+def test_release_of_the_build():
+    """Which release the module was built with, and whether that is listed. tools/test_installed.py relies on it."""
+    built = braced._braced.built_with
+    assert built >> 16 == sys.hexversion >> 16
+    if not supported() or os.environ.get("BRACED_EXPECT_NO_FAST"):
+        assert braced._braced.built_with_tested_release is None
+        return
+    level, micro = built & 0xF0, built >> 8 & 0xFF
+    listed = level == 0xF0 and any(first <= micro <= last for first, last in TESTED.get(V[:2], ()))
+    assert braced._braced.built_with_tested_release is listed
 
 
 def is_tested():
@@ -108,17 +120,20 @@ def test_active_features():
         assert OFF == {n: "unsupported version" for n in NAMES if n not in ACTIVE}
     with pytest.raises(TypeError):
         OFF["list"] = "x"
-    # dumps reads dicts with the structure that loads writes them with, and is on and off with it
+    # dumps reads dicts with the structure that loads writes them with, and is on and off with it. loads has
+    # none for 3.10, where dumps only follows the conditions for all of them.
+    assert braced._braced.layouts_allowed is ("list" in ACTIVE and not hasattr(sys, "gettotalrefcount"))
     if braced.dumps.__module__ == "braced._dumps_rs":
-        assert braced._dumps_rs.fast_dicts is ("dict" in ACTIVE)
+        assert braced._dumps_rs.fast_dicts is (braced._braced.layouts_allowed if V < (3, 11) else "dict" in ACTIVE)
         assert braced._dumps_rs.fast_attributes is ("dict" in ACTIVE and sys.version_info >= (3, 13))
 
 
 SHOW = "import braced; print(braced._braced.fast_objects)"
-STATE = ("import json, braced; j = braced._braced; print(json.dumps([j.fast_objects, dict(j.fast_objects_off)]));"
+STATE = ("import json, sys, braced; j = braced._braced; print(json.dumps([j.fast_objects, dict(j.fast_objects_off)]));"
          "d = [{'a': [i], 'b': {'c': i}} for i in range(200)];"
          "assert all(braced.loads(json.dumps(d)) == d for _ in range(5));"
-         "r = getattr(braced, '_dumps_rs', None); assert r is None or r.fast_dicts is ('dict' in j.fast_objects);"
+         "r = getattr(braced, '_dumps_rs', None); on = 'dict' in j.fast_objects if sys.version_info >= (3, 11) else j.layouts_allowed;"
+         "assert r is None or r.fast_dicts is on;"
          "assert json.loads(braced.dumps(d)) == d")
 
 
@@ -182,6 +197,8 @@ def test_running_on_the_incremental_collector():
 def test_built_for_an_untested_release():
     lib = build_variant("untested", "BR_TESTED_RELEASES={1,2}")
     assert state(lib) == ((), reasons("untested version"))
+    built = run_variant(lib, ["-c", "import braced; print(braced._braced.built_with_tested_release)"])
+    assert built.strip() == "False"
     assert state(lib, BRACED_UNTESTED_OBJECTS="1")[0] == supported()
 
 

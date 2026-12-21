@@ -106,7 +106,8 @@ class BuildExt(build_ext):
                 build_env.setdefault("MACOSX_DEPLOYMENT_TARGET", str(minimum))
             # rustc's default is the absolute path of the file in the build directory.
             build_env["BRACED_LINK_ARGS"] = "-Wl,-install_name,@rpath/" + os.path.basename(out)
-        elif triple.endswith("-musl"):
+        link = [] if sys.platform == "darwin" else env.get("BRACED_LINK_ARGS", "").splitlines()
+        if triple.endswith("-musl"):
             # The default is a static libc, which a shared library cannot have.
             flags.append("-Ctarget-feature=-crt-static")
             # Alpine has no libgcc_s, so the wheel would carry a copy (200 KB) for the few functions
@@ -115,7 +116,18 @@ class BuildExt(build_ext):
             os.makedirs(libs, exist_ok=True)
             with open(os.path.join(libs, "libgcc_s.so"), "w") as f:
                 f.write("INPUT(-lgcc_eh)\n")
-            build_env["BRACED_LINK_ARGS"] = "-L" + libs
+            link.append("-L" + libs)
+        if private and sys.platform.startswith("linux") and triple.startswith("aarch64"):
+            # The lld that comes with Rust: it ends RELRO on a page boundary with padding in memory, where
+            # GNU ld puts up to a page of zeros into the file, 64 KiB here. On processors with 4 KiB pages
+            # the difference is small, and on Alpine for x86-64 the startup files have compressed debug
+            # information, which this lld cannot read. rust/build.py adds the other options for Linux.
+            gcc_ld = os.path.join(sysroot, "lib", "rustlib", triple, "bin", "gcc-ld")
+            if not os.path.exists(os.path.join(gcc_ld, "ld.lld")):
+                raise SystemExit(f"{gcc_ld}/ld.lld is missing: the Rust toolchain has no lld")
+            link += ["-fuse-ld=lld", "-B" + gcc_ld]
+        if link:
+            build_env["BRACED_LINK_ARGS"] = "\n".join(link)
         build_env["RUSTFLAGS"] = " ".join(flags)
         made = rust_build.build(os.path.dirname(out), build_env)
         if not os.path.samefile(made, out):
@@ -139,7 +151,7 @@ if sys.platform == "win32":  # clang-cl and lld-link, see BuildExt
 else:
     cflags = ["-std=c11", "-fvisibility=hidden", "-Wall", "-Wextra", "-Wshadow",
               "-Wno-unused-parameter", "-fno-strict-aliasing"]
-    ldflags = []
+    ldflags = rust_build.linux_link() if sys.platform.startswith("linux") else []
     if sanitize:
         san = ["-fsanitize=address,undefined", "-fno-sanitize-recover=undefined",
                "-fno-omit-frame-pointer", "-g", "-O1"]
@@ -149,8 +161,10 @@ else:
     else:
         cflags += ["-O3", "-flto", "-g0"]
         ldflags += ["-flto"]
-        if sys.platform.startswith("linux"):  # no symbol table, and the hardening that rustc uses
-            ldflags += ["-Wl,-s,-z,relro,-z,now"]
+        if sys.platform.startswith("linux"):  # no symbol table
+            ldflags += ["-Wl,-s"]
+        if sys.platform == "darwin":  # no names of functions that are not exported
+            ldflags += ["-Wl,-x"]
     if sys.maxsize < 2**32 and platform.machine() in ("i386", "i486", "i586", "i686", "x86_64"):
         # For the SSE2 code in csrc/loads/reader.h, which needs __SSE2__, and to keep doubles out of the x87
         # unit. The Rust module needs more; csrc/common/module.c checks for it before either of them runs.

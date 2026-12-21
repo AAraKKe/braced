@@ -17,14 +17,14 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 DOCUMENT = ROOT / "docs" / "inventory.md"
 CRATES = ("braced-core", "braced-tables", "braced-simd", "braced-py")
-TEST_FILES = ("fake_sys.rs", "tests.rs")
+TEST_FILES = ("fake_sys.rs", "fake_dict310.rs", "tests.rs")
 MACROS = {"neon.rs": "neon", "sse.rs": "sse"}       # each has one block, and a macro of this name around it
 
 # Methods of `Gil`, and functions that get one by `&mut`, that use `unsafe` without `settle` in front of it.
 NO_SETTLE = {
     "settle_all": "is the part of `settle` that takes the references",
     "give_back": "gives back a reference that is not the last one; `settle` comes before the one that may be",
-    "enter_recursive": "`settle` only before 3.12, where the failure can start the garbage collector; later it runs no Python code",
+    "enter_recursive": "`settle` only before 3.12, where the failure can start the garbage collector, and only if the counter does not show that the call cannot fail; later it runs no Python code",
     "leave_recursive": "changes a counter",
     "Once::set": "writes to a place of its own; nothing is dropped",
     "Block::finish": "cuts the output to its size when the objects have been written; borrows none of them",
@@ -77,6 +77,9 @@ PRIVATE_RUST = {
     "_Py_TrueStruct": ("exported object", "all", "`True`; `Py_True` is a macro for its address"),
     "_Py_FalseStruct": ("exported object", "all", "`False`; `Py_False` is a macro for its address"),
     "_PyObject_LookupAttr": ("exported function", "3.10 to 3.12", "an attribute that may be missing; later versions have `PyObject_GetOptionalAttr`"),
+    "_PyDict_Next": ("exported function", "3.10", "the test at import: `PyDict_Next` that also returns the hash"),
+    "_PyDict_SizeOf": ("exported function", "3.10", "the test at import: the size of a dict with its table"),
+    "_PyDict_NewPresized": ("exported function", "3.10", "the test at import: a table of a certain size with few entries"),
     "_PyBytes_Resize": ("exported function, documented", "all", "cuts the `bytes` object of the output to its final size"),
 }
 
@@ -364,9 +367,15 @@ def cpython_section():
     build = read(ROOT / "rust/braced-py/build.rs")
     constants = re.findall(r'^    \("(\w+)", "(.+)"\),$', build, re.M)
     # and those in private headers, with the value that it expects
-    private_constants = re.findall(r'^    \(\s*"\w+",\s*"((?:[^"\\]|\\.)+)",\s*\w+,?\s*\),$', build, re.M | re.S)
+    pattern = r'^    \(\s*"\w+",\s*"((?:[^"\\]|\\.)+)",\s*\w+,?\s*\),$'
+    only_310 = re.search(r"^const DICT_310_CONSTANTS.*?^\];", build, re.M | re.S)[0]
+    private_constants = [re.findall(pattern, text, re.M | re.S) for text in (build.replace(only_310, ""), only_310)]
+    # Shorthands that build.rs defines: what they stand for in the newer versions, where they are not 0.
+    short = {a: b[1:-1] if b[0] + b[-1] == "()" else b
+             for a, b in reversed(re.findall(r"^#define (\w+_VALUE) (.+)$", build, re.M))}
     structures, other = {}, []
     for _, c in constants:
+        c = short.get(c, c)
         if m := re.fullmatch(r"offsetof\((?:struct )?(\w+), ([\w.]+)\)", c):
             structures.setdefault(m[1], []).append(m[2])
         elif m := re.fullmatch(r"sizeof\((Py\w+)\)", c):
@@ -374,9 +383,6 @@ def cpython_section():
         else:
             other.append(c)
     real = {"LONG_DIGIT_FIELD": "ob_digit", "LONG_TAG_FIELD": "lv_tag"}
-    # Shorthands that build.rs defines: what they stand for in the newer versions, where they are not 0.
-    short = {a: b.strip("()") for a, b in reversed(re.findall(r"^#define (\w+_VALUE) (.+)$", build, re.M))}
-    other = [short.get(c, c) for c in other]
     private = set(re.findall(PRIVATE_NAME, build))
     if private != set(PRIVATE_BUILD):
         raise Problem(f"private names in build.rs: {sorted(private)}, described: {sorted(PRIVATE_BUILD)}")
@@ -384,20 +390,21 @@ def cpython_section():
     for name, fields in structures.items():
         size = "yes" if "" in fields else ""
         layout.append([f"`{name}`", ", ".join(f"`{real.get(f, f)}`" for f in fields if f), size])
-    hidden = [re.sub(r"\\\n\s*", "", c) for c in private_constants]
-    if len(hidden) != len(re.findall(r"^    \(", build, re.M)) - len(constants):
+    hidden, hidden_310 = [[re.sub(r"\\\n\s*", "", c) for c in found] for found in private_constants]
+    if len(hidden) + len(hidden_310) != len(re.findall(r"^    \(", build, re.M)) - len(constants):
         raise Problem("constants in build.rs that tools/inventory.py cannot read")
     releases = re.findall(r"\{0x[0-9A-F]+, 0x[0-9A-F]+\},\s*/\* (.+?) \*/", read(ROOT / "csrc/loads/fastobj.h"))
-    windows, everywhere = [r for r in releases if " to " not in r and "," not in r], [r for r in releases if " to " in r or "," in r]
+    installers, everywhere = [r for r in releases if " to " not in r and "," not in r], [r for r in releases if " to " in r or "," in r]
     written = [[f"`{name}`", re.sub(r"[\w/]+\.h", r"`\g<0>`", header), feature,
                 ", ".join(f"`{m}`" for m in members.split()) or "none", what] for name, header, feature, members, what in STRUCTURES]
     return {
         "structures": table(["Structure", "Header", "Feature", "Members", "For"], written),
         "names": table(["Name", "Kind", "CPython", "Used by", "For"], names),
-        "releases": f"- on all systems: {'; '.join(everywhere)}\n- on Windows also: {'; '.join(windows)}",
+        "releases": f"- on all systems: {'; '.join(everywhere)}\n- on Windows and macOS also: {'; '.join(installers)}",
         "layouts": table(["Structure", "Offsets compared", "Size compared"], layout)
         + "\n\nBesides structures, these values are compared: " + ", ".join(f"`{cell(c)}`" for c in other) + ".",
         "dicts": "\n".join(f"- `{c}`" for c in hidden),
+        "dicts310": "\n".join(f"- `{c}`" for c in hidden_310),
     }
 
 

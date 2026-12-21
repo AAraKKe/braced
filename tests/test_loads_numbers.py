@@ -339,6 +339,19 @@ def test_errors_in_rows_of_small_integers():
                 assert errors[0] == errors[1] and errors[2] == errors[3], (end, n)
 
 
+def test_other_text_in_place_of_a_space_in_a_row_of_small_integers():
+    for n in (2, 5, 40):
+        for c in "x1230,[ \x00\t\n\"-.":
+            text = "[" + "12, " * n + "34," + c + "56,78, 90]"
+            try:
+                want = json.loads(text)
+            except ValueError:
+                with pytest.raises(braced.JSONDecodeError):
+                    braced.loads(text)
+            else:
+                assert braced.loads(text) == want
+
+
 def test_references_to_small_integers():
     """Each place in a list owns one reference, also if an error follows."""
     values = [300, 301, 999]

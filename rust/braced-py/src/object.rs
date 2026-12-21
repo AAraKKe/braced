@@ -1,5 +1,5 @@
-//! Safe, typed access to Python objects. All reads of object memory are in this file and in
-//! `object/numpy.rs`.
+//! Safe, typed access to Python objects. All reads of object memory are in this file, in
+//! `object/numpy.rs` and in `object/dict310.rs`.
 //!
 //! [`Gil`] is the proof that foreign code can only run when we say so. A [`Ref<'q, K>`](Ref)
 //! exists only within a shared borrow of it; whatever can run Python code takes it by `&mut`.
@@ -23,6 +23,8 @@
 //!
 //! From R1: list items, dict entries and string buffers reached from a `Ref<'q, _>` stay put and
 //! alive for `'q`, because only Python code could change or free them.
+#[cfg(all(dict_entries, not(py311)))]
+mod dict310;
 pub mod numpy;
 
 use crate::host::PyHost;
@@ -175,6 +177,11 @@ impl<'q, K> Ref<'q, K> {
     #[inline(always)]
     fn cast<T>(self) -> *const T {
         self.0.as_ptr().cast_const().cast()
+    }
+    /// For tests that change the object.
+    #[cfg(all(test, not(py311)))]
+    pub fn address(self) -> Ptr {
+        self.0.as_ptr()
     }
     /// Not `unsafe`, but private: the caller has checked the type.
     #[inline(always)]
@@ -647,7 +654,17 @@ impl<'q> Ref<'q, host::Dict> {
         unsafe { (*self.cast::<DictObject>()).used as usize }
     }
     /// The entries as they are stored, so `None` where one was deleted. The positions are those of
-    /// [`Self::next`]. Only for the usual kind of dict: with keys of its own that are exactly `str`.
+    /// [`Self::next`]. Only for dicts with a table of their own.
+    #[cfg(not(py311))]
+    #[inline(always)]
+    pub fn entries(self, layout: &DictLayout) -> Option<host::Entries<'q, PyHost>> {
+        #[cfg(dict_entries)]
+        return dict310::entries(self, &layout.lookups);
+        #[cfg(not(dict_entries))]
+        match layout.never {}
+    }
+    /// The same since 3.11, only for the usual kind of dict: with keys of its own that are exactly `str`.
+    #[cfg(py311)]
     #[inline(always)]
     pub fn entries(self, _: &DictLayout) -> Option<host::Entries<'q, PyHost>> {
         let d = self.cast::<DictObject>();
@@ -664,6 +681,12 @@ impl<'q> Ref<'q, host::Dict> {
         }
     }
     /// The same for a dict that shares its keys with others and has only the values for itself.
+    #[cfg(not(py311))]
+    #[inline(always)]
+    pub fn shared(self, _: &DictLayout) -> Option<host::Shared<'q, PyHost>> {
+        None
+    }
+    #[cfg(py311)]
     #[inline(always)]
     pub fn shared(self, layout: &DictLayout) -> Option<host::Shared<'q, PyHost>> {
         if !SHARED_ENTRIES || !layout.shared {
@@ -691,6 +714,7 @@ impl<'q> Ref<'q, host::Dict> {
     }
     /// # Safety
     /// `keys` is the table of a dict that stays as it is for `'q`, with keys that are exactly `str`.
+    #[cfg(py311)]
     #[inline(always)]
     unsafe fn table(keys: *const DictKeys) -> host::Entries<'q, PyHost> {
         // SAFETY: see `entries`.
@@ -713,13 +737,38 @@ impl<'q> Ref<'q, host::Dict> {
     }
 }
 
+/// The same on 3.10, see `dict310`.
+#[cfg(not(py311))]
+pub struct DictLayout {
+    #[cfg(dict_entries)]
+    lookups: dict310::Lookups,
+    #[cfg(not(dict_entries))]
+    never: core::convert::Infallible,
+}
+
+#[cfg(not(py311))]
+impl DictLayout {
+    /// For a release on which this is tested. `None`: there was no memory, and the exception is set.
+    pub fn check(_gil: &mut Gil) -> Option<Option<Self>> {
+        #[cfg(dict_entries)]
+        return dict310::check(_gil).map(|found| found.map(|lookups| DictLayout { lookups }));
+        #[cfg(not(dict_entries))]
+        Some(None)
+    }
+    pub fn reads_shared(&self) -> bool {
+        false
+    }
+}
+
 /// Proof that key tables have the layout [`DictKeys`] in the CPython that this runs on. Unlike those of the
 /// other structs, it is private to CPython, so it has to be known for the release and not only for the headers.
+#[cfg(py311)]
 pub struct DictLayout {
     /// That of [`DictValues`], too.
     shared: bool,
 }
 
+#[cfg(py311)]
 impl DictLayout {
     /// `fast` is `_braced.fast_objects`: `_braced` builds dicts with the same layout, so it knows on which releases
     /// that was tested, what the environment says, and whether its test at import has passed. Then "dict" is in
@@ -738,8 +787,8 @@ impl DictLayout {
         let dict = dict.as_dict()?;
         let mut pos = DictPos::default();
         let mut found = 0;
-        for (i, &entry) in dict.entries(&layout)?.iter().enumerate() {
-            let [Some(k), Some(v)] = entry else { continue };
+        for (i, entry) in dict.entries(&layout)?.iter().enumerate() {
+            let [Some(k), Some(v)] = entry.item else { continue };
             let (k2, v2) = dict.next(&mut pos)?;
             if k.0 != k2.0 || v.0 != v2.0 || pos.0 != i as isize + 1 {
                 return None;
@@ -761,7 +810,8 @@ impl DictLayout {
         let Some(host::Shared { keys, values, order }) = dict.shared(self) else { return false };
         let mut pos = DictPos::default();
         let same = order.iter().enumerate().all(|(n, &i)| {
-            let (Some(&[Some(k), _]), Some(&Some(v))) = (keys.get(i as usize), values.get(i as usize)) else { return false };
+            let (Some(entry), Some(&Some(v))) = (keys.get(i as usize), values.get(i as usize)) else { return false };
+            let Some(k) = entry.item[0] else { return false };
             dict.next(&mut pos).is_some_and(|(k2, v2)| k.0 == k2.0 && v.0 == v2.0 && pos.0 == n as isize + 1)
         });
         same && !order.is_empty() && order.len() == dict.len() && dict.next(&mut pos).is_none()
@@ -892,6 +942,10 @@ impl<'a> Args<'a> {
     #[inline(always)]
     pub fn positional(&self) -> usize {
         self.positional
+    }
+    /// No argument, neither positional nor by keyword.
+    pub fn is_empty(&self) -> bool {
+        self.values.is_empty()
     }
     #[inline(always)]
     pub fn get<'q>(&'q self, _gil: &'q Gil, i: usize) -> Option<Ref<'q, Any>> {
@@ -1156,9 +1210,10 @@ impl Gil {
     }
 
     /// Runs Python code only before 3.12, where making the exception for a failure can start the
-    /// garbage collector. Since then that has to wait for the interpreter loop.
-    pub fn enter_recursive(&mut self) -> bool {
-        if cfg!(not(py312)) {
+    /// garbage collector. Since then that has to wait for the interpreter loop. Before 3.12 the owed
+    /// references are therefore taken first, unless `counter` shows that this call cannot fail.
+    pub fn enter_recursive(&mut self, counter: Option<&RecursionCounter>) -> bool {
+        if cfg!(not(py312)) && !counter.is_some_and(RecursionCounter::far_from_limit) {
             self.settle();
         }
         // SAFETY: attached; the string is NUL-terminated.
@@ -1229,6 +1284,7 @@ impl Gil {
                 Exc::Recursion => PyExc_RecursionError,
                 Exc::System => PyExc_SystemError,
                 Exc::Import => PyExc_ImportError,
+                Exc::Type => PyExc_TypeError,
             };
             let text = PyUnicode_FromStringAndSize(msg.as_ptr().cast(), msg.len() as isize);
             if !text.is_null() {
@@ -1335,12 +1391,104 @@ pub enum Exc<'a> {
     Recursion,
     System,
     Import,
+    Type,
 }
 
 /// Transfers the reference to C; null for `None`. For handles from a C function, whose reference
 /// is never owed.
 pub fn into_raw(o: Option<Owned<Any>>) -> Ptr {
     o.map_or(null_mut(), |o| o.0.as_ptr())
+}
+
+/// Levels between the point at which `Py_EnterRecursiveCall` can fail and the point at which the owed references are
+/// taken anyway. This is for a mistake in reading the comparisons in [`RecursionCounter::far_from_limit`]: a count
+/// taken before instead of after the change, or `>` read as `>=`. It does not make up for a path to the function that
+/// raises that is missing there; that is why the counter is only used on the releases that were read.
+#[cfg(not(py312))]
+const RECURSION_MARGIN: i64 = 64;
+
+/// Proof that [`ThreadState::recursion`] is the counter of `Py_EnterRecursiveCall` in the CPython this runs on.
+pub struct RecursionCounter(());
+
+impl RecursionCounter {
+    /// Whether "list" is in `fast`, which is `_braced.fast_objects`: then this is a release on which the public structs
+    /// were tested, or `BRACED_UNTESTED_OBJECTS` is set, and `BRACED_SAFE_OBJECTS` is not, as for the other layouts.
+    /// Listing a release as tested includes reading the functions named in [`Self::far_from_limit`] again.
+    pub fn tested(fast: Ref<Any>) -> bool {
+        let Value::Tuple(names) = fast.value() else { return false };
+        (0..).map_while(|i| names.get(i)).any(|s| matches!(s.value(), Value::Ascii(s) if s.bytes() == b"list"))
+    }
+    /// Made at import, before 3.12 only, on a release that is [`tested`](Self::tested): a call of
+    /// `Py_EnterRecursiveCall` has to move the counter by one level and `Py_LeaveRecursiveCall` back. Without the
+    /// proof the owed references are taken before every call. A Python exception is never left.
+    pub fn check(gil: &mut Gil) -> Option<Self> {
+        Self::compare(gil)
+    }
+    #[cfg(py312)]
+    fn compare(_: &mut Gil) -> Option<Self> {
+        None
+    }
+    #[cfg(not(py312))]
+    fn compare(gil: &mut Gil) -> Option<Self> {
+        gil.settle();
+        // SAFETY: attached, so there is a thread state, which stays the same and alive while this thread is in braced.
+        // The layout of its start is checked by build.rs against the headers of this version. Nothing in between
+        // runs Python code, except a failing `Py_EnterRecursiveCall`, before which nothing is owed.
+        unsafe {
+            let thread = PyThreadState_Get();
+            let count = || (&raw const (*thread).recursion).read();
+            let before = count();
+            if Py_EnterRecursiveCall(c" in braced".as_ptr()) != 0 {
+                PyErr_Clear();
+                return None;
+            }
+            let during = count();
+            Py_LeaveRecursiveCall();
+            let step = if cfg!(py311) { -1 } else { 1 };
+            let fits = cfg!(py311) || before < Py_GetRecursionLimit();
+            (fits && during == before.wrapping_add(step) && count() == before).then_some(RecursionCounter(()))
+        }
+    }
+
+    /// Whether `Py_EnterRecursiveCall`, called right after this with nothing in between, cannot run Python code.
+    #[cfg(py312)]
+    fn far_from_limit(&self) -> bool {
+        true
+    }
+    /// Whether `Py_EnterRecursiveCall`, called right after this with nothing in between, cannot run Python code.
+    ///
+    /// Read in CPython 3.10.11 to 3.10.22 and 3.11.9 to 3.11.18, in which `Python/ceval.c`,
+    /// `Include/internal/pycore_ceval.h`, `Include/cpython/pystate.h` and `Include/pythonrun.h` are the same within
+    /// each version:
+    /// * The exported `Py_EnterRecursiveCall` is `_Py_MakeRecCheck(tstate) && _Py_CheckRecursiveCall(tstate, where)`
+    ///   with the thread state of the calling thread, the one `PyThreadState_Get` returns. It does nothing else: no
+    ///   tracing, no trashcan, no frame.
+    /// * `_Py_MakeRecCheck` is `++tstate->recursion_depth > tstate->interp->ceval.recursion_limit` on 3.10 and
+    ///   `tstate->recursion_remaining-- <= 0` on 3.11. With `USE_STACKCHECK` it also calls `_Py_CheckRecursiveCall`
+    ///   every 64 calls, for `PyOS_CheckStack`; `pythonrun.h` defines that only for 32-bit Windows built with MSVC
+    ///   (`WIN32` and `_MSC_VER` without `MS_WIN64` or `_M_ARM`), and braced is not built for that (`POINTER` in
+    ///   `layout.rs` is 8). A CPython built with `USE_STACKCHECK` defined by hand is not covered.
+    /// * Only `_Py_CheckRecursiveCall` can make an exception (a `RecursionError`, or a `MemoryError` from the stack
+    ///   check) or end the process (overflowing again while one is handled, `recursion_headroom`). Making an exception
+    ///   can start the garbage collector, whose callbacks and the finalizers it calls are Python code. If it is not
+    ///   called, no Python code runs.
+    /// * So it is not called if on 3.10 `recursion_depth + 1 <= Py_GetRecursionLimit()`, which returns
+    ///   `interp->ceval.recursion_limit`, and on 3.11 if `recursion_remaining > 0`. On 3.11 `Py_SetRecursionLimit`
+    ///   updates `recursion_remaining` of every thread.
+    ///
+    /// Both are read here, right before the call, because Python code can change the limit whenever it runs.
+    #[cfg(not(py312))]
+    fn far_from_limit(&self) -> bool {
+        // SAFETY: as in `compare`; `self` proves the layout. Neither function runs Python code.
+        unsafe {
+            let count = i64::from((&raw const (*PyThreadState_Get()).recursion).read());
+            if cfg!(py311) {
+                count > RECURSION_MARGIN
+            } else {
+                count + 1 + RECURSION_MARGIN <= i64::from(Py_GetRecursionLimit())
+            }
+        }
+    }
 }
 
 /// Checks what `layout.rs` assumes about bit fields, and the reference counts, on objects created

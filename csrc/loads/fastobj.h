@@ -38,17 +38,18 @@
  * suite on the new release with the fast paths on (BRACED_UNTESTED_OBJECTS=1) and off;
  * docs/building.md has the steps. Wheels are built with whatever release the build images
  * have and turn everything off if that one is not in here, so this has to be kept up to date. */
-#ifdef _WIN32 /* the last releases of three old versions that python.org has for Windows */
-#define BR_TESTED_ON_WINDOWS                     \
+#if defined(_WIN32) || defined(__APPLE__)
+/* The last releases of three old versions that python.org has installers for. The wheels are built with them. */
+#define BR_TESTED_INSTALLERS                     \
     {0x030A0BF0, 0x030A0BF0}, /* 3.10.11 */      \
     {0x030B09F0, 0x030B09F0}, /* 3.11.9 */       \
     {0x030C0AF0, 0x030C0AF0}, /* 3.12.10 */
 #else
-#define BR_TESTED_ON_WINDOWS
+#define BR_TESTED_INSTALLERS
 #endif
 #ifndef BR_TESTED_RELEASES
 #define BR_TESTED_RELEASES                                                             \
-    BR_TESTED_ON_WINDOWS                                                               \
+    BR_TESTED_INSTALLERS                                                               \
     {0x030A14F0, 0x030A16F0}, /* 3.10.20 to 3.10.22 */                                 \
     {0x030B0FF0, 0x030B12F0}, /* 3.11.15 to 3.11.18 */                                 \
     {0x030C0DF0, 0x030C10F0}, /* 3.12.13 to 3.12.16 */                                 \
@@ -104,6 +105,12 @@ extern int br_fast_gc;
  * active features, *off a new read-only mapping of the other names to the reason. Returns 0,
  * or -1 with an exception set (out of memory only). */
 int br_fastobj_init(PyObject **on, PyObject **off);
+/* Whether the release this was built with is listed for this system: 1 or 0, or -1 if no feature is compiled in. A
+ * wheel built with another one has every feature off wherever it is installed; tools/test_installed.py fails then. */
+int br_built_with_tested_release(void);
+/* Conditions 1 and 2 and the environment, for layouts that `dumps` knows and tests itself. Also false if this runs
+ * on a debug build of Python, which wheels do not tell from others since 3.8. */
+int br_layouts_allowed(void);
 void br_fastobj_release(void); /* everything off, back to the initial state */
 
 /* ---- lists ---------------------------------------------------------------- */

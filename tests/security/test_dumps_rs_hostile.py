@@ -141,6 +141,16 @@ def outcome2(f):
 def fresh(n=40): return ["filler %d" % i * 3 for i in range(n)]
 """
 
+# The end of a case with a list `results` of texts.
+SAME_WITHOUT_TABLES = """
+# The positions in the table are those of the exported function, so without access to it all is the same.
+import os, subprocess, zlib
+results = zlib.crc32("".join(results).encode())
+if "CHECKSUM" in os.environ: assert results == int(os.environ["CHECKSUM"])
+else: subprocess.run([sys.executable, "-c", sys.orig_argv[-1]], check=True, stdout=2,
+                     env={**os.environ, "CHECKSUM": str(results), "BRACED_SAFE_OBJECTS": "1"})
+"""
+
 CASES = {
     "every_callback_mutates_every_container": """
 def mutations(box):
@@ -185,12 +195,15 @@ def containers(t):
     yield [inner, f[1]], lambda c: inner
     yield [[f[0]], {"a": t}, [t, f[1]], {}, [], *map(list, f)], lambda c: c  # only containers
     yield [[t], f[0], [f[1]], t, *f[2:], {"a": t}, f[1]], lambda c: c  # and others after the first one
+    for one in ([{"a": f[0], "b": t, "c": f}], [[f[0], t, f[1]]]):  # lists with one container, of which either changes
+        yield {"x": one, "y": f}, lambda c, one=one: one
+        yield [one, f], lambda c, one=one: one[0]
 
 count = 0
 for trigger in TRIGGERS:
     for option in (0, OPT_INDENT_2, OPT_SORT_KEYS, OPT_NON_STR_KEYS, OPT_SORT_KEYS | OPT_NON_STR_KEYS | OPT_STRICT_INTEGER):
         for m in range(5):
-            for i in range(12):
+            for i in range(16):
                 box = []
                 def act():
                     if box: mutations(box)[m]()
@@ -200,7 +213,7 @@ for trigger in TRIGGERS:
                 del t
                 outcome(root, option=option, **kwargs)
                 count += 1
-assert count == len(TRIGGERS) * 300
+assert count == len(TRIGGERS) * 400
 """,
     "every_callback_changes_attributes": """
 # The dict of an instance shares its keys with other instances, and its values may be stored in the instance.
@@ -240,7 +253,7 @@ for trigger in TRIGGERS:
                     for i, n in enumerate(NAMES): setattr(x, n, t if i == at else n * 30)
                     if at == 2:  # now a new attribute ends the sharing
                         for i in range(40): setattr(cls(), "full%d" % i, 1)
-                    root = vars(x) if which == 0 else x if which == 1 else [x, [x, vars(x)]]
+                    root = vars(x) if which == 0 else x if which == 1 else [x, [x, vars(x)], [vars(x)]]
                     o[:] = [x]
                     del t, x  # if only the dict is written, the list has the last reference to the instance
                     outcome(root, option=option, **kwargs)
@@ -545,13 +558,49 @@ for n in (2, 3, 5, 6, 11, 30, 200):
             r = outcome([d, 1], default=lambda o: (act(d), inner.clear(), act(d)) and None)
             results.append(repr(r))
             assert type(r) in (bytes, JSONEncodeError, RuntimeError)
-# The positions in the table are those of the exported function, so without access to it all is the same.
-import os, subprocess, zlib
-results = zlib.crc32("".join(results).encode())
-if "CHECKSUM" in os.environ: assert results == int(os.environ["CHECKSUM"])
-else: subprocess.run([sys.executable, "-c", sys.orig_argv[-1]], check=True, stdout=2,
-                     env={**os.environ, "CHECKSUM": str(results), "BRACED_SAFE_OBJECTS": "1"})
-""",
+""" + SAME_WITHOUT_TABLES,
+    "keys_that_change_the_dict_when_they_are_compared": """
+# While a dict is written, `default` looks something up in it. This runs __hash__ and __eq__ of the keys, which change
+# the dict as well, so its table can go away in the middle of both.
+class K(str):
+    armed = None
+    def __hash__(self): self.act(); return 7
+    def __eq__(self, other): self.act(); return str.__eq__(self, other)
+    def act(self):
+        if K.armed:
+            act, K.armed = K.armed, None
+            act()
+def cleared(d): d.clear()
+def larger(d): d.update({"x%d" % i: [i] for i in range(300)})
+def rebuilt(d): items = list(d.items()); d.clear(); d.update(items)
+def replaced(d): d.clear(); d.update({i: "y" * i for i in range(300)})
+def popped(d): d.popitem(); d.popitem()
+results = []
+compared = 0
+for first in (0, 1, 3):  # position of the first key that is not a str, which is an error without OPT_NON_STR_KEYS
+    for n in (3, 5, 6, 11, 90, 180):
+        for act in (cleared, larger, rebuilt, replaced, popped):
+            for use in (lambda d, k: d.get(k), lambda d, k: d.pop(k, None), lambda d, k: d.__setitem__(k, 1), lambda d, k: k in d):
+                for skip in (0, 1, 2):  # calls of __hash__ and __eq__ before the one that changes the dict
+                    for option in (0, OPT_NON_STR_KEYS):
+                        d = {(str if i < first else K)("k%d" % i): [str(i)] if i else X() for i in range(n)}
+                        def later(calls):
+                            def run():
+                                global compared
+                                if calls: K.armed = later(calls - 1)
+                                else: compared += skip > 0; act(d)
+                            return run
+                        def default(o):
+                            K.armed = later(skip)
+                            try: use(d, K("k%d" % (n - 1)))
+                            except RuntimeError: pass
+                            finally: K.armed = None
+                        r = outcome([d, 1], default=default, option=option)
+                        results.append(repr(r))
+                        assert type(r) in (bytes, JSONEncodeError, RuntimeError), r
+                        assert type(r) is not bytes or json.loads(r)[1] == 1
+assert compared and all(any(t in r for r in results) for t in ("b'", "RuntimeError", "JSONEncodeError"))
+""" + SAME_WITHOUT_TABLES,
     "callbacks_under_other_threads": """
 stop = False
 shared = {"list": list(range(50)), "dict": {str(i): [i] for i in range(50)}}
@@ -610,6 +659,18 @@ for trigger in TRIGGERS:
             del t
             outcome(root, **kwargs)
             assert not chain
+# the list, the dict in it and the value lose their last references from outside at once
+for trigger in TRIGGERS:
+    for outer in range(3):
+        root = []
+        def act():
+            root.clear(); gc.collect(); junk = [bytearray(56) for _ in range(300)]
+        t, kwargs = trigger(act)
+        root.append([{"a": t, "b": "x" * 50}] if outer == 0 else [{"b": [{"a": t}], "c": "x" * 50}] if outer == 1
+                    else {"b": [{"a": "x" * 50, "c": t, "d": [1]}]})
+        del t
+        outcome(root, **kwargs)
+        assert not root
 # one list open many times at once
 def default(o):
     calls.append(1)
@@ -880,6 +941,98 @@ for size in (0, 256, 1024):
     assert len(reached) == 21, (size, reached)      # an exception each time
 work(nest(lambda d: [d], 250), 0)                   # and on the main thread
 assert len(reached) == 22
+""",
+    "the_collector_runs_while_the_recursion_check_fails": """
+# Before 3.12 the exception of a failed recursion check is made at once, and making it can start the garbage collector.
+# Its callbacks, and the finalizers they cause, take the containers that are open away from their parents. Each of
+# these holds an object that records when it dies. Inside the callback only the container that the failed check was
+# for and those in it may die: the containers above it are open, and dumps has a reference to each.
+# The document comes from `default`, which arms the callback, so that nothing before can start it. The call is made
+# while another exception is handled: then the new one is made at once, not when it is next looked at.
+import gc, re
+class Canary(int):      # written without Python code
+    def __del__(self): deaths.append((inside[0], int(self)))
+class Unlinks:
+    def __del__(self): unlink()
+def build(n):
+    inner = [1, Canary(n - 1)]
+    path = [inner]
+    for i in range(1, n):
+        inner = [inner, Canary(n - 1 - i)] if i % 2 else {"k": inner, "c": Canary(n - 1 - i)}
+        path.append(inner)
+    path.reverse()      # from the root
+    return path
+def unlink():
+    held = path[:]; path.clear()
+    for c in held:
+        if isinstance(c, list): c[0] = None
+        else: c["k"] = None
+    while held: held.pop(0)     # the last reference from outside, from the root inwards
+def callback(phase, info):
+    # Only the first collection after `default` returned; later ones may come after dumps has let go of everything.
+    if phase != "start" or not armed or not path or sys.getrefcount(path[0]) < 3: return   # dumps holds the root
+    how = armed.pop()
+    inside[0] = True
+    try:
+        if how == "callback": unlink()
+        else: box.clear()       # the finalizer of the object in it does it
+    finally: inside[0] = False
+deaths, inside, armed, path, box, junk = [], [False], [], [], [], []
+gc.callbacks.append(callback)
+fired = {}
+def attempt(n, how, limit, from_default):
+    global path
+    path = build(n); root = [path[0]]
+    del deaths[:]; box[:] = [Unlinks()]; mode = [how]
+    old = sys.getrecursionlimit()
+    def default(o):
+        if from_default:
+            try: sys.setrecursionlimit(limit)
+            except RecursionError: pass
+        r = root.pop()
+        # Objects that the collector counts, and stay: the first one made after this starts a collection.
+        junk[:] = [[] for _ in range(50)]
+        gc.set_threshold(1)
+        armed[:] = mode     # nothing after this can fail its own recursion check
+        return r
+    if not from_default:
+        try: sys.setrecursionlimit(limit)
+        except RecursionError: return "too low"
+    try:
+        try: raise LookupError
+        except LookupError:
+            gc.set_threshold(10**6)
+            out = dumps([X()], default=default)
+            armed[:] = []
+        assert len(re.findall(rb"\\d+", out)) == n + 1 and json.loads(out), out
+        result = "ok"
+    except (RecursionError, JSONEncodeError):
+        result = "failed"
+    finally:
+        armed[:] = []; gc.set_threshold(700, 10, 10); sys.setrecursionlimit(old); junk[:] = []
+    if not path: fired[result] = fired.get(result, 0) + 1
+    path = []; box[:] = []
+    # The check is made before the containers of the document with the indices 15, 31, 47 and so on (from the root,
+    # which came from `default`). Only the one it failed for and those in it may die.
+    died = sorted(i for during, i in deaths if during)
+    assert not died or died == list(range(died[0], n)) and died[0] % 16 == 15, (n, how, limit, from_default, died)
+    return result
+def tries(n, how, from_default):
+    base = 2            # the lowest limit that can be set here
+    while True:
+        try: sys.setrecursionlimit(base); break
+        except RecursionError: base += 1
+    sys.setrecursionlimit(1000)
+    return [attempt(n, how, limit, from_default) for limit in [*range(base, base + 16), 1000]]
+# Calling `default` takes a few levels, so the checks of dumps fail only in documents that need more.
+for n in (15, 16, 17, 47, 48, 49, 63, 64, 65, 79, 80, 81, 95, 96, 97, 127, 128, 129):
+    for how in ("callback", "finalizer"):
+        for from_default in (False, True):     # the limit lowered before the call, or from inside it
+            r = tries(n, how, from_default)
+            assert r[-1] == "ok", (n, how, from_default, r)
+gc.callbacks.remove(callback)
+if sys.version_info < (3, 12):
+    assert fired.get("failed", 0) > 20, fired   # the collector did run inside failed checks
 """,
     "arguments_that_go_away": """
 # functools.partial passes the contents of its tuple without references of its own.

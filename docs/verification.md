@@ -32,7 +32,7 @@ others did. In a pull request the benchmarks may be left out, and `ok` accepts t
 | Tests and orjson's suite, on the wheels | all, glibc and musl | all, glibc and musl | all | all | all, arm64 and x86-64 |
 | Slow tests | 3.14 | | 3.14 | | |
 | Rust unit tests, with the Rust of the machine and with 1.89, the oldest supported | 3.14 | 3.14 | 3.14 | 3.14 | |
-| Miri | | layouts of 3.14; as an i686 machine 3.10 and 3.14 | | | |
+| Miri | | layouts of 3.14; tables of dicts of 3.10; as an i686 machine 3.10 and 3.14 | | | |
 | Sanitizers: tests and 60 seconds of fuzzing | 3.14 | 3.14 | | | |
 | Valgrind | 3.14 | 3.14 | | | |
 | Fuzzing, 3 minutes | 3.14 | 3.14 | 3.14 | 3.14 | |
@@ -50,6 +50,8 @@ The version in the row of the Rust tests is the Python whose headers the crates 
 those of the default build without the ones that compile a variant of the C module
 ([`test_installed.py`](../tools/test_installed.py)). On a CPython release that is not
 [listed as tested](building.md#cpython-releases), the tests of `loads` and `dumps` run twice there, the second time with fast objects on.
+If the release that the wheel was built with is not listed for its system, or the wheel lacks a fast object that later releases
+of its version have, the test of the wheel fails.
 
 [`fuzz.yml`](../.github/workflows/fuzz.yml) runs the fuzzing harness every week for 45 minutes on each of the four 64-bit systems
 with Linux or Windows, and again on both Linux systems with sanitizers, on Python 3.14. 32-bit Linux has both as well, on 3.10 and 3.14.
@@ -68,6 +70,11 @@ In [`tests/`](../tests); those about hostile input and objects in [`tests/securi
 - **References.** Results are compared with Python's `json`, `float()` and `int()`, with orjson, with fixed output, and with a
   second implementation of `dumps` in C ([`csrc/dumps`](../csrc/dumps)) that exists for this purpose.
 - **Crashes.** A case that may end the interpreter runs in a process of its own, so a crash is a failed test.
+- **Panics.** [`test_dumps_panic.py`](../tests/security/test_dumps_panic.py) makes the Rust module panic
+  [on purpose](security.md#writes-beyond-the-output-buffer-111186-120505-120506), in each wheel that CI tests. The panic must
+  become `SystemError`, 50,000 of them must not keep memory, and `dumps` must still work: in other threads between the panics
+  and while one of them waits in `default`, when the panic happens inside `default`, and when Python's allocators fail. A panic
+  that does not unwind would end the process.
 - **Variants.** Some tests compile the C module again: with one cache slot for all strings, without SIMD, without fast objects,
   and with structures that differ from CPython's on purpose, which the self-test at import has to notice.
 - **Failing allocations.** [`fuzz/alloc_failures.c`](../fuzz/alloc_failures.c) makes CPython's allocators fail at the first,
@@ -120,6 +127,10 @@ Miri can act as another machine than the one it runs on (`BRACED_MIRI_TARGET`), 
 It does not see CPython, only the miniature version of it. It uses the portable code instead of NEON and SSE, and the stack
 limits of the system are not asked for. The random tests of numbers have far fewer rounds than without Miri.
 
+A second run has the layouts of Python 3.10, for the tests about [its dicts](inventory.md#python-310) and about hostile
+callbacks. There the miniature version also makes tables that differ from CPython's in one point each, and allocations fail, every
+97th in turn under Miri and each of them without it. The test at import has to notice each of them, without reading anything outside the table.
+
 ### Sanitizers
 
 AddressSanitizer and UndefinedBehaviorSanitizer, with the whole test suite and the fuzzing harness. They find accesses
@@ -156,7 +167,9 @@ source, and a block without a stated reason is an error. Whether a reason is tru
 ### Wheels
 
 [`check_wheel.py`](../tools/check_wheel.py) checks every wheel for [what it must and must not
-contain](building.md#what-is-in-a-wheel). The source distribution is checked by building a wheel from it.
+contain](building.md#what-is-in-a-wheel), how its modules are laid out, and that the Rust module has the tables through which
+a panic unwinds. The source distribution is checked by building a wheel
+from it. [`size_report.py`](../tools/size_report.py) fails for a wheel that is larger than its [budget](building.md#size).
 
 ### The workflows
 
@@ -181,7 +194,7 @@ to commits, and the workflow of the tests has a token that can only read.
 - **Slow tests on 32-bit systems,** and the refusal of old processors on x86-64: the latter is tested on i686 only.
 - **Valgrind on 32-bit x86,** which knows no SSE4.1. The Rust code there is checked by Miri acting as an i686 machine.
 - **Sanitizers, Valgrind, Miri, fuzzing and slow tests on Python versions other than 3.14,** except 3.10 and, on i686, 3.12 on 32-bit Linux. The
-  other versions have the normal tests. `BRACED_MIRI_MINOR` selects another version for Miri by hand.
+  other versions have the normal tests, and Miri runs a few with the layouts of 3.10. `BRACED_MIRI_MINOR` selects another version for Miri by hand.
 - **Other systems and processors.** The portable code that they would use is tested on the processors above: for `loads` by a
   variant without SIMD, for `dumps` by Miri. Nothing runs on a big-endian machine, on a BSD, or on an x86-64 processor
   without SSE4.2, where the import is refused.

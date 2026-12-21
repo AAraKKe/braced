@@ -165,7 +165,7 @@ For the first two, an empty value and `0` count as not set.
 | `BRACED_OOM_STEP` | the tests of failing allocations try every N-th one; 1 for all |
 | `BRACED_LEAK_ROUNDS` | rounds of the slow test of memory use in `loads` |
 | `BRACED_MIRI_TOOLCHAIN` | toolchain for `rust/test.sh miri`, `nightly` by default |
-| `BRACED_MIRI_MINOR` | minor version of the Python that Miri simulates, 14 by default |
+| `BRACED_MIRI_MINOR` | minor version of the Python that Miri simulates; by default 14, and 10 for the tests about its dicts |
 | `BRACED_MIRI_TARGET` | target that Miri simulates, this machine by default; `i686-unknown-linux-gnu` is one with 32 bits |
 
 ### `rust/build.py`
@@ -179,7 +179,7 @@ calls it, and so does `make rust`. It reads:
 | `PROFILE` | cargo profile: `release`, `checked` (with assertions and overflow checks), `asan`, `prof` |
 | `BUILD` | directory for build files |
 | `BRACED_RUST_TARGET` | cargo's target directory, to share it between Python versions |
-| `BRACED_LINK_ARGS` | more linker arguments, one per line; on macOS and musl, `setup.py` replaces them with its own |
+| `BRACED_LINK_ARGS` | more linker arguments, one per line; on macOS `setup.py` replaces them with its own, on Linux this script and `setup.py` add their own |
 | `TRIPLE`, `RUSTFLAGS`, `CARGO_ARGS` | passed on to cargo |
 
 `rust/build.py` passes the directory of Python's headers to the crate's build script in `BRACED_PYTHON_INCLUDE` and, for
@@ -209,7 +209,8 @@ Released wheels are built with [cibuildwheel](https://cibuildwheel.pypa.io), con
 
 | Platform | Architectures |
 |---|---|
-| manylinux 2.28 | x86-64, AArch64, i686 |
+| manylinux 2.17 (manylinux2014) | x86-64, AArch64 |
+| manylinux 2.28 | i686 |
 | manylinux 2.31 | armv7l |
 | musllinux 1.2 | x86-64, AArch64 |
 | macOS | arm64, x86-64 |
@@ -219,6 +220,9 @@ The oldest macOS that a wheel works on is that of the Python it is for, and at l
 (Python 3.10 and 3.11), 10.13 (3.12 and 3.13) or 10.15 (3.14 and 3.15) on x86-64. The name of the file states it. For Windows there
 is no limit in the name; braced needs what Python and Rust need.
 
+The manylinux wheels are built in the manylinux_2_28 image, with its compilers, but use only functions that glibc 2.17 has.
+auditwheel therefore also gives them the tags `manylinux2014` and `manylinux_2_17`, and pip installs them on glibc 2.17 and newer.
+
 There is one wheel for each Python version from 3.10 to 3.15. The stable ABI is not used, because both modules depend on
 structures that it does not cover. After the build,
 
@@ -226,7 +230,31 @@ structures that it does not cover. After the build,
   installed wheel, and
 - [`tools/check_wheel.py`](../tools/check_wheel.py) checks its contents.
 
-On musl, the functions that unwind a Rust panic are linked statically, so that the wheel needs no `libgcc_s`.
+On musl, the functions that unwind a Rust panic are linked statically, so that the wheel needs no `libgcc_s`. On Windows the
+wheel is compressed again, at deflate's highest level, by [`recompress_wheel.py`](../tools/ci/recompress_wheel.py): Python
+3.14 and later for Windows use zlib-ng, whose default level makes the modules in the wheel about 3 % larger.
+
+### Size
+
+[`tools/size_report.py`](../tools/size_report.py) compares the size of each wheel with that of orjson, compressed and
+installed, and sorts the bytes of each module into kinds: code, constants, data, relocations, unwind tables, symbols, headers,
+and padding, of which it lists the gaps between segments ([`tools/sections.py`](../tools/sections.py) reads ELF, Mach-O and PE
+files). CI runs it in the job `sizes`. It fails if a wheel is larger than its limit in
+[`tools/size_budget.toml`](../tools/size_budget.toml): the size when the limit was set, plus 4 KB compressed and 24 KB
+installed. On Linux for 64-bit Arm, where each loaded segment of a module takes whole pages of 64 KiB, the installed margin
+is 90 KB, one page and about 24 KB; a change that takes more than one segment over the end of a page can fail with less
+growth. A change that needs more raises the limits in the same pull request and says why there.
+
+```sh
+python tools/size_report.py wheels/*.whl                                     # the artifacts wheels-* of a CI run
+python tools/size_report.py wheels/*.whl --new-budget tools/size_budget.toml   # limits from these wheels
+python tools/sections.py src/braced/_dumps_rs*                                # one module
+```
+
+Most of a wheel is code. What it contains beyond orjson's: two modules instead of one, each with its own headers, tables
+and page alignment; the unwind tables and landing pads that turn a panic into an exception (on musl also the unwinder,
+about 30 KB); code compiled separately for each NumPy element type and for output with and without indentation; and on Linux the
+alignment of segments that [the compiler options](#compiler-options) describe.
 
 ### What is in a wheel
 
@@ -238,8 +266,16 @@ On musl, the functions that unwind a Rust panic are linked statically, so that t
 | `braced-*.dist-info/` | metadata, `LICENSE` and `THIRD-PARTY-NOTICES.md` |
 
 `check_wheel.py` refuses any other file in the package, a missing one, a C module that contains the C `dumps` or another version
-number, a path of the build machine in a module, a Linux wheel without a manylinux or musllinux tag, and for Windows a library that
-does not come with Python or the system.
+number, a path of the build machine in a module, a Linux wheel without a manylinux or musllinux tag, a manylinux wheel for
+x86-64 or AArch64 without a tag for glibc 2.17 or older or with a module that needs a newer glibc, for Windows a library that
+does not come with Python or the system, and modules that are not linked as the next section describes. On Linux that is
+code on a page that also holds headers or sections that are not code, a segment that is writable and executable, RELRO that
+does not end on a page boundary, symbols that are bound lazily, relocations in the code, an executable stack or none marked as
+not executable, segments that are not aligned to 64 KiB on Arm, and a processor whose page size it does not know; on macOS,
+local symbols. A Rust module must also have the tables through which a panic unwinds, without which the panic would end the
+process instead of becoming `SystemError`: `.eh_frame` and `PT_GNU_EH_FRAME` on Linux (`.ARM.exidx` and `PT_ARM_EXIDX` on
+32-bit Arm), `__unwind_info` or `__eh_frame` on macOS, `.pdata` on Windows. That a panic does unwind is shown by the tests,
+not by this check. The tests check the same of the modules they use (`tests/test_sizes.py`).
 
 ### Compiler options
 
@@ -250,8 +286,21 @@ does not come with Python or the system.
 | Processor | the baseline of the platform, on x86-64 at least SSE2; on i686 `-msse2 -mfpmath=sse` | on x86-64 `-Ctarget-cpu=x86-64-v2`, on i686 `-Ctarget-feature=+sse3,+ssse3,+sse4.1`, otherwise the baseline |
 | Semantics | `-std=c11 -fno-strict-aliasing` | panics unwind, and become a `SystemError` |
 | Visible names | only the init function (`-fvisibility=hidden`) | only the init function |
-| Debug information | none (`-g0`), on Linux no symbol table | none, stripped |
-| Linux linker | `-z relro -z now` | the defaults of `rustc` |
+| Debug information | none (`-g0`); on Linux no symbol table, on macOS no local symbols | none, stripped |
+| Linux linker | GNU ld with `-z relro -z now -z separate-code`, pages as below | the same options, from `rust/build.py`; on x86-64 with glibc rustc links with the lld that comes with Rust, and so does the small build on 64-bit Arm |
+
+**How the modules are laid out on Linux.** Code is on pages of its own (`-z separate-code`), so that no other bytes of a module
+can be executed. After loading, the dynamic loader makes the relocated pointers read-only (`-z relro -z now`); it can only do that
+for whole pages, so this part ends on a page boundary. Both hold for the largest pages of the processor: 64 KiB on 64-bit Arm,
+where some systems use them (`-z max-page-size=65536 -z common-page-size=65536`), and on 32-bit Arm, whose programs can run under
+the same kernels; 4 KiB on x86-64 and 32-bit x86. On other processors the linker's default stays. The alignment costs bytes in the file, not memory: up to a page before and
+after the code. GNU ld adds up to another page of zeros to end RELRO on a page
+boundary; lld does that with padding in memory only, so on 64-bit Arm the small build links the Rust module with the lld that
+comes with Rust. On processors with 4 KiB pages that saves little; rustc uses that lld anyway on x86-64 with glibc, while on
+Alpine for x86-64 it cannot read the startup files and `libgcc_eh.a`, whose debug information is compressed, so GNU ld links
+there. The C module stays with GNU ld, because lld cannot read the objects of GCC's link-time optimization. On 64-bit Arm this
+padding is 110 to 130 KB of the C module and 30 to 70 KB of the Rust module, all zeros, which take almost no space in the
+compressed wheel. On x86-64, lld fills the gap after the code with breakpoint instructions instead.
 
 To the C options, setuptools adds those that Python itself was compiled with, and `CFLAGS`. On Windows `setup.py` replaces them: the
 options there have the form that clang-cl takes. On x86-64, `_braced` checks for SSE4.2 and POPCNT at import, on i686 for SSE2, SSE3, SSSE3 and
@@ -264,7 +313,7 @@ To build a module again from the same source, use the same of each of these:
 | | Where it is stated |
 |---|---|
 | Rust | pinned for the released wheels in `pyproject.toml`; in the Linux images, [`install_rust.sh`](../tools/ci/install_rust.sh) checks rustup's installer against a SHA-256 sum |
-| cibuildwheel | pinned to a commit in [`wheels.yml`](../.github/workflows/wheels.yml); its version determines the Linux images and the Python releases |
+| cibuildwheel | pinned to a commit in [`wheels.yml`](../.github/workflows/wheels.yml); its version determines the Linux images and the Python releases. The manylinux2014 images of the test on glibc 2.17 are pinned separately, in [`test_old_glibc.py`](../tools/ci/test_old_glibc.py) |
 | C compiler | not pinned by braced: the one in the Linux image, or on GitHub's macOS and Windows machines |
 | Crates of Rust's standard library, for the small build | by the lock file in the source of that version of Rust, with checksums |
 | Python | by cibuildwheel for the wheels. Its headers decide about [fast objects](#cpython-releases) |
@@ -299,6 +348,16 @@ For a new patch release of a supported minor version:
 
    Releases printed on the same line have the same layout. A difference has to be understood before going on. The same
    layout is not proof enough, because the meaning of a field can change; hence the next steps.
+
+   For 3.10 and 3.11, also compare `Python/ceval.c`, `Include/internal/pycore_ceval.h`, `Include/cpython/pystate.h` and
+   `Include/pythonrun.h` with those of a listed release. `dumps` skips taking references before `Py_EnterRecursiveCall`
+   on the strength of how `_Py_MakeRecCheck` and `_Py_CheckRecursiveCall` work there (see `RecursionCounter` in
+   `rust/braced-py/src/object.rs`); a change to them has to be read against that.
+
+   ```sh
+   git -C /tmp/cpython diff v3.11.18 v3.11.19 -- Python/ceval.c Include/internal/pycore_ceval.h \
+       Include/cpython/pystate.h Include/pythonrun.h
+   ```
 2. Build braced with the new release, in an environment of its own.
 3. Run the complete test suite with the direct construction on, and again with it off:
 
@@ -313,10 +372,15 @@ For a new patch release of a supported minor version:
 4. Extend the range in `BR_TESTED_RELEASES`, rebuild, and check that `fast_objects` lists the features without any
    variable set.
 
-A release that is only for one system goes into a list of its own, like `BR_TESTED_ON_WINDOWS`.
+A release that was tested only on some systems goes into a list of its own, like `BR_TESTED_INSTALLERS` for Windows and macOS.
 
 The versions in step 1 are examples. CI does part of step 3 by itself: on an unlisted release,
 `tools/test_installed.py` runs the tests of `loads` and `dumps` a second time with `BRACED_UNTESTED_OBJECTS=1`.
+
+The release that a wheel is built with must be listed for its system as well: otherwise every fast path is off in that wheel,
+wherever it is installed. `braced._braced.built_with` and `built_with_tested_release` say which release that was and whether it
+is listed. `tools/test_installed.py --wheel`, which CI runs on every wheel, fails if it is not, and if the wheel lacks a fast
+object that later releases of its version have: one built with Python 3.14.4 has no `gc`.
 
 ### A new minor version
 

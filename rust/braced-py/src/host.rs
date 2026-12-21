@@ -1,10 +1,10 @@
 //! The Python object graph as `braced_core` sees it. No `unsafe`.
 #![forbid(unsafe_code)]
 use crate::dumps::{Local, TOO_DEEP};
-use crate::layout::DICT_ENTRIES;
+use crate::layout::{DICT_ENTRIES, DictEntry};
 use crate::stack;
 use crate::object::numpy::{Data, Found, Types};
-use crate::object::{Ascii, BytesMemory, DateTimeTypes, DictLayout, Exc, Gil, Member, Moment, NoMemory, Once, Owned, Ref, Subclass, TypeVersion};
+use crate::object::{Ascii, BytesMemory, DateTimeTypes, DictLayout, Exc, Gil, Member, Moment, NoMemory, Once, Owned, RecursionCounter, Ref, Subclass, TypeVersion};
 use core::ffi::CStr;
 use core::fmt::{self, Write};
 use braced_core::flag;
@@ -27,6 +27,8 @@ pub struct Known {
     field: Once<FieldTypes>,
     names: Names,
     dict_layout: Option<DictLayout>,
+    /// Before 3.12: whether the owed references can be kept when entering a container.
+    recursion: Option<RecursionCounter>,
 }
 
 /// What `find` gives for 0, 1, and so on. `None`: a Python exception is set, and what had been found
@@ -166,7 +168,7 @@ impl Known {
     /// `None`: a Python exception is set.
     pub fn new(gil: &mut Gil) -> Option<Self> {
         let names = Names::new(gil)?;
-        let Some((others, dict_layout)) = Self::others(gil, &names) else {
+        let Some((others, dict_layout, recursion)) = Self::others(gil, &names) else {
             discard_all(gil, names.into_array());
             return None;
         };
@@ -182,24 +184,39 @@ impl Known {
             field: Once::new(),
             names,
             dict_layout,
+            recursion,
         })
     }
     /// Two types, and the names for the two `Lazy`. `None`: a Python exception is set.
-    fn others(gil: &mut Gil, names: &Names) -> Option<([Owned<Any>; 6], Option<DictLayout>)> {
+    #[allow(clippy::type_complexity)]
+    fn others(gil: &mut Gil, names: &Names) -> Option<([Owned<Any>; 6], Option<DictLayout>, Option<RecursionCounter>)> {
         // one exception type and one Fragment type for both extension modules
         let module = gil.import(c"braced._braced")?;
         let layout = Self::find_layout(gil, &module, names);
         let found = layout.and_then(|layout| {
+            let recursion = Self::recursion_counter(gil, &module)?;
             let found = all(gil, |gil, i| match i {
                 0 | 1 => Self::get(gil, &module, [c"JSONEncodeError", c"Fragment"][i]),
                 _ => gil.intern([c"uuid", c"UUID", c"enum", c"EnumMeta"][i - 2]),
             });
-            Some((found?, layout))
+            Some((found?, layout, recursion))
         });
         discard_all(gil, [module]);
         found
     }
     /// How dicts can be read directly, if they can. `None`: a Python exception is set.
+    #[cfg(not(py311))]
+    fn find_layout(gil: &mut Gil, module: &Owned<Any>, _: &Names) -> Option<Option<DictLayout>> {
+        // What `fastobj.c` says about this release, this build and the environment. The check itself clears the
+        // exceptions of the code it runs that Python code can replace: without the layout, dicts are only read
+        // otherwise. It fails only without memory.
+        let allowed = Self::get(gil, module, c"layouts_allowed")?;
+        let is_true = allowed.borrow(gil).as_const() == Some(1);
+        discard_all(gil, [allowed]);
+        if is_true { DictLayout::check(gil) } else { Some(None) }
+    }
+    /// How dicts can be read directly, if they can. `None`: a Python exception is set.
+    #[cfg(py311)]
     fn find_layout(gil: &mut Gil, module: &Owned<Any>, names: &Names) -> Option<Option<DictLayout>> {
         let [fast, dict] = all(gil, |gil, i| Self::get(gil, module, [c"fast_objects", c"__dict__"][i]))?;
         // Usually an instance of a class written in Python. Without one, only dicts with keys of their own are read
@@ -214,6 +231,16 @@ impl Known {
         discard_all(gil, [Some(fast), Some(dict), spec, attributes].into_iter().flatten());
         if failed { None } else { Some(layout) }
     }
+    /// `None`: a Python exception is set.
+    fn recursion_counter(gil: &mut Gil, module: &Owned<Any>) -> Option<Option<RecursionCounter>> {
+        if cfg!(py312) {
+            return Some(None);
+        }
+        let fast = Self::get(gil, module, c"fast_objects")?;
+        let tested = RecursionCounter::tested(fast.borrow(gil));
+        gil.discard(fast);
+        Some(if tested { RecursionCounter::check(gil) } else { None })
+    }
     fn get(gil: &mut Gil, module: &Owned<Any>, name: &CStr) -> Option<Owned<Any>> {
         let name = gil.intern(name)?;
         let v = gil.get_attr(module, &name);
@@ -227,7 +254,7 @@ impl Known {
     }
 
     pub fn release(self, gil: &mut Gil) {
-        let Known { local: _, encode_error, fragment, datetime, uuid, enum_meta, numpy: _, field, names, dict_layout: _ } = self;
+        let Known { local: _, encode_error, fragment, datetime, uuid, enum_meta, numpy: _, field, names, dict_layout: _, recursion: _ } = self;
         let (regular, kind) = field.into_inner().map_or((None, None), |f| (Some(f.regular), f.kind));
         let field = [regular, kind.map(Member::into_type), None];
         let optional = [[Some(encode_error), Some(fragment), None], field, uuid.into_array(), enum_meta.into_array()];
@@ -497,6 +524,7 @@ impl Host for PyHost {
     where
         Self: 'q;
     type Held<K> = Owned<K>;
+    type Entry<'q> = DictEntry<Option<Ref<'q, Any>>>;
     type Ascii<'q>
         = Ascii<'q>
     where
@@ -558,6 +586,10 @@ impl Host for PyHost {
             return None; // known to the compiler, unlike the rest
         }
         dict.borrow(&self.gil).entries(self.known.dict_layout.as_ref()?)
+    }
+    #[inline(always)]
+    fn entry<'q>(entry: &Self::Entry<'q>) -> [Option<Ref<'q, Any>>; 2] {
+        entry.item
     }
     #[inline(always)]
     fn dict_shared<'q>(&'q self, dict: &'q Owned<Dict>) -> Option<host::Shared<'q, Self>> {
@@ -830,7 +862,7 @@ impl Host for PyHost {
             self.gil.raise(Exc::Recursion, TOO_DEEP, None);
             return Err(HostError::Raised(self.gil.take_error()));
         }
-        if !self.gil.enter_recursive() {
+        if !self.gil.enter_recursive(self.known.recursion.as_ref()) {
             return Err(HostError::Raised(self.gil.take_error()));
         }
         self.entered += 1;

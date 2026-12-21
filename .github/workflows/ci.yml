@@ -182,7 +182,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {target: "", minor: 14}
+          - {target: "", minor: ""}   # 14, and then the tests about the dicts of 10
           - {target: i686-unknown-linux-gnu, minor: 10}
           - {target: i686-unknown-linux-gnu, minor: 14}
     env:

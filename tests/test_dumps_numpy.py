@@ -108,6 +108,42 @@ def test_every_float16():
     assert (back[finite].view("u2") == a[finite].view("u2")).all()
 
 
+@pytest.mark.parametrize("dtype", FLOATS)
+def test_special_floats_at_every_place_of_a_row(dtype):
+    """Numbers that take another way than most, first, last and next to each other, with and without indentation."""
+    values = ["0", "-0", "nan", "inf", "-inf", "1", "-1.5", "1e-7", "0.1", "100", "65504", "-6e-8", "2.5"]
+    if dtype != "float16":
+        values += ["1e12", "-1e13", "3e38", "1e-45", "1e16", "123456.789"]
+    if dtype == "float64":
+        values += ["1e308", "-1.7976931348623157e308", "5e-324", "1e15", "1e-5", "0.30000000000000004"]
+    values = np.array(values, dtype)
+    # each number alone; that these are right is also the subject of `test_floats`
+    texts = []
+    for v in values:
+        texts.append(dumps(v))
+        assert texts[-1] == b"null" if not np.isfinite(v) else getattr(np, dtype)(texts[-1].decode()) == v
+    for columns in (1, 2, 3, 7, 8, 9, 17, 40):
+        for start in range(len(values)):
+            place = (np.arange(3 * columns) + start) % len(values)
+            rows = [[texts[i] for i in row] for row in place.reshape(3, columns)]
+            a = values[place].reshape(3, columns)
+            assert dumps(a) == b"[" + b",".join(b"[" + b",".join(row) + b"]" for row in rows) + b"]"
+            assert dumps(a, OPT_INDENT_2) == \
+                b"[\n" + b",\n".join(b"  [\n    " + b",\n    ".join(row) + b"\n  ]" for row in rows) + b"\n]"
+
+
+@pytest.mark.parametrize("dtype", FLOATS)
+def test_floats_at_the_end_of_the_output_segment(dtype):
+    """Every write checks its space: the first segment has 16 KB."""
+    for text in ("-1e15", "-65504", "0.1", "nan", "-inf") if dtype != "float16" else ("-65504", "0.1", "nan", "-inf"):
+        v = np.array([text], dtype)[0]
+        number = dumps(v)
+        for free in range(80):
+            fill = "x" * (16 * 1024 - free)
+            assert dumps([fill, np.array([v] * 9)]) == b'["%s",[%s]]' % (fill.encode(), b",".join([number] * 9))
+            assert dumps([fill, v, v]) == b'["%s",%s,%s]' % (fill.encode(), number, number)
+
+
 def test_bool():
     assert both([np.bool_(True), np.bool_(False)]) == b"[true,false]"
     for n in range(20):
