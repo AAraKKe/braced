@@ -29,6 +29,14 @@ fn load(a: &[u8; 16]) -> __m128i {
     unsafe { _mm_loadu_si128(a.as_ptr().cast()) }
 }
 
+/// The lanes of `v` and then `rest`.
+#[inline(always)]
+fn padded(v: __m128i, rest: [u8; 16]) -> [u8; 32] {
+    let mut d = [0; 32];
+    (d[..16].copy_from_slice(&store(v)), d[16..].copy_from_slice(&rest));
+    d
+}
+
 #[inline(always)]
 fn store(v: __m128i) -> [u8; 16] {
     let mut d = [0; 16];
@@ -163,15 +171,26 @@ impl U8x16 {
     /// `out[i] = self[idx[i]]`, 0 where `idx[i] >= 16`.
     #[inline(always)]
     pub fn lookup(self, idx: Self) -> Self {
-        let (t, i) = (store(self.0), store(idx.0));
-        Self(load(&i.map(|k| if k < 16 { t[k as usize & 15] } else { 0 })))
+        // without a branch for each lane: the indices past the table read zeros
+        let t = padded(self.0, [0; 16]);
+        Self::gather(idx, |_, k| t[k.min(16) as usize])
+    }
+    /// `out[i] = byte(i, idx[i])`, for the table lookups that SSE2 has no instruction for. Without a
+    /// branch for each lane, and with the indices and the result in registers: the result written to
+    /// memory byte by byte and read as a vector would wait for all the writes.
+    #[inline(always)]
+    fn gather(idx: Self, byte: impl Fn(usize, u8) -> u8) -> Self {
+        let half = |i: u64, first: usize| {
+            (0..8).fold(0u64, |r, n| r | (byte(first + n, (i >> (8 * n)) as u8) as u64) << (8 * n))
+        };
+        Self::from_halves(half(idx.low_half(), 0), half(idx.high_half(), 8))
     }
     /// `out[i] = self[idx[i]]`, 0 where `idx[i] >= 128`. Nothing is said about 16..128.
     #[inline(always)]
     pub fn lookup_high(self, idx: Self) -> Self {
         // as `pshufb`: bit 7 gives 0, otherwise the low four bits select
-        let (t, i) = (store(self.0), store(idx.0));
-        Self(load(&i.map(|k| if k < 128 { t[k as usize & 15] } else { 0 })))
+        let t = padded(self.0, [0; 16]);
+        Self::gather(idx, |_, k| t[(k & 15 | k >> 7 << 4) as usize])
     }
     /// The number of lanes up to the last one that is not 0, at least 1.
     #[inline(always)]
@@ -184,18 +203,18 @@ impl U8x16 {
     /// `out[i] = (self ++ b)[idx[i]]`, 0 where `idx[i] >= 32`.
     #[inline(always)]
     pub fn lookup2(self, b: Self, idx: Self) -> Self {
-        let (t, u, i) = (store(self.0), store(b.0), store(idx.0));
-        Self(load(&i.map(|k| match k {
-            0..16 => t[k as usize & 15],
-            16..32 => u[k as usize & 15],
-            _ => 0,
-        })))
+        let mut t = [0; 48];
+        (t[..16].copy_from_slice(&store(self.0)), t[16..32].copy_from_slice(&store(b.0)));
+        Self::gather(idx, |_, k| t[k.min(32) as usize])
     }
     /// `out[i] = self[idx[i]]`, `fill[i]` where `idx[i] >= 16`.
     #[inline(always)]
     pub fn lookup_or(self, idx: Self, fill: Self) -> Self {
-        let (t, i, f) = (store(self.0), store(idx.0), store(fill.0));
-        Self(load(&core::array::from_fn(|n| if i[n] < 16 { t[i[n] as usize & 15] } else { f[n] })))
+        let (t, f) = (store(self.0), store(fill.0));
+        Self::gather(idx, |n, k| {
+            let keep = 0u8.wrapping_sub((k < 16) as u8);
+            t[k as usize & 15] & keep | f[n] & !keep
+        })
     }
     /// The bytes as 16-bit lanes: low half, high half.
     #[inline(always)]
