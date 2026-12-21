@@ -3,6 +3,8 @@ import re
 import subprocess
 import sys
 
+import pytest
+
 import needs
 
 import braced
@@ -41,3 +43,12 @@ def test_own_option_is_not_one_of_orjson():
 def test_fragment():
     f = braced.Fragment(b"{}")
     assert f.contents == b"{}"
+    assert not isinstance(f, tuple)
+
+
+def test_fragment_takes_one_positional_argument():
+    for args, kwargs in [((), {}), ((b"1", b"2"), {}), ((), {"contents": b"1"}), ((b"1",), {"contents": b"1"})]:
+        with pytest.raises(TypeError, match=r"^Fragment.__new__\(\) takes exactly 1 positional argument$"):
+            braced.Fragment(*args, **kwargs)
+    with pytest.raises(TypeError, match="is not an acceptable base type"):
+        type("F", (braced.Fragment,), {})
