@@ -163,7 +163,10 @@ def main():
     if args.no_budget and not args.new_budget:
         budget = {}
     else:
-        import tomllib  # Python 3.11
+        try:
+            import tomllib
+        except ImportError:
+            sys.exit("the budget needs Python 3.11 or newer; --no-budget leaves it out")
         budget = tomllib.loads(text)
     rows = []
     for w in sorted(args.wheels):

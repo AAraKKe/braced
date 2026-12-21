@@ -78,8 +78,10 @@ def linux_link(triple=""):
     is that of `triple`, or of this machine."""
     machine = (triple.split("-")[0] if triple else platform.machine()).lower()
     page = {"aarch64": 65536, "arm64": 65536, "x86_64": 4096, "amd64": 4096}.get(machine)
-    if page is None and re.fullmatch(r"i[3-6]86|armv[78]\w*|arm", machine):
+    if page is None and re.fullmatch(r"i[3-6]86", machine):
         page = 4096
+    if page is None and re.fullmatch(r"armv[78]\w*|arm", machine):     # can run under a kernel for 64-bit Arm
+        page = 65536
     pages = [f"-Wl,-z,max-page-size={page},-z,common-page-size={page}"] if page else []
     return ["-Wl,-z,relro,-z,now,-z,separate-code", *pages]
 

@@ -241,8 +241,8 @@ alignment of segments that [the compiler options](#compiler-options) describe.
 number, a path of the build machine in a module, a Linux wheel without a manylinux or musllinux tag, for Windows a library that
 does not come with Python or the system, and modules that are not linked as the next section describes. On Linux that is
 code on a page that also holds headers or sections that are not code, a segment that is writable and executable, RELRO that
-does not end on a page boundary, symbols that are bound lazily, relocations in the code, an executable stack, segments that are
-not aligned to 64 KiB on 64-bit Arm, and a processor whose page size it does not know; on macOS, local symbols. A Rust module
+does not end on a page boundary, symbols that are bound lazily, relocations in the code, an executable stack or none marked as not executable, segments that are
+not aligned to 64 KiB on Arm, and a processor whose page size it does not know; on macOS, local symbols. A Rust module
 must also have the tables through which a panic unwinds, without which the panic would end the process instead of becoming
 `SystemError`: `.eh_frame` and `PT_GNU_EH_FRAME` on Linux (`.ARM.exidx` and `PT_ARM_EXIDX` on 32-bit Arm), `__unwind_info` or
 `__eh_frame` on macOS, `.pdata` on Windows. That a panic does unwind is shown by the tests, not by this check. The tests check
@@ -258,20 +258,20 @@ the same of the modules they use (`tests/test_sizes.py`).
 | Semantics | `-std=c11 -fno-strict-aliasing` | panics unwind, and become a `SystemError` |
 | Visible names | only the init function (`-fvisibility=hidden`) | only the init function |
 | Debug information | none (`-g0`); on Linux no symbol table, on macOS no local symbols | none, stripped |
-| Linux linker | GNU ld with `-z relro -z now -z separate-code`, pages as below | the same options, from `rust/build.py`; on 64-bit Arm the small build links with the lld that comes with Rust |
+| Linux linker | GNU ld with `-z relro -z now -z separate-code`, pages as below | the same options, from `rust/build.py`; on x86-64 with glibc rustc links with the lld that comes with Rust, and so does the small build on 64-bit Arm |
 
 **How the modules are laid out on Linux.** Code is on pages of its own (`-z separate-code`), so that no other bytes of a module
 can be executed. After loading, the dynamic loader makes the relocated pointers read-only (`-z relro -z now`); it can only do that
 for whole pages, so this part ends on a page boundary. Both hold for the largest pages of the processor: 64 KiB on 64-bit Arm,
-where some systems use them (`-z max-page-size=65536 -z common-page-size=65536`), and 4 KiB on x86-64 and 32-bit x86 and Arm;
-on other processors the linker's default stays. The alignment costs bytes in the file, not memory: up to a page before and
+where some systems use them (`-z max-page-size=65536 -z common-page-size=65536`), and on 32-bit Arm, whose programs can run under
+the same kernels; 4 KiB on x86-64 and 32-bit x86. On other processors the linker's default stays. The alignment costs bytes in the file, not memory: up to a page before and
 after the code. GNU ld adds up to another page of zeros to end RELRO on a page
 boundary; lld does that with padding in memory only, so on 64-bit Arm the small build links the Rust module with the lld that
-comes with Rust. On processors with 4 KiB pages that saves little, and on Alpine for x86-64 that lld cannot read the startup files,
-whose debug information is compressed. The C module stays with GNU ld, because lld cannot read the objects of GCC's link-time
-optimization. On 64-bit Arm this padding
-is about 110 KB of the C module and 30 KB of the Rust module, all zeros, which take almost no space in the compressed wheel. On
-x86-64, lld fills the gap after the code with breakpoint instructions instead.
+comes with Rust. On processors with 4 KiB pages that saves little; rustc uses that lld anyway on x86-64 with glibc, while on
+Alpine for x86-64 it cannot read the startup files and `libgcc_eh.a`, whose debug information is compressed, so GNU ld links
+there. The C module stays with GNU ld, because lld cannot read the objects of GCC's link-time optimization. On 64-bit Arm this
+padding is 110 to 130 KB of the C module and 30 to 70 KB of the Rust module, all zeros, which take almost no space in the
+compressed wheel. On x86-64, lld fills the gap after the code with breakpoint instructions instead.
 
 To the C options, setuptools adds those that Python itself was compiled with, and `CFLAGS`. On Windows `setup.py` replaces them: the
 options there have the form that clang-cl takes. `_braced` checks for SSE4.2 and POPCNT at import, before the Rust module is loaded, and raises `ImportError`

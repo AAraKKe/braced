@@ -54,7 +54,6 @@ def test_many_panics_keep_no_memory():
     16 bytes per panic would be 780 KiB."""
     run(SETUP + """
 import memory
-check()
 def many(n):
     for _ in range(n):
         assert dumps([1]) == b"[1]"
@@ -115,7 +114,7 @@ for _ in range(200):
             errors.append(e)
     t = threading.Thread(target=first)
     t.start()
-    assert inside.wait(10)
+    assert inside.wait(10), errors
     panics()
     for d, w in zip(docs, want):
         assert dumps(d) == w

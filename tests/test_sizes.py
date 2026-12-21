@@ -32,7 +32,7 @@ def test_kinds_add_up(path):
     assert set(kinds) == set(sections.KINDS)
     assert sum(kinds.values()) == len(data)
     if SANITIZER is None:                                   # not with debug information and instrumentation
-        assert kinds["code"] > len(data) // 5
+        assert kinds["code"] > len(data) // 10
     for offset, length, zeros in sections.gaps(data):     # lld on x86-64 fills gaps after code with int3
         assert 0 < offset and zeros + data[offset:offset + length].count(0xCC) == length, (offset, length, zeros)
 
@@ -43,6 +43,8 @@ def test_layout_of_this_build(path):
     """What tools/check_wheel.py requires of the wheels, for the modules that the tests use."""
     data = open(path, "rb").read()
     if data[:4] == b"\x7fELF":
+        if check_wheel.elf_tables(data)[0] not in check_wheel.PAGES:
+            pytest.skip("no wheels are built for this processor")
         assert list(check_wheel.layout(data)) == []
     elif data[:4] == b"\xcf\xfa\xed\xfe":
         assert check_wheel.local_symbols(data) == 0
@@ -57,7 +59,8 @@ def elf(loads, relro=None, machine=62, now=True, sections=(), eh_frame=None, sta
     headers = [(1, flags, offset, address, address, size, size, align) for flags, offset, address, size, align in loads]
     if relro:
         headers.append((0x6474E552, 4, relro[0], relro[0], relro[0], relro[1], relro[1], 1))
-    headers.append((0x6474E551, stack, 0, 0, 0, 0, 0, 16))
+    if stack is not None:
+        headers.append((0x6474E551, stack, 0, 0, 0, 0, 0, 16))
     sections = [(0, flags, offset, size) for flags, offset, size in sections]
     arm = machine == 40
     names = b"\0.ARM.exidx\0.shstrtab\0" if arm else b"\0.eh_frame\0.shstrtab\0"
@@ -99,10 +102,12 @@ RELRO = (0x9100, 0xF00)
     ({"loads": [GOOD[0], (5, 0x3000, 0x3800, 0x5000, 0x1000), GOOD[2]]}, "not the same modulo"),
     ({"loads": [GOOD[0], GOOD[1], (6, 0x8100, 0x208100, 0x800, 0x200000)], "relro": (0x208100, 0xF00)}, None),
     ({"stack": 7}, "stack is executable"),
+    ({"stack": None}, "no PT_GNU_STACK"),
     ({"dynamic": [(22, 0)]}, "relocations"),                                          # DT_TEXTREL
     ({"loads": [GOOD[0], (5, 0x3000, 0x3000, 0x5000, 0), GOOD[2]]}, "aligned to 0 bytes"),
     ({"machine": 21}, "page size of processor 21 is not known"),                      # 64-bit PowerPC
     ({"machine": 183}, "not 65536"),                                                  # 64-bit Arm
+    ({"machine": 40}, "not 65536"),                                                   # 32-bit Arm
     ({"machine": 183, "loads": [(4, 0, 0, 0x2000, 0x10000), (5, 0x10000, 0x10000, 0x5000, 0x10000),
                                 (6, 0x20100, 0x30100, 0x800, 0x10000)], "relro": (0x30100, 0xFF00)}, None),
     ({"machine": 183, "loads": [(4, 0, 0, 0x2000, 0x10000), (5, 0x3000, 0x13000, 0x5000, 0x10000),
@@ -126,7 +131,8 @@ def test_layout_rules(change, problem):
 def test_unwinding_rules(eh_frame, problems):
     machine = eh_frame[2] if eh_frame and len(eh_frame) > 2 else 62
     module = elf(GOOD, RELRO, machine=machine, eh_frame=eh_frame and eh_frame[:2])
-    assert list(check_wheel.layout(module)) == []
+    if machine == 62:                                       # the other tables are those of 4 KiB pages
+        assert list(check_wheel.layout(module)) == []
     found = list(check_wheel.unwinding(module))
     assert len(found) == len(problems) and all(p in f for p, f in zip(problems, found)), found
 

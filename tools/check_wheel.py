@@ -66,9 +66,9 @@ def elf_tables(elf):
     return machine, headers, sections, dynamic
 
 
-# The largest page size of each processor that wheels are built for: x86-64, x86, 32-bit Arm, 64-bit Arm
-# (whose kernels may use 64 KiB pages). rust/build.py links for the same.
-PAGES = {62: 4096, 3: 4096, 40: 4096, 183: 65536}
+# The largest page size of each processor that wheels are built for: x86-64, x86, and 64 KiB for 32-bit and
+# 64-bit Arm, as kernels for 64-bit Arm may use pages of 16 or 64 KiB. rust/build.py links for the same.
+PAGES = {62: 4096, 3: 4096, 40: 65536, 183: 65536}
 
 
 def layout(elf):
@@ -98,8 +98,9 @@ def layout(elf):
         yield "no RELRO"
     elif relro[0] % page:
         yield f"RELRO ends at {relro[0]:#x}, within a page of {page:#x} bytes, whose rest stays writable"
-    if any(kind == 0x6474E551 and flags & 1 for kind, flags, *_ in headers):     # PT_GNU_STACK
-        yield "the stack is executable"
+    stack = [flags for kind, flags, *_ in headers if kind == 0x6474E551]            # PT_GNU_STACK
+    if not stack or stack[0] & 1:
+        yield "the stack is executable" if stack else "no PT_GNU_STACK, so the stack may be executable"
     tags = dict(dynamic)
     if 22 in tags or tags.get(30, 0) & 4:                           # DT_TEXTREL, DF_TEXTREL
         yield "the code has relocations, so it is writable while they are applied"
