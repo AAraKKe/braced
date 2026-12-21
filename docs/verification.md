@@ -62,10 +62,14 @@ In [`tests/`](../tests); those about hostile input and objects in [`tests/securi
   second implementation of `dumps` in C ([`csrc/dumps`](../csrc/dumps)) that exists for this purpose.
 - **Crashes.** A case that may end the interpreter runs in a process of its own, so a crash is a failed test.
 - **Panics.** [`test_dumps_panic.py`](../tests/security/test_dumps_panic.py) makes the Rust module panic
-  [on purpose](security.md#writes-beyond-the-output-buffer-111186-120505-120506), in each wheel that CI tests. The panic must
-  become `SystemError`, 50,000 of them must not keep memory, and `dumps` must still work: in other threads between the panics
-  and while one of them waits in `default`, when the panic happens inside `default`, and when Python's allocators fail. A panic
-  that does not unwind would end the process.
+  [on purpose](security.md#writes-beyond-the-output-buffer-111186-120505-120506), in each wheel that CI tests. The
+  panic must become `SystemError`, 50,000 of them must not keep memory, and `dumps` must still work: in other threads
+  between the panics and while one of them waits in `default`, when the panic happens inside `default`, and when
+  Python's allocators fail. Every allocation of the panic itself fails in turn, too, through `malloc`, with the outcomes
+  described in [Limits](security.md#limits): for a panic with a fixed message and for one through a bounds check, whose
+  message is written first. So does every allocation of a new thread from a request of the Rust module on, outside a
+  panic, where the module's allocator must not touch the thread's local storage. A panic that does not unwind would end
+  the process.
 - **Variants.** Some tests compile the C module again: with one cache slot for all strings, without SIMD, without fast objects,
   and with structures that differ from CPython's on purpose, which the self-test at import has to notice.
 - **Failing allocations.** [`fuzz/alloc_failures.c`](../fuzz/alloc_failures.c) makes CPython's allocators fail at the first,
@@ -73,7 +77,7 @@ In [`tests/`](../tests); those about hostile input and objects in [`tests/securi
   `malloc`, `calloc` and `realloc`, from which the Rust standard library and the C library get their memory, too: in ordinary
   calls, in the first call of a process and of a thread, and during the import. It has to be loaded before everything else,
   so it does not run on Windows or together with a sanitizer. It has no documents with NumPy objects. What the system
-  allocates without these functions is not part of that, and neither are the messages of a Rust panic.
+  allocates without these functions is not part of that.
 
 - **Floating-point modes.** `loads` and `dumps` run with the processor set to round up, down and toward zero, and to treat
   subnormal numbers as zero ([`modes.py`](../tests/modes.py)). The results must be those of the usual mode, and the mode must be the

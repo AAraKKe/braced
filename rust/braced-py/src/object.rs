@@ -931,9 +931,9 @@ impl<'a> Args<'a> {
     pub fn positional(&self) -> usize {
         self.positional
     }
-    /// No argument, neither positional nor by keyword.
-    pub fn is_empty(&self) -> bool {
-        self.values.is_empty()
+    /// Arguments, positional and by keyword.
+    pub fn len(&self) -> usize {
+        self.values.len()
     }
     #[inline(always)]
     pub fn get<'q>(&'q self, _gil: &'q Gil, i: usize) -> Option<Ref<'q, Any>> {

@@ -25,9 +25,15 @@ impl Local {
     }
 }
 /// Panics as a bug in `dumps` would, with the output buffer taken, so that the next call finds none
-/// and allocates its own. For `_panic_for_tests`.
-pub fn panic_for_tests(known: &'static Known) -> ! {
+/// and allocates its own: with a fixed message, or through a bounds check, whose message has arguments
+/// and is written before the panic hook runs. For `_panic_for_tests`.
+pub fn panic_for_tests(known: &'static Known, bounds: bool) -> ! {
     let _taken = known.local.scratch.take();
+    if bounds {
+        let one = [0u8];
+        let i = std::hint::black_box(one.len());
+        std::hint::black_box(one[i]);
+    }
     panic!("_panic_for_tests")
 }
 pub const TOO_DEEP: &str = "maximum recursion depth exceeded in braced.dumps";

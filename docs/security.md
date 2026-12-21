@@ -54,12 +54,18 @@ for one token, and a later write is not checked.
 
 - The output code is in `braced-core`, which is compiled with `#![forbid(unsafe_code)]`. It can only write
   through slices, which carry their length.
-- Each token takes a fixed-size array from the free part of the buffer, and the buffer grows first if the rest
-  is too short. A token never depends on what an earlier one left over. If a size were computed too small, the
-  result would be a Rust panic, reported as `SystemError`, and not a write outside the buffer. The Rust module has a
-  function for the tests only, `braced._dumps_rs._panic_for_tests()`, which panics inside the same wrapper as `dumps`, so
-  that they can show on every wheel that the panic becomes `SystemError("braced.dumps: internal error")` and that `dumps`
-  keeps working.
+- Each token takes a fixed-size array from the free part of the buffer, and the buffer grows first if the rest is too
+  short. A token never depends on what an earlier one left over. If a size were computed too small, the result would be
+  a Rust panic, reported as `SystemError`, and not a write outside the buffer. The Rust module has a function for the
+  tests only, `braced._dumps_rs._panic_for_tests()`, which panics inside the same wrapper as `dumps`, so that they can
+  show on every wheel that the panic becomes `SystemError` and that `dumps` keeps working. The message is "braced.dumps:
+  internal error at" and the place of the panic, such as `rust/braced-py/src/dumps.rs:37`: a path in the repository or
+  in the standard library (at most its last 96 bytes), and a line, and nothing of the data. This holds when memory runs
+  out, too: the module's allocator keeps a reserve of 8 KiB for the allocations of a panic
+  ([`reserve.rs`](../rust/braced-py/src/reserve.rs)), with one exception under [Limits](#limits). It knows that a panic
+  has begun from the standard library, which counts panics before it writes the message and allocates anything else. A
+  unit test of the Rust code shows that on every system, with the Rust the wheels are built with and with 1.89; the
+  tests in which allocations fail show it on Linux and macOS.
 - Closing brackets are tokens like any other. Nesting is limited to 254 levels.
 - The elements of NumPy arrays are written by the same code in the same way: each number, date or group of four bools
   asks for the space that it needs at most.
@@ -156,10 +162,10 @@ The compiler does not check the memory safety of `unsafe` Rust, so its amount an
 | `braced-core` | 3720 | 0 | 0 | forbidden by the compiler |
 | `braced-tables` | 654 | 0 | 0 | two `unsafe` attributes that place constant tables |
 | `braced-simd` | 718 | 66 | 179 | NEON and SSE instructions |
-| `braced-py` | 3608 | 140 | 551 | CPython: 79 in `object.rs`, 15 in `lib.rs`, 10 in `sys.rs`, 7 in `object/dict310.rs`, 7 in `stack.rs`; NumPy: 22 in `object/numpy.rs` |
-| Total | 8700 | 206 | 730 | |
+| `braced-py` | 3833 | 153 | 564 | CPython: 79 in `object.rs`, 19 in `lib.rs`, 10 in `sys.rs`, 7 in `object/dict310.rs`, 7 in `stack.rs`; NumPy: 22 in `object/numpy.rs`; the allocator: 9 in `reserve.rs` |
+| Total | 8925 | 219 | 743 | |
 
-There are also 32 `unsafe fn` and 6 `unsafe impl`. The numbers describe the current source; run the script for
+There are also 39 `unsafe fn` and 8 `unsafe impl`. The numbers describe the current source; run the script for
 those of another version. The invariants that the blocks rely on are listed at the top of
 [`object.rs`](../rust/braced-py/src/object.rs) and [`object/numpy.rs`](../rust/braced-py/src/object/numpy.rs).
 
@@ -170,7 +176,7 @@ those of another version. The invariants that the blocks rely on are listed at t
 | Hostile objects | callbacks, properties, enums, `tzinfo`, subclasses and finalizers that clear, shrink, grow or replace containers, raise, or call `dumps` again; each case in its own process | [`test_dumps_hostile.py`](../tests/security/test_dumps_hostile.py), [`test_dumps_rs_hostile.py`](../tests/security/test_dumps_rs_hostile.py) |
 | Hostile NumPy objects | imitations of arrays and their types, manipulated shapes and strides, arrays that are resized, replaced or freed during the call, memory maps, failing allocations | [`test_dumps_numpy_hostile.py`](../tests/security/test_dumps_numpy_hostile.py) |
 | Hostile input | truncation at every offset, every alignment to the end of the input, invalid UTF-8, deep nesting, released and changing buffers, time linear in the size (`make test-slow`) | [`test_loads_hostile.py`](../tests/security/test_loads_hostile.py) |
-| Panics | a panic in the module as shipped becomes `SystemError`, keeps no memory when it holds no references, and leaves `dumps` working, also while another thread is inside `dumps`, inside `default` and when Python's allocators fail | [`test_dumps_panic.py`](../tests/security/test_dumps_panic.py) |
+| Panics | a panic in the module as shipped becomes `SystemError`, keeps no memory when it holds no references, and leaves `dumps` working, also while another thread is inside `dumps`, inside `default`, when Python's allocators fail and when any allocation of the panic itself fails | [`test_dumps_panic.py`](../tests/security/test_dumps_panic.py) |
 | Out of memory | each allocation of a call made to fail in turn, for `dumps` also those of Rust and the C library, with a check for leaks | [`test_loads_oom.py`](../tests/security/test_loads_oom.py), [`test_dumps_oom.py`](../tests/security/test_dumps_oom.py) |
 | Directly built objects | random operations on the results of `loads`, in step with the results of Python's `json` | [`test_loads_torture.py`](../tests/test_loads_torture.py) |
 | Differential tests | random documents, compared with Python's `json` and orjson | [`tests/`](../tests) |
@@ -226,4 +232,22 @@ What is **not** guaranteed:
 - **Cached text stays in memory.** Keys and short strings from parsed documents remain in the caches until
   they are displaced or the interpreter ends. Do not count on braced to remove secrets from memory.
 - **Timing is not constant.** A cached key is parsed faster than a new one.
+- **A panic on a thread whose thread-local storage cannot be allocated.** No panic of the Rust module is known. If a
+  bug in braced made it panic, on a thread on which it has not panicked before, at the moment the system cannot allocate that
+  thread's local storage for the module, the process ends. The systems differ in when they allocate it:
+  - macOS allocates it when the thread first uses it, which is during that panic. The process ends with `SIGSEGV`.
+  - Linux with glibc on x86-64 allocates it the same way, and the dynamic linker ends the process with exit status 127
+    and the message "cannot allocate memory for thread-local data"; this was seen with glibc 2.28. With glibc 2.17 the
+    dynamic linker did not take the storage from `malloc` in a test, and the process went on; whether that allocation
+    can fail when memory runs out was not tested.
+  - Linux with glibc on 64-bit Arm made no such allocation during a panic when tested: it placed the storage when the module
+    was loaded. Where it cannot place it then, the outcome of x86-64 applies.
+  - Linux with musl allocates it when the module is loaded and when a thread starts. Every failure during a panic ended
+    as an exception. There the unwinder that is linked into the module also allocates two tables of a few kilobytes on
+    the first panic, and when that fails it searches without them; a later toolchain could change that.
+  - Windows was not tested with failing allocations. Its loader sets up the storage of a DLL when the DLL is loaded and when a
+    thread starts, so the limit is expected not to apply there.
+
+  [`test_dumps_panic.py`](../tests/security/test_dumps_panic.py) asserts the outcome at every failure point on the systems
+  where it runs, including these.
 - **Compilers and dependencies are trusted**: the C compiler, Rust and its standard library, and CPython.

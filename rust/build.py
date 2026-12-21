@@ -104,6 +104,13 @@ def build(dest, env=os.environ):
     # SSE4.2 and older, which every x86-64 CPU since 2009 has. csrc/common/module.c checks it at import.
     if (triple or target(env)).startswith("x86_64-"):
         flags.append("-Ctarget-cpu=x86-64-v2")
+    # Cargo names the files of the crates relative to rust/; SystemError names them relative to the repository.
+    crates = ("braced-core", "braced-py", "braced-simd", "braced-tables")
+    flags += [f"--remap-path-prefix={crate}=rust/{crate}" for crate in crates]
+    # Files of the standard library, without the path of this machine's toolchain.
+    sysroot = ask_rustc(env, "--print", "sysroot").strip()
+    if " " not in sysroot:
+        flags.append(f"--remap-path-prefix={sysroot}=/rust")
     # One target directory per ABI, or cargo would rebuild braced-py for every switch. The wheels set
     # BRACED_RUST_TARGET instead: they build each ABI once, and then share the standard library.
     tag = suffix.strip(".").rsplit(".", 1)[0]
@@ -116,9 +123,9 @@ def build(dest, env=os.environ):
                              "Install it with: rustup component add rust-src, or use STD=prebuilt.")
         triple = triple or target(env)
         env["RUSTC_BOOTSTRAP"] = "1"
-        # No source positions and no derived Debug output in panic messages, and unwind tables that are
-        # right at calls only, where panics come from.
-        flags += ["-Zlocation-detail=none", "-Zfmt-debug=none", "-Zuse-sync-unwind=yes"]
+        # File and line of a panic but not its column, which SystemError reports; no derived Debug output
+        # in panic messages; and unwind tables that are right at calls only, where panics come from.
+        flags += ["-Zlocation-detail=file,line", "-Zfmt-debug=none", "-Zuse-sync-unwind=yes"]
         args = ["--config", str(ROOT / "rust" / "small.toml"), "--target", triple, *args]
     elif triple and "--target" not in args:
         args += ["--target", triple]

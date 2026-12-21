@@ -5,7 +5,11 @@ of a real bug would unwind, whatever compiler options and linker built the modul
 child process: a panic that does not unwind aborts it. Same runner as test_dumps_hostile."""
 
 import os
+import platform
+import signal
+import subprocess
 import sys
+import sysconfig
 
 import pytest
 
@@ -17,17 +21,32 @@ from test_loads_common import SANITIZER
 pytestmark = pytest.mark.skipif(braced.dumps.__module__ != "braced._dumps_rs", reason="Rust dumps not in use")
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+PACKAGE = os.path.dirname(os.path.dirname(braced.__file__))   # the braced under test, installed or in src/
 
-SETUP = """
+
+def message(code):
+    """The message of the SystemError of a panic at the line of rust/braced-py/src/dumps.rs that holds `code`:
+    the file as the repository names it, not as the machine that built the module did, and the line."""
+    name = "rust/braced-py/src/dumps.rs"
+    with open(os.path.join(ROOT, *name.split("/")), encoding="utf-8") as f:
+        lines = [n for n, text in enumerate(f, 1) if code in text]
+    assert len(lines) == 1, (code, lines)
+    return f"braced.dumps: internal error at {name}:{lines[0]}"
+
+
+MESSAGE = message('panic!("_panic_for_tests")')   # a fixed message
+BOUNDS = message("black_box(one[i])")              # a bounds check of `core`, whose message has arguments
+
+SETUP = f"""
 import json
 from braced._dumps_rs import _panic_for_tests as probe
-MESSAGE = "braced.dumps: internal error"
-def panics():
-    e = raises(SystemError, probe)
-    assert str(e) == MESSAGE and e.__cause__ is None, repr(e)
+MESSAGE, BOUNDS = {MESSAGE!r}, {BOUNDS!r}
+def panics(bounds=False):
+    e = raises(SystemError, probe, *((0,) if bounds else ()))
+    assert str(e) == (BOUNDS if bounds else MESSAGE) and e.__cause__ is None, repr(e)
 def documents():  # small, and larger than what is kept between calls
-    yield [1, "a", None, 1.5, {"b": [True]}]
-    yield {str(i): ["x" * 100, i, i / 7] for i in range(20000)}
+    yield [1, "a", None, 1.5, {{"b": [True]}}]
+    yield {{str(i): ["x" * 100, i, i / 7] for i in range(20000)}}
     yield ["\\u65e5\\U0001f680" * 1000] * 300
 def check():
     for doc in documents():
@@ -40,12 +59,13 @@ def test_panic_becomes_system_error():
     run(SETUP + """
 panics()
 check()
-panics()
+panics(bounds=True)
 check()
+panics()
 assert "_panic_for_tests" not in dir(braced)
-for args, kwargs in (((1,), {}), ((), {"x": 1})):
+for args, kwargs in (((1, 2), {}), ((), {"x": 1}), ((1,), {"x": 1})):
     e = raises(TypeError, probe, *args, **kwargs)
-    assert str(e) == "_panic_for_tests() takes no arguments"
+    assert str(e) == "_panic_for_tests() takes at most one positional argument"
 """)
 
 
@@ -171,3 +191,195 @@ for k in range(50):
     if failures == 0: break
 check()
 """ % library)
+
+
+FAILING = r"""
+import ctypes, sys, threading
+lib = ctypes.PyDLL(sys.argv[1])
+lib.oom_call.restype = ctypes.py_object
+lib.oom_call.argtypes = [ctypes.py_object, ctypes.py_object, ctypes.py_object, ctypes.c_long, ctypes.c_int]
+lib.oom_failed_size.restype = ctypes.c_size_t
+from braced import dumps
+from braced._dumps_rs import _panic_for_tests as probe
+mode, k, once, MESSAGE = sys.argv[2], int(sys.argv[3]), int(sys.argv[4]), sys.argv[5]
+args = (0,) if sys.argv[6] == "bounds" else ()
+assert dumps([1]) == b"[1]"
+if mode == "later":
+    try: probe()
+    except SystemError: pass
+out = []
+def call(): out.append((*lib.oom_call(probe, args, {}, k, once), lib.oom_failed_size()))
+if mode == "thread":
+    t = threading.Thread(target=call)
+    t.start()
+    t.join()
+else:
+    call()
+result, exc, failures, size = out[0]
+assert result is None and type(exc) in (SystemError, MemoryError), repr(exc)
+assert type(exc) is MemoryError or str(exc) == MESSAGE, repr(exc)
+del exc
+assert dumps([1, "a"]) == b'[1,"a"]'
+try: probe(*args)
+except SystemError as e: assert str(e) == MESSAGE
+print(type(out[0][1]).__name__, failures, size)
+"""
+
+LIBC, LIBC_VERSION = platform.libc_ver()
+GLIBC = LIBC == "glibc"
+MUSL = sys.platform == "linux" and "-musl" in sysconfig.get_config_var("EXT_SUFFIX")
+
+
+def limit(mode, k):
+    """How the process ends at this failure point, if it is the limit that docs/security.md describes: the
+    first allocation of a thread's first panic is that of the module's thread-local storage on systems that
+    allocate it when it is first used. "glibc": it does so with malloc, which was seen with glibc 2.28 on
+    x86-64 and is expected of later versions. "glibc, perhaps": it may, or not: on 64-bit Arm glibc placed the storage at load, and
+    glibc 2.17 on x86-64 did not take it from malloc."""
+    if k or mode == "later":
+        return None
+    if sys.platform == "darwin":
+        return "dyld"
+    if GLIBC:
+        new = tuple(map(int, LIBC_VERSION.split(".")[:2])) >= (2, 28)
+        return "glibc" if platform.machine() == "x86_64" and new else "glibc, perhaps"
+    return None
+
+
+def no_core():
+    import resource
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="malloc cannot be replaced from outside")
+@pytest.mark.skipif(bool(SANITIZER), reason="the sanitizer has replaced malloc")
+@pytest.mark.parametrize("panic", ("fixed", "bounds"))
+@pytest.mark.parametrize("mode", ("first", "later", "thread"))
+def test_malloc_failures_in_a_panic(mode, panic, tmp_path):
+    """Every allocation of a panic fails in turn, those of the standard library, of the unwinder and of
+    Python alike, alone or with all after it. The panic becomes SystemError or MemoryError, and the
+    module keeps working. "first" is the first panic of the main thread, "later" one after it, and
+    "thread" the first of a new thread. A panic through a bounds check allocates the text of its message
+    first, which shows that the module's allocator knows that a panic has begun before then. The one
+    exception is asserted, too, so that it cannot widen or go away unnoticed; see `limit`."""
+    library = needs.library(os.path.join(ROOT, "fuzz", "alloc_failures.c"), tmp_path, "-DFAIL_MALLOC")
+    env = dict(os.environ, PYTHONMALLOC="malloc", **needs.preload(library))
+    env["PYTHONPATH"] = PACKAGE
+    unwinder = False
+    for once in (1, 0):
+        seen = []
+        for k in range(100):
+            want = BOUNDS if panic == "bounds" else MESSAGE
+            p = subprocess.run([sys.executable, "-c", FAILING, library, mode, str(k), str(once), want, panic], env=env,
+                               capture_output=True, text=True, timeout=120, preexec_fn=no_core)
+            detail = f"k={k} once={once}: exit status {p.returncode}\n{p.stdout[-2000:]}\n{p.stderr[-4000:]}"
+            end = limit(mode, k)
+            if end == "dyld":
+                assert p.returncode in (-signal.SIGSEGV, signal.SIGSEGV), detail
+                continue
+            if end and end.startswith("glibc") and (p.returncode or end == "glibc"):
+                assert p.returncode == 127, detail
+                assert "cannot allocate memory for thread-local data" in p.stderr, detail
+                continue
+            assert p.returncode == 0, detail
+            name, failures, size = p.stdout.split()
+            seen.append(name)
+            if int(failures) == 0:
+                assert name == "SystemError", detail
+                break
+            # Requests larger than a block of the module's reserve come from the C unwinder, not from Rust.
+            unwinder |= name == "SystemError" and int(size) > 1024
+        else:
+            raise AssertionError("never ran out of failure points")
+        if mode == "later" and once:
+            # The payload and the exception object, which the reserve serves when malloc fails.
+            assert seen[:2] == ["SystemError", "SystemError"], seen
+    if MUSL and mode == "first":
+        # libgcc's unwinder sorts the frame table on its first use, and searches it unsorted if that fails.
+        assert unwinder, "no allocation of the unwinder failed"
+
+
+OUTSIDE = r"""
+import ctypes, sys, threading
+lib = ctypes.PyDLL(sys.argv[1])
+lib.oom_call.restype = ctypes.py_object
+lib.oom_call.argtypes = [ctypes.py_object, ctypes.py_object, ctypes.py_object, ctypes.c_long, ctypes.c_int]
+from braced import dumps, OPT_INDENT_2, OPT_SORT_KEYS
+from braced._dumps_rs import _panic_for_tests as probe
+doc = {"b": [1, {"d": 2, "c": 3}], "a": "x"}
+want = dumps(doc, option=OPT_INDENT_2 | OPT_SORT_KEYS)
+if sys.argv[2] == "after":  # the count of panics is back at zero
+    try: probe()
+    except SystemError: pass
+for k in range(1000):
+    print(k, flush=True)
+    out = []
+    t = threading.Thread(target=lambda: out.append(lib.oom_call(dumps, (doc,), {"option": OPT_INDENT_2 | OPT_SORT_KEYS}, k, 0)))
+    t.start()
+    t.join()
+    result, exc, failures = out[0]
+    assert (result == want) if exc is None else type(exc) is MemoryError, repr(exc)
+    del exc
+    if failures == 0: break
+else: raise AssertionError("never ran out of failure points")
+assert k > 0, "no allocation failed: malloc is not replaced"
+assert dumps(doc, option=OPT_INDENT_2 | OPT_SORT_KEYS) == want
+print("done")
+"""
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="malloc cannot be replaced from outside")
+@pytest.mark.skipif(bool(SANITIZER), reason="the sanitizer has replaced malloc")
+@pytest.mark.parametrize("before", ("none", "after"))
+def test_malloc_failures_outside_a_panic(before, tmp_path):
+    """The module's allocator asks whether the thread panics when malloc refuses a small request, so it must
+    ask without touching the thread's storage, which some systems allocate on first use and end the process
+    if they cannot. Here a new thread, whose storage is not there yet, sorts the keys of a small dict, which
+    makes small requests of Rust, while every allocation fails from the k-th on, for every k: one of them is
+    the first request of Rust. "after": a panic has been caught before, in another thread."""
+    library = needs.library(os.path.join(ROOT, "fuzz", "alloc_failures.c"), tmp_path, "-DFAIL_MALLOC")
+    env = dict(os.environ, PYTHONMALLOC="malloc", **needs.preload(library))
+    env["PYTHONPATH"] = PACKAGE
+    p = subprocess.run([sys.executable, "-c", OUTSIDE, library, before], env=env, capture_output=True, text=True,
+                       timeout=300, preexec_fn=no_core)
+    assert p.returncode == 0 and p.stdout.endswith("done\n"), \
+        f"exit status {p.returncode} after {p.stdout[-200:]}\n{p.stderr[-4000:]}"
+
+
+MANY = r"""
+import ctypes, sys
+lib = ctypes.PyDLL(sys.argv[1])
+lib.oom_call.restype = ctypes.py_object
+lib.oom_call.argtypes = [ctypes.py_object, ctypes.py_object, ctypes.py_object, ctypes.c_long, ctypes.c_int]
+from braced import dumps
+from braced._dumps_rs import _panic_for_tests as probe
+try: probe()
+except SystemError: pass
+seen = set()
+for _ in range(300):
+    for k in range(12):
+        for once in (1, 0):
+            for args in ((), (0,)):
+                result, exc, failures = lib.oom_call(probe, args, {}, k, once)
+                assert result is None and type(exc) in (SystemError, MemoryError), repr(exc)
+                seen.add(type(exc).__name__)
+                del exc
+assert seen == {"SystemError", "MemoryError"}, seen
+assert dumps([1, "a"]) == b'[1,"a"]'
+try: probe(0)
+except SystemError: print("done")
+"""
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="malloc cannot be replaced from outside")
+@pytest.mark.skipif(bool(SANITIZER), reason="the sanitizer has replaced malloc")
+def test_many_panics_without_memory(tmp_path):
+    """Thousands of panics in one process while malloc fails, each from one of the first failure points on:
+    each gives back the blocks of the reserve that it took, or after a few the reserve would be empty and a
+    panic would end the process."""
+    library = needs.library(os.path.join(ROOT, "fuzz", "alloc_failures.c"), tmp_path, "-DFAIL_MALLOC")
+    env = dict(os.environ, PYTHONMALLOC="malloc", **needs.preload(library))
+    env["PYTHONPATH"] = PACKAGE
+    p = subprocess.run([sys.executable, "-c", MANY, library], env=env, capture_output=True, text=True,
+                       timeout=300, preexec_fn=no_core)
+    assert p.returncode == 0 and p.stdout.endswith("done\n"), f"exit status {p.returncode}\n{p.stderr[-4000:]}"
