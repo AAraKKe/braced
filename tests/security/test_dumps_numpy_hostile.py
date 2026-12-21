@@ -242,35 +242,45 @@ for _ in range(50):
 """,
     "data_type_replaced_by_the_collector": """
 # Reading the units of a datetime64 runs NumPy's code, and the garbage collector may run in it.
+# When a collection finds a cycle depends on the collector: the one of CPython 3.14.0 to 3.14.4 finds it inside `dump`
+# far less often, and sometimes rounds later, when several are found at once. So the loop runs until enough changes
+# happened inside `dump` and gave several outcomes, and the output may show any type the array had during the call.
 units = ["M8[%d%s]" % (n, u) for n in (1, 2, 25) for u in ("s", "ms", "ns", "ps")] + ["i8", "f8", "u8"]
 class Cycle:
     def __init__(self, f): self.me, self.f = self, f
     def __del__(self): self.f()
 warnings.simplefilter("ignore")
 old = gc.get_threshold()
-results, changed = set(), 0
+results, inside, during = set(), 0, None
 def texts(dtype):  # what the elements can be written as with this data type
     a = np.array([1, 2, 3], "i8").view(dtype)
     try: return dump([a, None])
     except JSONEncodeError as e: return str(e)
 before = texts("M8[25s]")
-for i in range(3000):
+for i in range(30000):
+    if i >= 3000 and inside >= 300 and len(results) > 3:
+        break
     a = np.array([1, 2, 3]).astype("M8[25s]")
-    def change():
+    def change():  # the array of this round, also from the cycle of an earlier round
+        global inside
         try: a.dtype = np.dtype(units[i % len(units)])
-        except Exception: pass
+        except Exception: return
+        if during is not None:
+            inside += 1
+            during.append(a.dtype)
     Cycle(change)
     gc.set_threshold(1 + i % 7)
+    during, start = [], a.dtype
     try: out = dump([a, X()], default=lambda o: None)
     except JSONEncodeError as e: out = str(e)
-    finally: gc.set_threshold(*old)
-    after = texts(a.dtype)
-    # DTYPE: the type changed between its units and the elements
-    assert out in (before, after, DTYPE), (out, a.dtype)
+    finally:
+        types, during = during, None
+        gc.set_threshold(*old)
+    # the type at the start or at any change during the call; DTYPE: it changed between its units and the elements
+    assert out in {DTYPE, *map(texts, [start, *types])}, (out, start, types)
     results.add(out)
-    changed += after != before
 assert before == b'[["1970-01-01T00:00:25","1970-01-01T00:00:50","1970-01-01T00:01:15"],null]'
-assert before in results and len(results) > 3 and changed > 1000, (results, changed)
+assert inside >= 300 and before in results and len(results) > 3, (results, inside)
 """,
     "writers": """
 # NumPy writes without the GIL. The output has some value for each element.
