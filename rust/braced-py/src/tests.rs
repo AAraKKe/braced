@@ -784,6 +784,67 @@ fn owed_references() {
     }
 }
 
+/// Before 3.12 a failing `Py_EnterRecursiveCall` can run Python code, so every container that is open then holds a
+/// reference of `dumps`, whether the call fails at the limit or only near it, and at each 16-level boundary.
+#[test]
+fn recursion_limit_with_owed_references() {
+    if cfg!(py312) {
+        return;
+    }
+    let _s = Session::new();
+    unsafe {
+        let limit = 200;
+        set_recursion_limit(limit);
+        let ran = Rc::new(Cell::new(0));
+        for containers in [15, 16, 17, 31, 32, 33, 47, 48, 49] {
+            // levels left before the call fails: around the limit, and around the margin of 64
+            for left in [0, 1, 2, 3, 63, 64, 65, 66] {
+                let start = limit - left;
+                let mut open = Vec::new();
+                let mut o = list(&[int(1), str("gone")]);
+                open.push(o);
+                for i in 1..containers {
+                    let after = str(&format!("after {i}"));
+                    o = if i % 2 == 0 { dict(&[(str("k"), o), (str("l"), after)]) } else { list(&[o, after]) };
+                    open.push(o);
+                }
+                open.reverse(); // from the root
+                // the call that fails, if any, enters container 16 * calls - 1
+                let calls = containers / 16;
+                let fails = calls > left as usize;
+                let seen = ran.clone();
+                let chain = open.clone();
+                ON_RECURSION_ERROR.with_borrow_mut(|f| {
+                    *f = Some(Rc::new(move || {
+                        seen.set(seen.get() + 1);
+                        let failing = 16 * (left as usize + 1) - 1;
+                        for &c in &chain[1..failing] {
+                            assert_eq!((*c).refcnt, 2, "an open container without a reference of its own");
+                        }
+                        // from the outside in: each open one loses the reference that its parent had, and those
+                        // below them go away
+                        for &c in &chain[..failing] {
+                            if (*c).ty == &raw mut PyDict_Type { dict_set(c, &[]) } else { list_clear(c) }
+                        }
+                    }))
+                });
+                set_recursion_depth(start);
+                let before = ran.get();
+                match dumps(o, None, 0) {
+                    Ok(s) => assert!(!fails && s.contains("[1,\"gone\"]"), "{containers} {left} {s}"),
+                    Err(e) => assert!(fails && e.contains("maximum recursion depth exceeded"), "{containers} {left} {e}"),
+                }
+                assert_eq!(ran.get() - before, fails as i32, "{containers} {left}");
+                assert_eq!(recursion_depth(), start);
+                ON_RECURSION_ERROR.with_borrow_mut(|f| *f = None);
+                Py_DecRef(open[0]);
+            }
+        }
+        set_recursion_depth(0);
+        set_recursion_limit(1000);
+    }
+}
+
 #[test]
 fn cache_utf8() {
     let _s = Session::new();

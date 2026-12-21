@@ -1,6 +1,6 @@
 //! Declarations of the CPython functions and objects used. build.rs translates the `extern` block
 //! to C and has the compiler compare it with `Python.h`; keep to one item per line.
-use crate::layout::{ModuleDef, Object, Type};
+use crate::layout::{ModuleDef, Object, ThreadState, Type};
 use core::ffi::{c_char, c_int, c_void};
 use core::ptr::null_mut;
 
@@ -52,6 +52,10 @@ unsafe extern "C" {
     pub fn PyImport_GetModule(name: Ptr) -> Ptr;
     pub fn Py_EnterRecursiveCall(what: *const c_char) -> c_int;
     pub fn Py_LeaveRecursiveCall();
+    #[cfg(not(py312))]
+    pub fn PyThreadState_Get() -> *mut ThreadState;
+    #[cfg(not(py312))]
+    pub fn Py_GetRecursionLimit() -> c_int;
     pub fn PyBytes_FromStringAndSize(p: *const c_char, n: isize) -> Ptr;
     pub fn PyBytes_AsString(o: Ptr) -> *mut c_char;
     pub fn _PyBytes_Resize(o: *mut Ptr, n: isize) -> c_int;

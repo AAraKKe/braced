@@ -896,6 +896,98 @@ for size in (0, 256, 1024):
 work(nest(lambda d: [d], 250), 0)                   # and on the main thread
 assert len(reached) == 22
 """,
+    "the_collector_runs_while_the_recursion_check_fails": """
+# Before 3.12 the exception of a failed recursion check is made at once, and making it can start the garbage collector.
+# Its callbacks, and the finalizers they cause, take the containers that are open away from their parents. Each of
+# these holds an object that records when it dies. Inside the callback only the container that the failed check was
+# for and those in it may die: the containers above it are open, and dumps has a reference to each.
+# The document comes from `default`, which arms the callback, so that nothing before can start it. The call is made
+# while another exception is handled: then the new one is made at once, not when it is next looked at.
+import gc, re
+class Canary(int):      # written without Python code
+    def __del__(self): deaths.append((inside[0], int(self)))
+class Unlinks:
+    def __del__(self): unlink()
+def build(n):
+    inner = [1, Canary(n - 1)]
+    path = [inner]
+    for i in range(1, n):
+        inner = [inner, Canary(n - 1 - i)] if i % 2 else {"k": inner, "c": Canary(n - 1 - i)}
+        path.append(inner)
+    path.reverse()      # from the root
+    return path
+def unlink():
+    held = path[:]; path.clear()
+    for c in held:
+        if isinstance(c, list): c[0] = None
+        else: c["k"] = None
+    while held: held.pop(0)     # the last reference from outside, from the root inwards
+def callback(phase, info):
+    # Only the first collection after `default` returned; later ones may come after dumps has let go of everything.
+    if phase != "start" or not armed or not path or sys.getrefcount(path[0]) < 3: return   # dumps holds the root
+    how = armed.pop()
+    inside[0] = True
+    try:
+        if how == "callback": unlink()
+        else: box.clear()       # the finalizer of the object in it does it
+    finally: inside[0] = False
+deaths, inside, armed, path, box, junk = [], [False], [], [], [], []
+gc.callbacks.append(callback)
+fired = {}
+def attempt(n, how, limit, from_default):
+    global path
+    path = build(n); root = [path[0]]
+    del deaths[:]; box[:] = [Unlinks()]; mode = [how]
+    old = sys.getrecursionlimit()
+    def default(o):
+        if from_default:
+            try: sys.setrecursionlimit(limit)
+            except RecursionError: pass
+        r = root.pop()
+        # Objects that the collector counts, and stay: the first one made after this starts a collection.
+        junk[:] = [[] for _ in range(50)]
+        gc.set_threshold(1)
+        armed[:] = mode     # nothing after this can fail its own recursion check
+        return r
+    if not from_default:
+        try: sys.setrecursionlimit(limit)
+        except RecursionError: return "too low"
+    try:
+        try: raise LookupError
+        except LookupError:
+            gc.set_threshold(10**6)
+            out = dumps([X()], default=default)
+            armed[:] = []
+        assert len(re.findall(rb"\\d+", out)) == n + 1 and json.loads(out), out
+        result = "ok"
+    except (RecursionError, JSONEncodeError):
+        result = "failed"
+    finally:
+        armed[:] = []; gc.set_threshold(700, 10, 10); sys.setrecursionlimit(old); junk[:] = []
+    if not path: fired[result] = fired.get(result, 0) + 1
+    path = []; box[:] = []
+    # The check is made before the containers of the document with the indices 15, 31, 47 and so on (from the root,
+    # which came from `default`). Only the one it failed for and those in it may die.
+    died = sorted(i for during, i in deaths if during)
+    assert not died or died == list(range(died[0], n)) and died[0] % 16 == 15, (n, how, limit, from_default, died)
+    return result
+def tries(n, how, from_default):
+    base = 2            # the lowest limit that can be set here
+    while True:
+        try: sys.setrecursionlimit(base); break
+        except RecursionError: base += 1
+    sys.setrecursionlimit(1000)
+    return [attempt(n, how, limit, from_default) for limit in [*range(base, base + 16), 1000]]
+# Calling `default` takes a few levels, so the checks of dumps fail only in documents that need more.
+for n in (15, 16, 17, 47, 48, 49, 63, 64, 65, 79, 80, 81, 95, 96, 97, 127, 128, 129):
+    for how in ("callback", "finalizer"):
+        for from_default in (False, True):     # the limit lowered before the call, or from inside it
+            r = tries(n, how, from_default)
+            assert r[-1] == "ok", (n, how, from_default, r)
+gc.callbacks.remove(callback)
+if sys.version_info < (3, 12):
+    assert fired.get("failed", 0) > 20, fired   # the collector did run inside failed checks
+""",
     "arguments_that_go_away": """
 # functools.partial passes the contents of its tuple without references of its own.
 def forget(p): p.__setstate__((dumps, (), {}, None)); gc.collect(); return fresh()

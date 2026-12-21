@@ -59,10 +59,10 @@ in the script covers them, and the exceptions are in the last table of this sect
 | [`braced-simd/sse.rs`](../rust/braced-simd/src/sse.rs) | 33 | 1 | 0 | 0 |
 | [`braced-py/lib.rs`](../rust/braced-py/src/lib.rs) | 13 | 5 | 1 | 1 |
 | [`braced-py/object/numpy.rs`](../rust/braced-py/src/object/numpy.rs) | 21 | 3 | 0 | 0 |
-| [`braced-py/object.rs`](../rust/braced-py/src/object.rs) | 77 | 8 | 3 | 0 |
+| [`braced-py/object.rs`](../rust/braced-py/src/object.rs) | 79 | 8 | 3 | 0 |
 | [`braced-py/stack.rs`](../rust/braced-py/src/stack.rs) | 7 | 0 | 0 | 0 |
 | [`braced-py/sys.rs`](../rust/braced-py/src/sys.rs) | 9 | 6 | 0 | 0 |
-| Total | 193 | 25 | 4 | 3 |
+| Total | 195 | 25 | 4 | 3 |
 
 Files without any: [`braced-core/array.rs`](../rust/braced-core/src/array.rs), [`braced-core/decimals.rs`](../rust/braced-core/src/decimals.rs), [`braced-core/float/direct.rs`](../rust/braced-core/src/float/direct.rs), [`braced-core/float/late.rs`](../rust/braced-core/src/float/late.rs), [`braced-core/float.rs`](../rust/braced-core/src/float.rs), [`braced-core/host.rs`](../rust/braced-core/src/host.rs), [`braced-core/int.rs`](../rust/braced-core/src/int.rs), [`braced-core/lib.rs`](../rust/braced-core/src/lib.rs), [`braced-core/out.rs`](../rust/braced-core/src/out.rs), [`braced-core/string.rs`](../rust/braced-core/src/string.rs), [`braced-core/time.rs`](../rust/braced-core/src/time.rs), [`braced-core/write.rs`](../rust/braced-core/src/write.rs), [`braced-simd/portable.rs`](../rust/braced-simd/src/portable.rs), [`braced-py/dumps.rs`](../rust/braced-py/src/dumps.rs), [`braced-py/host.rs`](../rust/braced-py/src/host.rs), [`braced-py/layout.rs`](../rust/braced-py/src/layout.rs).
 
@@ -233,6 +233,8 @@ Files without any: [`braced-core/array.rs`](../rust/braced-core/src/array.rs), [
 | `Block::drop` | block | The invariant; freeing a `bytes` object runs no Python code. |
 | `Block::deref` | block | The invariant. The contents start out arbitrary, but they come from outside of Rust, so that they are some bytes. The core only reads what it has written. |
 | `Block::deref_mut` | block | As above, and nobody else has a reference. |
+| `RecursionCounter::compare` | block | Attached, so there is a thread state, which stays the same and alive while this thread is in braced. The layout of its start is checked by build.rs against the headers of this version. Nothing in between runs Python code, except a failing `Py_EnterRecursiveCall`, before which nothing is owed. |
+| `RecursionCounter::far_from_limit` | block | As in `compare`; `self` proves the layout. Neither function runs Python code. |
 | `self_check` | block | Attached. |
 | `self_check` | block | Attached; pointer and length come from a str. |
 | `self_check` | block | R2, R3. |
@@ -284,7 +286,7 @@ Files without any: [`braced-core/array.rs`](../rust/braced-core/src/array.rs), [
 | `has_attr` | `fn` | Attached thread, valid objects. |
 | `take_raised` | `fn` | Attached thread. |
 | `set_raised` | `fn` | Attached thread; `e` is an exception instance, and the caller gives away a reference to it. |
-| `(module)` | `extern` | Declares 63 functions and objects of CPython; `build.rs` has the C compiler compare them with `Python.h` |
+| `(module)` | `extern` | Declares 65 functions and objects of CPython; `build.rs` has the C compiler compare them with `Python.h` |
 
 #### Functions that take the `Gil` by `&mut` and do not call `settle` first
 
@@ -411,18 +413,21 @@ sizes, which `layout.rs` compares with its own when it is compiled:
 | `PyMethodDef` | `ml_meth`, `ml_flags` | yes |
 | `PyModuleDef` | `m_name`, `m_methods`, `m_slots` | yes |
 | `PyModuleDef_Slot` | `value` | yes |
+| `PyThreadState` | `recursion_remaining` |  |
 
-Besides structures, these values are compared: `sizeof(void *)`, `sizeof(((PyTypeObject *)0)->tp_flags)`, `sizeof(((PyTypeObject *)0)->tp_version_tag)`, `Py_TPFLAGS_VALID_VERSION_TAG`, `Py_TPFLAGS_HEAPTYPE`, `Py_TPFLAGS_LONG_SUBCLASS`, `Py_TPFLAGS_LIST_SUBCLASS`, `Py_TPFLAGS_UNICODE_SUBCLASS`, `Py_TPFLAGS_DICT_SUBCLASS`, `_PyLong_NON_SIZE_BITS \| _PyLong_SIGN_MASK << 8`, `sizeof(digit)`, `PyLong_SHIFT`, `sizeof(((struct PyMemberDef *)0)->type)`, `sizeof(((struct PyMemberDef *)0)->flags)`, `T_OBJECT_EX`, `sizeof(long double) == sizeof(double) && LDBL_MANT_DIG == DBL_MANT_DIG`, `METH_FASTCALL \| METH_KEYWORDS`, `Py_mod_create`, `Py_mod_multiple_interpreters + (size_t)Py_MOD_MULTIPLE_INTERPRETERS_NOT_SUPPORTED`.
+Besides structures, these values are compared: `sizeof(void *)`, `sizeof(((PyTypeObject *)0)->tp_flags)`, `sizeof(((PyTypeObject *)0)->tp_version_tag)`, `Py_TPFLAGS_VALID_VERSION_TAG`, `Py_TPFLAGS_HEAPTYPE`, `Py_TPFLAGS_LONG_SUBCLASS`, `Py_TPFLAGS_LIST_SUBCLASS`, `Py_TPFLAGS_UNICODE_SUBCLASS`, `Py_TPFLAGS_DICT_SUBCLASS`, `_PyLong_NON_SIZE_BITS \| _PyLong_SIGN_MASK << 8`, `sizeof(digit)`, `PyLong_SHIFT`, `sizeof(((struct PyMemberDef *)0)->type)`, `sizeof(((struct PyMemberDef *)0)->flags)`, `T_OBJECT_EX`, `sizeof(long double) == sizeof(double) && LDBL_MANT_DIG == DBL_MANT_DIG`, `METH_FASTCALL \| METH_KEYWORDS`, `Py_mod_create`, `Py_mod_multiple_interpreters + (size_t)Py_MOD_MULTIPLE_INTERPRETERS_NOT_SUPPORTED`, `sizeof(((PyThreadState *)0)->recursion_remaining)`.
 <!-- layouts:end -->
 
-`lv_tag` is the number of digits and the sign of an `int` since Python 3.12; before, `ob_size` is compared in its place. The
-guards:
+`lv_tag` is the number of digits and the sign of an `int` since Python 3.12; before, `ob_size` is compared in its place.
+`recursion_remaining` of `PyThreadState` is the counter of `Py_EnterRecursiveCall` on 3.11; on 3.10 `recursion_depth` is
+compared in its place, and on later versions neither, because `dumps` reads it only before 3.12. The guards:
 
 | When | Guard |
 |---|---|
 | Compilation | A different offset, size or constant, an unknown minor version and a free-threaded Python stop the build. |
 | | The functions and objects of CPython that `sys.rs` declares must have the types that the headers give them. |
 | Import | `self_check` reads integers of different sizes, strings of each width and a reference count through the structures. A difference raises `ImportError`. |
+| | Before 3.12, on a tested release, a call of `Py_EnterRecursiveCall` must move the counter in `PyThreadState` by one level and `Py_LeaveRecursiveCall` back. Otherwise `dumps` does not read it, and takes the owed references before every such call. |
 
 Not compared during the build are the place of the reference count, which `self_check` covers, and those members of `PyMethodDef` and
 `PyModuleDef` that the table does not name; `_dumps_rs` only fills them in, for its own module. An object whose count has reached

@@ -287,6 +287,13 @@ pub struct Slot {
     pub slot: c_int,
     pub value: *const c_void,
 }
+/// The start of `PyThreadState`, up to the counter of `Py_EnterRecursiveCall` before 3.12: on 3.10 the depth, which it
+/// counts up, on 3.11 the levels left, which it counts down. Only read; see `Gil::enter_recursive`.
+#[repr(C)]
+pub struct ThreadState {
+    pub before: [*const c_void; 4],
+    pub recursion: c_int,
+}
 
 // Bits of `Ascii::state`; verified at import.
 pub const STATE_KIND_SHIFT: u32 = 2;
@@ -427,5 +434,7 @@ mod check {
         SLOT_VALUE = offset_of!(Slot, value);
         MOD_CREATE = MOD_CREATE as usize;
         MOD_INTERPRETERS = MOD_INTERPRETERS as usize;
+        THREAD_RECURSION = if cfg!(py312) { 0 } else { offset_of!(ThreadState, recursion) };
+        THREAD_RECURSION_SIZE = if cfg!(py312) { 0 } else { size_of::<c_int>() };
     }
 }

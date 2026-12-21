@@ -365,8 +365,12 @@ def cpython_section():
     constants = re.findall(r'^    \("(\w+)", "(.+)"\),$', build, re.M)
     # and those in private headers, with the value that it expects
     private_constants = re.findall(r'^    \(\s*"\w+",\s*"((?:[^"\\]|\\.)+)",\s*\w+,?\s*\),$', build, re.M | re.S)
+    # Shorthands that build.rs defines: what they stand for in the newer versions, where they are not 0.
+    short = {a: b[1:-1] if b[0] + b[-1] == "()" else b
+             for a, b in reversed(re.findall(r"^#define (\w+_VALUE) (.+)$", build, re.M))}
     structures, other = {}, []
     for _, c in constants:
+        c = short.get(c, c)
         if m := re.fullmatch(r"offsetof\((?:struct )?(\w+), ([\w.]+)\)", c):
             structures.setdefault(m[1], []).append(m[2])
         elif m := re.fullmatch(r"sizeof\((Py\w+)\)", c):
@@ -374,9 +378,6 @@ def cpython_section():
         else:
             other.append(c)
     real = {"LONG_DIGIT_FIELD": "ob_digit", "LONG_TAG_FIELD": "lv_tag"}
-    # Shorthands that build.rs defines: what they stand for in the newer versions, where they are not 0.
-    short = {a: b.strip("()") for a, b in reversed(re.findall(r"^#define (\w+_VALUE) (.+)$", build, re.M))}
-    other = [short.get(c, c) for c in other]
     private = set(re.findall(PRIVATE_NAME, build))
     if private != set(PRIVATE_BUILD):
         raise Problem(f"private names in build.rs: {sorted(private)}, described: {sorted(PRIVATE_BUILD)}")
