@@ -134,6 +134,7 @@ The limits that keep hostile input from using up the stack or the memory:
 | Text for NumPy arrays without elements | 64 MiB | `MAX_EMPTY` in [`array.rs`](../rust/braced-core/src/array.rs) | `JSONEncodeError` |
 | Dimensions of a NumPy array | 64, as in NumPy itself | `MAX_DIMENSIONS` in [`host.rs`](../rust/braced-core/src/host.rs) | treated as an array of an unsupported type |
 | Caches of `loads` | a fixed number of entries of limited size, together less than 4 MiB | `cache.h`, [`shape.h`](../csrc/loads/shape.h), [`number.h`](../csrc/loads/number.h) | a new key, string or integer replaces an old one; the shapes are all dropped before the next document |
+| Memory that `loads` keeps for the values of the next call | 1 MiB | `SPARE_MAX` in [`stack.c`](../csrc/loads/stack.c) | a larger block is freed at the end of the call |
 
 Everything else grows in proportion to the input or the output. There is no limit for the length of a document, a string or a
 number.
@@ -149,11 +150,11 @@ The compiler does not check the memory safety of `unsafe` Rust, so its amount an
 
 | Crate | Code lines | `unsafe` blocks | Lines in them | Used for |
 |---|---|---|---|---|
-| `braced-core` | 3714 | 0 | 0 | forbidden by the compiler |
+| `braced-core` | 3718 | 0 | 0 | forbidden by the compiler |
 | `braced-tables` | 654 | 0 | 0 | two `unsafe` attributes that place constant tables |
 | `braced-simd` | 718 | 66 | 179 | NEON and SSE instructions |
 | `braced-py` | 3161 | 128 | 368 | CPython: 77 in `object.rs`, 13 in `lib.rs`, 9 in `sys.rs`, 7 in `stack.rs`; NumPy: 22 in `object/numpy.rs` |
-| Total | 8247 | 194 | 547 | |
+| Total | 8251 | 194 | 547 | |
 
 There are also 25 `unsafe fn` and 4 `unsafe impl`. The numbers describe the current source; run the script for
 those of another version. The invariants that the blocks rely on are listed at the top of

@@ -52,8 +52,8 @@ mark, lone surrogate escapes and empty input are errors. The exception has `msg`
 | `datetime.datetime`, `date`, `time` | RFC 3339 string; a `time` must not have a time zone |
 | `uuid.UUID` | string |
 | `enum.Enum` members | their value |
-| subclasses of `str`, `int`, `list`, `dict` | like the base type |
-| `Fragment` | its contents, unchanged and unchecked |
+| subclasses of `str`, `int`, `list`, `dict` | like the base type; as keys of dicts, subclasses of `str` need `OPT_NON_STR_KEYS` |
+| `Fragment` | its contents, unchanged and not checked as JSON; they must be `bytes` or `str`, and a `str` must not contain lone surrogates |
 | NumPy arrays and scalars, with `OPT_SERIALIZE_NUMPY` | see [NumPy](#numpy) |
 
 Everything else goes to `default`, or raises `JSONEncodeError` without one. That includes named tuples and
