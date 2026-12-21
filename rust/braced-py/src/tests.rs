@@ -542,9 +542,11 @@ fn dict_layout_of_310() {
         }
         // No memory for one of the objects: `MemoryError`, unless a call that can run Python code failed, whose
         // exception counts as a difference.
-        let short: Vec<_> = (0..).step_by(if cfg!(miri) { 97 } else { 1 }).map(|n| check(Nothing, n)).take_while(|&r| r != Some(true)).collect();
-        assert!(short.len() > 200, "{}", short.len());
-        assert!(short.contains(&None) && short.contains(&Some(false)), "{short:?}");
+        let step = if cfg!(miri) { 97 } else { 1 };
+        let short: Vec<_> = (0..).step_by(step).map(|n| check(Nothing, n)).take_while(|&r| r != Some(true)).collect();
+        assert!(short.len() * step > 200, "{}", short.len() * step);
+        // Under Miri only some of the points are tried.
+        assert!(short.contains(&None) && (cfg!(miri) || short.contains(&Some(false))), "{short:?}");
     }
 }
 
