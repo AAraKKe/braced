@@ -1,4 +1,4 @@
-//! `braced._dumps_rs`: the Python module, i.e. the two functions that CPython calls.
+//! `braced._dumps_rs`: the Python module, i.e. the functions that CPython calls.
 #![deny(unsafe_op_in_unsafe_fn)]
 
 mod dumps;

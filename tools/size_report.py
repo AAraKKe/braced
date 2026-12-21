@@ -158,10 +158,13 @@ def main():
     ap.add_argument("--no-budget", action="store_true")
     ap.add_argument("--new-budget", type=Path)
     args = ap.parse_args()
-    import tomllib  # Python 3.11
     name = args.other.split("==")[0]
     text = BUDGET.read_text(encoding="utf-8")
-    budget = tomllib.loads(text)
+    if args.no_budget and not args.new_budget:
+        budget = {}
+    else:
+        import tomllib  # Python 3.11
+        budget = tomllib.loads(text)
     rows = []
     for w in sorted(args.wheels):
         path = download(args.other, w, args.cache)

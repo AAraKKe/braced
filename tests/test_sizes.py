@@ -31,9 +31,10 @@ def test_kinds_add_up(path):
     kinds = sections.kinds(data)
     assert set(kinds) == set(sections.KINDS)
     assert sum(kinds.values()) == len(data)
-    assert kinds["code"] > len(data) // 5
-    for offset, length, zeros in sections.gaps(data):  # lld on x86-64 fills gaps after code with int3
-        assert 0 < offset and 0 <= zeros <= length
+    if SANITIZER is None:                                   # not with debug information and instrumentation
+        assert kinds["code"] > len(data) // 5
+    for offset, length, zeros in sections.gaps(data):     # lld on x86-64 fills gaps after code with int3
+        assert 0 < offset and zeros + data[offset:offset + length].count(0xCC) == length, (offset, length, zeros)
 
 
 @pytest.mark.skipif(SANITIZER is not None, reason="the sanitizer build is linked in another way")
@@ -49,24 +50,27 @@ def test_layout_of_this_build(path):
         pytest.skip("not ELF or Mach-O")
 
 
-def elf(loads, relro=None, machine=62, now=True, sections=(), eh_frame=None):
+def elf(loads, relro=None, machine=62, now=True, sections=(), eh_frame=None, stack=6, dynamic=()):
     """A 64-bit ELF file with program headers and sections: loads are (flags, offset, address, size, alignment),
-    sections (flags, offset, size). eh_frame is (whether PT_GNU_EH_FRAME is there, size of .eh_frame)."""
+    sections (flags, offset, size). eh_frame is (whether the program header is there, size of the section), for
+    .eh_frame or, on 32-bit Arm, .ARM.exidx. stack: the flags of PT_GNU_STACK. dynamic: more (tag, value)."""
     headers = [(1, flags, offset, address, address, size, size, align) for flags, offset, address, size, align in loads]
     if relro:
         headers.append((0x6474E552, 4, relro[0], relro[0], relro[0], relro[1], relro[1], 1))
+    headers.append((0x6474E551, stack, 0, 0, 0, 0, 0, 16))
     sections = [(0, flags, offset, size) for flags, offset, size in sections]
-    names = b"\0.eh_frame\0.shstrtab\0"
+    arm = machine == 40
+    names = b"\0.ARM.exidx\0.shstrtab\0" if arm else b"\0.eh_frame\0.shstrtab\0"
     if eh_frame:
         if eh_frame[0]:
-            headers.append((0x6474E550, 4, 0x1000, 0x1000, 0x1000, 0x10, 0x10, 4))
+            headers.append((0x70000001 if arm else 0x6474E550, 4, 0x1000, 0x1000, 0x1000, 0x10, 0x10, 4))
         sections.append((1, 2, 0x1000, eh_frame[1]))
-    dynamic = struct.pack("<qQqQ", 30, 8 if now else 0, 0, 0)  # DT_FLAGS with DF_BIND_NOW, DT_NULL
+    dynamic = b"".join(struct.pack("<qQ", *d) for d in [(30, 8 if now else 0), *dynamic, (0, 0)])  # DT_FLAGS: DF_BIND_NOW
     at = 64 + 56 * (len(headers) + 1)
     headers.append((2, 6, at, at, at, len(dynamic), len(dynamic), 8))
     shoff = at + len(dynamic) + (len(names) if eh_frame else 0)
     if eh_frame:
-        sections.append((11, 0, at + len(dynamic), len(names)))
+        sections.append((names.index(b".shstrtab"), 0, at + len(dynamic), len(names)))
     head = b"\x7fELF\x02\x01\x01" + bytes(9) + struct.pack("<HHIQQQIHHHHHH", 3, machine, 1, 0, 64, shoff, 0, 64, 56,
                                                              len(headers), 64, len(sections),
                                                              len(sections) - 1 if eh_frame else 0)
@@ -94,6 +98,10 @@ RELRO = (0x9100, 0xF00)
     ({"loads": [GOOD[0], (7, 0x3000, 0x3000, 0x5000, 0x1000), GOOD[2]]}, "writable and executable"),
     ({"loads": [GOOD[0], (5, 0x3000, 0x3800, 0x5000, 0x1000), GOOD[2]]}, "not the same modulo"),
     ({"loads": [GOOD[0], GOOD[1], (6, 0x8100, 0x208100, 0x800, 0x200000)], "relro": (0x208100, 0xF00)}, None),
+    ({"stack": 7}, "stack is executable"),
+    ({"dynamic": [(22, 0)]}, "relocations"),                                          # DT_TEXTREL
+    ({"loads": [GOOD[0], (5, 0x3000, 0x3000, 0x5000, 0), GOOD[2]]}, "aligned to 0 bytes"),
+    ({"machine": 21}, "page size of processor 21 is not known"),                      # 64-bit PowerPC
     ({"machine": 183}, "not 65536"),                                                  # 64-bit Arm
     ({"machine": 183, "loads": [(4, 0, 0, 0x2000, 0x10000), (5, 0x10000, 0x10000, 0x5000, 0x10000),
                                 (6, 0x20100, 0x30100, 0x800, 0x10000)], "relro": (0x30100, 0xFF00)}, None),
@@ -111,9 +119,13 @@ def test_layout_rules(change, problem):
     ((False, 0x100), ["no PT_GNU_EH_FRAME"]),
     ((True, 0), ["no .eh_frame"]),
     (None, ["no PT_GNU_EH_FRAME", "no .eh_frame"]),
+    ((True, 0x100, 40), []),                                                          # 32-bit Arm
+    ((False, 0x100, 40), ["no PT_ARM_EXIDX"]),
+    ((True, 0, 40), ["no .ARM.exidx"]),
 ])
 def test_unwinding_rules(eh_frame, problems):
-    module = elf(GOOD, RELRO, eh_frame=eh_frame)
+    machine = eh_frame[2] if eh_frame and len(eh_frame) > 2 else 62
+    module = elf(GOOD, RELRO, machine=machine, eh_frame=eh_frame and eh_frame[:2])
     assert list(check_wheel.layout(module)) == []
     found = list(check_wheel.unwinding(module))
     assert len(found) == len(problems) and all(p in f for p, f in zip(problems, found)), found

@@ -66,10 +66,18 @@ def elf_tables(elf):
     return machine, headers, sections, dynamic
 
 
+# The largest page size of each processor that wheels are built for: x86-64, x86, 32-bit Arm, 64-bit Arm
+# (whose kernels may use 64 KiB pages). rust/build.py links for the same.
+PAGES = {62: 4096, 3: 4096, 40: 4096, 183: 65536}
+
+
 def layout(elf):
-    """What is wrong with the layout of a module for Linux. `page` is the largest page size of the processor."""
+    """What is wrong with the layout of a module for Linux."""
     machine, headers, sections, dynamic = elf_tables(elf)
-    page = 65536 if machine == 183 else 4096                        # EM_AARCH64: kernels with 64 KiB pages exist
+    if machine not in PAGES:
+        yield f"the largest page size of processor {machine} is not known"
+        return
+    page = PAGES[machine]
     loads = [h for h in headers if h[0] == 1]                       # PT_LOAD
     for kind, flags, offset, address, filesz, memsz, align in loads:
         if align < page:
@@ -90,7 +98,11 @@ def layout(elf):
         yield "no RELRO"
     elif relro[0] % page:
         yield f"RELRO ends at {relro[0]:#x}, within a page of {page:#x} bytes, whose rest stays writable"
+    if any(kind == 0x6474E551 and flags & 1 for kind, flags, *_ in headers):     # PT_GNU_STACK
+        yield "the stack is executable"
     tags = dict(dynamic)
+    if 22 in tags or tags.get(30, 0) & 4:                           # DT_TEXTREL, DF_TEXTREL
+        yield "the code has relocations, so it is writable while they are applied"
     if not (24 in tags or tags.get(30, 0) & 8 or tags.get(0x6FFFFFFB, 0) & 1):   # DT_BIND_NOW, DF_BIND_NOW, DF_1_NOW
         yield "symbols are bound lazily, so part of the global offset table stays writable"
 
@@ -109,14 +121,16 @@ def local_symbols(macho):
 
 def unwinding(module):
     """What is missing in a module for a panic to unwind through its frames, which needs a table that
-    describes them: .eh_frame, found through PT_GNU_EH_FRAME, on Linux; __unwind_info or __eh_frame on
-    macOS; .pdata on Windows."""
+    describes them: .eh_frame, found through PT_GNU_EH_FRAME, on Linux, or .ARM.exidx and PT_ARM_EXIDX on
+    32-bit Arm; __unwind_info or __eh_frame on macOS; .pdata on Windows. Having the table does not show that
+    a panic unwinds; tests/security/test_dumps_panic.py does."""
     if module[:4] == b"\x7fELF":
-        _, headers, sections, _ = elf_tables(module)
-        if not any(h[0] == 0x6474E550 for h in headers):
-            yield "no PT_GNU_EH_FRAME, so a panic cannot unwind"
-        if not any(name == ".eh_frame" and kind != 8 and size for _, kind, _, size, name in sections):
-            yield "no .eh_frame, so a panic cannot unwind"
+        machine, headers, sections, _ = elf_tables(module)
+        segment, table = (0x70000001, ".ARM.exidx") if machine == 40 else (0x6474E550, ".eh_frame")
+        if not any(h[0] == segment for h in headers):
+            yield f"no {'PT_ARM_EXIDX' if machine == 40 else 'PT_GNU_EH_FRAME'}, so a panic cannot unwind"
+        if not any(name == table and kind != 8 and size for _, kind, _, size, name in sections):
+            yield f"no {table}, so a panic cannot unwind"
         return
     if module[:4] == b"\xcf\xfa\xed\xfe":
         count, = struct.unpack_from("<I", module, 16)

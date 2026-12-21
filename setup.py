@@ -117,9 +117,11 @@ class BuildExt(build_ext):
             with open(os.path.join(libs, "libgcc_s.so"), "w") as f:
                 f.write("INPUT(-lgcc_eh)\n")
             link.append("-L" + libs)
-        if private and sys.platform.startswith("linux"):
+        if private and sys.platform.startswith("linux") and triple.startswith("aarch64"):
             # The lld that comes with Rust: it ends RELRO on a page boundary with padding in memory, where
-            # GNU ld puts up to a page of zeros into the file. rust/build.py adds the other options for Linux.
+            # GNU ld puts up to a page of zeros into the file, 64 KiB here. On processors with 4 KiB pages
+            # the difference is small, and on Alpine for x86-64 the startup files have compressed debug
+            # information, which this lld cannot read. rust/build.py adds the other options for Linux.
             gcc_ld = os.path.join(sysroot, "lib", "rustlib", triple, "bin", "gcc-ld")
             if not os.path.exists(os.path.join(gcc_ld, "ld.lld")):
                 raise SystemExit(f"{gcc_ld}/ld.lld is missing: the Rust toolchain has no lld")

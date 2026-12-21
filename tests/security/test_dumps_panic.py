@@ -50,16 +50,20 @@ for args, kwargs in (((1,), {}), ((), {"x": 1})):
 
 
 def test_many_panics_keep_no_memory():
+    """Each panic frees what it raised with, and the output buffer that it took from the call before. A leak of
+    16 bytes per panic would be 780 KiB."""
     run(SETUP + """
 import memory
 check()
-for _ in range(1000):
-    panics()
+def many(n):
+    for _ in range(n):
+        assert dumps([1]) == b"[1]"
+        panics()
+many(5000)
 before = memory.now()
-for _ in range(10000):
-    panics()
+many(50000)
 grown = memory.now() - before
-assert grown < 2048, f"{grown} KiB more after 10000 panics"
+assert grown < 256, f"{grown} KiB more after 50000 panics"
 check()
 """)
 
@@ -89,6 +93,36 @@ threads[-1].join()
 stop.set()
 for t in threads: t.join()
 assert not errors, errors
+check()
+""")
+
+
+def test_panic_while_another_thread_is_inside_dumps():
+    """One thread waits in `default`, with the output buffer, while another panics and calls dumps."""
+    run(SETUP + """
+docs = list(documents())
+want = [dumps(d) for d in docs]
+for _ in range(200):
+    inside, done, errors = threading.Event(), threading.Event(), []
+    def wait(o):
+        inside.set()
+        assert done.wait(10)
+        return 7
+    def first():
+        try:
+            assert dumps([docs[1], X(), "x" * 5000], default=wait) == dumps([docs[1], 7, "x" * 5000])
+        except BaseException as e:
+            errors.append(e)
+    t = threading.Thread(target=first)
+    t.start()
+    assert inside.wait(10)
+    panics()
+    for d, w in zip(docs, want):
+        assert dumps(d) == w
+    panics()
+    done.set()
+    t.join()
+    assert not errors, errors
 check()
 """)
 
