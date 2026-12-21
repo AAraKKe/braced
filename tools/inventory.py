@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parent.parent
 DOCUMENT = ROOT / "docs" / "inventory.md"
 CRATES = ("braced-core", "braced-tables", "braced-simd", "braced-py")
 TEST_FILES = ("fake_sys.rs", "fake_dict310.rs", "tests.rs")
-MACROS = {"neon.rs": "neon", "sse.rs": "sse"}       # each has one block, and a macro of this name around it
+MACROS = {"neon.rs": "neon", "sse.rs": "sse", "sse2.rs": "sse2"}      # each has one block, and a macro of this name around it
 
 # Methods of `Gil`, and functions that get one by `&mut`, that use `unsafe` without `settle` in front of it.
 NO_SETTLE = {

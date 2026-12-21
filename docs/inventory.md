@@ -57,13 +57,14 @@ in the script covers them, and the exceptions are in the last table of this sect
 | [`braced-simd/lib.rs`](../rust/braced-simd/src/lib.rs) | 1 | 1 | 0 | 0 |
 | [`braced-simd/neon.rs`](../rust/braced-simd/src/neon.rs) | 32 | 1 | 0 | 0 |
 | [`braced-simd/sse.rs`](../rust/braced-simd/src/sse.rs) | 33 | 1 | 0 | 0 |
+| [`braced-simd/sse2.rs`](../rust/braced-simd/src/sse2.rs) | 30 | 1 | 0 | 0 |
 | [`braced-py/lib.rs`](../rust/braced-py/src/lib.rs) | 15 | 7 | 1 | 1 |
 | [`braced-py/object/dict310.rs`](../rust/braced-py/src/object/dict310.rs) | 7 | 4 | 2 | 0 |
 | [`braced-py/object/numpy.rs`](../rust/braced-py/src/object/numpy.rs) | 21 | 3 | 0 | 0 |
 | [`braced-py/object.rs`](../rust/braced-py/src/object.rs) | 77 | 8 | 3 | 0 |
 | [`braced-py/stack.rs`](../rust/braced-py/src/stack.rs) | 7 | 0 | 0 | 0 |
 | [`braced-py/sys.rs`](../rust/braced-py/src/sys.rs) | 10 | 7 | 0 | 0 |
-| Total | 203 | 32 | 6 | 3 |
+| Total | 233 | 33 | 6 | 3 |
 
 Files without any: [`braced-core/array.rs`](../rust/braced-core/src/array.rs), [`braced-core/decimals.rs`](../rust/braced-core/src/decimals.rs), [`braced-core/float/direct.rs`](../rust/braced-core/src/float/direct.rs), [`braced-core/float/late.rs`](../rust/braced-core/src/float/late.rs), [`braced-core/float.rs`](../rust/braced-core/src/float.rs), [`braced-core/host.rs`](../rust/braced-core/src/host.rs), [`braced-core/int.rs`](../rust/braced-core/src/int.rs), [`braced-core/lib.rs`](../rust/braced-core/src/lib.rs), [`braced-core/out.rs`](../rust/braced-core/src/out.rs), [`braced-core/string.rs`](../rust/braced-core/src/string.rs), [`braced-core/time.rs`](../rust/braced-core/src/time.rs), [`braced-core/write.rs`](../rust/braced-core/src/write.rs), [`braced-simd/portable.rs`](../rust/braced-simd/src/portable.rs), [`braced-py/dumps.rs`](../rust/braced-py/src/dumps.rs), [`braced-py/host.rs`](../rust/braced-py/src/host.rs), [`braced-py/layout.rs`](../rust/braced-py/src/layout.rs).
 
@@ -100,6 +101,19 @@ Files without any: [`braced-core/array.rs`](../rust/braced-core/src/array.rs), [
 | --- | --- | --- |
 | `sse!` (the macro, 32 uses) | block | This module is compiled only when SSE4.1 is part of the target's baseline. Loads/stores: the pointer is derived from a reference to an array of the full width, and the instructions have no alignment requirement. |
 | `tail` | block | The bytes are readable. The compiler does not look into the instruction, so that its result is whatever is in memory, where an ordinary load of uninitialised bytes is undefined behaviour. `options` describes a plain load. |
+| `tail` | `fn` | The 16 bytes before `end` belong to one live object. Some may be uninitialised, like padding. |
+
+#### [`braced-simd/sse2.rs`](../rust/braced-simd/src/sse2.rs)
+
+| Where | What | Relies on |
+| --- | --- | --- |
+| `sse2!` (the macro, 24 uses) | block | SSE2 is part of every x86-64 target, the only ones this module is compiled for. Loads/stores: the pointer is derived from a reference to an array of the full width, and the instructions have no alignment requirement. |
+| `load` | block | The pointer comes from a reference to 16 bytes, and the instruction has no alignment requirement. |
+| `store` | block | As in `load`, for a mutable reference. |
+| `tail` | block | The bytes are readable. The compiler does not look into the instruction, so that its result is whatever is in memory, where an ordinary load of uninitialised bytes is undefined behaviour. `options` describes a plain load. `movdqu` is SSE2. |
+| `U8x16::store` | block | As in `store`. |
+| `U16x8::load` | block | The pointer comes from a reference to 16 bytes, and the instruction has no alignment requirement. |
+| `U32x4::load` | block | The pointer comes from a reference to 16 bytes, and the instruction has no alignment requirement. |
 | `tail` | `fn` | The 16 bytes before `end` belong to one live object. Some may be uninitialised, like padding. |
 
 #### [`braced-py/lib.rs`](../rust/braced-py/src/lib.rs)
