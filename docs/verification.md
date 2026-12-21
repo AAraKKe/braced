@@ -65,6 +65,11 @@ In [`tests/`](../tests); those about hostile input and objects in [`tests/securi
   second, third and every later request of a call, once or from then on. Memory that does not come from these three allocators
   is not part of that: what the Rust standard library, the system or the C library allocate.
 
+- **Floating-point modes.** `loads` and `dumps` run with the processor set to round up, down and toward zero, and to treat
+  subnormal numbers as zero ([`modes.py`](../tests/modes.py)). The results must be those of the usual mode, and the mode must be the
+  same after the call. The test sets the control register of x86-64 and 64-bit Arm on Linux, macOS and Windows. Elsewhere it is
+  skipped. The modes that only some Arm processors have, and the unit for `long double` on x86-64, are not set.
+
 They find wrong results in the cases that somebody thought of, or that the random documents hit. A read beyond an object
 that happens to hit readable memory goes unnoticed here. That is what the next tools are for.
 
