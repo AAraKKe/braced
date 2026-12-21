@@ -188,7 +188,7 @@ Released wheels are built with [cibuildwheel](https://cibuildwheel.pypa.io), con
 
 | Platform | Architectures |
 |---|---|
-| manylinux 2.28 | x86-64, AArch64 |
+| manylinux 2.17 (manylinux2014) | x86-64, AArch64 |
 | musllinux 1.2 | x86-64, AArch64 |
 | macOS | arm64, x86-64 |
 | Windows | x86-64, arm64 |
@@ -196,6 +196,9 @@ Released wheels are built with [cibuildwheel](https://cibuildwheel.pypa.io), con
 The oldest macOS that a wheel works on is that of the Python it is for, and at least what Rust needs: 11.0 on arm64, and 10.12
 (Python 3.10 and 3.11), 10.13 (3.12 and 3.13) or 10.15 (3.14 and 3.15) on x86-64. The name of the file states it. For Windows there
 is no limit in the name; braced needs what Python and Rust need.
+
+The manylinux wheels are built in the manylinux_2_28 image, with its compilers, but use only functions that glibc 2.17 has.
+auditwheel therefore also gives them the tags `manylinux2014` and `manylinux_2_17`, and pip installs them on glibc 2.17 and newer.
 
 There is one wheel for each Python version from 3.10 to 3.15. The stable ABI is not used, because both modules depend on
 structures that it does not cover. After the build,
@@ -216,8 +219,9 @@ On musl, the functions that unwind a Rust panic are linked statically, so that t
 | `braced-*.dist-info/` | metadata, `LICENSE` and `THIRD-PARTY-NOTICES.md` |
 
 `check_wheel.py` refuses any other file in the package, a missing one, a C module that contains the C `dumps` or another version
-number, a path of the build machine in a module, a Linux wheel without a manylinux or musllinux tag, and for Windows a library that
-does not come with Python or the system.
+number, a path of the build machine in a module, a Linux wheel without a manylinux or musllinux tag, a manylinux wheel for
+x86-64 or AArch64 without a tag for glibc 2.17 or older or with a module that needs a newer glibc, and for Windows a library that does not
+come with Python or the system.
 
 ### Compiler options
 
@@ -242,7 +246,7 @@ To build a module again from the same source, use the same of each of these:
 | | Where it is stated |
 |---|---|
 | Rust | pinned for the released wheels in `pyproject.toml`; in the Linux images, [`install_rust.sh`](../tools/ci/install_rust.sh) checks rustup's installer against a SHA-256 sum |
-| cibuildwheel | pinned to a commit in [`wheels.yml`](../.github/workflows/wheels.yml); its version determines the Linux images and the Python releases |
+| cibuildwheel | pinned to a commit in [`wheels.yml`](../.github/workflows/wheels.yml); its version determines the Linux images and the Python releases. The manylinux2014 images of the test on glibc 2.17 are pinned separately, in [`test_old_glibc.py`](../tools/ci/test_old_glibc.py) |
 | C compiler | not pinned by braced: the one in the Linux image, or on GitHub's macOS and Windows machines |
 | Crates of Rust's standard library, for the small build | by the lock file in the source of that version of Rust, with checksums |
 | Python | by cibuildwheel for the wheels. Its headers decide about [fast objects](#cpython-releases) |

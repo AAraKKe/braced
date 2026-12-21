@@ -173,6 +173,7 @@ typedef struct {
     br_err err;
     int int_credit;        /* see br_int_get; <= 0: do not use the int cache */
     int row_credit;        /* <= 0: no longer look for rows of small ints, see small_ints in parser.c */
+    int constant_credit;   /* the same for rows of true, false and null */
     uint8_t *scratch;      /* unescape buffer, >= remaining input + 16 bytes */
     size_t scratch_cap;
     uint8_t *scratch_heap; /* the same when heap allocated, else NULL */

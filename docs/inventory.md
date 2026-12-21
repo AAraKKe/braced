@@ -120,7 +120,7 @@ Files without any: [`braced-core/array.rs`](../rust/braced-core/src/array.rs), [
 | `release_known` | block | From `Box::into_raw`, and nobody uses it or will, see `KNOWN`. |
 | `PyInit__dumps_rs` | block | Attached; MODULE is a valid definition that lives forever. |
 | `unsafe impl<T> Sync for Static<T>` | `impl` | Handed to CPython, which accesses them under the GIL. |
-| `py_dumps` | `fn` | Not stated: only CPython calls it |
+| `py_dumps` | `fn` | To be called by CPython as [`METHODS`] says: the thread is attached, and the arguments are those of a function with `METH_FASTCALL \| METH_KEYWORDS`. If this happens during another call of it, from Python code that `dumps` runs, the `Gil` of that call waits, as [`Gil::assume`] asks for. |
 | `raise` | `fn` | The thread is attached and has no `Gil`. |
 | `create` | `fn` | To be called by CPython's import system. |
 | `release_known` | `fn` | The thread is attached, and the interpreter about to end or the import failing. |

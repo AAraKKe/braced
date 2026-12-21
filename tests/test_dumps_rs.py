@@ -7,6 +7,7 @@ import datetime
 import enum
 import itertools
 import json
+import math
 import os
 import random
 import subprocess
@@ -174,6 +175,9 @@ def test_non_str_keys():
     with pytest.raises(braced.JSONEncodeError, match="^Dict integer key must be within 64-bit range$"):
         dumps({1 << 64: 1}, option=opt)
     assert dumps({1 << 60: 1 << 50}, option=opt | braced.OPT_STRICT_INTEGER) == b'{"1152921504606846976":1125899906842624}'
+    floats = [0.0, -0.0, -1.5, 1e-7, -1e15, 123456789012345.6, -1.7976931348623157e308, -5e-324, -1.2345678901234567e-300]
+    text = ",".join('"%s":0' % dumps(v).decode() for v in floats)
+    assert dumps(dict.fromkeys(floats[1:], 0), option=opt) == ("{%s}" % text[len('"0.0":0,'):]).encode()
     # equal texts keep their order
     assert dumps({"1": "a", 1: "b", "0": "c"}, option=opt | braced.OPT_SORT_KEYS) == b'{"0":"c","1":"a","1":"b"}'
 
@@ -238,6 +242,54 @@ def test_lists_that_begin_with_containers_at_the_depth_limit():
             else:
                 with pytest.raises(braced.JSONEncodeError, match="Recursion limit reached"):
                     dumps(doc)
+
+
+class Attributes:
+    def __init__(self, value):
+        self.a, self.n = 1, value
+
+
+def test_lists_of_one_container():
+    """With a dict, they are written along with it. They count as a level of their own."""
+    items = [{}, {"b": 1}, {"b": [{}]}, {"b": [{"c": [{"d": None}]}], "e": [{"f": 1}, 2]}, {"b": [{"c": 1}, {"d": 2}]}]
+    for option in (0, braced.OPT_NON_STR_KEYS, braced.OPT_SORT_KEYS, braced.OPT_INDENT_2):
+        style = {"indent": 2} if option == braced.OPT_INDENT_2 else {"separators": (",", ":")}
+        for doc in items:
+            for doc in ([doc], [[doc]], [[[doc]]], [[[1, doc]]], [[[None, True, False, doc]]], [[doc], [doc]],
+                        {"a": [doc]}, {"a": [doc], "z": 1}, {"a": [[[doc]]], "z": [doc]}):
+                assert dumps(doc, option=option) == json.dumps(doc, **style).encode()
+                # more of them next to each other than there can be levels
+                assert dumps([doc] * 300, option=option) == json.dumps([doc] * 300, **style).encode()
+                assert dumps([vars(Attributes(doc))], option=option) == json.dumps([{"a": 1, "n": doc}], **style).encode()
+    # options that need another way to write the dict
+    assert dumps([{"b": [{"z": 1, "y": 2}], "a": 3}], option=braced.OPT_SORT_KEYS) == b'[{"a":3,"b":[{"y":2,"z":1}]}]'
+    assert dumps([{1: [{None: 2}]}], option=braced.OPT_NON_STR_KEYS) == b'[{"1":[{"null":2}]}]'
+    for doc in ([{1: 2}], [{"a": [{1: 2}]}]):
+        with pytest.raises(braced.JSONEncodeError, match="Dict key must be str"):
+            dumps(doc)
+    for doc in ([{"a": 1 << 53}], [{"a": [{"b": 1 << 53}]}]):
+        assert dumps(doc) == json.dumps(doc, separators=(",", ":")).encode()
+        with pytest.raises(braced.JSONEncodeError, match="53-bit"):
+            dumps(doc, option=braced.OPT_STRICT_INTEGER)
+    for inner in ([], {}, 1, [1], {"b": 1}, [{"b": 1}], [{}]):
+        text = dumps(inner)
+        levels = max(itertools.accumulate((c in b"[{") - (c in b"]}") for c in text))
+        for depth in range(248 - levels, 260 - levels):
+            for pattern in ("[{", "{[", "[", "[[{", "[[[{", "{[[[["):
+                doc, want, containers = inner, text, [inner]
+                for i in range(depth):
+                    if pattern[i % len(pattern)] == "[":
+                        doc, want = [doc], b"[" + want + b"]"
+                    else:
+                        doc, want = {"a": doc, "n": 1}, b'{"a":' + want + b',"n":1}'
+                    containers.append(doc)
+                before = list(map(sys.getrefcount, containers))
+                if depth + levels <= 254:
+                    assert dumps(doc) == want
+                else:
+                    with pytest.raises(braced.JSONEncodeError, match="Recursion limit reached"):
+                        dumps(doc)
+                assert list(map(sys.getrefcount, containers)) == before
 
 
 def test_indent_at_any_depth():
@@ -383,6 +435,18 @@ def test_escapes_in_strings_larger_than_a_segment(extra):
         want = json.dumps(s, ensure_ascii=False).encode()
         for _ in range(2):
             assert dumps([s, s], option=braced.OPT_CACHE_UTF8) == b"[" + want + b"," + want + b"]"
+
+
+def test_floats_at_the_end_of_the_output_segment():
+    """As values in a dict, in a list and in a list of floats. Each takes up to 35 bytes while it is written."""
+    for v in (-1e15, -1.7976931348623157e308, 0.1, math.nan, math.inf, -math.inf):
+        number = dumps(v)
+        for free in range(80):
+            fill = "x" * (16 * 1024 - free)
+            start = fill.encode()
+            assert dumps({"a": fill, "b": v, "c": 1}) == b'{"a":"%s","b":%s,"c":1}' % (start, number)
+            assert dumps([fill, v, "c"]) == b'["%s",%s,"c"]' % (start, number)
+            assert dumps([fill, *[v] * 8]) == b'["%s",%s]' % (start, b",".join([number] * 8))
 
 
 def test_escapes_at_the_end_of_the_output_segment():

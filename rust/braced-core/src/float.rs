@@ -168,6 +168,19 @@ pub fn put_float(t: &mut [u8], pre: u8, v: f64) -> usize {
     n
 }
 
+/// As [`put_float`], for the elements of arrays, which are read from a block that was filled before. On x86-64, the
+/// form that puts the point in registers makes lists faster and these slower.
+#[inline(always)]
+pub fn put_element(t: &mut [u8], pre: u8, v: f64) -> usize {
+    t[0] = pre;
+    if v.is_finite() {
+        direct::put_f64(t, 1, v)
+    } else {
+        t[1..5].copy_from_slice(b"null");
+        5
+    }
+}
+
 /// As [`decimal`]: `sig` has 6 to 8 digits. One power of ten of 64 bits, rounded up, is enough: the tests
 /// compare every `f32`.
 #[inline(always)]
@@ -320,8 +333,15 @@ pub fn put_float32(t: &mut [u8], at: usize, v: f32) -> usize {
     }
 }
 
-/// The one copy of [`put_value`] for where a call does not matter.
-#[inline(never)]
-pub fn float(t: &mut [u8; MAX_FLOAT], v: f64) -> usize {
-    put_value(t, 0, v)
+/// [`put_float`] as a call, for where that does not matter. It writes `pre` first on x86-64 too: with [`put_float`] in
+/// here, the compiler built the loops for lists in another way, and lists of floats became slower on some processors.
+#[inline(always)]
+pub fn float(t: &mut [u8; 1 + MAX_FLOAT], pre: u8, v: f64) -> usize {
+    #[inline(never)]
+    fn call(t: &mut [u8; MAX_FLOAT], v: f64) -> usize {
+        put_value(t, 0, v)
+    }
+    let [p, t @ ..] = t;
+    *p = pre;
+    1 + call(t, v)
 }

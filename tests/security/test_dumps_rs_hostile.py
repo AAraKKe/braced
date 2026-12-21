@@ -195,12 +195,15 @@ def containers(t):
     yield [inner, f[1]], lambda c: inner
     yield [[f[0]], {"a": t}, [t, f[1]], {}, [], *map(list, f)], lambda c: c  # only containers
     yield [[t], f[0], [f[1]], t, *f[2:], {"a": t}, f[1]], lambda c: c  # and others after the first one
+    for one in ([{"a": f[0], "b": t, "c": f}], [[f[0], t, f[1]]]):  # lists with one container, of which either changes
+        yield {"x": one, "y": f}, lambda c, one=one: one
+        yield [one, f], lambda c, one=one: one[0]
 
 count = 0
 for trigger in TRIGGERS:
     for option in (0, OPT_INDENT_2, OPT_SORT_KEYS, OPT_NON_STR_KEYS, OPT_SORT_KEYS | OPT_NON_STR_KEYS | OPT_STRICT_INTEGER):
         for m in range(5):
-            for i in range(12):
+            for i in range(16):
                 box = []
                 def act():
                     if box: mutations(box)[m]()
@@ -210,7 +213,7 @@ for trigger in TRIGGERS:
                 del t
                 outcome(root, option=option, **kwargs)
                 count += 1
-assert count == len(TRIGGERS) * 300
+assert count == len(TRIGGERS) * 400
 """,
     "every_callback_changes_attributes": """
 # The dict of an instance shares its keys with other instances, and its values may be stored in the instance.
@@ -250,7 +253,7 @@ for trigger in TRIGGERS:
                     for i, n in enumerate(NAMES): setattr(x, n, t if i == at else n * 30)
                     if at == 2:  # now a new attribute ends the sharing
                         for i in range(40): setattr(cls(), "full%d" % i, 1)
-                    root = vars(x) if which == 0 else x if which == 1 else [x, [x, vars(x)]]
+                    root = vars(x) if which == 0 else x if which == 1 else [x, [x, vars(x)], [vars(x)]]
                     o[:] = [x]
                     del t, x  # if only the dict is written, the list has the last reference to the instance
                     outcome(root, option=option, **kwargs)
@@ -656,6 +659,18 @@ for trigger in TRIGGERS:
             del t
             outcome(root, **kwargs)
             assert not chain
+# the list, the dict in it and the value lose their last references from outside at once
+for trigger in TRIGGERS:
+    for outer in range(3):
+        root = []
+        def act():
+            root.clear(); gc.collect(); junk = [bytearray(56) for _ in range(300)]
+        t, kwargs = trigger(act)
+        root.append([{"a": t, "b": "x" * 50}] if outer == 0 else [{"b": [{"a": t}], "c": "x" * 50}] if outer == 1
+                    else {"b": [{"a": "x" * 50, "c": t, "d": [1]}]})
+        del t
+        outcome(root, **kwargs)
+        assert not root
 # one list open many times at once
 def default(o):
     calls.append(1)
