@@ -24,6 +24,12 @@ impl Local {
         Local { scratch: Cell::new(None), expect: Cell::new(0), owed: Owed::new() }
     }
 }
+/// Panics as a bug in `dumps` would, with the output buffer taken, so that the next call finds none
+/// and allocates its own. For `_panic_for_tests`.
+pub fn panic_for_tests(known: &'static Known) -> ! {
+    let _taken = known.local.scratch.take();
+    panic!("_panic_for_tests")
+}
 pub const TOO_DEEP: &str = "maximum recursion depth exceeded in braced.dumps";
 const MAX_EXPECT: usize = 16 << 20;
 

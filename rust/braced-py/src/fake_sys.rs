@@ -117,6 +117,7 @@ pub static mut Utc: Object = Object { refcnt: IMMORTAL, ty: &raw mut NoneType };
 pub static mut PyExc_RuntimeError: Ptr = null_mut();
 pub static mut PyExc_RecursionError: Ptr = null_mut();
 pub static mut PyExc_SystemError: Ptr = null_mut();
+pub static mut PyExc_TypeError: Ptr = null_mut();
 pub static mut PyExc_ImportError: Ptr = null_mut();
 pub static mut PyExc_MemoryError: Ptr = null_mut();
 

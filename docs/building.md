@@ -242,7 +242,9 @@ number, a path of the build machine in a module, a Linux wheel without a manylin
 does not come with Python or the system, and modules that are not linked as the next section describes. On Linux that is
 code on a page that also holds headers or sections that are not code, a segment that is writable and executable, RELRO that
 does not end on a page boundary, symbols that are bound lazily, and segments that are not aligned to 64 KiB on 64-bit Arm; on
-macOS, local symbols. The tests check the same of the modules they use (`tests/test_sizes.py`).
+macOS, local symbols. A Rust module must also have the tables through which a panic unwinds, without which the panic would end
+the process instead of becoming `SystemError`: `.eh_frame` and `PT_GNU_EH_FRAME` on Linux, `__unwind_info` or `__eh_frame` on
+macOS, `.pdata` on Windows. The tests check the same of the modules they use (`tests/test_sizes.py`).
 
 ### Compiler options
 

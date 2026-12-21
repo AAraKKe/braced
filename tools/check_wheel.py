@@ -2,7 +2,8 @@
 unexpected, no C `dumps`, one version number, no path of the machine that built them, and for Windows
 no libraries that a computer with Python may not have. On Linux the modules must keep code on pages of
 its own and protect all of RELRO with the largest pages of the processor; on macOS they must have no
-local symbols.
+local symbols. The Rust module must have the tables through which a panic unwinds, as the panic
+becomes SystemError only then.
 
     python tools/check_wheel.py dist/*.whl
 """
@@ -36,26 +37,27 @@ def imports(dll):
 
 def elf_tables(elf):
     """Machine, program headers (type, flags, offset, address, size in the file, size in memory, alignment),
-    sections (flags, type, offset, size) and the entries (tag, value) of the dynamic section of an ELF file."""
+    sections (flags, type, offset, size, name) and the entries (tag, value) of the dynamic section of an ELF file."""
     wide, order = elf[4] == 2, "<" if elf[5] == 1 else ">"
     machine, = struct.unpack_from(order + "H", elf, 18)
     if wide:
         phoff, shoff = struct.unpack_from(order + "QQ", elf, 32)
-        phsize, phnum, shsize, shnum = struct.unpack_from(order + "HHHH", elf, 54)
+        phsize, phnum, shsize, shnum, names = struct.unpack_from(order + "HHHHH", elf, 54)
         headers = [struct.unpack_from(order + "IIQQ8xQQQ", elf, phoff + i * phsize) for i in range(phnum)]
-        sections = [struct.unpack_from(order + "4xIQ8xQQ", elf, shoff + i * shsize) for i in range(shnum)]
-        sections = [(flags, kind, offset, size) for kind, flags, offset, size in sections]
+        sections = [struct.unpack_from(order + "IIQ8xQQ", elf, shoff + i * shsize) for i in range(shnum)]
         entry = order + "qQ"
     else:
         phoff, shoff = struct.unpack_from(order + "II", elf, 28)
-        phsize, phnum, shsize, shnum = struct.unpack_from(order + "HHHH", elf, 42)
+        phsize, phnum, shsize, shnum, names = struct.unpack_from(order + "HHHHH", elf, 42)
         headers = []
         for i in range(phnum):
             kind, offset, address, _, filesz, memsz, flags, align = struct.unpack_from(order + "8I", elf, phoff + i * phsize)
             headers.append((kind, flags, offset, address, filesz, memsz, align))
-        sections = [struct.unpack_from(order + "4xII4xII", elf, shoff + i * shsize) for i in range(shnum)]
-        sections = [(flags, kind, offset, size) for kind, flags, offset, size in sections]
+        sections = [struct.unpack_from(order + "III4xII", elf, shoff + i * shsize) for i in range(shnum)]
         entry = order + "iI"
+    names = sections[names][3] if 0 < names < shnum else None       # the section of section names
+    sections = [(flags, kind, offset, size, elf[names + name:].split(b"\0", 1)[0].decode() if names else "")
+                for name, kind, flags, offset, size in sections]
     dynamic = []
     for kind, _, offset, _, filesz, _, _ in headers:
         if kind == 2:                                               # PT_DYNAMIC
@@ -80,7 +82,7 @@ def layout(elf):
             start, end = offset // page * page, -(-(offset + filesz) // page) * page
             others = [(o, n) for _, f, o, _, n, _, _ in loads if not f & 1 and n]
             # allocated sections that are no code; NOBITS takes no room in the file
-            others += [(o, n) for f, k, o, n in sections if f & 2 and not f & 4 and k != 8 and n]
+            others += [(o, n) for f, k, o, n, _ in sections if f & 2 and not f & 4 and k != 8 and n]
             if start < 64 or any(o < end and start < o + n for o, n in others):
                 yield f"the code at {address:#x} shares pages of {page} bytes with other contents"
     relro = [address + memsz for kind, _, _, address, _, memsz, _ in headers if kind == 0x6474E552]   # PT_GNU_RELRO
@@ -103,6 +105,41 @@ def local_symbols(macho):
             return struct.unpack_from("<I", macho, at + 12)[0]
         at += size
     return 0
+
+
+def unwinding(module):
+    """What is missing in a module for a panic to unwind through its frames, which needs a table that
+    describes them: .eh_frame, found through PT_GNU_EH_FRAME, on Linux; __unwind_info or __eh_frame on
+    macOS; .pdata on Windows."""
+    if module[:4] == b"\x7fELF":
+        _, headers, sections, _ = elf_tables(module)
+        if not any(h[0] == 0x6474E550 for h in headers):
+            yield "no PT_GNU_EH_FRAME, so a panic cannot unwind"
+        if not any(name == ".eh_frame" and kind != 8 and size for _, kind, _, size, name in sections):
+            yield "no .eh_frame, so a panic cannot unwind"
+        return
+    if module[:4] == b"\xcf\xfa\xed\xfe":
+        count, = struct.unpack_from("<I", module, 16)
+        found, at = [], 32
+        for _ in range(count):
+            command, size = struct.unpack_from("<II", module, at)
+            if command == 0x19:                                     # LC_SEGMENT_64, then its sections
+                sections, = struct.unpack_from("<I", module, at + 64)
+                for i in range(sections):
+                    name, length = struct.unpack_from("<16s24xQ", module, at + 72 + 80 * i)
+                    found += [name.rstrip(b"\0")] if length else []
+            at += size
+        if not {b"__unwind_info", b"__eh_frame"} & set(found):
+            yield "no __unwind_info or __eh_frame, so a panic cannot unwind"
+        return
+    if module[:2] == b"MZ":
+        pe, = struct.unpack_from("<I", module, 0x3C)
+        count, optional = struct.unpack_from("<H12xH", module, pe + 6)
+        found = [struct.unpack_from("<8sI", module, pe + 24 + optional + 40 * i) for i in range(count)]
+        if not any(name.rstrip(b"\0") == b".pdata" and size for name, size in found):
+            yield "no .pdata, so a panic cannot unwind"
+        return
+    yield "not ELF, 64-bit Mach-O or PE, so its unwind tables were not found"
 
 
 def problems(path):
@@ -139,6 +176,9 @@ def problems(path):
                     yield f"{n}: needs {dll}"
             if not any(re.fullmatch(r"python3\d\d\.dll", dll, re.I) for dll in needs):
                 yield f"{n}: does not need Python, so its imports were not read correctly"
+        if "/_dumps_rs." in n:
+            for problem in unwinding(data):
+                yield f"{n}: {problem}"
         if "/_braced." in n:
             if b"dumps(obj, /, default=None" in data:
                 yield f"{n}: contains the C dumps"

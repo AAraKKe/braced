@@ -59,6 +59,10 @@ In [`tests/`](../tests); those about hostile input and objects in [`tests/securi
 - **References.** Results are compared with Python's `json`, `float()` and `int()`, with orjson, with fixed output, and with a
   second implementation of `dumps` in C ([`csrc/dumps`](../csrc/dumps)) that exists for this purpose.
 - **Crashes.** A case that may end the interpreter runs in a process of its own, so a crash is a failed test.
+- **Panics.** [`test_dumps_panic.py`](../tests/security/test_dumps_panic.py) makes the Rust module panic
+  [on purpose](security.md#writes-beyond-the-output-buffer-111186-120505-120506), in each wheel that CI tests. The panic must
+  become `SystemError`, 10,000 of them must not keep memory, and `dumps` must still work: at the same time in other threads,
+  when the panic happens inside `default`, and when allocations fail. A panic that does not unwind would end the process.
 - **Variants.** Some tests compile the C module again: with one cache slot for all strings, without SIMD, without fast objects,
   and with structures that differ from CPython's on purpose, which the self-test at import has to notice.
 - **Failing allocations.** [`fuzz/alloc_failures.c`](../fuzz/alloc_failures.c) makes CPython's allocators fail at the first,
@@ -144,7 +148,8 @@ source, and a block without a stated reason is an error. Whether a reason is tru
 ### Wheels
 
 [`check_wheel.py`](../tools/check_wheel.py) checks every wheel for [what it must and must not
-contain](building.md#what-is-in-a-wheel), and how its modules are laid out. The source distribution is checked by building a wheel
+contain](building.md#what-is-in-a-wheel), how its modules are laid out, and that the Rust module has the tables through which
+a panic unwinds. The source distribution is checked by building a wheel
 from it. [`size_report.py`](../tools/size_report.py) fails for a wheel that is larger than its [budget](building.md#size).
 
 ### The workflows

@@ -49,20 +49,31 @@ def test_layout_of_this_build(path):
         pytest.skip("not ELF or Mach-O")
 
 
-def elf(loads, relro=None, machine=62, now=True, sections=()):
+def elf(loads, relro=None, machine=62, now=True, sections=(), eh_frame=None):
     """A 64-bit ELF file with program headers and sections: loads are (flags, offset, address, size, alignment),
-    sections (flags, offset, size)."""
+    sections (flags, offset, size). eh_frame is (whether PT_GNU_EH_FRAME is there, size of .eh_frame)."""
     headers = [(1, flags, offset, address, address, size, size, align) for flags, offset, address, size, align in loads]
     if relro:
         headers.append((0x6474E552, 4, relro[0], relro[0], relro[0], relro[1], relro[1], 1))
+    sections = [(0, flags, offset, size) for flags, offset, size in sections]
+    names = b"\0.eh_frame\0.shstrtab\0"
+    if eh_frame:
+        if eh_frame[0]:
+            headers.append((0x6474E550, 4, 0x1000, 0x1000, 0x1000, 0x10, 0x10, 4))
+        sections.append((1, 2, 0x1000, eh_frame[1]))
     dynamic = struct.pack("<qQqQ", 30, 8 if now else 0, 0, 0)  # DT_FLAGS with DF_BIND_NOW, DT_NULL
     at = 64 + 56 * (len(headers) + 1)
     headers.append((2, 6, at, at, at, len(dynamic), len(dynamic), 8))
-    shoff = at + len(dynamic)
+    shoff = at + len(dynamic) + (len(names) if eh_frame else 0)
+    if eh_frame:
+        sections.append((11, 0, at + len(dynamic), len(names)))
     head = b"\x7fELF\x02\x01\x01" + bytes(9) + struct.pack("<HHIQQQIHHHHHH", 3, machine, 1, 0, 64, shoff, 0, 64, 56,
-                                                             len(headers), 64, len(sections), 0)
-    table = b"".join(struct.pack("<IIQQQQIIQQ", 0, 1, flags, 0, offset, size, 0, 0, 1, 0) for flags, offset, size in sections)
-    return head + b"".join(struct.pack("<IIQQQQQQ", *h) for h in headers) + dynamic + table
+                                                             len(headers), 64, len(sections),
+                                                             len(sections) - 1 if eh_frame else 0)
+    table = b"".join(struct.pack("<IIQQQQIIQQ", name, 1, flags, 0, offset, size, 0, 0, 1, 0)
+                     for name, flags, offset, size in sections)
+    return (head + b"".join(struct.pack("<IIQQQQQQ", *h) for h in headers) + dynamic + (names if eh_frame else b"")
+            + table)
 
 
 GOOD = [(4, 0, 0, 0x2000, 0x1000), (5, 0x3000, 0x3000, 0x5000, 0x1000), (6, 0x8100, 0x9100, 0x800, 0x1000)]
@@ -93,6 +104,35 @@ def test_layout_rules(change, problem):
     arguments = {"loads": GOOD, "relro": RELRO, **change}
     found = list(check_wheel.layout(elf(**arguments)))
     assert found == [] if problem is None else any(problem in f for f in found), found
+
+
+@pytest.mark.parametrize("eh_frame, problems", [
+    ((True, 0x100), []),
+    ((False, 0x100), ["no PT_GNU_EH_FRAME"]),
+    ((True, 0), ["no .eh_frame"]),
+    (None, ["no PT_GNU_EH_FRAME", "no .eh_frame"]),
+])
+def test_unwinding_rules(eh_frame, problems):
+    module = elf(GOOD, RELRO, eh_frame=eh_frame)
+    assert list(check_wheel.layout(module)) == []
+    found = list(check_wheel.unwinding(module))
+    assert len(found) == len(problems) and all(p in f for p, f in zip(problems, found)), found
+
+
+def test_unwinding_of_this_build():
+    """The Rust module has the tables through which its panics unwind, and check_wheel.py finds them."""
+    module = getattr(braced, "_dumps_rs", None)
+    if module is None:
+        pytest.skip("Rust dumps not in use")
+    data = open(module.__file__, "rb").read()
+    assert list(check_wheel.unwinding(data)) == []
+    if data[:4] == b"\xcf\xfa\xed\xfe":                       # the check fails without its table
+        for name in (b"__unwind_info", b"__eh_frame"):
+            data = data.replace(name + b"\0", b"__nothing_" + bytes(len(name) - 9))
+        assert list(check_wheel.unwinding(data)) != []
+    elif data[:2] == b"MZ":
+        assert list(check_wheel.unwinding(data.replace(b".pdata\0", b".none\0\0"))) != []
+    assert list(check_wheel.unwinding(b"\0" * 64)) != []
 
 
 def wheel(folder, tag, size):
