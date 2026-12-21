@@ -32,6 +32,7 @@ others did. In a pull request the benchmarks may be left out, and `ok` accepts t
 | Tests and orjson's suite, default build | all | | all | 3.11 to 3.15 | |
 | The tests about NumPy again, with NumPy 1, default build | 3.10, 3.12 | | 3.10, 3.12 | | |
 | Tests and orjson's suite, on the wheels | all, glibc and musl | all, glibc and musl | all | all | all, arm64 and x86-64 |
+| The same on glibc 2.17, on the manylinux wheels | all | all | | | |
 | Slow tests | 3.14 | | 3.14 | | |
 | Rust unit tests, with the Rust of the machine and with 1.89, the oldest supported | 3.14 | 3.14 | 3.14 | 3.14 | |
 | Miri | | layouts of 3.14; tables of dicts of 3.10 | | | |
@@ -44,7 +45,9 @@ those of the default build without the ones that compile a variant of the C modu
 ([`test_installed.py`](../tools/test_installed.py)). On a CPython release that is not
 [listed as tested](building.md#cpython-releases), the tests of `loads` and `dumps` run twice there, the second time with fast objects on.
 If the release that the wheel was built with is not listed for its system, or the wheel lacks a fast object that later releases
-of its version have, the test of the wheel fails.
+of its version have, the test of the wheel fails. On glibc 2.17 the test packages are those of the lock, too, and some of them have
+no wheel for it there: the tests that need pandas are skipped for every version, those that need NumPy for Python 3.11 and later,
+and those that compare with orjson for 3.15.
 
 [`fuzz.yml`](../.github/workflows/fuzz.yml) runs the fuzzing harness every week for 45 minutes on each of the four systems
 with Linux or Windows, and again on both Linux systems with sanitizers, on Python 3.14. The other workflows are in the

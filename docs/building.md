@@ -205,8 +205,10 @@ There is one wheel for each Python version from 3.10 to 3.15. The stable ABI is 
 structures that it does not cover. After the build,
 
 - [`tools/test_installed.py`](../tools/test_installed.py) runs the test suite and orjson's suite against the
-  installed wheel, and
-- [`tools/check_wheel.py`](../tools/check_wheel.py) checks its contents.
+  installed wheel,
+- [`tools/check_wheel.py`](../tools/check_wheel.py) checks its contents, and
+- for the manylinux wheels for x86-64 and AArch64, [`tools/ci/test_old_glibc.py`](../tools/ci/test_old_glibc.py) runs
+  `test_installed.py` once more in the manylinux2014 image, on glibc 2.17.
 
 CI builds and tests them with the exact versions of `setuptools`, `pytest` and the other Python packages in
 `tools/ci/requirements-*.txt`. How a release is made from these wheels, and how to verify one, is in [releases.md](releases.md).
