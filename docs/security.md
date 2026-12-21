@@ -149,13 +149,13 @@ The compiler does not check the memory safety of `unsafe` Rust, so its amount an
 
 | Crate | Code lines | `unsafe` blocks | Lines in them | Used for |
 |---|---|---|---|---|
-| `braced-core` | 3682 | 0 | 0 | forbidden by the compiler |
+| `braced-core` | 3697 | 0 | 0 | forbidden by the compiler |
 | `braced-tables` | 654 | 0 | 0 | two `unsafe` attributes that place constant tables |
 | `braced-simd` | 731 | 68 | 181 | NEON and SSE instructions |
-| `braced-py` | 2928 | 123 | 340 | CPython: 78 in `object.rs`, 12 in `lib.rs`, 7 in `sys.rs`, 4 in `stack.rs`; NumPy: 22 in `object/numpy.rs` |
-| Total | 7995 | 191 | 521 | |
+| `braced-py` | 3187 | 130 | 370 | CPython: 79 in `object.rs`, 13 in `lib.rs`, 9 in `sys.rs`, 7 in `stack.rs`; NumPy: 22 in `object/numpy.rs` |
+| Total | 8269 | 198 | 551 | |
 
-There are also 24 `unsafe fn` and 4 `unsafe impl`. The numbers describe the current source; run the script for
+There are also 25 `unsafe fn` and 4 `unsafe impl`. The numbers describe the current source; run the script for
 those of another version. The invariants that the blocks rely on are listed at the top of
 [`object.rs`](../rust/braced-py/src/object.rs) and [`object/numpy.rs`](../rust/braced-py/src/object/numpy.rs).
 
@@ -166,7 +166,7 @@ those of another version. The invariants that the blocks rely on are listed at t
 | Hostile objects | callbacks, properties, enums, `tzinfo`, subclasses and finalizers that clear, shrink, grow or replace containers, raise, or call `dumps` again; each case in its own process | [`test_dumps_hostile.py`](../tests/security/test_dumps_hostile.py), [`test_dumps_rs_hostile.py`](../tests/security/test_dumps_rs_hostile.py) |
 | Hostile NumPy objects | imitations of arrays and their types, manipulated shapes and strides, arrays that are resized, replaced or freed during the call, memory maps, failing allocations | [`test_dumps_numpy_hostile.py`](../tests/security/test_dumps_numpy_hostile.py) |
 | Hostile input | truncation at every offset, every alignment to the end of the input, invalid UTF-8, deep nesting, released and changing buffers, time linear in the size (`make test-slow`) | [`test_loads_hostile.py`](../tests/security/test_loads_hostile.py) |
-| Out of memory | each allocation of a call made to fail in turn, with a check for leaks | [`test_loads_oom.py`](../tests/security/test_loads_oom.py), [`test_dumps_oom.py`](../tests/security/test_dumps_oom.py) |
+| Out of memory | each allocation of a call made to fail in turn, for `dumps` also those of Rust and the C library, with a check for leaks | [`test_loads_oom.py`](../tests/security/test_loads_oom.py), [`test_dumps_oom.py`](../tests/security/test_dumps_oom.py) |
 | Directly built objects | random operations on the results of `loads`, in step with the results of Python's `json` | [`test_loads_torture.py`](../tests/test_loads_torture.py) |
 | Differential tests | random documents, compared with Python's `json` and orjson | [`tests/`](../tests) |
 | Fuzzing | four suites, see below | [`verify/`](../verify) |

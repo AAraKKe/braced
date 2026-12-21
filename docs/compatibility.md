@@ -84,7 +84,9 @@ The UTC offset of a `datetime` is asked for in one of three ways. The first that
 
 `dumps` turns every exception of a `default` function, a property or a time zone into a `JSONEncodeError` with the original as
 its `__cause__`. That includes `KeyboardInterrupt` and `SystemExit`, so a program that is interrupted during such a call sees a
-`JSONEncodeError`. A `SystemError` would be a bug in braced: see [security.md](security.md).
+`JSONEncodeError`. The exception to that is `MemoryError`: wherever memory runs out during a call, also in a property or a time
+zone, `dumps` raises it as it is, and the process goes on. Only one that comes from a `default` function is the cause of a
+`JSONEncodeError` like any other. A `SystemError` would be a bug in braced: see [security.md](security.md).
 
 ### Options
 
@@ -189,7 +191,7 @@ Code should not depend on how another library handles these cases. braced does t
 - If a dict changes its size while it is serialized, `dumps` raises `RuntimeError`. If a list gets shorter, the
   output ends there; elements added to it during the call are not written.
 - An exception in `utcoffset()`, in a property or in an enum's `value` becomes a `JSONEncodeError` with the
-  original exception as its cause.
+  original exception as its cause. `MemoryError` is raised as it is, except when it comes from `default`.
 
 ## Platforms
 

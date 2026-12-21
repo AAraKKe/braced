@@ -42,9 +42,10 @@ def child_env():
     return env
 
 
-def run(body, timeout=600):
-    code = PRELUDE + body + "\nprint('completed')\n"
-    env = child_env()
+def run(body, timeout=600, prelude=PRELUDE, **extra):
+    """extra: environment variables"""
+    code = prelude + body + "\nprint('completed')\n"
+    env = dict(child_env(), **extra)
     env["PYTHONPATH"] = os.pathsep.join([*filter(None, [env.get("PYTHONPATH")]), TESTS])
     p = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=timeout, env=env)
     detail = f"exit status {p.returncode}\n{p.stdout[-2000:]}\n{p.stderr[-4000:]}"

@@ -98,16 +98,23 @@ def _build_windows(source, out, *args):
     return out
 
 
-def library(source, folder):
-    """Compiles a C file that uses Python's API to a library for ctypes. Returns its path."""
+def library(source, folder, *flags):
+    """Compiles a C file that uses Python's API to a library for ctypes. Returns its path. `flags` are
+    for GCC and Clang."""
     if sys.platform == "win32":
         return _build_windows(source, Path(folder, Path(source).stem + ".dll"), "/LD")
     out = Path(folder, Path(source).stem + ".so")
-    link = ["-bundle", "-undefined", "dynamic_lookup"] if sys.platform == "darwin" else ["-shared"]
+    # not a bundle, which cannot be preloaded
+    link = ["-dynamiclib", "-undefined", "dynamic_lookup"] if sys.platform == "darwin" else ["-shared"]
     env = {k: v for k, v in os.environ.items() if not k.startswith("DYLD_")}
     subprocess.run([compiler(), "-std=c11", "-O1", "-fPIC", *link, "-I" + sysconfig.get_path("include"),
-                    str(source), "-o", str(out)], env=env, check=True)
+                    *flags, str(source), "-o", str(out)], env=env, check=True)
     return str(out)
+
+
+def preload(library):
+    """The environment variable that has a child process load `library` before all others."""
+    return {"DYLD_INSERT_LIBRARIES" if sys.platform == "darwin" else "LD_PRELOAD": library}
 
 
 def host(source, out, *flags, windows=()):
