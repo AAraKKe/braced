@@ -102,8 +102,9 @@ def build(dest, env=os.environ):
         env["BRACED_PYTHON_LIBS"] = os.path.join(sys.base_exec_prefix, "libs")
     flags = env.get("RUSTFLAGS", "").split()
     # SSE4.2 and older, which every x86-64 CPU since 2009 has. csrc/common/module.c checks it at import.
+    # BRACED_X86_BASELINE=1: the x86-64 baseline instead, and with it the SSE2 backend of braced-simd.
     if (triple or target(env)).startswith("x86_64-"):
-        flags.append("-Ctarget-cpu=x86-64-v2")
+        flags.append("-Ctarget-cpu=" + ("x86-64" if env.get("BRACED_X86_BASELINE") == "1" else "x86-64-v2"))
     # One target directory per ABI, or cargo would rebuild braced-py for every switch. The wheels set
     # BRACED_RUST_TARGET instead: they build each ABI once, and then share the standard library.
     tag = suffix.strip(".").rsplit(".", 1)[0]

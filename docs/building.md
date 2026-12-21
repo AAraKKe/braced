@@ -99,6 +99,7 @@ imported.
 | `BRACED_NO_RUST=1` | no Rust module; needs `BRACED_C_DUMPS=1`, and the package then imports only with `BRACED_DUMPS=c` |
 | `BRACED_SANITIZE=1` | builds the C module with AddressSanitizer and UndefinedBehaviorSanitizer; not on Windows |
 | `BRACED_DEFINES="A B=1"` | extra preprocessor definitions for the C module, see the next table |
+| `BRACED_X86_BASELINE=1` | on x86-64, the Rust module for the x86-64 baseline (SSE2) instead of x86-64-v2, with the SSE2 backend of `braced-simd`. The C module still refuses processors without SSE4.2 and POPCNT at import |
 
 `CC`, `CFLAGS`, `RUSTFLAGS` and `MACOSX_DEPLOYMENT_TARGET` work as usual. `ARCHFLAGS` may only name the architecture of the machine.
 On Windows, clang-cl takes more arguments from `CL` instead of `CFLAGS`.
@@ -260,7 +261,7 @@ not by this check. The tests check the same of the modules they use (`tests/test
 |---|---|---|
 | Defined in | [`setup.py`](../setup.py) | [`rust/Cargo.toml`](../rust/Cargo.toml), [`rust/build.py`](../rust/build.py), `setup.py`; for the small build also [`rust/small.toml`](../rust/small.toml) |
 | Optimization | `-O3 -flto` | `opt-level = 3`, link-time optimization over all crates, one codegen unit |
-| Processor | the baseline of the platform, on x86-64 at least SSE2 | on x86-64 `-Ctarget-cpu=x86-64-v2`, otherwise the baseline |
+| Processor | the baseline of the platform, on x86-64 at least SSE2 | on x86-64 `-Ctarget-cpu=x86-64-v2` (`x86-64` with `BRACED_X86_BASELINE=1`), otherwise the baseline |
 | Semantics | `-std=c11 -fno-strict-aliasing` | panics unwind, and become a `SystemError` |
 | Visible names | only the init function (`-fvisibility=hidden`) | only the init function |
 | Debug information | none (`-g0`); on Linux no symbol table, on macOS no local symbols | none, stripped |

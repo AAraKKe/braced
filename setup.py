@@ -14,6 +14,7 @@ BRACED_NO_RUST=1     no Rust module: the package then only imports with BRACED_D
 BRACED_SANITIZE=1    ASan+UBSan for the C module (see Makefile)
 BRACED_DEFINES="A B=1"  extra preprocessor defines, for test variants such as BRACED_NO_SIMD or
                       BRACED_TEST_HASH=0 (every cached string in one slot)
+BRACED_X86_BASELINE=1  on x86-64, the Rust module for the baseline (SSE2) instead of x86-64-v2
 """
 import glob
 import importlib.util

@@ -6,6 +6,10 @@
 //! the `cfg(target_feature)` that selects the module. The exception is [`tail`], an `unsafe fn`.
 //! On x86-64, braced is compiled for x86-64-v2, and its C module checks for that at import.
 //!
+//! `sse2` is the backend for the x86-64 baseline, used when SSE4.1 is not enabled. SSE2 is part of
+//! every x86-64 target, so its intrinsics need no `unsafe`; its loads and stores do. It is compiled
+//! on every x86-64 target, so that the tests check it whichever backend is selected.
+//!
 //! `portable` is plain safe Rust with identical results; it is used under Miri, on other
 //! targets, and as the reference in tests.
 #![no_std]
@@ -33,13 +37,16 @@ mod sse;
 #[cfg(all(target_arch = "x86_64", target_feature = "sse4.1", not(miri), not(feature = "portable")))]
 pub use sse::{U8x16, U16x8, U32x4, tail};
 
+#[cfg(target_arch = "x86_64")]
+#[doc(hidden)]
+pub mod sse2;
+#[cfg(all(target_arch = "x86_64", not(target_feature = "sse4.1"), not(miri), not(feature = "portable")))]
+pub use sse2::{U8x16, U16x8, U32x4, tail};
+
 #[forbid(unsafe_code)]
 pub mod portable;
 #[cfg(any(
-    not(any(
-        all(target_arch = "aarch64", target_endian = "little", target_feature = "neon"),
-        all(target_arch = "x86_64", target_feature = "sse4.1")
-    )),
+    not(any(all(target_arch = "aarch64", target_endian = "little", target_feature = "neon"), target_arch = "x86_64")),
     miri,
     feature = "portable"
 ))]
