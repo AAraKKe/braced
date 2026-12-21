@@ -32,6 +32,7 @@ others did. In a pull request the benchmarks may be left out, and `ok` accepts t
 | Tests and orjson's suite, on the wheels | all, glibc and musl | all, glibc and musl | all | all | all, arm64 and x86-64 |
 | Slow tests | 3.14 | | 3.14 | | |
 | Rust unit tests, with the Rust of the machine and with 1.89, the oldest supported | 3.14 | 3.14 | 3.14 | 3.14 | |
+| Tests of panics, with a module built by Rust 1.89 | 3.14 | 3.14 | | | |
 | Miri | | layouts of 3.14; tables of dicts of 3.10 | | | |
 | Sanitizers: tests and 60 seconds of fuzzing | 3.14 | 3.14 | | | |
 | Valgrind | 3.14 | 3.14 | | | |
@@ -69,7 +70,7 @@ In [`tests/`](../tests); those about hostile input and objects in [`tests/securi
   described in [Limits](security.md#limits): for a panic with a fixed message and for one through a bounds check, whose
   message is written first. So does every allocation of a new thread from a request of the Rust module on, outside a
   panic, where the module's allocator must not touch the thread's local storage. A panic that does not unwind would end
-  the process.
+  the process. These tests also run with a module built by Rust 1.89, the oldest supported, on Linux.
 - **Variants.** Some tests compile the C module again: with one cache slot for all strings, without SIMD, without fast objects,
   and with structures that differ from CPython's on purpose, which the self-test at import has to notice.
 - **Failing allocations.** [`fuzz/alloc_failures.c`](../fuzz/alloc_failures.c) makes CPython's allocators fail at the first,

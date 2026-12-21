@@ -117,6 +117,19 @@ jobs:
         run: |
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
           make test-rust PY=python BUILD=build/oldest
+      - name: The tests of panics with a module built by the oldest supported Rust
+        # The reserve for a panic relies on properties of the standard library that these tests check.
+        if: runner.os == 'Linux'
+        env:
+          RUSTUP_TOOLCHAIN: "1.89.0"
+          BRACED_REQUIRE_ALL: "1"
+        run: |
+          python -m pip install --group test
+          make build PY=python BUILD=build/oldest
+          # The module was built by 1.89, and no test was skipped.
+          grep -q 'release: 1\.89\.0' build/oldest/release/rust/*/.rustc_info.json
+          PYTHONPATH=src python -m pytest -q -rs -p no:cacheprovider tests/security/test_dumps_panic.py | tee panic-tests.txt
+          if grep -qi skipped panic-tests.txt; then echo 'a test of panics was skipped'; exit 1; fi
 
   miri:
     # Looks for undefined behaviour in the unsafe Rust code.
