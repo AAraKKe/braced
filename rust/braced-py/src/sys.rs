@@ -37,6 +37,7 @@ unsafe extern "C" {
     pub static mut PyExc_RuntimeError: Ptr;
     pub static mut PyExc_RecursionError: Ptr;
     pub static mut PyExc_SystemError: Ptr;
+    pub static mut PyExc_TypeError: Ptr;
     pub static mut PyExc_ImportError: Ptr;
     pub static mut PyExc_MemoryError: Ptr;
 

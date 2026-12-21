@@ -1,0 +1,85 @@
+# The largest size of each wheel in bytes: [compressed, installed]. tools/size_report.py fails for a wheel that
+# is larger, or that has no limit here; CI runs it in the job `sizes`, on the wheels of every pull request.
+#
+# Each limit is the size of the wheel when the limit was set, plus the margin below, rounded up to 1000 bytes. So a
+# change may add 4 KB to the download, and 24 KB to the installed size (on macOS a module grows by pages of 16 KiB),
+# before it fails; on Linux for 64-bit Arm, see platform_margin. A change that needs more raises the limits in the
+# same pull request and adds a line to `raised` that says why. To set the limits from the wheels of a CI run, with
+# the artifacts `wheels-*` in wheels/:
+#
+#     python tools/size_report.py wheels/*.whl --new-budget tools/size_budget.toml
+margin = { compressed = 4000, installed = 24000 }
+# On Linux for 64-bit Arm each loaded segment of a module (code, read-only data) takes whole pages of 64 KiB, so a few
+# bytes more can add 64 KiB to the installed size. The margin there is one such page and about 24 KB. A change that
+# takes more than one segment over the end of a page can fail with less growth; it raises the limits like any other.
+platform_margin = { manylinux-aarch64 = { installed = 90000 }, musllinux-aarch64 = { installed = 90000 } }
+
+raised = [
+    "The first limits",
+    """Set again from the wheels of the merge with main at 8b9ac22, whose pull requests had changed the modules; \
+    the installed limits on Linux for 64-bit Arm rose by the larger margin there, not by growth""",
+]
+
+[limits.macos-arm64]
+cp310 = [180000, 428000]
+cp311 = [184000, 429000]
+cp312 = [187000, 446000]
+cp313 = [192000, 446000]
+cp314 = [192000, 446000]
+cp315 = [193000, 446000]
+
+[limits.macos-x86_64]
+cp310 = [193000, 396000]
+cp311 = [198000, 405000]
+cp312 = [201000, 409000]
+cp313 = [205000, 422000]
+cp314 = [205000, 426000]
+cp315 = [205000, 426000]
+
+[limits.manylinux-aarch64]
+cp310 = [183000, 584000]
+cp311 = [188000, 584000]
+cp312 = [190000, 584000]
+cp313 = [196000, 584000]
+cp314 = [196000, 584000]
+cp315 = [196000, 584000]
+
+[limits.manylinux-x86_64]
+cp310 = [191000, 399000]
+cp311 = [197000, 411000]
+cp312 = [200000, 420000]
+cp313 = [204000, 432000]
+cp314 = [204000, 432000]
+cp315 = [205000, 436000]
+
+[limits.musllinux-aarch64]
+cp310 = [201000, 648000]
+cp311 = [206000, 648000]
+cp312 = [208000, 648000]
+cp313 = [214000, 648000]
+cp314 = [214000, 648000]
+cp315 = [214000, 648000]
+
+[limits.musllinux-x86_64]
+cp310 = [209000, 441000]
+cp311 = [214000, 453000]
+cp312 = [217000, 457000]
+cp313 = [222000, 470000]
+cp314 = [222000, 470000]
+cp315 = [223000, 474000]
+
+[limits.windows-arm64]
+cp310 = [181000, 360000]
+cp311 = [184000, 368000]
+cp312 = [186000, 371000]
+cp313 = [192000, 382000]
+cp314 = [191000, 382000]
+cp315 = [191000, 383000]
+
+[limits.windows-x86_64]
+cp310 = [190000, 384000]
+cp311 = [193000, 393000]
+cp312 = [196000, 397000]
+cp313 = [200000, 409000]
+cp314 = [199000, 409000]
+cp315 = [199000, 409000]
