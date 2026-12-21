@@ -45,7 +45,8 @@ State is released when the interpreter ends, so a program that embeds Python can
 again ([`tests/test_loads_reinit.py`](../tests/test_loads_reinit.py),
 [`tests/test_dumps_rs_interpreters.py`](../tests/test_dumps_rs_interpreters.py)).
 
-At import, `_braced` first refuses a subinterpreter, then an x86-64 processor without SSE4.2 and POPCNT. It creates the
+At import, `_braced` first refuses a subinterpreter, then an x86-64 processor without SSE4.2 and POPCNT, or a 32-bit x86 one
+without SSE2, SSE3, SSSE3 and SSE4.1. It creates the
 exception classes, the options and the caches, and tests which [fast objects](#fast-objects) it can use. `_dumps_rs` is imported
 second. It [checks CPython's layouts](#checking-cpythons-layouts) and looks up the objects that it needs, such as the exception
 class and `Fragment`. What is seldom needed, such as the types of `datetime`, is looked up at first use.

@@ -1,9 +1,10 @@
 #!/bin/sh
 # On 32-bit x86, after `make build`: a processor that lacks what the modules are compiled for gets an
-# ImportError, and the oldest one that has it works. Needs qemu-i386, which emulates them.
+# ImportError, and the oldest one that has it works. Needs qemu-i386, which emulates them. BRACED_DIR is
+# where braced is, src by default; for a wheel, the directory it was installed into.
 set -eu
 cd "$(dirname "$0")/../.."
-export PYTHONPATH=src
+export PYTHONPATH="${BRACED_DIR:-src}"
 py=$(command -v "${PY:-python3}")
 
 expect() {      # PROCESSOR, the last line of the output, the program
