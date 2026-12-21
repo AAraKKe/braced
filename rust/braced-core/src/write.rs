@@ -400,7 +400,7 @@ impl<'b, H: Host> Sink<'b, H> {
 
     #[inline(never)]
     fn text<'q>(&mut self, host: &'q &mut H, free: Free<'b>, s: H::Ref<'q, host::Str>, pre: u8) -> Step<'b> {
-        let free = match host.text(s) {
+        let free = match host.text(s).ok_or(Fail)? {
             Text::Utf8(s) => return self.utf8(free, s, pre),
             Text::Ucs1(s) => self.transcode(free, s, pre),
             Text::Ucs2(s) => self.transcode(free, s, pre),
@@ -450,8 +450,7 @@ impl<'b, H: Host> Sink<'b, H> {
 
     /// Writes `pre`, then `text` as it is.
     #[inline(never)]
-    fn raw(&mut self, free: Free<'b>, text: Option<Text>, pre: u8) -> Step<'b> {
-        let Some(text) = text else { return self.fail(Error::FragmentType) };
+    fn raw(&mut self, free: Free<'b>, text: Text, pre: u8) -> Step<'b> {
         let free = self.byte(free, pre)?;
         if let Text::Utf8(s) = text {
             return string::raw_bytes(&mut self.out, free, s);
@@ -576,7 +575,7 @@ impl<'b, H: Host> State<'b, '_, H> {
     fn store_utf8(&mut self, ok: bool) {
         for s in core::mem::take(&mut self.sink.uncached) {
             // the same string can be in a document many times
-            if ok && !matches!(self.host.text(self.host.borrow(&s)), Text::Utf8(_)) {
+            if ok && !matches!(self.host.text(self.host.borrow(&s)), Some(Text::Utf8(_))) {
                 self.host.cache_utf8(&s);
             }
             self.release(s);
@@ -862,7 +861,7 @@ impl<'b, H: Host> State<'b, '_, H> {
             (pre, colon) = (c, b':');
             let Some((key, value)) = next_entry(self.host, dict, &entries, &mut pos) else { break };
             let key = self.host.value(key);
-            if WHICH == CLASS && is_private(self.host, &key) {
+            if WHICH == CLASS && is_private(self.host, &key)? {
                 continue;
             }
             if !FAST {
@@ -1065,7 +1064,7 @@ impl<'b, H: Host> State<'b, '_, H> {
         for i in first..self.entries.len() {
             let Some(Some(Entry { key, .. })) = self.entries.get(i) else { break };
             if let Key::Str(s) = key {
-                let text = self.host.text(self.host.borrow(s));
+                let text = self.host.text(self.host.borrow(s)).ok_or(Fail)?;
                 if !matches!(text, Text::Utf8(_)) {
                     let at = self.texts.len();
                     if !string::append(&mut self.texts, text)? {
@@ -1124,7 +1123,7 @@ impl<'b, H: Host> State<'b, '_, H> {
         match self.entries.get(entry) {
             Some(Some(Entry { key: Key::Text(at, len), .. })) => self.texts.get(*at..at + len).unwrap_or(&[]),
             Some(Some(Entry { key: Key::Str(s), .. })) => match self.host.text(self.host.borrow(s)) {
-                Text::Utf8(s) => s,
+                Some(Text::Utf8(s)) => s,
                 _ => &[],
             },
             _ => &[],
@@ -1186,7 +1185,7 @@ impl<'b, H: Host> State<'b, '_, H> {
             Kind::Fragment => {
                 let contents = self.host.fragment(obj);
                 let contents = self.sink.check(contents)?;
-                let r = self.sink.raw(free, self.host.raw(self.host.borrow(&contents)), pre);
+                let r = self.fragment(free, &contents, pre);
                 if self.sink.flags & flag::CACHE_UTF8 != 0
                     && r.is_ok()
                     && let Some(s) = self.host.as_str(self.host.borrow(&contents))
@@ -1275,6 +1274,16 @@ impl<'b, H: Host> State<'b, '_, H> {
         Ok(s)
     }
 
+    fn fragment(&mut self, free: Free<'b>, contents: &H::Held<Any>, pre: u8) -> Step<'b> {
+        let contents = self.host.borrow(contents);
+        let text = match (self.host.bytes(contents), self.host.as_str(contents)) {
+            (Some(s), _) => Text::Utf8(s),
+            (None, Some(s)) => self.host.text(s).ok_or(Fail)?,
+            (None, None) => return self.sink.fail(Error::FragmentType),
+        };
+        self.sink.raw(free, text, pre)
+    }
+
     #[inline(never)]
     fn unknown(&mut self, free: Free<'b>, obj: &H::Held<Any>, pre: u8) -> Step<'b> {
         if self.default_calls == MAX_CHAIN {
@@ -1355,7 +1364,7 @@ impl<'b, H: Host> State<'b, '_, H> {
         field: &H::Held<Any>,
         c: u8,
     ) -> Result<(Free<'b>, u8), Fail> {
-        if first_unit(self.host.text(self.host.borrow(name))) == Some(b'_' as u32) {
+        if first_unit(self.host.text(self.host.borrow(name)).ok_or(Fail)?) == Some(b'_' as u32) {
             return Ok((free, c));
         }
         let value = self.host.field_value(obj, name, field);
@@ -1411,12 +1420,12 @@ fn first_unit(s: Text) -> Option<u32> {
 }
 
 #[inline(always)]
-fn is_private<'q, H: Host>(host: &'q H, name: &Value<'q, H>) -> bool {
-    match name {
+fn is_private<'q, H: Host>(host: &'q H, name: &Value<'q, H>) -> Result<bool, Fail> {
+    Ok(match name {
         Value::Ascii(s) => s.bytes().first() == Some(&b'_'),
-        Value::Str(s) => first_unit(host.text(*s)) == Some(b'_' as u32),
+        Value::Str(s) => first_unit(host.text(*s).ok_or(Fail)?) == Some(b'_' as u32),
         _ => false, // reported when it is written
-    }
+    })
 }
 
 /// Where an entry goes: 8 bytes of its key, after what all keys of the dict begin with, and its index.
