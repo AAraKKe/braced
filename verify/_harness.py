@@ -429,8 +429,9 @@ def confirm(script: str, target: Target, f: Finding) -> bool:
     return True
 
 
-def write_repro(script: str, target: Target, f: Finding, body: str, summary: str) -> None:
-    """Store a program that shows the finding. `body` is only used if the case alone is enough."""
+def write_repro(script: str, target: Target, f: Finding, body: str, summary: str, notes: str = "") -> None:
+    """Store a program that shows the finding. `body` is only used if the case alone is enough. `notes` becomes a
+    comment at its top."""
     if f.shows != "alone":
         argv = [f"verify/{Path(script).name}", "--worker", "--lib", target.lib, "--seed", str(f.seed), "--start-case",
                 str(f.start_case), "--batch-size", str(f.case_id - f.start_case + 1)]
@@ -438,7 +439,8 @@ def write_repro(script: str, target: Target, f: Finding, body: str, summary: str
         summary = f"cases {f.start_case} to {f.case_id} in one process" + (", seen once" if f.shows == "once" else "")
     path = FINDINGS / target.lib / f.file_name
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(f.header(target.lib) + body, encoding="utf-8")
+    comment = "".join(f"# {line}\n" for line in notes.splitlines())
+    path.write_text(f.header(target.lib) + comment + body, encoding="utf-8")
     f.repro_path, f.summary = str(path), summary
 
 
@@ -517,6 +519,17 @@ def _float_bits(x: float) -> bytes:
     return struct.pack("!d", x)
 
 
+class JsonObject(list):  # type: ignore[type-arg]
+    """An object as a list of its (key, value) pairs, all of them, in their order: ``object_pairs_hook=JsonObject``."""
+
+
+@dataclass(frozen=True)
+class NarrowFloat:
+    """A float32 or float16: the output has to read back as the same float32."""
+
+    value: float
+
+
 def values_equal_exact(
     a: Any,
     b: Any,
@@ -534,6 +547,14 @@ def values_equal_exact(
         path, va, vb = stack.pop()
         ta = type(va)
         tb = type(vb)
+        if tb is NarrowFloat:
+            try:
+                same = ta is float and struct.pack("<f", va) == struct.pack("<f", vb.value)
+            except OverflowError:
+                same = False
+            if not same:
+                return False, f"{path}: {va!r} is not the float32 {vb.value!r}"
+            continue
         if ta is not tb:
             if (
                 allow_bigint_as_float
@@ -561,6 +582,13 @@ def values_equal_exact(
                 return False, f"{path}: list len mismatch: {len(va)} != {len(vb)}"
             for i in range(len(va) - 1, -1, -1):
                 stack.append((f"{path}[{i}]", va[i], vb[i]))
+        elif ta is JsonObject:
+            if len(va) != len(vb):
+                return False, f"{path}: {len(va)} keys instead of {len(vb)}"
+            for i, ((ka, val_a), (kb, val_b)) in enumerate(zip(va, vb)):
+                if ka != kb:
+                    return False, f"{path}: key {i} is {ka!r} instead of {kb!r}"
+                stack.append((f"{path}.{ka!r}", val_a, val_b))
         elif ta is dict:
             if len(va) != len(vb):
                 return False, f"{path}: dict len mismatch: {len(va)} != {len(vb)}"
@@ -580,8 +608,10 @@ def values_equal_exact(
 
 
 def _isoformat(v: datetime.datetime) -> str:
-    """As isoformat(), with the offset rounded to minutes: RFC 3339 has no seconds there."""
-    offset = v.utcoffset()
+    """As isoformat(), with the offset rounded to minutes: RFC 3339 has no seconds there. The offset of a time zone with
+    `normalize`, which pytz has, is that of the normalized time (docs/compatibility.md)."""
+    normalize = getattr(v.tzinfo, "normalize", None)
+    offset = normalize(v).utcoffset() if normalize is not None else v.utcoffset()
     if offset is None:
         return v.isoformat()
     seconds = round(offset.total_seconds())
@@ -592,8 +622,8 @@ def _isoformat(v: datetime.datetime) -> str:
 
 def expected_roundtrip_value(obj: Any, lib: LibAdapter, option: int = 0,
                              fragments: dict[int, Any] | None = None) -> tuple[bool, Any]:
-    """What ``json.loads(lib.dumps(obj, option=option))`` has to be, as ``(known, value)``, with the keys in the order
-    of the output. ``fragments`` has the content of each Fragment in ``obj`` by its ``id``."""
+    """What ``json.loads(lib.dumps(obj, option=option), object_pairs_hook=JsonObject)`` has to be, as
+    ``(known, value)``. ``fragments`` has the content of each Fragment in ``obj`` by its ``id``."""
     opt_non_str = bool(option & lib.opt("OPT_NON_STR_KEYS"))
     opt_naive_utc = bool(option & lib.opt("OPT_NAIVE_UTC"))
     opt_utc_z = bool(option & lib.opt("OPT_UTC_Z"))
@@ -651,6 +681,12 @@ def expected_roundtrip_value(obj: Any, lib: LibAdapter, option: int = 0,
             return True, fmt_time(k)
         return False, ""
 
+    def narrow(v: Any) -> Any:
+        """The floats of a float32 array as NarrowFloat, NaN and the infinities as None."""
+        if type(v) is list:
+            return [narrow(x) for x in v]
+        return NarrowFloat(v) if math.isfinite(v) else None
+
     def conv(v: Any, depth: int = 0) -> tuple[bool, Any]:
         if depth > 300:
             return False, None
@@ -685,25 +721,29 @@ def expected_roundtrip_value(obj: Any, lib: LibAdapter, option: int = 0,
                     pairs.sort(key=lambda p: p[0].encode("utf-8"))
                 except UnicodeEncodeError:
                     return False, None
-            # As json.loads: the first place and the last value of a key that is there twice
-            return True, dict(pairs)
+            return True, JsonObject(pairs)
         if frag_type is not None and tv is frag_type:
             content = (fragments or {}).get(id(v))
             if not isinstance(content, (bytes, str)):
                 return False, None
             try:
-                return True, json.loads(content)
+                return True, json.loads(content, object_pairs_hook=JsonObject)
             except ValueError:
                 return False, None
-        if opt_numpy and np is not None and not lib.is_stdlib:
-            # Integers, bool and float64; float32, float16 and datetime64 have texts of their own.
-            if tv is np.ndarray:
-                if (v.ndim and v.flags.c_contiguous and v.dtype.isnative
-                        and (v.dtype.kind in "biu" or v.dtype == np.float64)):
-                    return conv(v.tolist(), depth + 1)
+        if opt_numpy and np is not None and not lib.is_stdlib and isinstance(v, (np.ndarray, np.generic)):
+            if tv is np.ndarray and not (v.ndim and v.flags.c_contiguous and v.dtype.isnative):
                 return False, None
-            if isinstance(v, np.generic) and (v.dtype.kind in "biu" or v.dtype == np.float64):
-                return conv(v.item(), depth + 1)
+            if v.dtype.kind in "biu" or v.dtype == np.float64:
+                return conv(v.tolist(), depth + 1)
+            if v.dtype in (np.float32, np.float16):
+                return True, narrow(v.astype(np.float32).tolist())
+            if v.dtype.kind == "M" and not opt_pass_dt:
+                # Digits after the microseconds are dropped; years 1 to 9999 as datetime.datetime
+                try:
+                    return conv(v.astype("datetime64[us]").tolist(), depth + 1)
+                except (OverflowError, ValueError):
+                    return False, None
+            return False, None
         if not lib.is_stdlib:
             if tv is datetime.datetime and not opt_pass_dt:
                 return True, fmt_dt(v)
@@ -718,18 +758,19 @@ def expected_roundtrip_value(obj: Any, lib: LibAdapter, option: int = 0,
             if dataclasses.is_dataclass(v) and not isinstance(v, type) and not opt_pass_dc:
                 # The __dict__ of the instance if it has one and the class no __slots__, else the fields; in their
                 # order, also with OPT_SORT_KEYS
-                if isinstance(getattr(v, "__dict__", None), dict) and not hasattr(type(v), "__slots__"):
+                # (__slots__ of the class itself, not of a base)
+                if isinstance(getattr(v, "__dict__", None), dict) and "__slots__" not in vars(type(v)):
                     items = list(vars(v).items())
                 else:
                     items = [(f.name, getattr(v, f.name)) for f in dataclasses.fields(v)]
-                out_dc: dict[str, Any] = {}
+                out_dc = JsonObject()
                 for name, value in items:
                     if name.startswith("_"):
                         continue
                     ok_v, cv = conv(value, depth + 1)
                     if not ok_v:
                         return False, None
-                    out_dc[name] = cv
+                    out_dc.append((name, cv))
                 return True, out_dc
         if not opt_pass_sub:
             if isinstance(v, str):

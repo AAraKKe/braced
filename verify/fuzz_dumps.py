@@ -37,6 +37,7 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from verify._harness import (
+    JsonObject,
     Finding,
     SuiteResult,
     Target,
@@ -820,15 +821,16 @@ def generate_case(
         opt = pick_option_mask(rng, opt_values)
         # Without the option they all go to `default`. braced limits NumPy integers with OPT_STRICT_INTEGER
         # and orjson does not, as docs/compatibility.md says.
-        if rng.random() < 0.9 and NUMPY_OPTION in opt_values:
-            opt |= NUMPY_OPTION
-        if STRICT_INTEGER in opt_values:
+        if NUMPY_OPTION in opt_values:
+            if rng.random() < 0.9:
+                opt |= NUMPY_OPTION
             opt &= ~STRICT_INTEGER
     elif bucket in (16, 17, 18):
         family = "extended_types"
         obj = gen_extended_types(rng)
         opt = pick_option_mask(rng, opt_values)
-        if type(obj) is dict and any(type(k) is not str for k in obj) and NON_STR_KEYS in opt_values:
+        # Only for libraries with the interface of orjson: the adapter of `json` has other numbers.
+        if type(obj) is dict and any(type(k) is not str for k in obj) and NUMPY_OPTION in opt_values:
             if rng.random() < 0.8:
                 opt |= NON_STR_KEYS
             if rng.random() < 0.5:
@@ -891,12 +893,12 @@ def check_output(w: Worker, family: str, obj: Any, opt: int, out: Any,
     if out.endswith(b"\n") != bool(opt & w.lib.opt("OPT_APPEND_NEWLINE")):
         return "wrong_newline", f"{out[-20:]!r}"
     try:
-        parsed = json.loads(out.decode("utf-8"))
+        parsed = json.loads(out.decode("utf-8"), object_pairs_hook=JsonObject)
     except Exception as exc:
         return "invalid_json", f"{type(exc).__name__}: {exc}; output {out[:200]!r}"
     known, expected = expected_roundtrip_value(obj, w.lib, opt, fragments=fragments)
     if known:
-        ok, diff = values_equal_exact(parsed, expected, check_dict_order=True)
+        ok, diff = values_equal_exact(parsed, expected)
         if not ok:
             return "other_value", f"{diff}; output {out[:200]!r}"
     return None
@@ -960,11 +962,12 @@ def work(w: Worker) -> None:
 
 def _obj_to_compact_expr(obj: Any) -> str | None:
     """Short Python source for an object, or None."""
-    if isinstance(obj, (int, float, bool)) or obj is None:
-        if isinstance(obj, float) and (math.isnan(obj) or math.isinf(obj)):
+    # Exact types: the repr of a subclass, an enum member or a NumPy scalar is no literal of the object
+    if type(obj) in (int, float, bool) or obj is None:
+        if type(obj) is float and (math.isnan(obj) or math.isinf(obj)):
             return f"float({str(obj)!r})"
         return repr(obj)
-    if isinstance(obj, str):
+    if type(obj) is str:
         # Detect run-length repetition for compact readable reproducers
         if len(obj) >= 16 and obj == obj[0] * len(obj):
             return f"{obj[0]!r} * {len(obj)}"
@@ -1163,6 +1166,16 @@ def _minimize(target: Target, obj: Any, opt: int, status: str) -> tuple[Any, int
     return obj, opt, 1 if all(triggers(obj, opt, 1) for _ in range(2)) else 32
 
 
+def _environment() -> str:
+    """What decides which objects a seed makes, besides the seed: other versions make other objects."""
+    def version(name: str) -> str:
+        module = sys.modules.get(name)
+        return getattr(module, "__version__", "?") if module else "missing"
+
+    return (f"Made with Python {sys.version.split()[0]}, NumPy {version('numpy')}, pytz {version('pytz')}, "
+            f"dateutil {version('dateutil')}. Another of these versions may make another object from the same seed.")
+
+
 def run_suite(target: Target, *, seconds: float = 15.0, seed: int = 1, workers: int = 2) -> SuiteResult:
     result = supervise("dumps", __file__, target, seconds=seconds, seed=seed, workers=workers, batch_size=500)
     for f in result.findings:
@@ -1178,7 +1191,7 @@ def run_suite(target: Target, *, seconds: float = 15.0, seed: int = 1, workers: 
             expr = _obj_to_compact_expr(small[0]) or ""
             body = _code(target.lib, expr, *small[1:])
             summary = f"dumps({expr[:140]}, option={small[1]})"
-        write_repro(__file__, target, f, body, summary)
+        write_repro(__file__, target, f, body, summary, notes=_environment())
     return result
 
 
