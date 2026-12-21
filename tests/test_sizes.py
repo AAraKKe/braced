@@ -298,3 +298,45 @@ def test_budget_covers_what_ci_builds():
     pythons = {b.split("-")[0] for b in pyproject["tool"]["cibuildwheel"]["build"].split()}
     for machine in machines:
         assert set(budget["limits"].get(machine, {})) >= pythons, machine
+
+
+# objdump -d --no-show-raw-insn of LLVM and of binutils: an innermost loop at 0x40 and one at 0x70, each behind
+# padding, an outer loop around the second, a loop without padding at 0xa0, and jumps back that close no loop.
+LLVM_LOOPS = """
+      3c: 	nopl	(%rax)
+      40: 	addq	$0x1, %rax
+      44: 	cmpq	%rdx, %rax
+      47: 	jne	0x40 <f+0x40>
+      49: 	jmp	0x40 <f+0x40>
+      60: 	nopw	%cs:(%rax,%rax)
+      6a: 	data16
+      6b: 	nopw	%cs:(%rax,%rax)
+      70: 	addq	$0x1, %rcx
+      74: 	jb	0x70 <f+0x70>
+      76: 	decq	%rsi
+      79: 	jne	0x60 <f+0x60>
+      a0: 	incq	%rdi
+      a3: 	jne	0xa0 <f+0xa0>
+"""
+GNU_LOOPS = """
+  401c3c:	nopl   0x0(%rax)
+  401c40:	add    $0x1,%rax
+  401c44:	cmp    %rdx,%rax
+  401c47:	jne    401c40 <f+0x40>
+  401c60:	data16 cs nopw 0x0(%rax,%rax,1)
+  401c6e:	xchg   %ax,%ax
+  401c70:	add    $0x1,%rcx
+  401c74:	jb     401c70 <f+0x70>
+  401c76:	dec    %rsi
+  401c79:	jne    401c60 <f+0x60>
+"""
+
+
+@pytest.mark.parametrize("disassembly", [LLVM_LOOPS, GNU_LOOPS], ids=["llvm", "binutils"])
+def test_padded_loops(disassembly):
+    """The check of the loop alignment finds both formats of objdump, and counts only innermost loops behind padding."""
+    assert check_wheel.padded_loops(disassembly) == (1, 2)
+    # without the padding in front of it, the loop at 0x70 is not counted
+    unpadded = re.sub(r"(6[0-9a-f]:\s+)(nop|data16|xchg).*", r"\1movq %rax, %rbx", disassembly)
+    assert check_wheel.padded_loops(unpadded) == (0, 1)
+    assert check_wheel.padded_loops("") == (0, 0)

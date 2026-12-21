@@ -104,6 +104,10 @@ def build(dest, env=os.environ):
     # SSE4.2 and older, which every x86-64 CPU since 2009 has. csrc/common/module.c checks it at import.
     if (triple or target(env)).startswith("x86_64-"):
         flags.append("-Ctarget-cpu=x86-64-v2")
+        # Innermost loops start at a multiple of 32 bytes, so that where their branches fall within the 32-byte blocks
+        # of the instruction cache depends on their own code, not on the code in front of them. See LOOP_ALIGNMENT in
+        # setup.py.
+        flags.append("-Cllvm-args=-x86-experimental-pref-innermost-loop-alignment=5")
     # One target directory per ABI, or cargo would rebuild braced-py for every switch. The wheels set
     # BRACED_RUST_TARGET instead: they build each ABI once, and then share the standard library.
     tag = suffix.strip(".").rsplit(".", 1)[0]

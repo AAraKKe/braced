@@ -252,7 +252,10 @@ not executable, segments that are not aligned to 64 KiB on Arm, and a processor 
 local symbols. A Rust module must also have the tables through which a panic unwinds, without which the panic would end the
 process instead of becoming `SystemError`: `.eh_frame` and `PT_GNU_EH_FRAME` on Linux (`.ARM.exidx` and `PT_ARM_EXIDX` on
 32-bit Arm), `__unwind_info` or `__eh_frame` on macOS, `.pdata` on Windows. That a panic does unwind is shown by the tests,
-not by this check. The tests check the same of the modules they use (`tests/test_sizes.py`).
+not by this check. On x86-64 it also disassembles both modules with `objdump` (of binutils or LLVM, which must be installed)
+and refuses one in which more than a tenth of the innermost loops with padding in front of them begin 16 bytes past a multiple
+of 32: then the loop alignment of the next section had no effect. The tests check the same of the modules they use
+(`tests/test_sizes.py`).
 
 ### Compiler options
 
@@ -264,6 +267,7 @@ not by this check. The tests check the same of the modules they use (`tests/test
 | Semantics | `-std=c11 -fno-strict-aliasing` | panics unwind, and become a `SystemError` |
 | Visible names | only the init function (`-fvisibility=hidden`) | only the init function |
 | Debug information | none (`-g0`); on Linux no symbol table, on macOS no local symbols | none, stripped |
+| Loops, on x86-64 | innermost loops at a multiple of 32 bytes: for the linker, which makes the code, `-Wl,-mllvm,-x86-experimental-pref-innermost-loop-alignment=5` on macOS and `/mllvm:` with the same option on Windows; GCC on Linux `-falign-loops=32`, all loops | `-Cllvm-args=-x86-experimental-pref-innermost-loop-alignment=5` |
 | Linux linker | GNU ld with `-z relro -z now -z separate-code`, pages as below | the same options, from `rust/build.py`; on x86-64 with glibc rustc links with the lld that comes with Rust, and so does the small build on 64-bit Arm |
 
 **How the modules are laid out on Linux.** Code is on pages of its own (`-z separate-code`), so that no other bytes of a module
@@ -278,6 +282,16 @@ Alpine for x86-64 it cannot read the startup files and `libgcc_eh.a`, whose debu
 there. The C module stays with GNU ld, because lld cannot read the objects of GCC's link-time optimization. On 64-bit Arm this
 padding is 110 to 130 KB of the C module and 30 to 70 KB of the Rust module, all zeros, which take almost no space in the
 compressed wheel. On x86-64, lld fills the gap after the code with breakpoint instructions instead.
+
+**Why loops are aligned on x86-64.** Intel processors from Skylake to Cascade Lake, with the microcode for Intel's jump
+conditional code erratum, run a jump that crosses or ends at a 32-byte boundary from the slower decoders, and with it the
+rest of its 32 bytes. Without the alignment a loop moves whenever code in front of it changes, and so its jumps move across
+those boundaries: a change elsewhere made a document 8 to 17 % slower on an i7-8700B. With the alignment, where a loop's jumps
+fall depends on the loop's own code; a jump that the loop's own code puts on a boundary stays there. The jumps themselves are not
+padded: LLVM does that only for ELF, not for macOS, where the processors with the erratum are, and it measurably costs time on
+processors without it. The option of LLVM is the one for innermost loops because on macOS the linker makes the code of the C
+module, and Apple's linker takes only the options of LLVM that are read when the code is made; `-falign-loops` and
+`-align-loops` have no effect there. Its name says that it is experimental, so `check_wheel.py` checks the result.
 
 To the C options, setuptools adds those that Python itself was compiled with, and `CFLAGS`. On Windows `setup.py` replaces them: the
 options there have the form that clang-cl takes. `_braced` checks for SSE4.2 and POPCNT at import, before the Rust module is loaded, and raises `ImportError`
