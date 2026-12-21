@@ -1,5 +1,7 @@
 //! Declarations of the CPython functions and objects used. build.rs translates the `extern` block
 //! to C and has the compiler compare it with `Python.h`; keep to one item per line.
+#[cfg(not(py311))]
+use crate::layout::DictObject;
 use crate::layout::{ModuleDef, Object, Type};
 use core::ffi::{c_char, c_int, c_void};
 use core::ptr::null_mut;
@@ -14,6 +16,8 @@ pub type PyCapsule_Destructor = Option<unsafe extern "C" fn(Ptr)>;
 // library `pythonXY` stands for.
 #[cfg_attr(windows, link(name = "pythonXY"))]
 unsafe extern "C" {
+    #[cfg(not(py311))]
+    pub static mut PyType_Type: Type;
     pub static mut PyUnicode_Type: Type;
     pub static mut PyLong_Type: Type;
     pub static mut PyBool_Type: Type;
@@ -37,6 +41,24 @@ unsafe extern "C" {
     pub fn Py_IncRef(o: Ptr);
     pub fn Py_DecRef(o: Ptr);
     pub fn PyDict_Next(d: Ptr, pos: *mut isize, k: *mut Ptr, v: *mut Ptr) -> c_int;
+    #[cfg(not(py311))]
+    pub fn _PyDict_Next(d: Ptr, pos: *mut isize, k: *mut Ptr, v: *mut Ptr, hash: *mut isize) -> c_int;
+    #[cfg(not(py311))]
+    pub fn PyDict_New() -> Ptr;
+    #[cfg(not(py311))]
+    pub fn _PyDict_NewPresized(n: isize) -> Ptr;
+    #[cfg(not(py311))]
+    pub fn PyDict_Size(d: Ptr) -> isize;
+    #[cfg(not(py311))]
+    pub fn PyDict_SetItem(d: Ptr, k: Ptr, v: Ptr) -> c_int;
+    #[cfg(not(py311))]
+    pub fn PyDict_DelItem(d: Ptr, k: Ptr) -> c_int;
+    #[cfg(not(py311))]
+    pub fn PyObject_Hash(o: Ptr) -> isize;
+    #[cfg(not(py311))]
+    pub fn _PyDict_SizeOf(d: *mut DictObject) -> isize;
+    #[cfg(not(py311))]
+    pub fn PyTuple_New(n: isize) -> Ptr;
     pub fn PyDict_Contains(d: Ptr, k: Ptr) -> c_int;
     pub fn PyObject_GetAttr(o: Ptr, name: Ptr) -> Ptr;
     #[cfg(py313)]
@@ -117,6 +139,26 @@ pub unsafe fn call2(f: Ptr, a: Ptr, b: Ptr) -> Ptr {
 pub unsafe fn call_method(o: Ptr, name: Ptr, a: Ptr) -> Ptr {
     // SAFETY: the variable arguments are objects, then null.
     unsafe { PyObject_CallMethodObjArgs(o, name, a, null_mut::<Object>()) }
+}
+
+/// `type(name, (), {})`
+///
+/// # Safety
+/// Attached thread.
+#[cfg(not(py311))]
+pub unsafe fn new_class(name: &core::ffi::CStr) -> Ptr {
+    // SAFETY: the variable arguments are objects, then null.
+    unsafe {
+        let args = [PyUnicode_InternFromString(name.as_ptr()), PyTuple_New(0), PyDict_New()];
+        let class = match args {
+            [a, b, c] if !a.is_null() && !b.is_null() && !c.is_null() => {
+                PyObject_CallFunctionObjArgs((&raw mut PyType_Type).cast(), a, b, c, null_mut::<Object>())
+            }
+            _ => null_mut(),
+        };
+        args.into_iter().filter(|o| !o.is_null()).for_each(|o| Py_DecRef(o));
+        class
+    }
 }
 
 /// 1 if `o` has the attribute, 0 if not, -1 if there is an exception, which is set.

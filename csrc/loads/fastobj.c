@@ -726,6 +726,15 @@ int br_built_with_tested_release(void)
 #endif
 }
 
+int br_layouts_allowed(void)
+{
+#if BR_FAST_LIST || BR_FAST_DICT || BR_FAST_GC
+    return refused() == NULL && PySys_GetObject("gettotalrefcount") == NULL;
+#else
+    return 0;
+#endif
+}
+
 void br_fastobj_release(void)
 {
 #if BR_FAST_LIST
