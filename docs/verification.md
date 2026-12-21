@@ -32,6 +32,7 @@ others did. In a pull request the benchmarks may be left out, and `ok` accepts t
 | Tests and orjson's suite, on the wheels | all, glibc and musl | all, glibc and musl | all | all | all, arm64 and x86-64 |
 | Slow tests | 3.14 | | 3.14 | | |
 | Rust unit tests, with the Rust of the machine and with 1.89, the oldest supported | 3.14 | 3.14 | 3.14 | 3.14 | |
+| Tests, with a module built by Rust 1.89 | | 3.14, musl | | | |
 | Miri | | layouts of 3.14; tables of dicts of 3.10 | | | |
 | Sanitizers: tests and 60 seconds of fuzzing | 3.14 | 3.14 | | | |
 | Valgrind | 3.14 | 3.14 | | | |
@@ -48,8 +49,8 @@ of its version have, the test of the wheel fails.
 with Linux or Windows, and again on both Linux systems with sanitizers, on Python 3.14.
 
 In CI, `BRACED_REQUIRE_ALL=1` turns a test that is skipped for want of a package, the data or a compiler into a failure. Tests
-for another system or Python version are skipped in any case, and reported. The tests on the wheels and the job with the
-sanitizers run without that variable.
+for another system or Python version are skipped in any case, and reported. The tests on the wheels, the job with the
+sanitizers and the job with a module built by Rust 1.89 on musl run without that variable.
 
 ## The checks
 

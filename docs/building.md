@@ -27,6 +27,10 @@ This works with any stable Rust toolchain from 1.89 on. It uses the standard lib
 crates have no dependencies outside this repository, and `cargo` runs with `--locked --offline`, so it downloads
 nothing. (`pip` fetches `setuptools` unless it is told not to.)
 
+CI tests the oldest of these toolchains, 1.89: the unit tests of the crates on Linux with glibc (x86-64 and 64-bit Arm)
+and on Windows (x86-64 and Arm), and the module with the tests on Linux with musl on 64-bit Arm. The wheels are built and
+tested with the Rust in [`pyproject.toml`](../pyproject.toml); the other jobs use the Rust of the machine.
+
 ## Windows
 
 Both modules are built for the ABI of Microsoft's compiler, like Python itself, but not with it: the C code uses builtins
