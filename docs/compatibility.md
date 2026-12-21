@@ -206,8 +206,9 @@ braced is a proof of concept. This is what it is built for and tested on.
 Free-threaded builds and subinterpreters are excluded because caches and exception classes are shared by the
 whole process and protected by the GIL.
 
-CPython patch releases that braced does not list as tested work, with a slower `loads`; see
-[fast objects](architecture.md#fast-objects).
+CPython patch releases that braced does not list as tested work, more slowly: unless both the release that braced was
+built with and the one it runs on are listed, `loads` builds lists and dicts, and `dumps` reads the entries of dicts, through
+CPython's public functions. See [fast objects](architecture.md#fast-objects) and [building.md](building.md#cpython-releases).
 
 ## How compatibility is checked
 
