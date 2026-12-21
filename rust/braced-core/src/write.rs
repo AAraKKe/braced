@@ -769,9 +769,14 @@ impl<'b, H: Host> State<'b, '_, H> {
     ///
     /// A list with one item goes to [`State::list_of_one`]. Both are jumped to from here, so that neither the loop nor
     /// the functions that call this are compiled in another way for it.
+    ///
+    /// The one call goes to a function chosen before it. With a call in each branch, the compiler arranged the loop in
+    /// another way, and on Windows x86-64, where the fifth argument is passed on the stack, it made one of the two a real
+    /// call: a frame more for each level of nesting.
     #[inline(never)]
     fn list_of_containers(&mut self, free: Free<'b>, list: &H::Held<host::List>, pre: u8) -> Step<'b> {
-        if self.host.list_len(list) == 1 { self.list_of_one(free, list, pre) } else { self.containers(free, list, pre) }
+        let next = if self.host.list_len(list) == 1 { Self::list_of_one } else { Self::containers };
+        next(self, free, list, pre)
     }
 
     #[inline(never)]
