@@ -66,7 +66,7 @@ build = "cp310-* cp311-* cp312-* cp313-* cp314-* cp315-*"
 skip = "cp3??t-*"          # free-threaded builds are not supported
 archs = "auto64"
 # rust/small.toml rebuilds Rust's standard library with unstable flags, hence one exact version.
-environment = { BRACED_RUST_STD = "private", BRACED_RUST_TARGET = "/tmp/braced-rust", RUSTUP_TOOLCHAIN = "1.100.1" }
+environment = { BRACED_RUST_STD = "private", BRACED_RUST_TARGET = "/tmp/braced-rust", RUSTUP_TOOLCHAIN = "1.100.1", BRACED_X86_BASELINE = "1" }
 before-all = "rustup toolchain install 1.100.1 --profile minimal --component rust-src"
 test-groups = ["test"]
 test-command = "python {project}/tools/test_installed.py --wheel"
@@ -91,4 +91,4 @@ musllinux-aarch64-image = "musllinux_1_2"
 # The images have no Rust (GitHub's macOS and Windows machines have rustup): install the pinned
 # rustup-init, checked against its SHA-256.
 before-all = "sh {project}/tools/ci/install_rust.sh 1.100.1"
-environment = { BRACED_RUST_STD = "private", BRACED_RUST_TARGET = "/tmp/braced-rust", RUSTUP_TOOLCHAIN = "1.100.1", PATH = "$HOME/.cargo/bin:$PATH" }
+environment = { BRACED_RUST_STD = "private", BRACED_RUST_TARGET = "/tmp/braced-rust", RUSTUP_TOOLCHAIN = "1.100.1", BRACED_X86_BASELINE = "1", PATH = "$HOME/.cargo/bin:$PATH" }
