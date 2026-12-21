@@ -92,8 +92,9 @@ inherit.environment = "append"
 environment = { MACOSX_DEPLOYMENT_TARGET = "10.12" }
 
 [tool.cibuildwheel.windows]
-# The modules need no libraries but Python's and those of the system; tools/check_wheel.py checks it.
-repair-wheel-command = ""
+# The modules need no libraries but Python's and those of the system; tools/check_wheel.py checks it. The
+# wheel is only compressed again: Python 3.14 and later compress it less than earlier ones do.
+repair-wheel-command = 'python "{project}/tools/ci/recompress_wheel.py" "{wheel}" "{dest_dir}"'
 
 [tool.cibuildwheel.linux]
 manylinux-x86_64-image = "manylinux_2_28"

@@ -1,5 +1,5 @@
-//! Safe, typed access to Python objects. All reads of object memory are in this file and in
-//! `object/numpy.rs`.
+//! Safe, typed access to Python objects. All reads of object memory are in this file, in
+//! `object/numpy.rs` and in `object/dict310.rs`.
 //!
 //! [`Gil`] is the proof that foreign code can only run when we say so. A [`Ref<'q, K>`](Ref)
 //! exists only within a shared borrow of it; whatever can run Python code takes it by `&mut`.
@@ -23,6 +23,8 @@
 //!
 //! From R1: list items, dict entries and string buffers reached from a `Ref<'q, _>` stay put and
 //! alive for `'q`, because only Python code could change or free them.
+#[cfg(all(dict_entries, not(py311)))]
+mod dict310;
 pub mod numpy;
 
 use crate::host::PyHost;
@@ -170,6 +172,11 @@ impl<'q, K> Ref<'q, K> {
     #[inline(always)]
     fn cast<T>(self) -> *const T {
         self.0.as_ptr().cast_const().cast()
+    }
+    /// For tests that change the object.
+    #[cfg(all(test, not(py311)))]
+    pub fn address(self) -> Ptr {
+        self.0.as_ptr()
     }
     /// Not `unsafe`, but private: the caller has checked the type.
     #[inline(always)]
@@ -635,7 +642,17 @@ impl<'q> Ref<'q, host::Dict> {
         unsafe { (*self.cast::<DictObject>()).used as usize }
     }
     /// The entries as they are stored, so `None` where one was deleted. The positions are those of
-    /// [`Self::next`]. Only for the usual kind of dict: with keys of its own that are exactly `str`.
+    /// [`Self::next`]. Only for dicts with a table of their own.
+    #[cfg(not(py311))]
+    #[inline(always)]
+    pub fn entries(self, layout: &DictLayout) -> Option<host::Entries<'q, PyHost>> {
+        #[cfg(dict_entries)]
+        return dict310::entries(self, &layout.lookups);
+        #[cfg(not(dict_entries))]
+        match layout.never {}
+    }
+    /// The same since 3.11, only for the usual kind of dict: with keys of its own that are exactly `str`.
+    #[cfg(py311)]
     #[inline(always)]
     pub fn entries(self, _: &DictLayout) -> Option<host::Entries<'q, PyHost>> {
         let d = self.cast::<DictObject>();
@@ -652,6 +669,12 @@ impl<'q> Ref<'q, host::Dict> {
         }
     }
     /// The same for a dict that shares its keys with others and has only the values for itself.
+    #[cfg(not(py311))]
+    #[inline(always)]
+    pub fn shared(self, _: &DictLayout) -> Option<host::Shared<'q, PyHost>> {
+        None
+    }
+    #[cfg(py311)]
     #[inline(always)]
     pub fn shared(self, layout: &DictLayout) -> Option<host::Shared<'q, PyHost>> {
         if !SHARED_ENTRIES || !layout.shared {
@@ -679,6 +702,7 @@ impl<'q> Ref<'q, host::Dict> {
     }
     /// # Safety
     /// `keys` is the table of a dict that stays as it is for `'q`, with keys that are exactly `str`.
+    #[cfg(py311)]
     #[inline(always)]
     unsafe fn table(keys: *const DictKeys) -> host::Entries<'q, PyHost> {
         // SAFETY: see `entries`.
@@ -701,13 +725,38 @@ impl<'q> Ref<'q, host::Dict> {
     }
 }
 
+/// The same on 3.10, see `dict310`.
+#[cfg(not(py311))]
+pub struct DictLayout {
+    #[cfg(dict_entries)]
+    lookups: dict310::Lookups,
+    #[cfg(not(dict_entries))]
+    never: core::convert::Infallible,
+}
+
+#[cfg(not(py311))]
+impl DictLayout {
+    /// For a release on which this is tested. `None`: there was no memory, and the exception is set.
+    pub fn check(_gil: &mut Gil) -> Option<Option<Self>> {
+        #[cfg(dict_entries)]
+        return dict310::check(_gil).map(|found| found.map(|lookups| DictLayout { lookups }));
+        #[cfg(not(dict_entries))]
+        Some(None)
+    }
+    pub fn reads_shared(&self) -> bool {
+        false
+    }
+}
+
 /// Proof that key tables have the layout [`DictKeys`] in the CPython that this runs on. Unlike those of the
 /// other structs, it is private to CPython, so it has to be known for the release and not only for the headers.
+#[cfg(py311)]
 pub struct DictLayout {
     /// That of [`DictValues`], too.
     shared: bool,
 }
 
+#[cfg(py311)]
 impl DictLayout {
     /// `fast` is `_braced.fast_objects`: `_braced` builds dicts with the same layout, so it knows on which releases
     /// that was tested, what the environment says, and whether its test at import has passed. Then "dict" is in
@@ -726,8 +775,8 @@ impl DictLayout {
         let dict = dict.as_dict()?;
         let mut pos = DictPos::default();
         let mut found = 0;
-        for (i, &entry) in dict.entries(&layout)?.iter().enumerate() {
-            let [Some(k), Some(v)] = entry else { continue };
+        for (i, entry) in dict.entries(&layout)?.iter().enumerate() {
+            let [Some(k), Some(v)] = entry.item else { continue };
             let (k2, v2) = dict.next(&mut pos)?;
             if k.0 != k2.0 || v.0 != v2.0 || pos.0 != i as isize + 1 {
                 return None;
@@ -749,7 +798,8 @@ impl DictLayout {
         let Some(host::Shared { keys, values, order }) = dict.shared(self) else { return false };
         let mut pos = DictPos::default();
         let same = order.iter().enumerate().all(|(n, &i)| {
-            let (Some(&[Some(k), _]), Some(&Some(v))) = (keys.get(i as usize), values.get(i as usize)) else { return false };
+            let (Some(entry), Some(&Some(v))) = (keys.get(i as usize), values.get(i as usize)) else { return false };
+            let Some(k) = entry.item[0] else { return false };
             dict.next(&mut pos).is_some_and(|(k2, v2)| k.0 == k2.0 && v.0 == v2.0 && pos.0 == n as isize + 1)
         });
         same && !order.is_empty() && order.len() == dict.len() && dict.next(&mut pos).is_none()
@@ -880,6 +930,10 @@ impl<'a> Args<'a> {
     #[inline(always)]
     pub fn positional(&self) -> usize {
         self.positional
+    }
+    /// No argument, neither positional nor by keyword.
+    pub fn is_empty(&self) -> bool {
+        self.values.is_empty()
     }
     #[inline(always)]
     pub fn get<'q>(&'q self, _gil: &'q Gil, i: usize) -> Option<Ref<'q, Any>> {
@@ -1217,6 +1271,7 @@ impl Gil {
                 Exc::Recursion => PyExc_RecursionError,
                 Exc::System => PyExc_SystemError,
                 Exc::Import => PyExc_ImportError,
+                Exc::Type => PyExc_TypeError,
             };
             let text = PyUnicode_FromStringAndSize(msg.as_ptr().cast(), msg.len() as isize);
             if !text.is_null() {
@@ -1323,6 +1378,7 @@ pub enum Exc<'a> {
     Recursion,
     System,
     Import,
+    Type,
 }
 
 /// Transfers the reference to C; null for `None`. For handles from a C function, whose reference

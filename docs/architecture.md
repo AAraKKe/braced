@@ -185,7 +185,7 @@ braced._braced.fast_objects_off   # the others, with the reason
 Two environment variables, read at import, change the decision:
 
 - `BRACED_SAFE_OBJECTS=1` turns all three features off, and with them the
-  [direct reading of dicts](#checking-cpythons-layouts) in `dumps`. It wins over the other one.
+  [direct reading of dicts](#checking-cpythons-layouts) in `dumps`, also on 3.10. It wins over the other one.
 - `BRACED_UNTESTED_OBJECTS=1` drops condition 2 for final releases of a listed minor version. It is meant for
   testing a new release ([procedure](building.md#listing-a-new-cpython-release-as-tested)).
 
@@ -201,7 +201,7 @@ Four crates separate the logic from the code that touches Python:
 | [`braced-core`](../rust/braced-core) | traversal, options, strings, numbers, dates, output buffer | `#![forbid(unsafe_code)]` |
 | [`braced-tables`](../rust/braced-tables) | constant tables | denied, except for the attribute that places two tables in a section |
 | [`braced-simd`](../rust/braced-simd) | a 16-byte vector type with a safe interface: NEON, SSE4.1 or portable | the code for NEON and SSE4.1, and one block in `lib.rs` |
-| [`braced-py`](../rust/braced-py) | the extension module: everything that touches CPython | in five files |
+| [`braced-py`](../rust/braced-py) | the extension module: everything that touches CPython | in six files |
 
 ```mermaid
 flowchart TD
@@ -221,7 +221,8 @@ flowchart TD
    arrays have files of their own next to it.
 4. Whenever it needs something from an object, it asks the `Host`, which `braced-py` implements in
    [`host.rs`](../rust/braced-py/src/host.rs) with the `unsafe` code of [`object.rs`](../rust/braced-py/src/object.rs) and, for arrays,
-   [`object/numpy.rs`](../rust/braced-py/src/object/numpy.rs).
+   [`object/numpy.rs`](../rust/braced-py/src/object/numpy.rs). For dicts on Python 3.10 there is
+   [`object/dict310.rs`](../rust/braced-py/src/object/dict310.rs).
 5. `dumps` makes a `bytes` object of the output, or in `report` an exception of the error.
 
 ### The `Host` trait
@@ -296,7 +297,18 @@ The tables with the entries of dicts are the only private structures among them.
 for reading it, costs more than writing a short key. So entries are read directly if the table is of the kind for
 keys that are exactly `str` and if the feature `dict` of [`loads`](#fast-objects) is on: the same structure, with the
 same tests and switches. In addition, both ways are compared on one dict at import. `braced._dumps_rs.fast_dicts` says
-whether this is on. All other dicts, and all dicts on Python 3.10, are read with `PyDict_Next`.
+whether this is on. All other dicts are read with `PyDict_Next`.
+
+On Python 3.10 the entries are read directly as well, from tables for keys of any type. There `loads` has no such feature,
+and CPython's headers do not describe the table. So braced has a declaration of its own, and a more thorough test at import,
+which goes through tables of all sizes up to 65536 ([details](inventory.md#python-310)). It takes about 0.1 ms.
+
+Python code can run while a value nested in a dict is written, so each time the loop comes back to the dict it checks the
+table again, as on later versions. On 3.10 that check is longer. In documents in which every dict holds a container, it
+costs about 25 instructions per dict on a Neoverse-N2. In the benchmark `deep_nesting`, `dumps` is about 5 % slower on
+Linux x86-64 (AMD EPYC 9V45 and 9V74, Xeon 6975P-C) than when it reads such dicts with `PyDict_Next`. The check could be
+skipped when no Python code has run, but that would depend on how references are taken on the way down. Before 3.12 it
+would also apply only to the innermost 16 levels, so the check stays.
 
 The instances of a class usually share the table with their keys, and each has only an array of values and the order in
 which they were added. Since 3.13 these are read directly, too, with a second comparison at import, and
