@@ -118,6 +118,7 @@ pub static mut PyExc_RuntimeError: Ptr = null_mut();
 pub static mut PyExc_RecursionError: Ptr = null_mut();
 pub static mut PyExc_SystemError: Ptr = null_mut();
 pub static mut PyExc_ImportError: Ptr = null_mut();
+pub static mut PyExc_MemoryError: Ptr = null_mut();
 
 thread_local! {
     static ERROR: Cell<Ptr> = const { Cell::new(null_mut()) };
@@ -875,7 +876,7 @@ unsafe fn optional_attr(o: Ptr, name: Ptr, v: *mut Ptr) -> c_int {
         !(*v).is_null() as c_int
     }
 }
-pub unsafe fn PyObject_HasAttr(o: Ptr, name: Ptr) -> c_int {
+pub unsafe fn has_attr(o: Ptr, name: Ptr) -> c_int {
     unsafe { attr(o, &text(name)).is_some() as c_int }
 }
 pub unsafe fn call_method(o: Ptr, name: Ptr, a: Ptr) -> Ptr {
@@ -945,14 +946,14 @@ pub unsafe fn PyImport_ImportModule(name: *const c_char) -> Ptr {
 pub unsafe fn PyImport_GetModule(name: Ptr) -> Ptr {
     unsafe {
         match &*text(name) {
-            "_datetime" => other(),
+            "_datetime" => instance(&raw mut OtherType, &[("datetime_CAPI", method(|_| datetime_capi()))]),
             "uuid" => instance(&raw mut OtherType, &[("UUID", object(&raw mut UuidType))]),
             "enum" => instance(&raw mut OtherType, &[("EnumMeta", object(&raw mut EnumMeta))]),
             _ => null_mut(),
         }
     }
 }
-pub unsafe fn PyCapsule_Import(_: *const c_char, _: c_int) -> *mut c_void {
+unsafe fn datetime_capi() -> Ptr {
     struct Api(#[allow(dead_code)] DateTimeApi);
     // SAFETY: never written.
     unsafe impl Sync for Api {}
@@ -964,7 +965,7 @@ pub unsafe fn PyCapsule_Import(_: *const c_char, _: c_int) -> *mut c_void {
         tzinfo: null_mut(),
         utc: &raw mut Utc,
     });
-    (&raw const API).cast_mut().cast()
+    unsafe { instance(&raw mut OtherType, &[("pointer", method(|_| (&raw const API).cast_mut().cast()))]) }
 }
 
 pub unsafe fn Py_EnterRecursiveCall(_: *const c_char) -> c_int {
@@ -1015,6 +1016,13 @@ pub unsafe fn PyLong_FromLongLong(v: i64) -> Ptr {
 
 pub unsafe fn PyErr_NoMemory() -> Ptr {
     raise("MemoryError")
+}
+pub unsafe fn PyErr_Occurred() -> Ptr {
+    ERROR.get()
+}
+/// Asked about `MemoryError` only.
+pub unsafe fn PyErr_ExceptionMatches(_: Ptr) -> c_int {
+    unsafe { ((*ERROR.get().cast::<Exception>()).text == "MemoryError") as c_int }
 }
 pub unsafe fn PyErr_Clear() {
     let e = ERROR.take();

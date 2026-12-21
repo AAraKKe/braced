@@ -1,11 +1,12 @@
 //! The Python object graph as `braced_core` sees it. No `unsafe`.
 #![forbid(unsafe_code)]
-use crate::dumps::TOO_DEEP;
+use crate::dumps::{Local, TOO_DEEP};
 use crate::layout::{DICT_ENTRIES, DictEntry};
 use crate::stack;
 use crate::object::numpy::{Data, Found, Types};
-use crate::object::{Ascii, BytesMemory, DateTimeTypes, DictLayout, Exc, Gil, Member, Moment, Once, Owned, Ref, Subclass, TypeVersion};
+use crate::object::{Ascii, BytesMemory, DateTimeTypes, DictLayout, Exc, Gil, Member, Moment, NoMemory, Once, Owned, Ref, Subclass, TypeVersion};
 use core::ffi::CStr;
+use core::fmt::{self, Write};
 use braced_core::flag;
 use braced_core::host::{self, Any, Array, ArrayView, Dict, DictPos, Dtype, Fields, Host, Kind, List, Refusal, Scalar, Str, Text};
 use braced_core::host::{Numpy, Tuple, Units};
@@ -13,6 +14,7 @@ use braced_core::time::Unit;
 
 /// What the module needs from others, looked up when it is imported or on first use.
 pub struct Known {
+    pub local: Local,
     pub encode_error: Owned<Any>,
     pub fragment: Owned<Any>,
     /// As for `Lazy`. Also, importing `datetime` again after the host has ended and restarted Python
@@ -27,12 +29,36 @@ pub struct Known {
     dict_layout: Option<DictLayout>,
 }
 
+/// What `find` gives for 0, 1, and so on. `None`: a Python exception is set, and what had been found
+/// is released.
+fn all<const N: usize>(gil: &mut Gil, mut find: impl FnMut(&mut Gil, usize) -> Option<Owned<Any>>) -> Option<[Owned<Any>; N]> {
+    let mut found = [const { None }; N];
+    for i in 0..N {
+        found[i] = find(gil, i);
+        if found[i].is_none() {
+            discard_all(gil, found.into_iter().flatten());
+            return None;
+        }
+    }
+    Some(found.map(|v| v.expect("checked above")))
+}
+
+/// Releases them. A current exception stays.
+fn discard_all(gil: &mut Gil, objects: impl IntoIterator<Item = Owned<Any>>) {
+    let e = gil.take_error();
+    objects.into_iter().for_each(|v| gil.discard(v));
+    if let Some(e) = e {
+        gil.raise_again(e);
+    }
+}
+
 macro_rules! names {
     ($($field:ident = $text:literal,)*) => {
         struct Names { $($field: Owned<Any>,)* }
         impl Names {
             fn new(gil: &mut Gil) -> Option<Self> {
-                Some(Names { $($field: gil.intern($text)?,)* })
+                let [$($field),*] = all(gil, |gil, i| gil.intern([$($text),*][i]))?;
+                Some(Names { $($field),* })
             }
             fn into_array(self) -> [Owned<Any>; [$($text),*].len()] {
                 [$(self.$field),*]
@@ -55,6 +81,7 @@ names! {
     regular_field = c"_FIELD",
     field = c"Field",
     datetime = c"_datetime",
+    datetime_capi = c"datetime_CAPI",
     dtype = c"dtype",
     str = c"str",
 }
@@ -76,99 +103,133 @@ struct Lazy {
 }
 
 impl Lazy {
-    fn new(gil: &mut Gil, module: &CStr, attr: &CStr) -> Option<Self> {
-        Some(Lazy { module: gil.intern(module)?, attr: gil.intern(attr)?, value: Once::new() })
+    fn new(module: Owned<Any>, attr: Owned<Any>) -> Self {
+        Lazy { module, attr, value: Once::new() }
     }
     #[inline(always)]
-    fn get(&self, gil: &mut Gil) -> Option<&Owned<Any>> {
+    fn get(&self, gil: &mut Gil) -> Result<Option<&Owned<Any>>, NoMemory> {
         match self.value.get(gil) {
             None => self.find(gil),
-            v => v,
+            v => Ok(v),
         }
     }
     fn into_array(self) -> [Option<Owned<Any>>; 3] {
         [Some(self.module), Some(self.attr), self.value.into_inner()]
     }
     #[cold]
-    fn find(&self, gil: &mut Gil) -> Option<&Owned<Any>> {
-        let module = gil.imported(&self.module)?;
+    fn find(&self, gil: &mut Gil) -> Result<Option<&Owned<Any>>, NoMemory> {
+        let Some(module) = gil.imported(&self.module)? else { return Ok(None) };
         let value = gil.get_attr(&module, &self.attr);
-        gil.discard(module);
-        match value {
+        let failed = match value {
             Some(v) => {
                 if let Err(v) = self.value.set(gil, v) {
                     gil.discard(v);
                 }
+                Ok(())
             }
-            None => gil.clear_error(), // still being imported
-        }
-        self.value.get(gil)
+            None => gil.forgive(), // still being imported
+        };
+        gil.discard(module);
+        failed?;
+        Ok(self.value.get(gil))
     }
 }
 
 impl Known {
     #[inline(always)]
-    fn datetime(&self, gil: &mut Gil) -> Option<&DateTimeTypes> {
+    fn datetime(&self, gil: &mut Gil) -> Result<Option<&DateTimeTypes>, NoMemory> {
         match self.datetime.get(gil) {
             None => self.find_datetime(gil),
-            v => v,
+            v => Ok(v),
         }
     }
     #[cold]
-    fn find_datetime(&self, gil: &mut Gil) -> Option<&DateTimeTypes> {
+    fn find_datetime(&self, gil: &mut Gil) -> Result<Option<&DateTimeTypes>, NoMemory> {
         // the module that has the types; `datetime` itself may still be in the middle of its import
-        let module = gil.imported(&self.names.datetime)?;
-        gil.discard(module);
-        match gil.datetime_types() {
+        let Some(module) = gil.imported(&self.names.datetime)? else { return Ok(None) };
+        let capsule = gil.get_attr(&module, &self.names.datetime_capi);
+        let types = capsule.as_ref().and_then(|c| gil.datetime_types(c));
+        let failed = match types {
             Some(v) => {
                 if let Err(v) = self.datetime.set(gil, v) {
                     v.into_array().into_iter().for_each(|v| gil.discard(v));
                 }
+                Ok(())
             }
-            None => gil.clear_error(), // a Python version of the module
-        }
-        self.datetime.get(gil)
+            None => gil.forgive(), // a Python version of the module
+        };
+        capsule.into_iter().chain([module]).for_each(|v| gil.discard(v));
+        failed?;
+        Ok(self.datetime.get(gil))
     }
 
     /// `None`: a Python exception is set.
     pub fn new(gil: &mut Gil) -> Option<Self> {
         let names = Names::new(gil)?;
+        let Some((others, dict_layout)) = Self::others(gil, &names) else {
+            discard_all(gil, names.into_array());
+            return None;
+        };
+        let [encode_error, fragment, uuid, uuid_type, enum_, enum_meta] = others;
+        Some(Known {
+            local: Local::new(),
+            encode_error,
+            fragment,
+            datetime: Once::new(),
+            uuid: Lazy::new(uuid, uuid_type),
+            enum_meta: Lazy::new(enum_, enum_meta),
+            numpy: Types::new(),
+            field: Once::new(),
+            names,
+            dict_layout,
+        })
+    }
+    /// Two types, and the names for the two `Lazy`. `None`: a Python exception is set.
+    fn others(gil: &mut Gil, names: &Names) -> Option<([Owned<Any>; 6], Option<DictLayout>)> {
         // one exception type and one Fragment type for both extension modules
         let module = gil.import(c"braced._braced")?;
-        let mut get = |name| {
-            let name = gil.intern(name)?;
-            let v = gil.get_attr(&module, &name);
-            gil.discard(name);
-            v
-        };
-        let (encode_error, fragment) = (get(c"JSONEncodeError")?, get(c"Fragment")?);
-        #[cfg(not(py311))]
-        let dict_layout = {
-            // What `fastobj.c` says about this release, this build and the environment.
-            let allowed = get(c"layouts_allowed")?;
-            let is_true = allowed.borrow(gil).as_const() == Some(1);
-            let layout = if is_true { DictLayout::check(gil) } else { None };
-            gil.discard(allowed);
-            layout
-        };
-        #[cfg(py311)]
-        let dict_layout = {
-            let (fast, dict) = (get(c"fast_objects")?, get(c"__dict__")?);
-            // Usually an instance of a class written in Python. Without one, only dicts with keys of their own are read
-            // directly.
-            let spec = get(c"__spec__");
-            let attributes = spec.as_ref().and_then(|spec| gil.get_attr(spec, &names.dict));
-            if attributes.is_none() {
-                gil.clear_error();
-            }
-            let layout = DictLayout::check(fast.borrow(gil), dict.borrow(gil), attributes.as_ref().map(|d| d.borrow(gil)));
-            [Some(fast), Some(dict), spec, attributes].into_iter().flatten().for_each(|v| gil.discard(v));
-            layout
-        };
-        gil.discard(module);
-        let uuid = Lazy::new(gil, c"uuid", c"UUID")?;
-        let enum_meta = Lazy::new(gil, c"enum", c"EnumMeta")?;
-        Some(Known { encode_error, fragment, datetime: Once::new(), uuid, enum_meta, numpy: Types::new(), field: Once::new(), names, dict_layout })
+        let layout = Self::find_layout(gil, &module, names);
+        let found = layout.and_then(|layout| {
+            let found = all(gil, |gil, i| match i {
+                0 | 1 => Self::get(gil, &module, [c"JSONEncodeError", c"Fragment"][i]),
+                _ => gil.intern([c"uuid", c"UUID", c"enum", c"EnumMeta"][i - 2]),
+            });
+            Some((found?, layout))
+        });
+        discard_all(gil, [module]);
+        found
+    }
+    /// How dicts can be read directly, if they can. `None`: a Python exception is set.
+    #[cfg(not(py311))]
+    fn find_layout(gil: &mut Gil, module: &Owned<Any>, _: &Names) -> Option<Option<DictLayout>> {
+        // What `fastobj.c` says about this release, this build and the environment. The check itself clears every
+        // exception: it runs code that Python code can replace, and without the layout dicts are only read otherwise.
+        let allowed = Self::get(gil, module, c"layouts_allowed")?;
+        let is_true = allowed.borrow(gil).as_const() == Some(1);
+        discard_all(gil, [allowed]);
+        Some(if is_true { DictLayout::check(gil) } else { None })
+    }
+    /// How dicts can be read directly, if they can. `None`: a Python exception is set.
+    #[cfg(py311)]
+    fn find_layout(gil: &mut Gil, module: &Owned<Any>, names: &Names) -> Option<Option<DictLayout>> {
+        let [fast, dict] = all(gil, |gil, i| Self::get(gil, module, [c"fast_objects", c"__dict__"][i]))?;
+        // Usually an instance of a class written in Python. Without one, only dicts with keys of their own are read
+        // directly.
+        let spec = Self::get(gil, module, c"__spec__");
+        let attributes = spec.as_ref().and_then(|spec| gil.get_attr(spec, &names.dict));
+        let failed = attributes.is_none() && gil.no_memory();
+        if !failed {
+            gil.clear_error();
+        }
+        let layout = DictLayout::check(fast.borrow(gil), dict.borrow(gil), attributes.as_ref().map(|d| d.borrow(gil)));
+        discard_all(gil, [Some(fast), Some(dict), spec, attributes].into_iter().flatten());
+        if failed { None } else { Some(layout) }
+    }
+    fn get(gil: &mut Gil, module: &Owned<Any>, name: &CStr) -> Option<Owned<Any>> {
+        let name = gil.intern(name)?;
+        let v = gil.get_attr(module, &name);
+        discard_all(gil, [name]);
+        v
     }
 
     /// The attributes `fast_dicts` and `fast_attributes` of the module.
@@ -177,7 +238,7 @@ impl Known {
     }
 
     pub fn release(self, gil: &mut Gil) {
-        let Known { encode_error, fragment, datetime, uuid, enum_meta, numpy: _, field, names, dict_layout: _ } = self;
+        let Known { local: _, encode_error, fragment, datetime, uuid, enum_meta, numpy: _, field, names, dict_layout: _ } = self;
         let (regular, kind) = field.into_inner().map_or((None, None), |f| (Some(f.regular), f.kind));
         let field = [regular, kind.map(Member::into_type), None];
         let optional = [[Some(encode_error), Some(fragment), None], field, uuid.into_array(), enum_meta.into_array()];
@@ -190,10 +251,32 @@ impl Known {
 /// Exceptions are taken off the thread at once, so that giving up references on the way out runs
 /// Python code without one pending.
 pub enum HostError {
-    /// Goes to the caller as it is.
+    /// Goes to the caller as it is. `None`: memory ran out. That has no variant of its own because the
+    /// compiler puts the numbers of the variants into the loops over lists and dicts, next to a limit
+    /// for integers, and the loops got slower.
     Raised(Option<Owned<Any>>),
     /// JSONEncodeError with this message and cause.
     Encode(String, Option<Owned<Any>>),
+}
+impl From<NoMemory> for HostError {
+    fn from(_: NoMemory) -> Self {
+        HostError::Raised(None)
+    }
+}
+
+/// `format!`, which would end the process if there is no memory for the text.
+pub fn format(text: fmt::Arguments) -> Result<String, NoMemory> {
+    struct Fallible(String);
+    impl Write for Fallible {
+        fn write_str(&mut self, s: &str) -> fmt::Result {
+            self.0.try_reserve(s.len()).map_err(|_| fmt::Error)?;
+            self.0.push_str(s);
+            Ok(())
+        }
+    }
+    let mut to = Fallible(String::new());
+    to.write_fmt(text).map_err(|_| NoMemory)?;
+    Ok(to.0)
 }
 
 const TIMEZONE: &str = "datetime's timezone library is not supported: \
@@ -246,11 +329,34 @@ impl PyHost {
     }
 
     /// For when `obj` cannot be serialised because of the current exception, if there is one.
+    /// Goes to the caller as it is if it is a `MemoryError`: that has nothing to do with `obj`.
     #[cold]
     fn unsupported(&mut self, obj: &Owned<Any>) -> HostError {
+        if self.gil.no_memory() {
+            return HostError::Raised(self.gil.take_error());
+        }
+        self.unsupported_for(obj)
+    }
+    /// The same whatever the exception is, for one that comes from `default`.
+    #[cold]
+    fn unsupported_for(&mut self, obj: &Owned<Any>) -> HostError {
         let cause = self.gil.take_error();
         let name = obj.borrow(&self.gil).type_name();
-        HostError::Encode(["Type is not JSON serializable: ", &name].concat(), cause)
+        let text = format(format_args!("Type is not JSON serializable: {name}"));
+        self.encode(text, cause)
+    }
+
+    #[cold]
+    fn encode(&mut self, text: Result<String, NoMemory>, cause: Option<Owned<Any>>) -> HostError {
+        match text {
+            Ok(text) => HostError::Encode(text, cause),
+            Err(e) => {
+                if let Some(cause) = cause {
+                    self.gil.discard(cause);
+                }
+                e.into()
+            }
+        }
     }
 
     fn attr(&mut self, obj: &Owned<Any>, name: &Owned<Any>) -> Result<Owned<Any>, HostError> {
@@ -261,18 +367,18 @@ impl PyHost {
     }
 
     /// Whether the type of `obj` itself, not a base, defines `name`.
-    fn type_has(&mut self, obj: &Owned<Any>, name: &Owned<Any>) -> bool {
+    fn type_has(&mut self, obj: &Owned<Any>, name: &Owned<Any>) -> Result<bool, NoMemory> {
         // The lookup can run `__eq__` of a key in the namespace, so it needs a reference.
-        let Some(dict) = obj.borrow(&self.gil).type_of().dict().map(Ref::to_owned) else { return false };
+        let Some(dict) = obj.borrow(&self.gil).type_of().dict().map(Ref::to_owned) else { return Ok(false) };
         let r = self.gil.contains(&dict, name);
         self.gil.discard(dict);
         r
     }
 
     #[inline(always)]
-    fn is_enum(&mut self, obj: &Owned<Any>) -> bool {
-        let meta = self.known.enum_meta.get(&mut self.gil);
-        meta.is_some_and(|meta| obj.borrow(&self.gil).type_of().type_of().is(meta))
+    fn is_enum(&mut self, obj: &Owned<Any>) -> Result<bool, NoMemory> {
+        let meta = self.known.enum_meta.get(&mut self.gil)?;
+        Ok(meta.is_some_and(|meta| obj.borrow(&self.gil).type_of().type_of().is(meta)))
     }
 
     /// What is known about the type of `obj` as it is now, except for its metaclass.
@@ -304,15 +410,16 @@ impl PyHost {
         self.gil.discard(module);
         let kind = match class {
             Some(class) => self.gil.member(class, &known.names.field_type),
-            None => {
-                self.gil.clear_error();
-                None
-            }
+            None => self.gil.forgive().map(|()| None),
         };
-        let types = match regular {
-            Ok(regular) => FieldTypes { regular, kind },
-            Err(e) => {
-                kind.into_iter().for_each(|m| self.gil.discard(m.into_type()));
+        let types = match (regular, kind) {
+            (Ok(regular), Ok(kind)) => FieldTypes { regular, kind },
+            (Ok(regular), Err(e)) => {
+                self.gil.discard(regular);
+                return Err(e.into());
+            }
+            (Err(e), kind) => {
+                kind.into_iter().flatten().for_each(|m| self.gil.discard(m.into_type()));
                 return Err(e);
             }
         };
@@ -323,34 +430,43 @@ impl PyHost {
         known.field.get(&self.gil).ok_or_else(|| self.unsupported(obj))
     }
 
-    /// The result of `utcoffset`, if it was called.
-    fn offset_delta(&mut self, obj: &Owned<Any>) -> Option<Owned<Any>> {
-        let names = &self.known.names;
+    /// The result of `utcoffset`, if it was called. An exception stays set.
+    fn offset_delta(&mut self, obj: &Owned<Any>) -> Result<Option<Owned<Any>>, NoMemory> {
         let gil = &mut self.gil;
-        let tz = self.known.datetime.get(gil)?.zone(obj.borrow(gil))?.to_owned();
-        let r = if gil.has_attr(&tz, &names.convert) {
-            // pendulum
-            gil.call_method(obj, &names.utcoffset, None)
-        } else if gil.has_attr(&tz, &names.normalize) {
-            // pytz
-            gil.call_method(&tz, &names.normalize, Some(obj)).and_then(|dt| {
-                let r = gil.call_method(&dt, &names.utcoffset, None);
-                gil.discard(dt);
-                r
-            })
-        } else if gil.has_attr(&tz, &names.dst) {
-            // zoneinfo, dateutil, datetime.timezone
-            gil.call_method(&tz, &names.utcoffset, Some(obj))
-        } else {
-            None
-        };
-        // an exception stays set while the timezone goes away, as in C code
-        let error = if r.is_none() { gil.take_error() } else { None };
+        let tz = self.known.datetime.get(gil).and_then(|types| types.zone(obj.borrow(gil))).map(Ref::to_owned);
+        let Some(tz) = tz else { return Ok(None) };
+        let r = self.offset_by(&tz, obj);
+        let gil = &mut self.gil;
+        let error = if matches!(r, Ok(None)) { gil.take_error() } else { None };
         gil.discard(tz);
         if let Some(e) = error {
             gil.raise_again(e);
         }
         r
+    }
+    fn offset_by(&mut self, tz: &Owned<Any>, obj: &Owned<Any>) -> Result<Option<Owned<Any>>, NoMemory> {
+        let names = &self.known.names;
+        let gil = &mut self.gil;
+        Ok(if gil.has_attr(tz, &names.convert)? {
+            // pendulum
+            gil.call_method(obj, &names.utcoffset, None)
+        } else if gil.has_attr(tz, &names.normalize)? {
+            // pytz
+            gil.call_method(tz, &names.normalize, Some(obj)).and_then(|dt| {
+                let r = gil.call_method(&dt, &names.utcoffset, None);
+                let error = if r.is_none() { gil.take_error() } else { None };
+                gil.discard(dt);
+                if let Some(e) = error {
+                    gil.raise_again(e);
+                }
+                r
+            })
+        } else if gil.has_attr(tz, &names.dst)? {
+            // zoneinfo, dateutil, datetime.timezone
+            gil.call_method(tz, &names.utcoffset, Some(obj))
+        } else {
+            None
+        })
     }
 }
 
@@ -413,7 +529,7 @@ impl Host for PyHost {
         r.container()
     }
     #[inline(always)]
-    fn text<'q>(&'q self, r: Ref<'q, Str>) -> Text<'q> {
+    fn text<'q>(&'q self, r: Ref<'q, Str>) -> Option<Text<'q>> {
         r.text()
     }
     #[inline(always)]
@@ -479,11 +595,8 @@ impl Host for PyHost {
     fn as_float(&self, r: Ref<'_, Any>) -> Option<f64> {
         r.as_float()
     }
-    fn raw<'q>(&'q self, r: Ref<'q, Any>) -> Option<Text<'q>> {
-        match r.as_bytes() {
-            Some(b) => Some(Text::Utf8(b)),
-            None => r.as_str().map(Ref::text),
-        }
+    fn bytes<'q>(&'q self, r: Ref<'q, Any>) -> Option<&'q [u8]> {
+        r.as_bytes()
     }
     #[inline(always)]
     fn scalar<'q>(&'q self, r: Ref<'q, Any>) -> Option<Scalar> {
@@ -517,13 +630,13 @@ impl Host for PyHost {
         let known = self.known;
         // Another metaclass is the one change of a type that leaves its version as it is. The search for `EnumMeta`
         // can run Python code, so it comes before the version is compared.
-        if self.classes.is_some() && !self.is_enum(obj) && self.class_of(obj).is_some() {
+        if self.classes.is_some() && !self.is_enum(obj)? && self.class_of(obj).is_some() {
             return Ok(Kind::Dataclass); // OPT_PASSTHROUGH_DATACLASS is not set, or there would be no class
         }
         let version = obj.borrow(&self.gil).type_of().version();
         let is_uuid = |gil: &Gil, uuid: &Owned<Any>| obj.borrow(gil).type_of().is(uuid);
 
-        if let Some(types) = known.datetime(&mut self.gil)
+        if let Some(types) = known.datetime(&mut self.gil)?
             && let Some(m) = types.read(obj.borrow(&self.gil))
         {
             return Ok(match m {
@@ -533,7 +646,7 @@ impl Host for PyHost {
                 Moment::DateTime(d, t, zone) => Kind::DateTime(d, t, zone),
             });
         }
-        if let Some(uuid) = known.uuid.get(&mut self.gil)
+        if let Some(uuid) = known.uuid.get(&mut self.gil)?
             && is_uuid(&self.gil, uuid)
         {
             return Ok(Kind::Uuid);
@@ -557,10 +670,10 @@ impl Host for PyHost {
                 Subclass::Dict(r) => Kind::Dict(r.to_owned()),
             });
         }
-        if self.is_enum(obj) {
+        if self.is_enum(obj)? {
             return Ok(Kind::Enum);
         }
-        if flags & flag::PASSTHROUGH_DATACLASS == 0 && self.type_has(obj, &known.names.dataclass_fields) {
+        if flags & flag::PASSTHROUGH_DATACLASS == 0 && self.type_has(obj, &known.names.dataclass_fields)? {
             // What a subclass of `str` or `int` is depends on the flags, which are others for keys.
             let always = obj.borrow(&self.gil).subclass().is_none();
             self.dataclass = if always { version } else { None };
@@ -594,10 +707,18 @@ impl Host for PyHost {
             return Err(e);
         };
         let units = match text.borrow(&self.gil).as_str().map(Ref::text) {
-            Some(Text::Utf8(s)) => units(s),
-            _ => None,
+            Some(Some(Text::Utf8(s))) => Ok(units(s)),
+            Some(None) => Err(NoMemory),
+            _ => Ok(None),
         };
         self.gil.discard(text);
+        let units = match units {
+            Ok(units) => units,
+            Err(NoMemory) => {
+                self.gil.discard(dtype);
+                return Err(NoMemory.into());
+            }
+        };
         let units = match units {
             Some((unit, multiple)) => Some(Units { unit, multiple, dtype }),
             None => {
@@ -623,7 +744,7 @@ impl Host for PyHost {
         }
         self.enter_native()?;
         let r = self.default.as_ref().and_then(|f| self.gil.call(f, obj));
-        let r = r.ok_or_else(|| self.unsupported(obj));
+        let r = r.ok_or_else(|| self.unsupported_for(obj));
         self.leave_native();
         r
     }
@@ -633,8 +754,9 @@ impl Host for PyHost {
     }
 
     fn utcoffset(&mut self, obj: &Owned<Any>) -> Result<i32, HostError> {
-        let delta = self.offset_delta(obj);
+        let delta = self.offset_delta(obj)?;
         let parts = delta.as_ref().and_then(|d| self.known.datetime.get(&self.gil)?.delta(d.borrow(&self.gil)));
+        let no_memory = delta.is_none() && self.gil.no_memory();
         let error = if delta.is_none() { self.gil.take_error() } else { None };
         if let Some(d) = delta {
             self.gil.discard(d);
@@ -642,7 +764,8 @@ impl Host for PyHost {
         const DAY: i64 = 86_400;
         match parts.map(|(days, seconds)| days as i64 * DAY + seconds as i64) {
             Some(v) if -DAY < v && v < DAY => Ok(v as i32),
-            _ => Err(HostError::Encode(TIMEZONE.into(), error)),
+            _ if no_memory => Err(HostError::Raised(error)),
+            _ => Err(self.encode(format(format_args!("{TIMEZONE}")), error)),
         }
     }
 
@@ -660,7 +783,7 @@ impl Host for PyHost {
     fn fields(&mut self, obj: &Owned<Any>) -> Result<Fields<Self>, HostError> {
         let names = &self.known.names;
         match self.gil.get_optional_attr(obj, &names.dict) {
-            None => self.gil.clear_error(), // none, or an exception
+            None => self.gil.forgive()?, // none, or an exception
             Some(dict) => {
                 let typed = dict.borrow(&self.gil).as_dict().map(Ref::to_owned);
                 self.gil.discard(dict);
@@ -668,11 +791,13 @@ impl Host for PyHost {
                     if self.class_of(obj) == Some(Class::WithDict) {
                         return Ok(Fields::Instance(d));
                     }
-                    if !self.type_has(obj, &names.slots) {
+                    let slots = self.type_has(obj, &names.slots);
+                    if let Ok(false) = slots {
                         self.learn(obj, Class::WithDict);
                         return Ok(Fields::Instance(d));
                     }
                     self.gil.discard(d);
+                    slots?;
                 }
             }
         }
@@ -717,7 +842,7 @@ impl Host for PyHost {
     }
 
     fn enter_native(&mut self) -> Result<(), HostError> {
-        if stack::low() {
+        if stack::low()? {
             self.gil.raise(Exc::Recursion, TOO_DEEP, None);
             return Err(HostError::Raised(self.gil.take_error()));
         }

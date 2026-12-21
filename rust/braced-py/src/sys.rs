@@ -36,6 +36,7 @@ unsafe extern "C" {
     pub static mut PyExc_RecursionError: Ptr;
     pub static mut PyExc_SystemError: Ptr;
     pub static mut PyExc_ImportError: Ptr;
+    pub static mut PyExc_MemoryError: Ptr;
 
     pub fn Py_IncRef(o: Ptr);
     pub fn Py_DecRef(o: Ptr);
@@ -61,16 +62,16 @@ unsafe extern "C" {
     pub fn PyDict_Contains(d: Ptr, k: Ptr) -> c_int;
     pub fn PyObject_GetAttr(o: Ptr, name: Ptr) -> Ptr;
     #[cfg(py313)]
+    pub fn PyObject_HasAttrWithError(o: Ptr, name: Ptr) -> c_int;
+    #[cfg(py313)]
     pub fn PyObject_GetOptionalAttr(o: Ptr, name: Ptr, v: *mut Ptr) -> c_int;
     #[cfg(not(py313))]
     pub fn _PyObject_LookupAttr(o: Ptr, name: Ptr, v: *mut Ptr) -> c_int;
-    pub fn PyObject_HasAttr(o: Ptr, name: Ptr) -> c_int;
     pub fn PyObject_CallFunctionObjArgs(f: Ptr, ...) -> Ptr;
     pub fn PyObject_CallMethodObjArgs(o: Ptr, name: Ptr, ...) -> Ptr;
     pub fn PyType_IsSubtype(a: *mut Type, b: *mut Type) -> c_int;
     pub fn PyImport_ImportModule(name: *const c_char) -> Ptr;
     pub fn PyImport_GetModule(name: Ptr) -> Ptr;
-    pub fn PyCapsule_Import(name: *const c_char, no_block: c_int) -> *mut c_void;
     pub fn Py_EnterRecursiveCall(what: *const c_char) -> c_int;
     pub fn Py_LeaveRecursiveCall();
     pub fn PyBytes_FromStringAndSize(p: *const c_char, n: isize) -> Ptr;
@@ -84,6 +85,8 @@ unsafe extern "C" {
     pub fn PyLong_FromLongLong(v: i64) -> Ptr;
     pub fn PyErr_NoMemory() -> Ptr;
     pub fn PyErr_Clear();
+    pub fn PyErr_Occurred() -> Ptr;
+    pub fn PyErr_ExceptionMatches(ty: Ptr) -> c_int;
     pub fn PyErr_SetObject(ty: Ptr, v: Ptr);
     #[cfg(py312)]
     pub fn PyErr_GetRaisedException() -> Ptr;
@@ -155,6 +158,29 @@ pub unsafe fn new_class(name: &core::ffi::CStr) -> Ptr {
         };
         args.into_iter().filter(|o| !o.is_null()).for_each(|o| Py_DecRef(o));
         class
+    }
+}
+
+/// 1 if `o` has the attribute, 0 if not, -1 if there is an exception, which is set.
+///
+/// # Safety
+/// Attached thread, valid objects.
+pub unsafe fn has_attr(o: Ptr, name: Ptr) -> c_int {
+    #[cfg(py313)]
+    // SAFETY: given.
+    unsafe {
+        PyObject_HasAttrWithError(o, name)
+    }
+    // `PyObject_HasAttr` does not say what went wrong.
+    #[cfg(not(py313))]
+    // SAFETY: given; `v` becomes null or a new reference.
+    unsafe {
+        let mut v = null_mut();
+        let r = _PyObject_LookupAttr(o, name, &mut v);
+        if !v.is_null() {
+            Py_DecRef(v);
+        }
+        r
     }
 }
 

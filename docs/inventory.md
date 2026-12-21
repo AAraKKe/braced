@@ -57,13 +57,13 @@ in the script covers them, and the exceptions are in the last table of this sect
 | [`braced-simd/lib.rs`](../rust/braced-simd/src/lib.rs) | 1 | 1 | 0 | 0 |
 | [`braced-simd/neon.rs`](../rust/braced-simd/src/neon.rs) | 32 | 1 | 0 | 0 |
 | [`braced-simd/sse.rs`](../rust/braced-simd/src/sse.rs) | 33 | 1 | 0 | 0 |
-| [`braced-py/lib.rs`](../rust/braced-py/src/lib.rs) | 12 | 5 | 1 | 1 |
+| [`braced-py/lib.rs`](../rust/braced-py/src/lib.rs) | 13 | 5 | 1 | 1 |
 | [`braced-py/object/dict310.rs`](../rust/braced-py/src/object/dict310.rs) | 7 | 4 | 2 | 0 |
 | [`braced-py/object/numpy.rs`](../rust/braced-py/src/object/numpy.rs) | 21 | 3 | 0 | 0 |
-| [`braced-py/object.rs`](../rust/braced-py/src/object.rs) | 76 | 8 | 3 | 0 |
-| [`braced-py/stack.rs`](../rust/braced-py/src/stack.rs) | 4 | 0 | 0 | 0 |
-| [`braced-py/sys.rs`](../rust/braced-py/src/sys.rs) | 8 | 6 | 0 | 0 |
-| Total | 194 | 29 | 6 | 3 |
+| [`braced-py/object.rs`](../rust/braced-py/src/object.rs) | 77 | 8 | 3 | 0 |
+| [`braced-py/stack.rs`](../rust/braced-py/src/stack.rs) | 7 | 0 | 0 | 0 |
+| [`braced-py/sys.rs`](../rust/braced-py/src/sys.rs) | 10 | 7 | 0 | 0 |
+| Total | 201 | 30 | 6 | 3 |
 
 Files without any: [`braced-core/array.rs`](../rust/braced-core/src/array.rs), [`braced-core/decimals.rs`](../rust/braced-core/src/decimals.rs), [`braced-core/float/direct.rs`](../rust/braced-core/src/float/direct.rs), [`braced-core/float/late.rs`](../rust/braced-core/src/float/late.rs), [`braced-core/float.rs`](../rust/braced-core/src/float.rs), [`braced-core/host.rs`](../rust/braced-core/src/host.rs), [`braced-core/int.rs`](../rust/braced-core/src/int.rs), [`braced-core/lib.rs`](../rust/braced-core/src/lib.rs), [`braced-core/out.rs`](../rust/braced-core/src/out.rs), [`braced-core/string.rs`](../rust/braced-core/src/string.rs), [`braced-core/time.rs`](../rust/braced-core/src/time.rs), [`braced-core/write.rs`](../rust/braced-core/src/write.rs), [`braced-simd/portable.rs`](../rust/braced-simd/src/portable.rs), [`braced-py/dumps.rs`](../rust/braced-py/src/dumps.rs), [`braced-py/host.rs`](../rust/braced-py/src/host.rs), [`braced-py/layout.rs`](../rust/braced-py/src/layout.rs).
 
@@ -107,9 +107,10 @@ Files without any: [`braced-core/array.rs`](../rust/braced-core/src/array.rs), [
 | Where | What | Relies on |
 | --- | --- | --- |
 | `py_dumps` | block | See `KNOWN`. |
+| `py_dumps` | block | CPython calls this with the thread attached. |
 | `py_dumps` | block | Registered below as METH_FASTCALL \| METH_KEYWORDS, so CPython calls this with the thread attached and a matching set of arguments. |
 | `py_dumps` | block | Still attached, and the panic ended every use of the first `Gil`. |
-| `internal_error` | block | Given. |
+| `raise` | block | Given. |
 | `create` | block | CPython calls this with the thread attached. |
 | `create` | block | See `KNOWN`; `set_known` has just made sure that it is there. |
 | `create` | block | Attached; NUL-terminated. `True` and `False` are immortal or at least never freed, and the new reference is taken by the function itself. |
@@ -120,7 +121,7 @@ Files without any: [`braced-core/array.rs`](../rust/braced-core/src/array.rs), [
 | `PyInit__dumps_rs` | block | Attached; MODULE is a valid definition that lives forever. |
 | `unsafe impl<T> Sync for Static<T>` | `impl` | Handed to CPython, which accesses them under the GIL. |
 | `py_dumps` | `fn` | Not stated: only CPython calls it |
-| `internal_error` | `fn` | The thread is attached and has no `Gil`. |
+| `raise` | `fn` | The thread is attached and has no `Gil`. |
 | `create` | `fn` | To be called by CPython's import system. |
 | `release_known` | `fn` | The thread is attached, and the interpreter about to end or the import failing. |
 | `PyInit__dumps_rs` | `fn` | To be called by CPython's import system. |
@@ -197,7 +198,7 @@ Files without any: [`braced-core/array.rs`](../rust/braced-core/src/array.rs), [
 | `Ref<'_, Int>::digit` | block | R1, R3: there are `n` digits. The pointer is derived from the object, not from the one-element array. |
 | `Ref<'q, host::Str>::header` | block | R1, R3. |
 | `Ref<'q, host::Str>::value` | block | R3: the characters follow the header in the same object. |
-| `Ref<'q, host::Str>::text` | block | R1. This only fills in the fields that are read below; it runs no Python code. It can fail for lack of memory, see the assertion. |
+| `Ref<'q, host::Str>::text` | block | R1. This only fills in the fields that are read below; it runs no Python code, and neither does giving up the exception. |
 | `Ref<'q, host::Str>::text` | block | R1, R3: a compact ASCII string has `length` immutable bytes after the header. |
 | `Ref<'q, host::Str>::text` | block | R1, R3: `utf8`, when set, points to `utf8_length` bytes that the string owns; once set it is never replaced or freed before the string. The characters, `length` units of the string's kind and aligned for it, are immutable and come after the header if the string is compact, otherwise at `data`. |
 | `bytes_of` | block | R1, R3: a compact ASCII string has `length` immutable bytes after the header. |
@@ -232,7 +233,7 @@ Files without any: [`braced-core/array.rs`](../rust/braced-core/src/array.rs), [
 | `Gil::contains` | block | As above. This may call `__eq__` of keys in the dict, which is why the dict has to be owned. |
 | `Gil::import` | block | Attached; the name is NUL-terminated. |
 | `Gil::imported` | block | R2. |
-| `Gil::datetime_types` | block | Attached. The capsule holds a `PyDateTime_CAPI` that lives forever, whose first members are references to these objects (R3). |
+| `Gil::datetime_types` | block | R2. The name says that a capsule holds a `PyDateTime_CAPI`, whose first members are references to these objects (R3). The capsule is alive until they have been copied. |
 | `Gil::intern` | block | Attached; NUL-terminated. |
 | `Gil::cache_utf8` | block | Attached; R2; the length may be null. The string owns the result. |
 | `Gil::at_exit` | block | Attached. The dict of the interpreter is borrowed and lives as long as it; the capsule needs some pointer other than null. The capsule calls `f` when it is freed. |
@@ -241,6 +242,7 @@ Files without any: [`braced-core/array.rs`](../rust/braced-core/src/array.rs), [
 | `Gil::leave_recursive` | block | Attached. |
 | `Gil::bytes` | block | Pointer and length come from a slice, whose length fits in isize. |
 | `Gil::clear_error` | block | Attached. |
+| `Gil::no_memory` | block | Attached. Neither runs Python code. |
 | `Gil::take_error` | block | Attached; the result is null or a new reference. |
 | `Gil::raise_again` | block | Attached; `e` is an exception, and the reference is given away. |
 | `Gil::raise` | block | Attached; every pointer is checked or allowed to be null where it is passed, and the references follow the documented ownership of each function. |
@@ -262,19 +264,23 @@ Files without any: [`braced-core/array.rs`](../rust/braced-core/src/array.rs), [
 | `Ref<'q, host::Dict>::table` | `fn` | `keys` is the table of a dict that stays as it is for `'q`, with keys that are exactly `str`. |
 | `Owned<Any>::new` | `fn` | `p` is null or a reference that the caller owns and gives away. |
 | `Args::new` | `fn` | The arguments CPython passed to such a function, which has just been entered. `get` and `name` are not called after the first use of the `Gil` by `&mut`, other than to raise. |
-| `Gil::assume` | `fn` | The thread is attached, and until it returns to Python no Python code runs except through the result. `owed` outlives the result; it may be shared with other `Gil`s of this thread. |
+| `Gil::assume` | `fn` | The thread is attached, and until it returns to Python no Python code runs except through the result. `owed` outlives the result; it may be shared with other `Gil`s, of other threads, too. |
 | `Gil::at_exit` | `fn` | `f` can be called with the thread attached and any pointer. |
 
 #### [`braced-py/stack.rs`](../rust/braced-py/src/stack.rs)
 
 | Where | What | Relies on |
 | --- | --- | --- |
+| `init` | block | `new` is valid for writes. A key that another thread made in the meantime stays, and nobody has used the new one. |
+| `get` | block | The key exists. |
+| `set` | block | The key exists, and the value is not used as a pointer. If it cannot be kept, `get` returns `None` as before. |
 | `find` | block | The calling thread exists. |
-| `find` | block | The calling thread exists, `attr` is larger than the type, and it is only read and destroyed after it has been filled in. |
+| `find` | block | The calling thread exists and has an `errno`, `attr` is larger than the type, and it is only read and destroyed after it has been filled in. |
 | `may_grow` | block | `struct rlimit` is two `rlim_t`, which musl defines as 64-bit everywhere. |
 | `end` | block | All are valid for writes. A guarantee of 0 changes nothing and returns the current one: what is kept for handlers of a stack overflow, at the low end. |
+| `(module)` | `extern` | Declares `pthread_key_create`, `pthread_key_delete`, `pthread_getspecific`, `pthread_setspecific` |
 | `find` | `extern` | Declares `pthread_self`, `pthread_get_stackaddr_np`, `pthread_get_stacksize_np` |
-| `find` | `extern` | Declares `pthread_self`, `pthread_getattr_np`, `pthread_attr_getstack`, `pthread_attr_destroy` |
+| `find` | `extern` | Declares `pthread_self`, `pthread_getattr_np`, `pthread_attr_getstack`, `pthread_attr_destroy`, `__errno_location` |
 | `may_grow` | `extern` | Declares `getpid`, `gettid`, `getrlimit` |
 | `end` | `extern` | Declares `GetCurrentThreadStackLimits`, `SetThreadStackGuarantee` |
 
@@ -286,6 +292,8 @@ Files without any: [`braced-core/array.rs`](../rust/braced-core/src/array.rs), [
 | `call2` | block | The variable arguments are objects, then null. |
 | `call_method` | block | The variable arguments are objects, then null. |
 | `new_class` | block | The variable arguments are objects, then null. |
+| `has_attr` | block | Given. |
+| `has_attr` | block | Given; `v` becomes null or a new reference. |
 | `take_raised` | block | Attached. |
 | `take_raised` | block | Attached. `PyErr_Fetch` hands over three references or nulls, and after normalising a non-null exception `v` is an instance. |
 | `set_raised` | block | As above. |
@@ -294,9 +302,10 @@ Files without any: [`braced-core/array.rs`](../rust/braced-core/src/array.rs), [
 | `call2` | `fn` | Attached thread, valid objects. |
 | `call_method` | `fn` | Attached thread, valid objects. |
 | `new_class` | `fn` | Attached thread. |
+| `has_attr` | `fn` | Attached thread, valid objects. |
 | `take_raised` | `fn` | Attached thread. |
 | `set_raised` | `fn` | Attached thread; `e` is an exception instance, and the caller gives away a reference to it. |
-| `(module)` | `extern` | Declares 71 functions and objects of CPython; `build.rs` has the C compiler compare them with `Python.h` |
+| `(module)` | `extern` | Declares 73 functions and objects of CPython; `build.rs` has the C compiler compare them with `Python.h` |
 
 #### Functions that take the `Gil` by `&mut` and do not call `settle` first
 

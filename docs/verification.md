@@ -63,8 +63,16 @@ In [`tests/`](../tests); those about hostile input and objects in [`tests/securi
 - **Variants.** Some tests compile the C module again: with one cache slot for all strings, without SIMD, without fast objects,
   and with structures that differ from CPython's on purpose, which the self-test at import has to notice.
 - **Failing allocations.** [`fuzz/alloc_failures.c`](../fuzz/alloc_failures.c) makes CPython's allocators fail at the first,
-  second, third and every later request of a call, once or from then on. Memory that does not come from these three allocators
-  is not part of that: what the Rust standard library, the system or the C library allocate.
+  second, third and every later request of a call, once or from then on. For `dumps`, a second version does the same to
+  `malloc`, `calloc` and `realloc`, from which the Rust standard library and the C library get their memory, too: in ordinary
+  calls, in the first call of a process and of a thread, and during the import. It has to be loaded before everything else,
+  so it does not run on Windows or together with a sanitizer. It has no documents with NumPy objects. What the system
+  allocates without these functions is not part of that, and neither are the messages of a Rust panic.
+
+- **Floating-point modes.** `loads` and `dumps` run with the processor set to round up, down and toward zero, and to treat
+  subnormal numbers as zero ([`modes.py`](../tests/modes.py)). The results must be those of the usual mode, and the mode must be the
+  same after the call. The test sets the control register of x86-64 and 64-bit Arm on Linux, macOS and Windows. Elsewhere it is
+  skipped. The modes that only some Arm processors have, and the unit for `long double` on x86-64, are not set.
 
 They find wrong results in the cases that somebody thought of, or that the random documents hit. A read beyond an object
 that happens to hit readable memory goes unnoticed here. That is what the next tools are for.
