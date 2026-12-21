@@ -150,7 +150,12 @@ else:
 # Apple's linker sets the others before it reads them. tools/check_wheel.py checks the result. rust/build.py does the
 # same.
 LOOP_ALIGNMENT = "-x86-experimental-pref-innermost-loop-alignment=5"
-x86_64 = platform.machine().lower() in ("x86_64", "amd64")
+if sys.platform == "win32":  # the machine of this Python, as in rust_build.target
+    x86_64 = sysconfig.get_platform() == "win-amd64"
+elif sys.platform == "darwin":  # ARCHFLAGS may name another than this machine's, for the C module alone
+    x86_64 = (env.get("ARCHFLAGS", "").replace("-arch", "").split() or [platform.machine()]) == ["x86_64"]
+else:
+    x86_64 = platform.machine().lower() in ("x86_64", "amd64")
 
 if sys.platform == "win32":  # clang-cl and lld-link, see BuildExt
     cflags = ["/std:c11", "/clang:-O3", "-flto", "/W4", "-Wshadow", "-Wno-unused-parameter",

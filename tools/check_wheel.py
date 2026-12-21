@@ -177,8 +177,10 @@ def loop_alignment(module):
     """Of the innermost loops that have padding in front of them, how many begin at 16 bytes past a multiple of 32,
     and how many there are; None without a disassembler. setup.py and rust/build.py align innermost loops to 32 bytes
     on x86-64, so where their jumps fall depends on their own code only. A loop is found as the target of a
-    conditional jump back over at most 1 KiB, with no other jump back to it or before it in between; that needs no
-    symbols and no knowledge of the code that a compiler makes."""
+    conditional jump back over at most 1 KiB. It is innermost if no other jump back lands inside it, from inside or
+    from code placed after it, where a compiler puts rare paths and sometimes inner loops; that leaves out some
+    innermost loops too, but needs no symbols and no knowledge of the code that a compiler makes. Raises OSError or
+    CalledProcessError if the disassembler cannot read the module."""
     tool = disassembler()
     if tool is None:
         return None
@@ -195,10 +197,13 @@ def padded_loops(disassembly):
     code = [(int(m[1], 16), m[2], m[3]) for line in disassembly.splitlines()
             if (m := re.match(r"\s*([0-9a-f]+):\s+(\S+)\s*(.*)", line))]
     at = {address: i for i, (address, _, _) in enumerate(code)}
-    back = [(a, int(m[1], 16)) for a, op, rest in code
-            if op.startswith("j") and op not in ("jmp", "jmpq") and (m := re.match(r"(?:0x)?([0-9a-f]+)\b", rest))
-            and int(m[1], 16) <= a and a - int(m[1], 16) <= 1024]
-    heads = {t for a, t in back if t in at and not any(t < a2 < a and t2 <= t for a2, t2 in back if (a2, t2) != (a, t))}
+    back = [(a, int(m[1], 16), op not in ("jmp", "jmpq")) for a, op, rest in code
+            if op.startswith("j") and (m := re.match(r"(?:0x)?([0-9a-f]+)\b", rest)) and 0 <= a - int(m[1], 16) <= 1024]
+    end = {}
+    for a, t, conditional in back:
+        if conditional and t in at:
+            end[t] = max(end.get(t, a), a)
+    heads = {t for t in end if not any(t < t2 <= end[t] for _, t2, _ in back)}
 
     def padding(op, rest):
         return op.startswith("nop") or op in ("data16", "cs") or (op == "xchg" and rest.replace(" ", "") == "%ax,%ax")
@@ -241,11 +246,17 @@ def problems(path):
             if not any(re.fullmatch(r"python3\d\d\.dll", dll, re.I) for dll in needs):
                 yield f"{n}: does not need Python, so its imports were not read correctly"
         if n.endswith((".so", ".pyd")) and re.search(r"x86_64|amd64", os.path.basename(path), re.I):
-            if (found := loop_alignment(data)) is None:
+            try:
+                found = loop_alignment(data)
+            except (OSError, subprocess.CalledProcessError) as e:
+                found = f"{n}: {disassembler()} could not read it, so the alignment of loops was not checked: {e}"
+            if isinstance(found, str):
+                yield found
+            elif found is None:
                 yield f"{n}: no objdump or llvm-objdump, so the alignment of loops was not checked"
             elif found[1] < 20:
                 yield f"{n}: only {found[1]} innermost loops found, so the disassembly was not read correctly"
-            elif found[0] * 10 > found[1]:
+            elif found[0] * 4 > found[1]:  # about half without the option; with it at most 9 % for LLVM, 15 % for GCC
                 yield (f"{n}: {found[0]} of {found[1]} innermost loops begin 16 bytes past a multiple of 32: the loop "
                        f"alignment option had no effect ({LOOP_OPTION}, see setup.py)")
         if "/_dumps_rs." in n:

@@ -300,35 +300,40 @@ def test_budget_covers_what_ci_builds():
         assert set(budget["limits"].get(machine, {})) >= pythons, machine
 
 
-# objdump -d --no-show-raw-insn of LLVM and of binutils: an innermost loop at 0x40 and one at 0x70, each behind
-# padding, an outer loop around the second, a loop without padding at 0xa0, and jumps back that close no loop.
+# objdump -d --no-show-raw-insn of LLVM and of binutils: an innermost loop at 0x20 and one at 0x70, each behind
+# padding, an outer loop at 0x50 around the second, also behind padding, a loop without padding at 0xa0, and a jump
+# back that closes no loop.
 LLVM_LOOPS = """
-      3c: 	nopl	(%rax)
-      40: 	addq	$0x1, %rax
-      44: 	cmpq	%rdx, %rax
-      47: 	jne	0x40 <f+0x40>
-      49: 	jmp	0x40 <f+0x40>
+      1c: 	nopl	(%rax)
+      20: 	addq	$0x1, %rax
+      24: 	cmpq	%rdx, %rax
+      27: 	jne	0x20 <f+0x20>
+      29: 	jmp	0x20 <f+0x20>
+      4c: 	nopl	(%rax)
+      50: 	movq	%rdi, %rcx
       60: 	nopw	%cs:(%rax,%rax)
       6a: 	data16
       6b: 	nopw	%cs:(%rax,%rax)
       70: 	addq	$0x1, %rcx
       74: 	jb	0x70 <f+0x70>
       76: 	decq	%rsi
-      79: 	jne	0x60 <f+0x60>
+      79: 	jne	0x50 <f+0x50>
       a0: 	incq	%rdi
       a3: 	jne	0xa0 <f+0xa0>
 """
 GNU_LOOPS = """
-  401c3c:	nopl   0x0(%rax)
-  401c40:	add    $0x1,%rax
-  401c44:	cmp    %rdx,%rax
-  401c47:	jne    401c40 <f+0x40>
+  401c1c:	nopl   0x0(%rax)
+  401c20:	add    $0x1,%rax
+  401c24:	cmp    %rdx,%rax
+  401c27:	jne    401c20 <f+0x20>
+  401c4c:	nopl   0x0(%rax)
+  401c50:	mov    %rdi,%rcx
   401c60:	data16 cs nopw 0x0(%rax,%rax,1)
   401c6e:	xchg   %ax,%ax
   401c70:	add    $0x1,%rcx
   401c74:	jb     401c70 <f+0x70>
   401c76:	dec    %rsi
-  401c79:	jne    401c60 <f+0x60>
+  401c79:	jne    401c50 <f+0x50>
 """
 
 
@@ -340,3 +345,10 @@ def test_padded_loops(disassembly):
     unpadded = re.sub(r"(6[0-9a-f]:\s+)(nop|data16|xchg).*", r"\1movq %rax, %rbx", disassembly)
     assert check_wheel.padded_loops(unpadded) == (0, 1)
     assert check_wheel.padded_loops("") == (0, 0)
+    # a loop around one that a jump without condition closes is not innermost either
+    nested = "  c0:\tnop\n  d0:\tincq %rax\n  e0:\tdecq %rcx\n  e4:\tjmp 0xe0\n  e8:\tjne 0xd0\n"
+    assert check_wheel.padded_loops(nested) == (0, 0)
+    # nor is one into whose middle code placed after it jumps back
+    outside = "  c0:\tnop\n  d0:\tincq %rax\n  d8:\tdecq %rcx\n  e8:\tjne 0xd0\n  f0:\tjmp 0xd8\n"
+    assert check_wheel.padded_loops(outside) == (0, 0)
+    assert check_wheel.padded_loops(outside.replace("jmp 0xd8", "jmp 0xd0")) == (1, 1)
