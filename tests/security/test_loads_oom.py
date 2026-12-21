@@ -36,6 +36,7 @@ docs = [
     b"[" * 600 + b"]" * 600, b'{"k":' * 300 + b"1" + b"}" * 300,
     ("[0." + "123456789" * 100 + "," + "7" * 300 + "e-200]").encode(),
     b"[" + b"[1,2],[3.5,4.5]," * 100 + b"0]", b"[" + b"300,7," * 900 + b"x]",
+    b"[" + b"true,null," * 450 + b"x]",
     b'{"a":[1.5,"zzzzzzzzzzzzzzzzzzzzzz",{"b":[[],x]}]}', b'["\xff"]', b'["' + b"q" * 600 + b"\\", b"", b"[1" * 1025,
 ] + [rand_document(r) for _ in range(60)]
 # The interpreter does some work for a function only once, after a number of calls. Its allocations are not the

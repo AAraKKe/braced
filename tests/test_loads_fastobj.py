@@ -36,8 +36,8 @@ def releases_in_header():
     """BR_TESTED_RELEASES in csrc/loads/fastobj.h: minor version -> [(first, last patch number)]."""
     text = (TESTS.parent / "csrc" / "loads" / "fastobj.h").read_text(encoding="utf-8")
     body = text.split("#define BR_TESTED_RELEASES", 1)[1].split("#endif", 1)[0]
-    if sys.platform == "win32":
-        body += text.split("#define BR_TESTED_ON_WINDOWS", 1)[1].split("#else", 1)[0]
+    if sys.platform in ("win32", "darwin"):
+        body += text.split("#define BR_TESTED_INSTALLERS", 1)[1].split("#else", 1)[0]
     out = {}
     for pair in re.findall(r"\{0x(\w{8}), 0x(\w{8})\}", body):
         first, last = (bytes.fromhex(v) for v in pair)
@@ -51,6 +51,18 @@ TESTED = releases_in_header()
 
 def test_every_supported_version_has_releases_in_header():
     assert list(TESTED) == [(3, minor) for minor in range(10, 16)]
+
+
+def test_release_of_the_build():
+    """Which release the module was built with, and whether that is listed. tools/test_installed.py relies on it."""
+    built = braced._braced.built_with
+    assert built >> 16 == sys.hexversion >> 16
+    if not supported() or os.environ.get("BRACED_EXPECT_NO_FAST"):
+        assert braced._braced.built_with_tested_release is None
+        return
+    level, micro = built & 0xF0, built >> 8 & 0xFF
+    listed = level == 0xF0 and any(first <= micro <= last for first, last in TESTED.get(V[:2], ()))
+    assert braced._braced.built_with_tested_release is listed
 
 
 def is_tested():
@@ -182,6 +194,8 @@ def test_running_on_the_incremental_collector():
 def test_built_for_an_untested_release():
     lib = build_variant("untested", "BR_TESTED_RELEASES={1,2}")
     assert state(lib) == ((), reasons("untested version"))
+    built = run_variant(lib, ["-c", "import braced; print(braced._braced.built_with_tested_release)"])
+    assert built.strip() == "False"
     assert state(lib, BRACED_UNTESTED_OBJECTS="1")[0] == supported()
 
 

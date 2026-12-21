@@ -23,7 +23,8 @@
 /* RESERVE doubles the stack once, so it can reserve at most what the stack already has. The most it is
  * asked for is the keys of a template and two more. */
 _Static_assert(BR_TMPL_MAX + 2 <= STACK_INLINE, "a reservation can be larger than the value stack");
-/* So many times a row of small ints may turn out to be short before the parser stops looking for them. */
+/* So many times a row of small ints, or one of constants, may turn out to be short before the parser stops looking
+ * for them. */
 #define ROW_CREDIT 32
 
 typedef struct {
@@ -328,12 +329,16 @@ typedef struct { const uint8_t *p; PyObject **sp; } br_row;
 
 /* Rows of ints from 0 to 999 in a list: from the ',' at p on, stacks each one that another ',' follows, and returns
  * where it stopped, at a ','. The general loop needs four times as many instructions for such a short token, most of
- * them to find out what it is. Not part of br_parse, where the compiler has no registers left for it. */
+ * them to find out what it is. Not part of br_parse, where the compiler has no registers left for it.
+ *
+ * Whether a space follows the commas is found out once: compilers add the result of such a test to the pointer,
+ * and then every int waits until the bytes of the one before are loaded. */
 static BR_NOINLINE br_row small_ints(const uint8_t *p, const uint8_t *lim, PyObject **sp, PyObject **sp_end)
 {
+    const int space = lim - p >= BR_MARGIN && p[1] == ' ';
     while (sp != sp_end && lim - p >= BR_MARGIN) { /* reads at most 6 bytes */
-        const uint8_t *s = p + 1;
-        s += *s == ' ';
+        if (space && p[1] != ' ') break;
+        const uint8_t *s = p + 1 + space;
         unsigned w = (unsigned)*s - '0', d;
         if (w > 9) break;
         s++;
@@ -349,6 +354,31 @@ static BR_NOINLINE br_row small_ints(const uint8_t *p, const uint8_t *lim, PyObj
         if (*s != ',') break;
         *sp++ = Py_NewRef(br_small_ints[w]);
         p = s;
+    }
+    return (br_row){p, sp};
+}
+
+/* The same for rows of true, false and null. Which of them comes next is often unpredictable, so nothing here
+ * branches on it. */
+static BR_NOINLINE br_row constants(const uint8_t *p, const uint8_t *lim, PyObject **sp, PyObject **sp_end)
+{
+    /* By bits 1 to 3 of the first byte: 2 for 't', 3 for 'f', 7 for 'n'. The word of every index begins with a byte
+     * of another index, unless that word belongs there, so no other text is equal to it, not even four zero bytes:
+     * 't' has 2, not 0, 1, 4, 5 or 6, and the 'a' of "alse", which is compared with what follows an 'f', has 0. */
+#define TRUE_ {'t', 'r', 'u', 'e'}
+    static const uint8_t words[8][4] = {TRUE_, TRUE_, TRUE_, {'a', 'l', 's', 'e'}, TRUE_, TRUE_, TRUE_, {'n', 'u', 'l', 'l'}};
+#undef TRUE_
+    PyObject *const objects[8] = {[2] = Py_True, [3] = Py_False, [7] = Py_None};
+    const int space = lim - p >= BR_MARGIN && p[1] == ' ';
+    while (sp != sp_end && lim - p >= BR_MARGIN) { /* reads at most 8 bytes */
+        if (space && p[1] != ' ') break;
+        const uint8_t *s = p + 1 + space;
+        const unsigned i = *s >> 1 & 7;
+        s += *s == 'f';
+        if (br_load32(s) != br_load32(words[i]) || s[4] != ',') break;
+        BR_CHECK(objects[i] != NULL);
+        *sp++ = Py_NewRef(objects[i]);
+        p = s + 4;
     }
     return (br_row){p, sp};
 }
@@ -384,7 +414,7 @@ __attribute__((aligned(64))) PyObject *br_parse(const uint8_t *begin, size_t len
     c->p = c->errp = begin;
     c->err = BR_E_NONE;
     c->int_credit = BR_INT_CREDIT;
-    c->row_credit = ROW_CREDIT;
+    c->row_credit = c->constant_credit = ROW_CREDIT;
     c->scratch = c->scratch_stack;
     c->scratch_cap = sizeof(c->scratch_stack);
     c->scratch_heap = NULL;
@@ -487,6 +517,17 @@ __attribute__((aligned(64))) PyObject *br_parse(const uint8_t *begin, size_t len
     default: goto bad_value;                                                           \
     }
 
+    /* v is in a list, with a ',' after it: reads the row that it may begin. */
+#define ROW(function, credit) do {                                                     \
+        *sp++ = v;                                                                     \
+        const br_row r = function(p, lim, sp, sp_end);                                 \
+        (credit) -= r.sp - sp < 4;                                                     \
+        p = r.p;                                                                       \
+        sp = r.sp;                                                                     \
+        ENSURE();                                                                      \
+        goto list_comma;                                                               \
+    } while (0)
+
 #define OPEN_FRAME(dict) do {                                                          \
         frame *const f = &frames[depth++];                                             \
         f->base = (size_t)(sp - stack);                                                \
@@ -575,18 +616,13 @@ list_item: /* p at the first byte of an element, BR_MARGIN readable */
         const uint8_t cls = value_class[*p];
         if (cls == C_NUMBER) {
             PARSE_NUMBER();
-            if (small_int && c->row_credit > 0 && *p == ',' && BR_LIKELY(sp != sp_end)) {
-                *sp++ = v;
-                const br_row r = small_ints(p, lim, sp, sp_end);
-                c->row_credit -= r.sp - sp < 4;
-                p = r.p;
-                sp = r.sp;
-                ENSURE();
-                goto list_comma;
-            }
+            if (small_int && c->row_credit > 0 && *p == ',' && BR_LIKELY(sp != sp_end)) ROW(small_ints, c->row_credit);
         }
         else if (cls == C_STRING) PARSE_STRING();
-        else PARSE_OTHER(cls);
+        else {
+            PARSE_OTHER(cls);
+            if (c->constant_credit > 0 && *p == ',' && BR_LIKELY(sp != sp_end)) ROW(constants, c->constant_credit);
+        }
     }
 list_value_done:
     RESERVE(1, v);

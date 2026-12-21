@@ -717,6 +717,15 @@ static const char *refused(void)
 }
 #endif
 
+int br_built_with_tested_release(void)
+{
+#if BR_FAST_LIST || BR_FAST_DICT || BR_FAST_GC
+    return is_final(PY_VERSION_HEX) && tested(PY_VERSION_HEX);
+#else
+    return -1;
+#endif
+}
+
 void br_fastobj_release(void)
 {
 #if BR_FAST_LIST

@@ -388,13 +388,13 @@ def cpython_section():
     if len(hidden) != len(re.findall(r"^    \(", build, re.M)) - len(constants):
         raise Problem("constants in build.rs that tools/inventory.py cannot read")
     releases = re.findall(r"\{0x[0-9A-F]+, 0x[0-9A-F]+\},\s*/\* (.+?) \*/", read(ROOT / "csrc/loads/fastobj.h"))
-    windows, everywhere = [r for r in releases if " to " not in r and "," not in r], [r for r in releases if " to " in r or "," in r]
+    installers, everywhere = [r for r in releases if " to " not in r and "," not in r], [r for r in releases if " to " in r or "," in r]
     written = [[f"`{name}`", re.sub(r"[\w/]+\.h", r"`\g<0>`", header), feature,
                 ", ".join(f"`{m}`" for m in members.split()) or "none", what] for name, header, feature, members, what in STRUCTURES]
     return {
         "structures": table(["Structure", "Header", "Feature", "Members", "For"], written),
         "names": table(["Name", "Kind", "CPython", "Used by", "For"], names),
-        "releases": f"- on all systems: {'; '.join(everywhere)}\n- on Windows also: {'; '.join(windows)}",
+        "releases": f"- on all systems: {'; '.join(everywhere)}\n- on Windows and macOS also: {'; '.join(installers)}",
         "layouts": table(["Structure", "Offsets compared", "Size compared"], layout)
         + "\n\nBesides structures, these values are compared: " + ", ".join(f"`{cell(c)}`" for c in other) + ".",
         "dicts": "\n".join(f"- `{c}`" for c in hidden),
