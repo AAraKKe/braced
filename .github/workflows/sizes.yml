@@ -1,5 +1,5 @@
 # Size of every wheel of this run next to orjson's wheel for the same Python and platform.
-# Called by ci.yml.
+# Called by ci.yml and release.yml.
 name: sizes
 
 on:

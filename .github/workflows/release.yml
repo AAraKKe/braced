@@ -87,8 +87,15 @@ jobs:
     permissions:
       contents: read # to check out the code
 
-  bundle:
+  # The same limits as in ci.yml, for the files that are released.
+  sizes:
     needs: build
+    uses: ./.github/workflows/sizes.yml
+    permissions:
+      contents: read # to check out the code
+
+  bundle:
+    needs: [build, sizes]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:

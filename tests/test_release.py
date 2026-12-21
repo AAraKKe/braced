@@ -247,6 +247,14 @@ def test_release_yml_needs_a_successful_run_of_ci(answer, passed):
     assert (subprocess.run(["bash", "-c", script, "bash", answer]).returncode == 0) == passed
 
 
+def test_release_yml_checks_the_wheels_as_ci_yml_does():
+    """The same reusable workflows build the wheels and check their sizes, and the files wait for both."""
+    release, ci = workflow("release.yml"), workflow("ci.yml")
+    for called in ("./.github/workflows/wheels.yml", "./.github/workflows/sizes.yml"):
+        assert f"uses: {called}" in release and f"uses: {called}" in ci, called
+    assert re.search(r"^  bundle:\n    needs: \[build, sizes\]$", release, re.M)
+
+
 def test_publish_yml_takes_the_same_tags():
     text = workflow("publish.yml")
     number = re.search(r"^ +number='(.+?)'", text, re.M)[1]
