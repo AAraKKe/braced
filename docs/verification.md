@@ -41,7 +41,8 @@ The version in the row of the Rust tests is the Python whose headers the crates 
 those of the default build without the ones that compile a variant of the C module
 ([`test_installed.py`](../tools/test_installed.py)). On a CPython release that is not
 [listed as tested](building.md#cpython-releases), the tests of `loads` and `dumps` run twice there, the second time with fast objects on.
-If the release that the wheel was built with is not listed for its system, the test of the wheel fails.
+If the release that the wheel was built with is not listed for its system, or the wheel lacks a fast object that later releases
+of its version have, the test of the wheel fails.
 
 [`fuzz.yml`](../.github/workflows/fuzz.yml) runs the fuzzing harness every week for 45 minutes on each of the four systems
 with Linux or Windows, and again on both Linux systems with sanitizers, on Python 3.14.
