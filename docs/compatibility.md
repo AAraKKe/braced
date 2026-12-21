@@ -228,17 +228,14 @@ wheel.
 The script leaves out three tests that compare a name with the string `orjson`: `test_dumps_module_str` and
 `test_loads_module_str` in `test_api.py`, and `test_fragment_repr` in `test_fragment.py`.
 
-**22 tests are skipped** by conditions in the suite itself (14 on Python 3.15), when all packages of the dependency group
-`test` are installed (NumPy has none for Python 3.10 on Windows for Arm):
+**12 tests are skipped** by conditions in the suite itself (4 on Python 3.15), when all packages of the dependency group
+`test` are installed (NumPy and pandas have none for Python 3.10 on Windows for Arm):
 
 | Reason | Tests |
 |---|---|
 | `frozendict` needs Python 3.15 | 8 |
-| pendulum is not installed | 7 |
 | the suite turns the test off (`test_numpy.py`) | 1 |
-| pandas is not installed | 2 |
 | only for a library without `memoryview` or `bytearray` support | 2 |
-| Faker is not installed | 1 |
 | needs `ORJSON_RUNNER_MEMORY_GIB` to be set | 1 |
 
 ### braced's own tests

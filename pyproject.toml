@@ -42,11 +42,13 @@ Changelog = "https://github.com/AAraKKe/braced/blob/main/CHANGELOG.md"
 [dependency-groups]
 # setuptools: some tests build variants of the C module. psutil: for orjson's tests of memory use, and
 # ours on Windows. orjson has no wheel for Python 3.10 on Windows on Arm and does not build there.
-# numpy: its objects are tested with it; braced does not need it. Only where it has wheels.
+# numpy: its objects are tested with it; braced does not need it. Only where it has wheels, and so pandas.
+# pendulum, faker, pandas: orjson's suite skips some of its tests without them.
 test = [
-    "pytest", "pytest-xdist", "setuptools>=77", "psutil", "python-dateutil", "pytz", "tzdata",
+    "pytest", "pytest-xdist", "setuptools>=77", "psutil", "python-dateutil", "pytz", "tzdata", "pendulum", "faker",
     "orjson==3.13.0; python_version >= '3.11' or sys_platform != 'win32' or platform_machine != 'ARM64'",
     "numpy; platform_machine == 'x86_64' or platform_machine == 'aarch64' or platform_machine == 'arm64' or platform_machine == 'AMD64' or platform_machine == 'ARM64' and python_version >= '3.11'",
+    "pandas; platform_machine == 'x86_64' or platform_machine == 'aarch64' or platform_machine == 'arm64' or platform_machine == 'AMD64' or platform_machine == 'ARM64' and python_version >= '3.11'",
 ]
 # What CI builds the wheels and the sdist with. maturin: builds orjson for the tests where it has no wheel.
 # CI installs these groups from the locks in tools/ci/ (`make locks`).

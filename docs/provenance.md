@@ -74,6 +74,8 @@ repository has no copy of them.
 | python-dateutil | tests | Apache-2.0 or BSD-3-Clause |
 | psutil, NumPy | tests, NumPy also benchmarks | BSD-3-Clause; NumPy has parts under other permissive licences |
 | tzdata | tests | Apache-2.0 |
+| pendulum, Faker | orjson's test suite | MIT |
+| pandas | orjson's test suite | BSD-3-Clause |
 | orjson | tests and benchmarks, as an installed package and as the downloaded test suite | MPL-2.0 and (Apache-2.0 or MIT) |
 
 The test packages are the dependency group `test` in [`pyproject.toml`](../pyproject.toml). A build for Windows also needs Microsoft's
