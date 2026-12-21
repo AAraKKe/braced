@@ -122,7 +122,9 @@ def test_layout_rules(change, problem):
 
 def elf32(machine, align, relro_end, big=False):
     """A 32-bit ELF file: headers, code at 0x10000, data with RELRO from 0x20000 to `relro_end`, a stack that
-    is not executable, `-z now`, and `.ARM.exidx` or `.eh_frame` with its program header."""
+    is not executable, `-z now`, and `.ARM.exidx` or `.eh_frame` with its program header. The dynamic section
+    has another address than offset, as in a real module, and the bytes after it in the file are an entry that
+    is not part of it: a reader that took one for the other would see lazy binding or relocations in the code."""
     o = ">" if big else "<"
     table = ".ARM.exidx" if machine == 40 else ".eh_frame"
     names = b"\0" + table.encode() + b"\0.shstrtab\0"
@@ -131,10 +133,12 @@ def elf32(machine, align, relro_end, big=False):
                (0x6474E552, 0x20000, 0x20000, 0, relro_end - 0x20000, relro_end - 0x20000, 4, 1),
                (0x6474E551, 0, 0, 0, 0, 0, 6, 16), (0x70000001 if machine == 40 else 0x6474E550, 0x800, 0x800, 0, 8, 8, 4, 4)]
     dynamic = struct.pack(o + "iIiI", 30, 8, 0, 0)
+    beyond = struct.pack(o + "iI", 22, 0)                                             # DT_TEXTREL
     at = 52 + 32 * (len(headers) + 1)
-    headers.append((2, at, at, 0, len(dynamic), len(dynamic), 6, 4))
+    headers.append((2, at, at + 0x20000, 0, len(dynamic), len(dynamic) + len(beyond), 6, 4))
+    names = beyond + names
     shoff = at + len(dynamic) + len(names)
-    sections = [(1, 1, 2, 0x800, 0x80), (len(table) + 2, 3, 0, at + len(dynamic), len(names))]
+    sections = [(1 + len(beyond), 1, 2, 0x800, 0x80), (len(table) + 2 + len(beyond), 3, 0, at + len(dynamic), len(names))]
     head = b"\x7fELF\x01" + (b"\x02" if big else b"\x01") + b"\x01" + bytes(9) + struct.pack(
         o + "HHIIIIIHHHHHH", 3, machine, 1, 0, 52, shoff, 0, 52, 32, len(headers), 40, len(sections), 1)
     body = b"".join(struct.pack(o + "8I", *h) for h in headers) + dynamic + names
@@ -214,12 +218,15 @@ def test_platform(tag, platform):
 def test_budget(tmp_path):
     tomllib = pytest.importorskip("tomllib")
     rows = [{"ours": size_report.measure(wheel(tmp_path, "cp315-cp315-manylinux_2_28_x86_64", 50000)), "other": None},
-            {"ours": size_report.measure(wheel(tmp_path, "cp314-cp314-win_amd64", 1000)), "other": None}]
+            {"ours": size_report.measure(wheel(tmp_path, "cp314-cp314-win_amd64", 1000)), "other": None},
+            {"ours": size_report.measure(wheel(tmp_path, "cp313-cp313-musllinux_1_2_aarch64", 70000)), "other": None}]
     installed = rows[0]["ours"]["installed"]
     budget = {"limits": {"manylinux-x86_64": {"cp315": [100000, installed]}}}
-    assert size_report.check_budget(rows, budget) == [f"{rows[1]['ours']['file']}: no limit for windows-x86_64 cp314"]
+    assert size_report.check_budget(rows, budget) == [f"{rows[1]['ours']['file']}: no limit for windows-x86_64 cp314",
+                                                      f"{rows[2]['ours']['file']}: no limit for musllinux-aarch64 cp313"]
     budget["limits"]["manylinux-x86_64"]["cp315"][1] -= 1
     budget["limits"]["windows-x86_64"] = {"cp314": [100000, 100000]}
+    budget["limits"]["musllinux-aarch64"] = {"cp313": [100000, 100000]}
     assert size_report.check_budget(rows, budget) == [
         f"{rows[0]['ours']['file']}: installed {installed} bytes, 1 over the limit of {installed - 1}"]
 
@@ -233,8 +240,39 @@ def test_budget(tmp_path):
     assert size_report.check_budget(rows, new) == []
     limit = new["limits"]["manylinux-x86_64"]["cp315"][1]
     assert limit % 1000 == 0 and installed + current["margin"]["installed"] <= limit < installed + current["margin"]["installed"] + 1000
-    assert size_report.margin(current, "manylinux-aarch64", "installed") > 65536 + current["margin"]["installed"] // 2
-    assert size_report.margin(current, "manylinux-aarch64", "compressed") == current["margin"]["compressed"]
+    wide = current["platform_margin"]["musllinux-aarch64"]["installed"]
+    assert wide > 65536 + current["margin"]["installed"] // 2
+    arm = rows[2]["ours"]
+    compressed, limit = new["limits"]["musllinux-aarch64"]["cp313"]
+    assert arm["installed"] + wide <= limit < arm["installed"] + wide + 1000       # the margin of the platform
+    assert arm["compressed"] + current["margin"]["compressed"] <= compressed < arm["compressed"] + current["margin"]["compressed"] + 1000
+
+
+@pytest.mark.parametrize("budget, problem", [
+    ({"platform_margin": {"manylinux-aarch64": 90000}}, "manylinux-aarch64"),
+    ({"platform_margin": {"manylinux-aarch64": {"installed": True}}}, "installed"),
+    ({"platform_margin": {"manylinux-aarch64": {"installed": 9.5}}}, "installed"),
+    ({"platform_margin": {"manylinux-aarch64": {"instaled": 90000}}}, "instaled"),
+    ({"platform_margin": {"manylinux-arch64": {"installed": 90000}}}, "manylinux-arch64"),
+    ({"platform_margin": 90000}, "platform_margin"),
+])
+def test_bad_margins(budget, problem):
+    with pytest.raises(SystemExit, match=problem):
+        size_report.margin({"margin": {"compressed": 4000, "installed": 24000}, **budget}, "manylinux-aarch64", "installed")
+
+
+@pytest.mark.parametrize("machine, page", [
+    ("aarch64-unknown-linux-gnu", 65536), ("aarch64-unknown-linux-musl", 65536), ("aarch64_be-unknown-linux-gnu", 65536),
+    ("armv7-unknown-linux-gnueabihf", 65536), ("arm-unknown-linux-gnueabi", 65536), ("armeb-unknown-linux-gnueabi", 65536),
+    ("armv5te-unknown-linux-gnueabi", 65536), ("thumbv7neon-unknown-linux-gnueabihf", 65536), ("armv7l", 65536),
+    ("x86_64-unknown-linux-gnu", 4096), ("i686-unknown-linux-gnu", 4096), ("i586-unknown-linux-gnu", 4096),
+    ("x86_64", 4096), ("powerpc64le-unknown-linux-gnu", None), ("riscv64gc-unknown-linux-gnu", None),
+])
+def test_page_size_of_the_link(machine, page):
+    """The pages that the modules are laid out for, by the target triple or the machine's name."""
+    options = needs.rust_build().linux_link(machine)
+    assert options[0] == "-Wl,-z,relro,-z,now,-z,separate-code"
+    assert options[1:] == ([f"-Wl,-z,max-page-size={page},-z,common-page-size={page}"] if page else [])
 
 
 def test_budget_covers_what_ci_builds():

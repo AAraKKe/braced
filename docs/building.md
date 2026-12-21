@@ -218,7 +218,9 @@ installed, and sorts the bytes of each module into kinds: code, constants, data,
 and padding, of which it lists the gaps between segments ([`tools/sections.py`](../tools/sections.py) reads ELF, Mach-O and PE
 files). CI runs it in the job `sizes`. It fails if a wheel is larger than its limit in
 [`tools/size_budget.toml`](../tools/size_budget.toml): the size when the limit was set, plus 4 KB compressed and 24 KB
-installed, 90 KB on Linux for 64-bit Arm, where a module grows by pages of 64 KiB. A change that needs more raises the limits in the same pull request and says why there.
+installed. On Linux for 64-bit Arm, where each loaded segment of a module takes whole pages of 64 KiB, the installed margin
+is 90 KB, one page and about 24 KB; a change that takes more than one segment over the end of a page can fail with less
+growth. A change that needs more raises the limits in the same pull request and says why there.
 
 ```sh
 python tools/size_report.py wheels/*.whl                                     # the artifacts wheels-* of a CI run

@@ -77,7 +77,7 @@ def linux_link(triple=""):
     tools/check_wheel.py checks the result. Other processors keep the page size of their linker. The processor
     is that of `triple`, or of this machine."""
     machine = (triple.split("-")[0] if triple else platform.machine()).lower()
-    page = {"aarch64": 65536, "arm64": 65536, "x86_64": 4096, "amd64": 4096}.get(machine)
+    page = {"aarch64": 65536, "aarch64_be": 65536, "arm64": 65536, "x86_64": 4096, "amd64": 4096}.get(machine)
     if page is None and re.fullmatch(r"i[3-6]86", machine):
         page = 4096
     if page is None and re.fullmatch(r"arm\w*|thumb\w*", machine):     # can run under a kernel for 64-bit Arm

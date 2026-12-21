@@ -3,17 +3,19 @@
 #
 # Each limit is the size of the wheel when the limit was set, plus the margin below, rounded up to 1000 bytes. So a
 # change may add 4 KB to the download, and 24 KB to the installed size (on macOS a module grows by pages of 16 KiB),
-# before it fails. A change that needs more raises the limits in the same pull request and adds a line to `raised`
+# before it fails. On Linux for 64-bit Arm, see platform_margin. A change that needs more raises the limits in the same pull request and adds a line to `raised`
 # that says why. To set the limits from the wheels of a CI run, with the artifacts `wheels-*` in wheels/:
 #
 #     python tools/size_report.py wheels/*.whl --new-budget tools/size_budget.toml
 margin = { compressed = 4000, installed = 24000 }
-# On Linux for 64-bit Arm the code of a module grows by pages of 64 KiB, so the installed size jumps by that much when
-# a change crosses a page; the margin there is one such page more.
+# On Linux for 64-bit Arm each loaded segment of a module (code, read-only data) takes whole pages of 64 KiB, so a few
+# bytes more can add 64 KiB to the installed size. The margin there is one such page and about 24 KB. A change that
+# takes more than one segment over the end of a page can fail with less growth; it raises the limits like any other.
 platform_margin = { manylinux-aarch64 = { installed = 90000 }, musllinux-aarch64 = { installed = 90000 } }
 
 raised = [
     "The first limits",
+    "Set again from the wheels of the merge with main at 8b9ac22, whose pull requests had changed the modules",
 ]
 
 [limits.macos-arm64]
