@@ -7,6 +7,7 @@ import datetime
 import enum
 import itertools
 import json
+import math
 import os
 import random
 import subprocess
@@ -174,6 +175,9 @@ def test_non_str_keys():
     with pytest.raises(braced.JSONEncodeError, match="^Dict integer key must be within 64-bit range$"):
         dumps({1 << 64: 1}, option=opt)
     assert dumps({1 << 60: 1 << 50}, option=opt | braced.OPT_STRICT_INTEGER) == b'{"1152921504606846976":1125899906842624}'
+    floats = [0.0, -0.0, -1.5, 1e-7, -1e15, 123456789012345.6, -1.7976931348623157e308, -5e-324, -1.2345678901234567e-300]
+    text = ",".join('"%s":0' % dumps(v).decode() for v in floats)
+    assert dumps(dict.fromkeys(floats[1:], 0), option=opt) == ("{%s}" % text[len('"0.0":0,'):]).encode()
     # equal texts keep their order
     assert dumps({"1": "a", 1: "b", "0": "c"}, option=opt | braced.OPT_SORT_KEYS) == b'{"0":"c","1":"a","1":"b"}'
 
@@ -383,6 +387,18 @@ def test_escapes_in_strings_larger_than_a_segment(extra):
         want = json.dumps(s, ensure_ascii=False).encode()
         for _ in range(2):
             assert dumps([s, s], option=braced.OPT_CACHE_UTF8) == b"[" + want + b"," + want + b"]"
+
+
+def test_floats_at_the_end_of_the_output_segment():
+    """As values in a dict, in a list and in a list of floats. Each takes up to 35 bytes while it is written."""
+    for v in (-1e15, -1.7976931348623157e308, 0.1, math.nan, math.inf, -math.inf):
+        number = dumps(v)
+        for free in range(80):
+            fill = "x" * (16 * 1024 - free)
+            start = fill.encode()
+            assert dumps({"a": fill, "b": v, "c": 1}) == b'{"a":"%s","b":%s,"c":1}' % (start, number)
+            assert dumps([fill, v, "c"]) == b'["%s",%s,"c"]' % (start, number)
+            assert dumps([fill, *[v] * 8]) == b'["%s",%s]' % (start, b",".join([number] * 8))
 
 
 def test_escapes_at_the_end_of_the_output_segment():
