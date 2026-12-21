@@ -20,6 +20,9 @@
 #include "stack.h"
 
 #define STACK_INLINE 512
+/* RESERVE doubles the stack once, so it can reserve at most what the stack already has. The most it is
+ * asked for is the keys of a template and two more. */
+_Static_assert(BR_TMPL_MAX + 2 <= STACK_INLINE, "a reservation can be larger than the value stack");
 /* So many times a row of small ints may turn out to be short before the parser stops looking for them. */
 #define ROW_CREDIT 32
 

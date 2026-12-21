@@ -7,6 +7,11 @@
  * parser: some documents took 7 % longer on Windows with a Cobalt 200. */
 #include "stack.h"
 
+/* Both blocks below are changed with the GIL held, by one call at a time. */
+#ifdef Py_GIL_DISABLED
+#error "builds without the GIL are not supported"
+#endif
+
 #define SPARE_MAX ((size_t)1 << 20)
 
 typedef struct {
