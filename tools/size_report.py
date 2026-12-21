@@ -15,9 +15,10 @@ wheels: their sizes plus the margins that the file states.
 import argparse
 import json
 import re
+import struct
 import subprocess
+import os
 import sys
-import tomllib
 import zipfile
 from pathlib import Path
 
@@ -46,8 +47,12 @@ def measure(path):
         parts = {}
         for i in modules:
             data = z.read(i.filename)
-            parts[i.filename] = {"size": i.file_size, "compressed": i.compress_size, "kinds": sections.kinds(data),
-                                 "gaps": [{"offset": o, "length": n, "zeros": zeros} for o, n, zeros in sections.gaps(data)]}
+            try:
+                kinds, gaps = sections.kinds(data), sections.gaps(data)
+            except (ValueError, KeyError, IndexError, struct.error):  # a format that sections.py does not know
+                continue
+            parts[i.filename] = {"size": i.file_size, "compressed": i.compress_size, "kinds": kinds,
+                                 "gaps": [{"offset": o, "length": n, "zeros": zeros} for o, n, zeros in gaps]}
         return {"file": Path(path).name, "compressed": Path(path).stat().st_size,
                 "installed": sum(i.file_size for i in z.infolist()),
                 "modules": {i.filename: i.file_size for i in modules}, "parts": parts}
@@ -130,8 +135,9 @@ def check_budget(rows, budget):
 
 
 def write_budget(rows, budget, text, path):
-    """`text` with limits that the given wheels meet with the margins it states, rounded up to 1000 bytes."""
-    limits = {}
+    """`text` with limits that the given wheels meet with the margins it states, rounded up to 1000 bytes. The
+    limits of other platforms and Pythons stay."""
+    limits = {plat: dict(pythons) for plat, pythons in budget.get("limits", {}).items()}
     for row in rows:
         python, plat = platform(row["ours"]["file"])
         limits.setdefault(plat, {})[python] = [-(-(row["ours"][k] + budget["margin"][k]) // 1000) * 1000
@@ -152,6 +158,7 @@ def main():
     ap.add_argument("--no-budget", action="store_true")
     ap.add_argument("--new-budget", type=Path)
     args = ap.parse_args()
+    import tomllib  # Python 3.11
     name = args.other.split("==")[0]
     text = BUDGET.read_text(encoding="utf-8")
     budget = tomllib.loads(text)
@@ -160,15 +167,17 @@ def main():
         path = download(args.other, w, args.cache)
         rows.append({"ours": measure(w), "other": measure(path) if path else None})
     problems = [] if args.no_budget else check_budget(rows, budget)
-    print(f"### Wheel sizes in KB (1000 bytes), next to {args.other.replace('==', ' ')}\n")
-    print("\n".join(sizes_table(rows, name)))
-    print("\n### What the modules consist of, in KB\n")
-    print("For the newest Python of each platform; the kinds are those of `tools/sections.py`. Padding is what lies outside "
-          "every section and table, gaps the part of it between loadable segments.\n")
-    print("\n".join(parts_table(rows, name)))
+    report = [f"### Wheel sizes in KB (1000 bytes), next to {args.other.replace('==', ' ')}\n", *sizes_table(rows, name),
+              "\n### What the modules consist of, in KB\n",
+              "For the newest Python of each platform; the kinds are those of `tools/sections.py`. Padding is what lies outside "
+              "every section and table, gaps the part of it between loadable segments.\n", *parts_table(rows, name)]
     if not args.no_budget:
-        print("\n### Budget\n")
-        print("\n".join(f"- {p}" for p in problems) if problems else f"All {len(rows)} wheels are within `tools/size_budget.toml`.")
+        report += ["\n### Budget\n", "\n".join(f"- {p}" for p in problems) if problems
+                   else f"All {len(rows)} wheels are within `tools/size_budget.toml`."]
+    print("\n".join(report))
+    if problems and os.environ.get("GITHUB_STEP_SUMMARY"):  # the job writes it only when this succeeds
+        with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as f:
+            f.write("\n".join(report) + "\n")
     if args.json:
         args.json.write_text(json.dumps(rows, indent=1))
     if args.new_budget:

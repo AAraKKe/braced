@@ -171,29 +171,37 @@ def _pe(b):
 
 
 def read(b):
-    """Pieces (name, kind, offset, size) and the file ranges of the loadable segments."""
+    """Pieces (name, kind, offset, size) and the file ranges of the loadable segments; for a universal Mach-O
+    file a list of those ranges for each slice."""
     if b[:4] == b"\x7fELF":
         return _elf(b)
     if b[:2] == b"MZ":
         return _pe(b)
     if struct.unpack_from("<I", b)[0] == 0xFEEDFACF:
         return _macho(b)
-    if struct.unpack_from(">I", b)[0] == 0xCAFEBABE:  # universal: each slice, and what lies between them
+    if struct.unpack_from(">I", b)[0] in (0xCAFEBABE, 0xCAFEBABF):  # universal: each slice, and what lies between them
         pieces, loads = [], []
-        n = struct.unpack_from(">I", b, 4)[0]
-        pieces.append(("universal header", "headers", 0, 8 + 20 * n))
-        for i in range(n):
-            offset, size = struct.unpack_from(">II", b, 8 + 20 * i + 8)
+        for offset in _slices(b):
             p, l = _macho(b, offset)
             pieces += p
-            loads += l
+            loads.append(l)
+        n = struct.unpack_from(">I", b, 4)[0]
+        pieces.append(("universal header", "headers", 0, 8 + (20 if b[3] == 0xBE else 32) * n))
         return pieces, loads
     raise ValueError("unknown format")
 
 
+def _slices(b):
+    """Offsets of the slices of a universal Mach-O file (fat_arch, or fat_arch_64 for 0xCAFEBABF)."""
+    n = struct.unpack_from(">I", b, 4)[0]
+    if b[3] == 0xBE:
+        return [struct.unpack_from(">I", b, 8 + 20 * i + 8)[0] for i in range(n)]
+    return [struct.unpack_from(">Q", b, 8 + 32 * i + 8)[0] for i in range(n)]
+
+
 def kinds(b):
-    """Bytes of each kind, adding up to len(b). Where pieces overlap, the first one that was listed wins,
-    except that the sections of a PE file yield to the directories inside them."""
+    """Bytes of each kind, adding up to len(b). Where pieces overlap, the smaller one wins: the directories
+    inside the sections of a PE file, for example."""
     pieces, _ = read(b)
     owner = bytearray(len(b))  # index into KINDS + 1, 0 for none
     for name, kind, offset, size in sorted(pieces, key=lambda p: p[3]):  # smaller pieces first: directories
@@ -217,10 +225,12 @@ def gaps(b):
     """(offset, length, how many of them are zero bytes) between consecutive loadable segments."""
     _, loads = read(b)
     out = []
-    loads = sorted(loads)
-    for (_, end), (start, _) in zip(loads, loads[1:]):
-        if start > end:
-            out.append((end, start - end, b[end:start].count(0)))
+    # of a universal file, within each slice only
+    for group in (loads if loads and isinstance(loads[0], list) else [loads]):
+        group = sorted(group)
+        for (_, end), (start, _) in zip(group, group[1:]):
+            if start > end:
+                out.append((end, start - end, b[end:start].count(0)))
     return out
 
 

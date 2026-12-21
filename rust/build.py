@@ -70,10 +70,23 @@ def clang_cl(env=os.environ):
                      "Visual Studio Installer, the component \"C++ Clang tools for Windows\"")
 
 
+def linux_link():
+    """Linker options for both modules on Linux: code on pages of its own, and RELRO ending on a page boundary,
+    for the largest pages of the processor (docs/building.md, "How the modules are laid out on Linux").
+    tools/check_wheel.py checks the result. Other processors keep the page size of their linker."""
+    page = {"aarch64": 65536, "arm64": 65536, "x86_64": 4096, "amd64": 4096}.get(platform.machine().lower())
+    if page is None and platform.machine().lower() in ("i386", "i486", "i586", "i686", "armv7l", "armv8l"):
+        page = 4096
+    pages = [f"-Wl,-z,max-page-size={page},-z,common-page-size={page}"] if page else []
+    return ["-Wl,-z,relro,-z,now,-z,separate-code", *pages]
+
+
 def build(dest, env=os.environ):
     """Returns the path of the module in `dest`."""
     env = toolchain_env(env)
     env["BRACED_PYTHON_INCLUDE"] = sysconfig.get_config_var("INCLUDEPY")
+    if sys.platform.startswith("linux"):
+        env["BRACED_LINK_ARGS"] = "\n".join([*env.get("BRACED_LINK_ARGS", "").splitlines(), *linux_link()])
     suffix = sysconfig.get_config_var("EXT_SUFFIX")
     profile = env.get("PROFILE") or "release"
     triple = env.get("TRIPLE") or ""

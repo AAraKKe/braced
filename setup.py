@@ -47,12 +47,6 @@ if not (rust or c_dumps):
     raise SystemExit("BRACED_NO_RUST=1 needs BRACED_C_DUMPS=1: there would be no dumps at all")
 
 
-# Linux: code on pages of its own, and the read-only part after loading (RELRO) ending on a page boundary,
-# for the largest pages of the processor: 64 KiB on 64-bit Arm. tools/check_wheel.py checks both.
-PAGE = 65536 if platform.machine() in ("aarch64", "arm64") else 4096
-LINUX_LINK = ["-Wl,-z,relro,-z,now,-z,separate-code", f"-Wl,-z,max-page-size={PAGE},-z,common-page-size={PAGE}"]
-
-
 class RustExtension(Extension):
     """The crate in rust/braced-py."""
 
@@ -123,11 +117,9 @@ class BuildExt(build_ext):
             with open(os.path.join(libs, "libgcc_s.so"), "w") as f:
                 f.write("INPUT(-lgcc_eh)\n")
             link.append("-L" + libs)
-        if sys.platform.startswith("linux"):
-            link += LINUX_LINK
         if private and sys.platform.startswith("linux"):
             # The lld that comes with Rust: it ends RELRO on a page boundary with padding in memory, where
-            # GNU ld puts up to a page of zeros into the file. See docs/building.md.
+            # GNU ld puts up to a page of zeros into the file. rust/build.py adds the other options for Linux.
             gcc_ld = os.path.join(sysroot, "lib", "rustlib", triple, "bin", "gcc-ld")
             if not os.path.exists(os.path.join(gcc_ld, "ld.lld")):
                 raise SystemExit(f"{gcc_ld}/ld.lld is missing: the Rust toolchain has no lld")
@@ -157,7 +149,7 @@ if sys.platform == "win32":  # clang-cl and lld-link, see BuildExt
 else:
     cflags = ["-std=c11", "-fvisibility=hidden", "-Wall", "-Wextra", "-Wshadow",
               "-Wno-unused-parameter", "-fno-strict-aliasing"]
-    ldflags = list(LINUX_LINK) if sys.platform.startswith("linux") else []
+    ldflags = rust_build.linux_link() if sys.platform.startswith("linux") else []
     if sanitize:
         san = ["-fsanitize=address,undefined", "-fno-sanitize-recover=undefined",
                "-fno-omit-frame-pointer", "-g", "-O1"]

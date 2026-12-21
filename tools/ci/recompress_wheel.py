@@ -13,6 +13,8 @@ from pathlib import Path
 
 def main(wheel, dest):
     out = Path(dest) / Path(wheel).name
+    if out.resolve() == Path(wheel).resolve():
+        sys.exit(f"{out} would replace the wheel that it is read from")
     with zipfile.ZipFile(wheel) as old, zipfile.ZipFile(out, "w") as new:
         for info in old.infolist():
             data = old.read(info)

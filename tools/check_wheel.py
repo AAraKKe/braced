@@ -34,43 +34,63 @@ def imports(dll):
             table += entry
 
 
-def segments(elf):
-    """Machine, and (type, flags, offset, address, size in the file, size in memory, alignment) of each program
-    header of an ELF file."""
+def elf_tables(elf):
+    """Machine, program headers (type, flags, offset, address, size in the file, size in memory, alignment),
+    sections (flags, type, offset, size) and the entries (tag, value) of the dynamic section of an ELF file."""
     wide, order = elf[4] == 2, "<" if elf[5] == 1 else ">"
     machine, = struct.unpack_from(order + "H", elf, 18)
     if wide:
-        phoff, = struct.unpack_from(order + "Q", elf, 32)
-        size, count = struct.unpack_from(order + "HH", elf, 54)
-        return machine, [struct.unpack_from(order + "IIQQ8xQQQ", elf, phoff + i * size) for i in range(count)]
-    phoff, = struct.unpack_from(order + "I", elf, 28)
-    size, count = struct.unpack_from(order + "HH", elf, 42)
-    out = []
-    for i in range(count):
-        kind, offset, address, _, filesz, memsz, flags, align = struct.unpack_from(order + "8I", elf, phoff + i * size)
-        out.append((kind, flags, offset, address, filesz, memsz, align))
-    return machine, out
+        phoff, shoff = struct.unpack_from(order + "QQ", elf, 32)
+        phsize, phnum, shsize, shnum = struct.unpack_from(order + "HHHH", elf, 54)
+        headers = [struct.unpack_from(order + "IIQQ8xQQQ", elf, phoff + i * phsize) for i in range(phnum)]
+        sections = [struct.unpack_from(order + "4xIQ8xQQ", elf, shoff + i * shsize) for i in range(shnum)]
+        sections = [(flags, kind, offset, size) for kind, flags, offset, size in sections]
+        entry = order + "qQ"
+    else:
+        phoff, shoff = struct.unpack_from(order + "II", elf, 28)
+        phsize, phnum, shsize, shnum = struct.unpack_from(order + "HHHH", elf, 42)
+        headers = []
+        for i in range(phnum):
+            kind, offset, address, _, filesz, memsz, flags, align = struct.unpack_from(order + "8I", elf, phoff + i * phsize)
+            headers.append((kind, flags, offset, address, filesz, memsz, align))
+        sections = [struct.unpack_from(order + "4xII4xII", elf, shoff + i * shsize) for i in range(shnum)]
+        sections = [(flags, kind, offset, size) for kind, flags, offset, size in sections]
+        entry = order + "iI"
+    dynamic = []
+    for kind, _, offset, _, filesz, _, _ in headers:
+        if kind == 2:                                               # PT_DYNAMIC
+            step = struct.calcsize(entry)
+            dynamic = [struct.unpack_from(entry, elf, at) for at in range(offset, offset + filesz - step + 1, step)]
+    return machine, headers, sections, dynamic
 
 
 def layout(elf):
-    """What is wrong with the segments of a module for Linux."""
-    machine, headers = segments(elf)
+    """What is wrong with the layout of a module for Linux. `page` is the largest page size of the processor."""
+    machine, headers, sections, dynamic = elf_tables(elf)
+    page = 65536 if machine == 183 else 4096                        # EM_AARCH64: kernels with 64 KiB pages exist
     loads = [h for h in headers if h[0] == 1]                       # PT_LOAD
-    page = max(h[6] for h in loads)
-    if machine == 183 and page < 65536:                             # EM_AARCH64: kernels with 64 KiB pages exist
-        yield f"segments aligned to {page} bytes, not 64 KiB"
     for kind, flags, offset, address, filesz, memsz, align in loads:
-        if offset % align != address % align:
+        if align < page:
+            yield f"the segment at {address:#x} is aligned to {align} bytes, not {page}"
+        elif offset % align != address % align:
             yield f"the segment at {address:#x} is at {offset:#x} in the file, which is not the same modulo {align:#x}"
+        if flags & 3 == 3:
+            yield f"the segment at {address:#x} is writable and executable"
         if flags & 1:                                               # executable: nothing else on its pages
-            start, end = offset // align * align, -(-(offset + filesz) // align) * align
-            if any(o < end and start < o + n for _, f, o, _, n, _, _ in loads if not f & 1 and n):
-                yield f"the code at {address:#x} shares pages of {align} bytes with other contents"
+            start, end = offset // page * page, -(-(offset + filesz) // page) * page
+            others = [(o, n) for _, f, o, _, n, _, _ in loads if not f & 1 and n]
+            # allocated sections that are no code; NOBITS takes no room in the file
+            others += [(o, n) for f, k, o, n in sections if f & 2 and not f & 4 and k != 8 and n]
+            if start < 64 or any(o < end and start < o + n for o, n in others):
+                yield f"the code at {address:#x} shares pages of {page} bytes with other contents"
     relro = [address + memsz for kind, _, _, address, _, memsz, _ in headers if kind == 0x6474E552]   # PT_GNU_RELRO
     if not relro:
         yield "no RELRO"
     elif relro[0] % page:
         yield f"RELRO ends at {relro[0]:#x}, within a page of {page:#x} bytes, whose rest stays writable"
+    tags = dict(dynamic)
+    if not (24 in tags or tags.get(30, 0) & 8 or tags.get(0x6FFFFFFB, 0) & 1):   # DT_BIND_NOW, DF_BIND_NOW, DF_1_NOW
+        yield "symbols are bound lazily, so part of the global offset table stays writable"
 
 
 def local_symbols(macho):

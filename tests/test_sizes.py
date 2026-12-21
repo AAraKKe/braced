@@ -4,7 +4,6 @@ tools/check_wheel.py that look at it."""
 import re
 import struct
 import sys
-import tomllib
 import zipfile
 
 import needs
@@ -33,8 +32,8 @@ def test_kinds_add_up(path):
     assert set(kinds) == set(sections.KINDS)
     assert sum(kinds.values()) == len(data)
     assert kinds["code"] > len(data) // 5
-    for offset, length, zeros in sections.gaps(data):
-        assert 0 < offset and 0 < zeros <= length
+    for offset, length, zeros in sections.gaps(data):  # lld on x86-64 fills gaps after code with int3
+        assert 0 < offset and 0 <= zeros <= length
 
 
 @pytest.mark.skipif(SANITIZER is not None, reason="the sanitizer build is linked in another way")
@@ -50,33 +49,50 @@ def test_layout_of_this_build(path):
         pytest.skip("not ELF or Mach-O")
 
 
-def elf(loads, relro=None, machine=62):
-    """A 64-bit ELF header with program headers: loads are (flags, offset, address, size, alignment)."""
+def elf(loads, relro=None, machine=62, now=True, sections=()):
+    """A 64-bit ELF file with program headers and sections: loads are (flags, offset, address, size, alignment),
+    sections (flags, offset, size)."""
     headers = [(1, flags, offset, address, address, size, size, align) for flags, offset, address, size, align in loads]
     if relro:
         headers.append((0x6474E552, 4, relro[0], relro[0], relro[0], relro[1], relro[1], 1))
-    head = b"\x7fELF\x02\x01\x01" + bytes(9) + struct.pack("<HHIQQQIHHHHHH", 3, machine, 1, 0, 64, 0, 0, 64, 56, len(headers), 0, 0, 0)
-    return head + b"".join(struct.pack("<IIQQQQQQ", *h) for h in headers)
+    dynamic = struct.pack("<qQqQ", 30, 8 if now else 0, 0, 0)  # DT_FLAGS with DF_BIND_NOW, DT_NULL
+    at = 64 + 56 * (len(headers) + 1)
+    headers.append((2, 6, at, at, at, len(dynamic), len(dynamic), 8))
+    shoff = at + len(dynamic)
+    head = b"\x7fELF\x02\x01\x01" + bytes(9) + struct.pack("<HHIQQQIHHHHHH", 3, machine, 1, 0, 64, shoff, 0, 64, 56,
+                                                             len(headers), 64, len(sections), 0)
+    table = b"".join(struct.pack("<IIQQQQIIQQ", 0, 1, flags, 0, offset, size, 0, 0, 1, 0) for flags, offset, size in sections)
+    return head + b"".join(struct.pack("<IIQQQQQQ", *h) for h in headers) + dynamic + table
 
 
 GOOD = [(4, 0, 0, 0x2000, 0x1000), (5, 0x3000, 0x3000, 0x5000, 0x1000), (6, 0x8100, 0x9100, 0x800, 0x1000)]
+RELRO = (0x9100, 0xF00)
 
 
-@pytest.mark.parametrize("loads, relro, machine, problem", [
-    (GOOD, (0x9100, 0xF00), 62, None),
-    (GOOD, None, 62, "no RELRO"),
-    (GOOD, (0x9100, 0x700), 62, "RELRO ends at 0x9800"),
-    # code and constants on the same page
-    ([(4, 0, 0, 0x3100, 0x1000), *GOOD[1:]], (0x9100, 0xF00), 62, "shares pages"),
-    ([GOOD[0], (5, 0x3000, 0x3000, 0x5000, 0x1000), (6, 0x7800, 0x9800, 0x800, 0x1000)], (0x9800, 0x800), 62, "shares pages"),
-    ([GOOD[0], (5, 0x3000, 0x3800, 0x5000, 0x1000), GOOD[2]], (0x9100, 0xF00), 62, "not the same modulo"),
-    (GOOD, (0x9100, 0xF00), 183, "not 64 KiB"),       # 64-bit Arm
-    ([(4, 0, 0, 0x2000, 0x10000), (5, 0x10000, 0x10000, 0x5000, 0x10000), (6, 0x20100, 0x30100, 0x800, 0x10000)],
-     (0x30100, 0xFF00), 183, None),
+@pytest.mark.parametrize("change, problem", [
+    ({}, None),
+    ({"relro": None}, "no RELRO"),
+    ({"relro": (0x9100, 0x700)}, "RELRO ends at 0x9800"),
+    ({"now": False}, "bound lazily"),
+    ({"loads": [(4, 0, 0, 0x3100, 0x1000), *GOOD[1:]]}, "shares pages"),            # constants on the first page of code
+    ({"loads": [GOOD[0], GOOD[1], (6, 0x7800, 0x9800, 0x800, 0x1000)], "relro": (0x9800, 0x800)}, "shares pages"),
+    ({"loads": [(5, 0, 0, 0x8000, 0x1000), GOOD[2]]}, "shares pages"),               # headers and code in one segment
+    ({"sections": [(6, 0x3000, 0x4000), (2, 0x7000, 0x1000)]}, "shares pages"),        # constants in the code segment
+    ({"sections": [(6, 0x3000, 0x4000), (3, 0x7000, 0x1000)]}, "shares pages"),
+    ({"sections": [(6, 0x3000, 0x5000), (2, 0x8100, 0x100), (3, 0x8200, 0x100)]}, None),
+    ({"loads": [GOOD[0], (7, 0x3000, 0x3000, 0x5000, 0x1000), GOOD[2]]}, "writable and executable"),
+    ({"loads": [GOOD[0], (5, 0x3000, 0x3800, 0x5000, 0x1000), GOOD[2]]}, "not the same modulo"),
+    ({"loads": [GOOD[0], GOOD[1], (6, 0x8100, 0x208100, 0x800, 0x200000)], "relro": (0x208100, 0xF00)}, None),
+    ({"machine": 183}, "not 65536"),                                                  # 64-bit Arm
+    ({"machine": 183, "loads": [(4, 0, 0, 0x2000, 0x10000), (5, 0x10000, 0x10000, 0x5000, 0x10000),
+                                (6, 0x20100, 0x30100, 0x800, 0x10000)], "relro": (0x30100, 0xFF00)}, None),
+    ({"machine": 183, "loads": [(4, 0, 0, 0x2000, 0x10000), (5, 0x3000, 0x13000, 0x5000, 0x10000),
+                                (6, 0x20100, 0x30100, 0x800, 0x10000)], "relro": (0x30100, 0xFF00)}, "shares pages"),
 ])
-def test_layout_rules(loads, relro, machine, problem):
-    found = list(check_wheel.layout(elf(loads, relro, machine)))
-    assert found == [] if problem is None else len(found) == 1 and problem in found[0], found
+def test_layout_rules(change, problem):
+    arguments = {"loads": GOOD, "relro": RELRO, **change}
+    found = list(check_wheel.layout(elf(**arguments)))
+    assert found == [] if problem is None else any(problem in f for f in found), found
 
 
 def wheel(folder, tag, size):
@@ -100,6 +116,7 @@ def test_platform(tag, platform):
 
 
 def test_budget(tmp_path):
+    tomllib = pytest.importorskip("tomllib")
     rows = [{"ours": size_report.measure(wheel(tmp_path, "cp315-cp315-manylinux_2_28_x86_64", 50000)), "other": None},
             {"ours": size_report.measure(wheel(tmp_path, "cp314-cp314-win_amd64", 1000)), "other": None}]
     installed = rows[0]["ours"]["installed"]
@@ -115,7 +132,7 @@ def test_budget(tmp_path):
     size_report.write_budget(rows, current, text, tmp_path / "new.toml")
     new = tomllib.loads((tmp_path / "new.toml").read_text(encoding="utf-8"))
     assert new["margin"] == current["margin"] and new["raised"] == current["raised"]
-    assert set(new["limits"]) == {"manylinux-x86_64", "windows-x86_64"}
+    assert new["limits"]["macos-arm64"] == current["limits"]["macos-arm64"]  # platforms without a wheel keep theirs
     assert size_report.check_budget(rows, new) == []
     limit = new["limits"]["manylinux-x86_64"]["cp315"][1]
     assert limit % 1000 == 0 and installed + current["margin"]["installed"] <= limit < installed + current["margin"]["installed"] + 1000
@@ -123,6 +140,7 @@ def test_budget(tmp_path):
 
 def test_budget_covers_what_ci_builds():
     """Every platform that CI builds wheels for has limits for every Python that it builds them for."""
+    tomllib = pytest.importorskip("tomllib")
     budget = tomllib.loads((needs.ROOT / "tools" / "size_budget.toml").read_text(encoding="utf-8"))
     machines = re.findall(r'"name": "([\w-]+)"', (needs.ROOT / "tools" / "ci" / "matrix.py").read_text(encoding="utf-8"))
     assert "manylinux-aarch64" in machines
