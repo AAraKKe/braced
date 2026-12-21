@@ -1,9 +1,11 @@
 """Check that wheels contain what is meant to ship: two extension modules, the licenses, and nothing
-unexpected, no C `dumps`, one version number, no path of the machine that built them, and for Windows
-no libraries that a computer with Python may not have.
+unexpected, no C `dumps`, one version number, no path of the machine that built them, for the
+manylinux wheels on x86-64 and AArch64 nothing that glibc 2.17 lacks, and for Windows no libraries
+that a computer with Python may not have.
 
     python tools/check_wheel.py dist/*.whl
 """
+import os
 import re
 import struct
 import sys
@@ -68,6 +70,15 @@ def problems(path):
                 yield f"{n}: __version__ is not {version}"
     if re.search(r"linux_(x86_64|aarch64)\.whl$", path) and "manylinux" not in path and "musllinux" not in path:
         yield "not a manylinux or musllinux wheel"
+    # Built on glibc 2.28, but only with symbols that glibc 2.17 has, so that pip installs it there too.
+    name = os.path.basename(path)
+    if re.search(r"manylinux.*_(x86_64|aarch64)\.whl$", name):
+        if min(map(int, re.findall(r"manylinux_2_(\d+)_", name)), default=99) > 17:
+            yield "no tag manylinux_2_17 or older: the wheel would not install on glibc 2.17"
+        for n, data in files.items():
+            newer = sorted({int(v) for v in re.findall(rb"(?<=\0)GLIBC_2\.(\d+)(?=\0)", data) if int(v) > 17})
+            if n.endswith(".so") and newer:
+                yield f"{n}: needs GLIBC_2.{newer[-1]}, which glibc 2.17 does not have"
 
 
 def main():

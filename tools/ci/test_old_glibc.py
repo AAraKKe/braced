@@ -1,0 +1,84 @@
+"""Test manylinux wheels on glibc 2.17, the oldest that their tags allow.
+
+    python3 tools/ci/test_old_glibc.py wheelhouse/*.whl
+
+The wheels are built in the manylinux_2_28 image, so the tests that cibuildwheel runs there use glibc
+2.28. This runs tools/test_installed.py once more for each wheel of this machine's architecture, in
+the manylinux2014 image (CentOS 7, glibc 2.17) with the CPython of the wheel. Needs Docker on Linux,
+and the test data of tools/fetch_test_data.py. The images are pinned here, apart from cibuildwheel's.
+
+Some test packages have no wheel for glibc 2.17; ABSENT lists them, and their tests are skipped. Any
+other package that cannot be installed is an error.
+"""
+import os
+import platform
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+# The manylinux2014 images that cibuildwheel 4.4.0 pins, 2026.12.09-1.
+IMAGES = {
+    "x86_64": "quay.io/pypa/manylinux2014_x86_64@sha256:cc6823d5b35a317f75c55431a036eb74dbf8b1e2d1bcdc46da5a6d3033e61e9c",
+    "aarch64": "quay.io/pypa/manylinux2014_aarch64@sha256:0cc97fd7dd03b7cc3165d195da5740db842514d4759238b9c33bafefd27529f5",
+}
+# Test packages without a wheel for glibc 2.17, by CPython.
+ABSENT = {"cp314": {"numpy"}, "cp315": {"numpy", "orjson"}}
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def oldest_glibc(name):
+    return min(map(int, re.findall(r"manylinux_2_(\d+)_", name)), default=99)
+
+
+def outside(wheels):
+    """Start this script in the image, with the repository at /project."""
+    machine = platform.machine()
+    wheels = [w for w in wheels if Path(w).name.endswith(f"_{machine}.whl") and oldest_glibc(Path(w).name) <= 17]
+    if not wheels:
+        sys.exit(f"no wheel for glibc 2.17 on {machine}")
+    names = [str(Path(w).resolve().relative_to(ROOT)) for w in wheels]
+    # Root in the container: nothing it writes stays in the repository.
+    command = ["docker", "run", "--rm", "-v", f"{ROOT}:/project", "-w", "/project",
+               "-e", "PYTHONDONTWRITEBYTECODE=1", "-e", "BRACED_COMPAT_STAGE=/tmp/compat", IMAGES[machine],
+               "/opt/python/cp312-cp312/bin/python", "tools/ci/test_old_glibc.py", "--inside", *names]
+    print("+", *command, flush=True)
+    sys.exit(subprocess.call(command))
+
+
+def requirements():
+    import tomllib
+    with open(ROOT / "pyproject.toml", "rb") as f:
+        return [r for r in tomllib.load(f)["dependency-groups"]["test"] if isinstance(r, str)]
+
+
+def inside(wheels):
+    libc = os.confstr("CS_GNU_LIBC_VERSION")
+    print(libc, flush=True)
+    if libc != "glibc 2.17":
+        sys.exit("not glibc 2.17")
+    failed = False
+    for wheel in wheels:
+        tag = Path(wheel).name.split("-")[2]
+        print(f"\n{wheel}", flush=True)
+        python = Path(f"/opt/python/{tag}-{tag}/bin/python")
+        env = Path(f"/tmp/glibc217-{tag}")
+        subprocess.run([python, "-m", "venv", "--clear", env], check=True)
+        pip = [env / "bin/python", "-m", "pip", "install", "-q", "--disable-pip-version-check", "--only-binary", ":all:"]
+        subprocess.run([*pip, wheel], check=True)
+        for r in requirements():
+            name = re.match(r"[\w.-]+", r)[0].lower()
+            if subprocess.call([*pip, r]) != 0:
+                if name not in ABSENT.get(tag, ()):
+                    sys.exit(f"cannot install {r}")
+                print(f"left out: {name}, which has no wheel for {tag} on glibc 2.17", flush=True)
+        # Outside the repository, so that the package is imported from the environment.
+        failed |= subprocess.call([env / "bin/python", ROOT / "tools/test_installed.py"], cwd="/tmp") != 0
+    sys.exit(failed)
+
+
+if __name__ == "__main__":
+    if sys.argv[1:2] == ["--inside"]:
+        inside(sys.argv[2:])
+    else:
+        outside(sys.argv[1:])
