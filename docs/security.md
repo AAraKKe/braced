@@ -14,7 +14,8 @@ braced assumes that an attacker may control:
 
 braced also has to stay correct when the *application* does something unusual: passes a released
 `memoryview`, changes a `bytearray` from another thread, or has a `default` callback, property,
-`tzinfo` or `__del__` method that changes the objects being serialized.
+`tzinfo` or `__del__` method that changes the objects being serialized. The same holds when other code in the process has set
+the processor to [another floating-point mode](architecture.md#numbers-and-strings), as some numeric libraries do.
 
 For all of these the intended outcome is a correct result or a Python exception. A crash, a read or write
 outside an object, a wrong result or contents of unrelated memory in the output are security bugs.
