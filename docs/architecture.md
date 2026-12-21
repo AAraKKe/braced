@@ -303,6 +303,13 @@ On Python 3.10 the entries are read directly as well, from tables for keys of an
 and CPython's headers do not describe the table. So braced has a declaration of its own, and a more thorough test at import,
 which goes through tables of all sizes up to 65536 ([details](inventory.md#python-310)). It takes about 0.1 ms.
 
+Python code can run while a value nested in a dict is written, so each time the loop comes back to the dict it checks the
+table again, as on later versions. On 3.10 that check is longer. In documents in which every dict holds a container, it
+costs about 25 instructions per dict on a Neoverse-N2. In the benchmark `deep_nesting`, `dumps` is about 5 % slower on
+Linux x86-64 (AMD EPYC 9V45 and 9V74, Xeon 6975P-C) than when it reads such dicts with `PyDict_Next`. The check could be
+skipped when no Python code has run, but that would depend on how references are taken on the way down. Before 3.12 it
+would also apply only to the innermost 16 levels, so the check stays.
+
 The instances of a class usually share the table with their keys, and each has only an array of values and the order in
 which they were added. Since 3.13 these are read directly, too, with a second comparison at import, and
 `braced._dumps_rs.fast_attributes` says whether that is on. Before 3.13 they are read with `PyDict_Next`, and so are
