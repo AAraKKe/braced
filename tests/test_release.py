@@ -239,7 +239,8 @@ def test_cibuildwheel_checks_every_package_it_installs():
         assert "--force-reinstall" in command.split() and "--require-hashes" in command.split(), key
 
 
-@pytest.mark.skipif(not shutil.which("bash"), reason="needs bash")
+# On Windows, CreateProcess looks in System32 before the PATH, and the bash there is WSL's, not Git's.
+@pytest.mark.skipif(sys.platform == "win32" or not shutil.which("bash"), reason="the step runs on Linux")
 @pytest.mark.parametrize("answer, passed", [("1", True), ("3", True), ("0", False), ("null", False), ("", False), ("-1", False), ("1 2", False)])
 def test_release_yml_needs_a_successful_run_of_ci(answer, passed):
     condition = re.search(r"^ +(if \[\[ ! \"\$passed\" =~ .*; then)$", workflow("release.yml"), re.M)[1]
