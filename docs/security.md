@@ -56,7 +56,10 @@ for one token, and a later write is not checked.
   through slices, which carry their length.
 - Each token takes a fixed-size array from the free part of the buffer, and the buffer grows first if the rest
   is too short. A token never depends on what an earlier one left over. If a size were computed too small, the
-  result would be a Rust panic, reported as `SystemError`, and not a write outside the buffer.
+  result would be a Rust panic, reported as `SystemError`, and not a write outside the buffer. The Rust module has a
+  function for the tests only, `braced._dumps_rs._panic_for_tests()`, which panics inside the same wrapper as `dumps`, so
+  that they can show on every wheel that the panic becomes `SystemError("braced.dumps: internal error")` and that `dumps`
+  keeps working.
 - Closing brackets are tokens like any other. Nesting is limited to 254 levels.
 - The elements of NumPy arrays are written by the same code in the same way: each number, date or group of four bools
   asks for the space that it needs at most.
@@ -153,10 +156,10 @@ The compiler does not check the memory safety of `unsafe` Rust, so its amount an
 | `braced-core` | 3720 | 0 | 0 | forbidden by the compiler |
 | `braced-tables` | 654 | 0 | 0 | two `unsafe` attributes that place constant tables |
 | `braced-simd` | 718 | 66 | 179 | NEON and SSE instructions |
-| `braced-py` | 3496 | 136 | 518 | CPython: 77 in `object.rs`, 13 in `lib.rs`, 10 in `sys.rs`, 7 in `object/dict310.rs`, 7 in `stack.rs`; NumPy: 22 in `object/numpy.rs` |
-| Total | 8588 | 202 | 697 | |
+| `braced-py` | 3533 | 138 | 529 | CPython: 77 in `object.rs`, 15 in `lib.rs`, 10 in `sys.rs`, 7 in `object/dict310.rs`, 7 in `stack.rs`; NumPy: 22 in `object/numpy.rs` |
+| Total | 8625 | 204 | 708 | |
 
-There are also 30 `unsafe fn` and 6 `unsafe impl`. The numbers describe the current source; run the script for
+There are also 32 `unsafe fn` and 6 `unsafe impl`. The numbers describe the current source; run the script for
 those of another version. The invariants that the blocks rely on are listed at the top of
 [`object.rs`](../rust/braced-py/src/object.rs) and [`object/numpy.rs`](../rust/braced-py/src/object/numpy.rs).
 
@@ -167,6 +170,7 @@ those of another version. The invariants that the blocks rely on are listed at t
 | Hostile objects | callbacks, properties, enums, `tzinfo`, subclasses and finalizers that clear, shrink, grow or replace containers, raise, or call `dumps` again; each case in its own process | [`test_dumps_hostile.py`](../tests/security/test_dumps_hostile.py), [`test_dumps_rs_hostile.py`](../tests/security/test_dumps_rs_hostile.py) |
 | Hostile NumPy objects | imitations of arrays and their types, manipulated shapes and strides, arrays that are resized, replaced or freed during the call, memory maps, failing allocations | [`test_dumps_numpy_hostile.py`](../tests/security/test_dumps_numpy_hostile.py) |
 | Hostile input | truncation at every offset, every alignment to the end of the input, invalid UTF-8, deep nesting, released and changing buffers, time linear in the size (`make test-slow`) | [`test_loads_hostile.py`](../tests/security/test_loads_hostile.py) |
+| Panics | a panic in the module as shipped becomes `SystemError`, keeps no memory when it holds no references, and leaves `dumps` working, also while another thread is inside `dumps`, inside `default` and when Python's allocators fail | [`test_dumps_panic.py`](../tests/security/test_dumps_panic.py) |
 | Out of memory | each allocation of a call made to fail in turn, for `dumps` also those of Rust and the C library, with a check for leaks | [`test_loads_oom.py`](../tests/security/test_loads_oom.py), [`test_dumps_oom.py`](../tests/security/test_dumps_oom.py) |
 | Directly built objects | random operations on the results of `loads`, in step with the results of Python's `json` | [`test_loads_torture.py`](../tests/test_loads_torture.py) |
 | Differential tests | random documents, compared with Python's `json` and orjson | [`tests/`](../tests) |

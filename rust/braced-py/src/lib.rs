@@ -1,4 +1,4 @@
-//! `braced._dumps_rs`: the Python module, i.e. the two functions that CPython calls.
+//! `braced._dumps_rs`: the Python module, i.e. the functions that CPython calls.
 #![deny(unsafe_op_in_unsafe_fn)]
 // A build that does not read the tables of dicts does not need the functions that test them.
 #![cfg_attr(not(dict_entries), allow(dead_code))]
@@ -25,7 +25,8 @@ use core::cell::UnsafeCell;
 use core::ptr::null_mut;
 use host::{Known, PyHost};
 use layout::{METH_FASTCALL_KEYWORDS, MOD_CREATE, MOD_INTERPRETERS, MethodDef, ModuleDef, Object, Slot};
-use object::{Args, Exc, Gil, Owed, into_raw};
+use object::{Args, Exc, Gil, Owed, Owned, into_raw};
+use braced_core::host::Any;
 use braced_core::boxed;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use core::ffi::{CStr, c_void};
@@ -43,8 +44,39 @@ static KNOWN: AtomicPtr<Known> = AtomicPtr::new(null_mut());
 /// `METH_FASTCALL | METH_KEYWORDS`. If this happens during another call of it, from Python code that `dumps` runs, the
 /// `Gil` of that call waits, as [`Gil::assume`] asks for.
 unsafe extern "C" fn py_dumps(_: Ptr, args: *const Ptr, nargs: isize, kwnames: Ptr) -> Ptr {
-    // A panic means that a bounds check or an assertion caught a bug in this crate. References
-    // held at that point are leaked, which is safe.
+    // SAFETY: registered below as METH_FASTCALL | METH_KEYWORDS.
+    unsafe { guarded(args, nargs, kwnames, dumps::dumps) }
+}
+
+/// `_panic_for_tests()` panics where `dumps` would, in the same wrapper, which turns the panic into
+/// `SystemError`. It holds no reference when it panics, only the output buffer, as `dumps` does. It is there to show that a panic unwinds in the module
+/// that is shipped, however it was linked (`tests/security/test_dumps_panic.py`).
+unsafe extern "C" fn py_panic_for_tests(_: Ptr, args: *const Ptr, nargs: isize, kwnames: Ptr) -> Ptr {
+    // SAFETY: registered below as METH_FASTCALL | METH_KEYWORDS.
+    unsafe {
+        guarded(args, nargs, kwnames, |host, args, known| {
+            if !args.is_empty() {
+                host.gil().raise(Exc::Type, "_panic_for_tests() takes no arguments", None);
+                return None;
+            }
+            dumps::panic_for_tests(known)
+        })
+    }
+}
+
+/// Runs `call` for a function of this module. A panic in it means that a bounds check or an assertion
+/// caught a bug in this crate, and becomes `SystemError`. References held at that point are leaked,
+/// which is safe.
+///
+/// # Safety
+/// The arguments of a function registered as METH_FASTCALL | METH_KEYWORDS, which CPython calls.
+#[inline(always)]
+unsafe fn guarded(
+    args: *const Ptr,
+    nargs: isize,
+    kwnames: Ptr,
+    call: impl FnOnce(&mut PyHost, &Args, &'static Known) -> Option<Owned<Any>>,
+) -> Ptr {
     let r = catch_unwind(AssertUnwindSafe(|| {
         // SAFETY: see `KNOWN`.
         let Some(known) = (unsafe { KNOWN.load(Ordering::Acquire).as_ref() }) else {
@@ -52,11 +84,10 @@ unsafe extern "C" fn py_dumps(_: Ptr, args: *const Ptr, nargs: isize, kwnames: P
             unsafe { raise(Exc::Runtime, "braced.dumps called after the end of the interpreter") };
             return None;
         };
-        // SAFETY: registered below as METH_FASTCALL | METH_KEYWORDS, so CPython calls this with
-        // the thread attached and a matching set of arguments.
+        // SAFETY: given, so CPython calls this with the thread attached and a matching set of arguments.
         let (gil, args) = unsafe { (Gil::assume(&known.local.owed), Args::new(args, nargs, kwnames)) };
         let mut host = PyHost::new(gil, known);
-        dumps::dumps(&mut host, &args, known)
+        call(&mut host, &args, known)
     }));
     into_raw(r.unwrap_or_else(|_| {
         // SAFETY: still attached, and the panic ended every use of the first `Gil`.
@@ -83,12 +114,18 @@ struct Static<T>(UnsafeCell<T>);
 // SAFETY: handed to CPython, which accesses them under the GIL.
 unsafe impl<T> Sync for Static<T> {}
 
-static METHODS: Static<[MethodDef; 2]> = Static(UnsafeCell::new([
+static METHODS: Static<[MethodDef; 3]> = Static(UnsafeCell::new([
     MethodDef {
         name: c"dumps".as_ptr(),
         func: Some(py_dumps),
         flags: METH_FASTCALL_KEYWORDS,
         doc: c"dumps(obj, /, default=None, option=None)\n--\n\nReturn obj as JSON, encoded as UTF-8 bytes.".as_ptr(),
+    },
+    MethodDef {
+        name: c"_panic_for_tests".as_ptr(),
+        func: Some(py_panic_for_tests),
+        flags: METH_FASTCALL_KEYWORDS,
+        doc: c"_panic_for_tests()\n--\n\nPanic in Rust, which raises SystemError. For the tests only.".as_ptr(),
     },
     MethodDef { name: core::ptr::null(), func: None, flags: 0, doc: core::ptr::null() },
 ]));

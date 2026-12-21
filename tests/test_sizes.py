@@ -1,0 +1,300 @@
+"""The layout of the compiled modules, and tools/sections.py, tools/size_report.py and the checks of
+tools/check_wheel.py that look at it."""
+
+import re
+import struct
+import sys
+import zipfile
+
+import needs
+import pytest
+from test_loads_common import SANITIZER
+
+import braced
+
+if not (needs.ROOT / "tools" / "sections.py").is_file():
+    pytest.skip("the source distribution has no tools", allow_module_level=True)
+sys.path.insert(0, str(needs.ROOT / "tools"))
+try:
+    import check_wheel
+    import sections
+    import size_report
+finally:
+    sys.path.remove(str(needs.ROOT / "tools"))
+
+MODULES = [m.__file__ for m in (braced._braced, getattr(braced, "_dumps_rs", None)) if m is not None]
+
+
+@pytest.mark.parametrize("path", MODULES)
+def test_kinds_add_up(path):
+    data = open(path, "rb").read()
+    kinds = sections.kinds(data)
+    assert set(kinds) == set(sections.KINDS)
+    assert sum(kinds.values()) == len(data)
+    if SANITIZER is None:                                   # not with debug information and instrumentation
+        assert kinds["code"] > len(data) // 10
+    for offset, length, zeros in sections.gaps(data):     # lld on x86-64 fills gaps after code with int3
+        assert 0 < offset and zeros + data[offset:offset + length].count(0xCC) == length, (offset, length, zeros)
+
+
+@pytest.mark.skipif(SANITIZER is not None, reason="the sanitizer build is linked in another way")
+@pytest.mark.parametrize("path", MODULES)
+def test_layout_of_this_build(path):
+    """What tools/check_wheel.py requires of the wheels, for the modules that the tests use."""
+    data = open(path, "rb").read()
+    if data[:4] == b"\x7fELF":
+        if check_wheel.elf_tables(data)[0] not in check_wheel.PAGES or not sys.platform.startswith("linux"):
+            pytest.skip("no wheels are built for this processor or system")
+        assert list(check_wheel.layout(data)) == []
+    elif data[:4] == b"\xcf\xfa\xed\xfe":
+        assert check_wheel.local_symbols(data) == 0
+    else:
+        pytest.skip("not ELF or Mach-O")
+
+
+def elf(loads, relro=None, machine=62, now=True, sections=(), eh_frame=None, stack=6, dynamic=()):
+    """A 64-bit ELF file with program headers and sections: loads are (flags, offset, address, size, alignment),
+    sections (flags, offset, size). eh_frame is (whether the program header is there, size of the section), for
+    .eh_frame or, on 32-bit Arm, .ARM.exidx. stack: the flags of PT_GNU_STACK. dynamic: more (tag, value).
+    relro is (address, size in memory); as in a module linked by lld, its offset in the file is another, and its
+    size in the file is smaller. The offset differs by part of a page, so that a reader that took either for the
+    end would find it within a page."""
+    headers = [(1, flags, offset, address, address, size, size, align) for flags, offset, address, size, align in loads]
+    if relro:
+        headers.append((0x6474E552, 4, relro[0] - 0x1100, relro[0], relro[0], relro[1] - 0x100, relro[1], 1))
+    if stack is not None:
+        headers.append((0x6474E551, stack, 0, 0, 0, 0, 0, 16))
+    sections = [(0, flags, offset, size) for flags, offset, size in sections]
+    arm = machine == 40
+    names = b"\0.ARM.exidx\0.shstrtab\0" if arm else b"\0.eh_frame\0.shstrtab\0"
+    if eh_frame:
+        if eh_frame[0]:
+            headers.append((0x70000001 if arm else 0x6474E550, 4, 0x1000, 0x1000, 0x1000, 0x10, 0x10, 4))
+        sections.append((1, 2, 0x1000, eh_frame[1]))
+    dynamic = b"".join(struct.pack("<qQ", *d) for d in [(30, 8 if now else 0), *dynamic, (0, 0)])  # DT_FLAGS: DF_BIND_NOW
+    at = 64 + 56 * (len(headers) + 1)
+    headers.append((2, 6, at, at, at, len(dynamic), len(dynamic), 8))
+    shoff = at + len(dynamic) + (len(names) if eh_frame else 0)
+    if eh_frame:
+        sections.append((names.index(b".shstrtab"), 0, at + len(dynamic), len(names)))
+    head = b"\x7fELF\x02\x01\x01" + bytes(9) + struct.pack("<HHIQQQIHHHHHH", 3, machine, 1, 0, 64, shoff, 0, 64, 56,
+                                                             len(headers), 64, len(sections),
+                                                             len(sections) - 1 if eh_frame else 0)
+    table = b"".join(struct.pack("<IIQQQQIIQQ", name, 1, flags, 0, offset, size, 0, 0, 1, 0)
+                     for name, flags, offset, size in sections)
+    return (head + b"".join(struct.pack("<IIQQQQQQ", *h) for h in headers) + dynamic + (names if eh_frame else b"")
+            + table)
+
+
+GOOD = [(4, 0, 0, 0x2000, 0x1000), (5, 0x3000, 0x3000, 0x5000, 0x1000), (6, 0x8100, 0x9100, 0x800, 0x1000)]
+RELRO = (0x9100, 0xF00)
+
+
+@pytest.mark.parametrize("change, problem", [
+    ({}, None),
+    ({"relro": None}, "no RELRO"),
+    ({"relro": (0x9100, 0x700)}, "RELRO ends at 0x9800"),
+    ({"now": False}, "bound lazily"),
+    ({"loads": [(4, 0, 0, 0x3100, 0x1000), *GOOD[1:]]}, "shares pages"),            # constants on the first page of code
+    ({"loads": [GOOD[0], GOOD[1], (6, 0x7800, 0x9800, 0x800, 0x1000)], "relro": (0x9800, 0x800)}, "shares pages"),
+    ({"loads": [(5, 0, 0, 0x8000, 0x1000), GOOD[2]]}, "shares pages"),               # headers and code in one segment
+    ({"sections": [(6, 0x3000, 0x4000), (2, 0x7000, 0x1000)]}, "shares pages"),        # constants in the code segment
+    ({"sections": [(6, 0x3000, 0x4000), (3, 0x7000, 0x1000)]}, "shares pages"),
+    ({"sections": [(6, 0x3000, 0x5000), (2, 0x8100, 0x100), (3, 0x8200, 0x100)]}, None),
+    ({"loads": [GOOD[0], (7, 0x3000, 0x3000, 0x5000, 0x1000), GOOD[2]]}, "writable and executable"),
+    ({"loads": [GOOD[0], (5, 0x3000, 0x3800, 0x5000, 0x1000), GOOD[2]]}, "not the same modulo"),
+    ({"loads": [GOOD[0], GOOD[1], (6, 0x8100, 0x208100, 0x800, 0x200000)], "relro": (0x208100, 0xF00)}, None),
+    ({"stack": 7}, "stack is executable"),
+    ({"stack": None}, "no PT_GNU_STACK"),
+    ({"dynamic": [(22, 0)]}, "relocations"),                                          # DT_TEXTREL
+    ({"dynamic": [(30, 4 | 8)]}, "relocations"),                                      # DF_TEXTREL with DF_BIND_NOW
+    ({"loads": [GOOD[0], (5, 0x3000, 0x3000, 0x5000, 0), GOOD[2]]}, "aligned to 0 bytes"),
+    ({"machine": 21}, "page size of processor 21 is not known"),                      # 64-bit PowerPC
+    ({"machine": 183}, "not 65536"),                                                  # 64-bit Arm
+    ({"machine": 40}, "not 65536"),                                                   # 32-bit Arm
+    ({"machine": 183, "loads": [(4, 0, 0, 0x2000, 0x10000), (5, 0x10000, 0x10000, 0x5000, 0x10000),
+                                (6, 0x20100, 0x30100, 0x800, 0x10000)], "relro": (0x30100, 0xFF00)}, None),
+    ({"machine": 183, "loads": [(4, 0, 0, 0x2000, 0x10000), (5, 0x3000, 0x13000, 0x5000, 0x10000),
+                                (6, 0x20100, 0x30100, 0x800, 0x10000)], "relro": (0x30100, 0xFF00)}, "shares pages"),
+])
+def test_layout_rules(change, problem):
+    arguments = {"loads": GOOD, "relro": RELRO, **change}
+    found = list(check_wheel.layout(elf(**arguments)))
+    assert found == [] if problem is None else any(problem in f for f in found), found
+
+
+def elf32(machine, align, relro_end, big=False):
+    """A 32-bit ELF file: headers, code at 0x10000, data with RELRO from 0x20000 to `relro_end`, a stack that
+    is not executable, `-z now`, and `.ARM.exidx` or `.eh_frame` with its program header. RELRO has another
+    offset than address and a smaller size in the file than in memory, as in `elf`. The dynamic section
+    has another address than offset, as in a real module, so that a reader that took the address for the offset
+    would fail; and the bytes after it in the file are an entry that is not part of it, which a reader that took
+    the size in memory for the size in the file would see as relocations in the code."""
+    o = ">" if big else "<"
+    table = ".ARM.exidx" if machine == 40 else ".eh_frame"
+    names = b"\0" + table.encode() + b"\0.shstrtab\0"
+    headers = [(1, 0, 0, 0, 0x1000, 0x1000, 4, align), (1, 0x10000, 0x10000, 0, 0x1000, 0x1000, 5, align),
+               (1, 0x20000, 0x20000, 0, 0x1000, 0x1000, 6, align),
+               (0x6474E552, 0x1EF00, 0x20000, 0, relro_end - 0x20100, relro_end - 0x20000, 4, 1),
+               (0x6474E551, 0, 0, 0, 0, 0, 6, 16), (0x70000001 if machine == 40 else 0x6474E550, 0x800, 0x800, 0, 8, 8, 4, 4)]
+    dynamic = struct.pack(o + "iIiI", 30, 8, 0, 0)
+    beyond = struct.pack(o + "iI", 22, 0)                                             # DT_TEXTREL
+    at = 52 + 32 * (len(headers) + 1)
+    headers.append((2, at, at + 0x20000, 0, len(dynamic), len(dynamic) + len(beyond), 6, 4))
+    shoff = at + len(dynamic) + len(beyond) + len(names)
+    sections = [(1, 1, 2, 0x800, 0x80), (len(table) + 2, 3, 0, at + len(dynamic) + len(beyond), len(names))]
+    head = b"\x7fELF\x01" + (b"\x02" if big else b"\x01") + b"\x01" + bytes(9) + struct.pack(
+        o + "HHIIIIIHHHHHH", 3, machine, 1, 0, 52, shoff, 0, 52, 32, len(headers), 40, len(sections), 1)
+    body = b"".join(struct.pack(o + "8I", *h) for h in headers) + dynamic + beyond + names
+    table = b"".join(struct.pack(o + "10I", name, kind, flags, 0, offset, size, 0, 0, 1, 0)
+                     for name, kind, flags, offset, size in sections)
+    return head + body + table
+
+
+@pytest.mark.parametrize("machine, align, relro_end, big, problem", [
+    (3, 0x1000, 0x21000, False, None),                                                # x86
+    (40, 0x10000, 0x30000, False, None),                                              # 32-bit Arm
+    (40, 0x10000, 0x30000, True, None),                                               # big-endian
+    (40, 0x1000, 0x21000, False, "not 65536"),
+    (40, 0x10000, 0x21000, False, "RELRO ends at 0x21000"),
+])
+def test_layout_32_bit(machine, align, relro_end, big, problem):
+    module = elf32(machine, align, relro_end, big)
+    found = list(check_wheel.layout(module))
+    assert found == [] if problem is None else any(problem in f for f in found), found
+    assert list(check_wheel.unwinding(module)) == []
+
+
+@pytest.mark.parametrize("eh_frame, problems", [
+    ((True, 0x100), []),
+    ((False, 0x100), ["no PT_GNU_EH_FRAME"]),
+    ((True, 0), ["no .eh_frame"]),
+    (None, ["no PT_GNU_EH_FRAME", "no .eh_frame"]),
+    ((True, 0x100, 40), []),                                                          # 32-bit Arm
+    ((False, 0x100, 40), ["no PT_ARM_EXIDX"]),
+    ((True, 0, 40), ["no .ARM.exidx"]),
+])
+def test_unwinding_rules(eh_frame, problems):
+    machine = eh_frame[2] if eh_frame and len(eh_frame) > 2 else 62
+    module = elf(GOOD, RELRO, machine=machine, eh_frame=eh_frame and eh_frame[:2])
+    if machine == 62:                                       # the other tables are those of 4 KiB pages
+        assert list(check_wheel.layout(module)) == []
+    found = list(check_wheel.unwinding(module))
+    assert len(found) == len(problems) and all(p in f for p, f in zip(problems, found)), found
+
+
+def test_unwinding_of_this_build():
+    """The Rust module has the tables through which its panics unwind, and check_wheel.py finds them."""
+    module = getattr(braced, "_dumps_rs", None)
+    if module is None:
+        pytest.skip("Rust dumps not in use")
+    data = open(module.__file__, "rb").read()
+    assert list(check_wheel.unwinding(data)) == []
+    if data[:4] == b"\xcf\xfa\xed\xfe":                       # the check fails without its table
+        for name in (b"__unwind_info", b"__eh_frame"):
+            data = data.replace(name + b"\0", b"__nothing_" + bytes(len(name) - 9))
+        assert list(check_wheel.unwinding(data)) != []
+    elif data[:2] == b"MZ":
+        assert list(check_wheel.unwinding(data.replace(b".pdata\0", b".none\0\0"))) != []
+    assert list(check_wheel.unwinding(b"\0" * 64)) != []
+
+
+def wheel(folder, tag, size):
+    path = folder / f"braced-1-{tag}.whl"
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr("braced/data", bytes(size))  # zeros: compressed it is small
+    return path
+
+
+@pytest.mark.parametrize("tag, platform", [
+    ("cp315-cp315-manylinux_2_28_x86_64", ("cp315", "manylinux-x86_64")),
+    ("cp310-cp310-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64", ("cp310", "manylinux-aarch64")),
+    ("cp313-cp313-musllinux_1_2_aarch64", ("cp313", "musllinux-aarch64")),
+    ("cp312-cp312-macosx_11_0_arm64", ("cp312", "macos-arm64")),
+    ("cp315-cp315-macosx_10_15_x86_64", ("cp315", "macos-x86_64")),
+    ("cp314-cp314-win_amd64", ("cp314", "windows-x86_64")),
+    ("cp311-cp311-win_arm64", ("cp311", "windows-arm64")),
+])
+def test_platform(tag, platform):
+    assert size_report.platform(f"braced-1-{tag}.whl") == platform
+
+
+def test_budget(tmp_path):
+    tomllib = pytest.importorskip("tomllib")
+    rows = [{"ours": size_report.measure(wheel(tmp_path, "cp315-cp315-manylinux_2_28_x86_64", 50000)), "other": None},
+            {"ours": size_report.measure(wheel(tmp_path, "cp314-cp314-win_amd64", 1000)), "other": None},
+            {"ours": size_report.measure(wheel(tmp_path, "cp313-cp313-musllinux_1_2_aarch64", 70000)), "other": None}]
+    installed = rows[0]["ours"]["installed"]
+    budget = {"limits": {"manylinux-x86_64": {"cp315": [100000, installed]}}}
+    assert size_report.check_budget(rows, budget) == [f"{rows[1]['ours']['file']}: no limit for windows-x86_64 cp314",
+                                                      f"{rows[2]['ours']['file']}: no limit for musllinux-aarch64 cp313"]
+    budget["limits"]["manylinux-x86_64"]["cp315"][1] -= 1
+    budget["limits"]["windows-x86_64"] = {"cp314": [100000, 100000]}
+    budget["limits"]["musllinux-aarch64"] = {"cp313": [100000, 100000]}
+    assert size_report.check_budget(rows, budget) == [
+        f"{rows[0]['ours']['file']}: installed {installed} bytes, 1 over the limit of {installed - 1}"]
+
+    text = (needs.ROOT / "tools" / "size_budget.toml").read_text(encoding="utf-8")
+    current = tomllib.loads(text)
+    size_report.write_budget(rows, current, text, tmp_path / "new.toml")
+    new = tomllib.loads((tmp_path / "new.toml").read_text(encoding="utf-8"))
+    assert new["margin"] == current["margin"] and new["raised"] == current["raised"]
+    assert new["platform_margin"] == current["platform_margin"]
+    assert new["limits"]["macos-arm64"] == current["limits"]["macos-arm64"]  # platforms without a wheel keep theirs
+    assert size_report.check_budget(rows, new) == []
+    limit = new["limits"]["manylinux-x86_64"]["cp315"][1]
+    assert limit % 1000 == 0 and installed + current["margin"]["installed"] <= limit < installed + current["margin"]["installed"] + 1000
+    for plat in ("manylinux-aarch64", "musllinux-aarch64"):                         # one page of 64 KiB more
+        assert size_report.margin(current, plat, "installed") >= 65536 + current["margin"]["installed"]
+    wide = current["platform_margin"]["musllinux-aarch64"]["installed"]
+    arm = rows[2]["ours"]
+    compressed, limit = new["limits"]["musllinux-aarch64"]["cp313"]
+    assert arm["installed"] + wide <= limit < arm["installed"] + wide + 1000       # the margin of the platform
+    assert arm["compressed"] + current["margin"]["compressed"] <= compressed < arm["compressed"] + current["margin"]["compressed"] + 1000
+
+
+@pytest.mark.parametrize("budget, problem", [
+    ({"platform_margin": {"manylinux-aarch64": 90000}}, "manylinux-aarch64"),
+    ({"platform_margin": {"manylinux-aarch64": {"installed": True}}}, "installed"),
+    ({"platform_margin": {"manylinux-aarch64": {"installed": 9.5}}}, "installed"),
+    ({"platform_margin": {"manylinux-aarch64": {"installed": -1}}}, "installed"),
+    ({"margin": {"compressed": 4000}}, "margin"),
+    ({"margin": {"compressed": 4000, "installed": 24000.5}}, "margin"),
+    ({"margin": {"compressed": -1, "installed": 24000}}, "margin"),
+    ({"margin": 4000}, "margin"),
+    ({"margin": {"compressed": 4000, "installed": 24000, "instaled": 5}}, "margin"),
+    ({"margin": {"compressed": 4000, "installed": True}}, "margin"),
+    ({"margin": None}, "margin"),
+    ({"platform_margin": {"manylinux-aarch64": {"instaled": 90000}}}, "instaled"),
+    ({"platform_margin": {"manylinux-arch64": {"installed": 90000}}}, "manylinux-arch64"),
+    ({"platform_margin": 90000}, "platform_margin"),
+])
+def test_bad_margins(budget, problem):
+    with pytest.raises(SystemExit, match=problem):
+        size_report.margin({"margin": {"compressed": 4000, "installed": 24000}, **budget}, "manylinux-aarch64", "installed")
+
+
+@pytest.mark.parametrize("machine, page", [
+    ("aarch64-unknown-linux-gnu", 65536), ("aarch64-unknown-linux-musl", 65536), ("aarch64_be-unknown-linux-gnu", 65536),
+    ("armv7-unknown-linux-gnueabihf", 65536), ("arm-unknown-linux-gnueabi", 65536), ("armeb-unknown-linux-gnueabi", 65536),
+    ("armv5te-unknown-linux-gnueabi", 65536), ("thumbv7neon-unknown-linux-gnueabihf", 65536), ("armv7l", 65536),
+    ("x86_64-unknown-linux-gnu", 4096), ("i686-unknown-linux-gnu", 4096), ("i586-unknown-linux-gnu", 4096),
+    ("x86_64", 4096), ("powerpc64le-unknown-linux-gnu", None), ("riscv64gc-unknown-linux-gnu", None),
+])
+def test_page_size_of_the_link(machine, page):
+    """The pages that the modules are laid out for, by the target triple or the machine's name."""
+    options = needs.rust_build().linux_link(machine)
+    assert options[0] == "-Wl,-z,relro,-z,now,-z,separate-code"
+    assert options[1:] == ([f"-Wl,-z,max-page-size={page},-z,common-page-size={page}"] if page else [])
+
+
+def test_budget_covers_what_ci_builds():
+    """Every platform that CI builds wheels for has limits for every Python that it builds them for."""
+    tomllib = pytest.importorskip("tomllib")
+    budget = tomllib.loads((needs.ROOT / "tools" / "size_budget.toml").read_text(encoding="utf-8"))
+    machines = re.findall(r'"name": "([\w-]+)"', (needs.ROOT / "tools" / "ci" / "matrix.py").read_text(encoding="utf-8"))
+    assert "manylinux-aarch64" in machines
+    pyproject = tomllib.loads((needs.ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    pythons = {b.split("-")[0] for b in pyproject["tool"]["cibuildwheel"]["build"].split()}
+    for machine in machines:
+        assert set(budget["limits"].get(machine, {})) >= pythons, machine

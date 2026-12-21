@@ -931,6 +931,10 @@ impl<'a> Args<'a> {
     pub fn positional(&self) -> usize {
         self.positional
     }
+    /// No argument, neither positional nor by keyword.
+    pub fn is_empty(&self) -> bool {
+        self.values.is_empty()
+    }
     #[inline(always)]
     pub fn get<'q>(&'q self, _gil: &'q Gil, i: usize) -> Option<Ref<'q, Any>> {
         // SAFETY: R1: nothing has happened to the arguments yet that could free them. The caller
@@ -1267,6 +1271,7 @@ impl Gil {
                 Exc::Recursion => PyExc_RecursionError,
                 Exc::System => PyExc_SystemError,
                 Exc::Import => PyExc_ImportError,
+                Exc::Type => PyExc_TypeError,
             };
             let text = PyUnicode_FromStringAndSize(msg.as_ptr().cast(), msg.len() as isize);
             if !text.is_null() {
@@ -1373,6 +1378,7 @@ pub enum Exc<'a> {
     Recursion,
     System,
     Import,
+    Type,
 }
 
 /// Transfers the reference to C; null for `None`. For handles from a C function, whose reference
