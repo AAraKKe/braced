@@ -8,7 +8,7 @@ use core::ffi::{CStr, c_char, c_int, c_ulong, c_void};
 use core::mem::{MaybeUninit, offset_of};
 use core::ptr::{null, null_mut};
 use std::alloc::{Layout, alloc, dealloc};
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, RefCell, UnsafeCell};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -969,10 +969,60 @@ unsafe fn datetime_capi() -> Ptr {
     unsafe { instance(&raw mut OtherType, &[("pointer", method(|_| (&raw const API).cast_mut().cast()))]) }
 }
 
+thread_local! {
+    // at depth 0 with the limit 1000
+    static THREAD: UnsafeCell<ThreadState> =
+        const { UnsafeCell::new(ThreadState { before: [null(); 4], recursion: if cfg!(py311) { 1000 } else { 0 } }) };
+    /// `sys.getrecursionlimit()`
+    pub static RECURSION_LIMIT: Cell<c_int> = const { Cell::new(1000) };
+    /// Called when `Py_EnterRecursiveCall` fails, as if making the exception had started the garbage collector.
+    pub static ON_RECURSION_ERROR: RefCell<Option<Rc<dyn Fn()>>> = const { RefCell::new(None) };
+    /// Called at the start of every `Py_EnterRecursiveCall`, with the depth before it.
+    pub static ON_RECURSION_CALL: RefCell<Option<Rc<dyn Fn(c_int)>>> = const { RefCell::new(None) };
+}
+/// Sets the depth of Python code in the thread, from which `Py_EnterRecursiveCall` counts.
+pub fn set_recursion_depth(depth: c_int) {
+    // As CPython: 3.10 counts the depth, 3.11 what is left of the limit.
+    let v = if cfg!(py311) { RECURSION_LIMIT.get() - depth } else { depth };
+    THREAD.with(|t| unsafe { (*t.get()).recursion = v });
+}
+/// `sys.setrecursionlimit`, which keeps the depth.
+pub fn set_recursion_limit(limit: c_int) {
+    let depth = recursion_depth();
+    RECURSION_LIMIT.set(limit);
+    set_recursion_depth(depth);
+}
+pub fn recursion_depth() -> c_int {
+    let v = THREAD.with(|t| unsafe { (*t.get()).recursion });
+    if cfg!(py311) { RECURSION_LIMIT.get() - v } else { v }
+}
+#[cfg(not(py312))]
+pub unsafe fn PyThreadState_Get() -> *mut ThreadState {
+    THREAD.with(UnsafeCell::get)
+}
+#[cfg(not(py312))]
+pub unsafe fn Py_GetRecursionLimit() -> c_int {
+    RECURSION_LIMIT.get()
+}
+/// As in CPython 3.10 and 3.11; since 3.12 nothing happens here that could run Python code.
 pub unsafe fn Py_EnterRecursiveCall(_: *const c_char) -> c_int {
+    if let Some(f) = ON_RECURSION_CALL.with_borrow(Option::clone) {
+        f(recursion_depth())
+    }
+    let depth = recursion_depth() + 1;
+    if depth > RECURSION_LIMIT.get() && cfg!(not(py312)) {
+        if let Some(f) = ON_RECURSION_ERROR.with_borrow(Option::clone) {
+            f()
+        }
+        raise("maximum recursion depth exceeded in braced.dumps");
+        return -1;
+    }
+    set_recursion_depth(depth);
     0
 }
-pub unsafe fn Py_LeaveRecursiveCall() {}
+pub unsafe fn Py_LeaveRecursiveCall() {
+    set_recursion_depth(recursion_depth() - 1);
+}
 
 pub unsafe fn PyBytes_FromStringAndSize(p: *const c_char, n: isize) -> Ptr {
     unsafe {

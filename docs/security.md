@@ -156,8 +156,8 @@ The compiler does not check the memory safety of `unsafe` Rust, so its amount an
 | `braced-core` | 3720 | 0 | 0 | forbidden by the compiler |
 | `braced-tables` | 654 | 0 | 0 | two `unsafe` attributes that place constant tables |
 | `braced-simd` | 718 | 66 | 179 | NEON and SSE instructions |
-| `braced-py` | 3533 | 138 | 529 | CPython: 77 in `object.rs`, 15 in `lib.rs`, 10 in `sys.rs`, 7 in `object/dict310.rs`, 7 in `stack.rs`; NumPy: 22 in `object/numpy.rs` |
-| Total | 8625 | 204 | 708 | |
+| `braced-py` | 3608 | 140 | 551 | CPython: 79 in `object.rs`, 15 in `lib.rs`, 10 in `sys.rs`, 7 in `object/dict310.rs`, 7 in `stack.rs`; NumPy: 22 in `object/numpy.rs` |
+| Total | 8700 | 206 | 730 | |
 
 There are also 32 `unsafe fn` and 6 `unsafe impl`. The numbers describe the current source; run the script for
 those of another version. The invariants that the blocks rely on are listed at the top of
@@ -223,6 +223,10 @@ What is **not** guaranteed:
 - **`unsafe` Rust is reviewed, not proven.** One example: `braced-py` delays taking some references and must
   take them before any Python code runs. The compiler finds a forgotten call only where an owned object is passed on with
   `Owned::ptr`.
+  On Python 3.10 and 3.11 it skips taking them before `Py_EnterRecursiveCall` where that call cannot fail. That rests on
+  reading CPython's source for the tested releases, on a counter in the thread state, and on tests at the limit; a release
+  that is not listed, or a counter that does not move as expected at import, means that they are always taken.
+  `BRACED_UNTESTED_OBJECTS=1` uses the counter on releases that are not listed, too.
 - **Sanitizers do not cover the Rust module** in the standard setup, and Miri runs the portable code instead
   of the NEON and SSE code. Valgrind runs both, with a small number of cases.
 - **Recursion limits.** `loads` accepts 1024 nested containers and `dumps` 254; beyond that they raise

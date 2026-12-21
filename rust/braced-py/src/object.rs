@@ -1198,9 +1198,10 @@ impl Gil {
     }
 
     /// Runs Python code only before 3.12, where making the exception for a failure can start the
-    /// garbage collector. Since then that has to wait for the interpreter loop.
-    pub fn enter_recursive(&mut self) -> bool {
-        if cfg!(not(py312)) {
+    /// garbage collector. Since then that has to wait for the interpreter loop. Before 3.12 the owed
+    /// references are therefore taken first, unless `counter` shows that this call cannot fail.
+    pub fn enter_recursive(&mut self, counter: Option<&RecursionCounter>) -> bool {
+        if cfg!(not(py312)) && !counter.is_some_and(RecursionCounter::far_from_limit) {
             self.settle();
         }
         // SAFETY: attached; the string is NUL-terminated.
@@ -1385,6 +1386,97 @@ pub enum Exc<'a> {
 /// is never owed.
 pub fn into_raw(o: Option<Owned<Any>>) -> Ptr {
     o.map_or(null_mut(), |o| o.0.as_ptr())
+}
+
+/// Levels between the point at which `Py_EnterRecursiveCall` can fail and the point at which the owed references are
+/// taken anyway. This is for a mistake in reading the comparisons in [`RecursionCounter::far_from_limit`]: a count
+/// taken before instead of after the change, or `>` read as `>=`. It does not make up for a path to the function that
+/// raises that is missing there; that is why the counter is only used on the releases that were read.
+#[cfg(not(py312))]
+const RECURSION_MARGIN: i64 = 64;
+
+/// Proof that [`ThreadState::recursion`] is the counter of `Py_EnterRecursiveCall` in the CPython this runs on.
+pub struct RecursionCounter(());
+
+impl RecursionCounter {
+    /// Whether "list" is in `fast`, which is `_braced.fast_objects`: then this is a release on which the public structs
+    /// were tested, or `BRACED_UNTESTED_OBJECTS` is set, and `BRACED_SAFE_OBJECTS` is not, as for the other layouts.
+    /// Listing a release as tested includes reading the functions named in [`Self::far_from_limit`] again.
+    pub fn tested(fast: Ref<Any>) -> bool {
+        let Value::Tuple(names) = fast.value() else { return false };
+        (0..).map_while(|i| names.get(i)).any(|s| matches!(s.value(), Value::Ascii(s) if s.bytes() == b"list"))
+    }
+    /// Made at import, before 3.12 only, on a release that is [`tested`](Self::tested): a call of
+    /// `Py_EnterRecursiveCall` has to move the counter by one level and `Py_LeaveRecursiveCall` back. Without the
+    /// proof the owed references are taken before every call. A Python exception is never left.
+    pub fn check(gil: &mut Gil) -> Option<Self> {
+        Self::compare(gil)
+    }
+    #[cfg(py312)]
+    fn compare(_: &mut Gil) -> Option<Self> {
+        None
+    }
+    #[cfg(not(py312))]
+    fn compare(gil: &mut Gil) -> Option<Self> {
+        gil.settle();
+        // SAFETY: attached, so there is a thread state, which stays the same and alive while this thread is in braced.
+        // The layout of its start is checked by build.rs against the headers of this version. Nothing in between
+        // runs Python code, except a failing `Py_EnterRecursiveCall`, before which nothing is owed.
+        unsafe {
+            let thread = PyThreadState_Get();
+            let count = || (&raw const (*thread).recursion).read();
+            let before = count();
+            if Py_EnterRecursiveCall(c" in braced".as_ptr()) != 0 {
+                PyErr_Clear();
+                return None;
+            }
+            let during = count();
+            Py_LeaveRecursiveCall();
+            let step = if cfg!(py311) { -1 } else { 1 };
+            let fits = cfg!(py311) || before < Py_GetRecursionLimit();
+            (fits && during == before.wrapping_add(step) && count() == before).then_some(RecursionCounter(()))
+        }
+    }
+
+    /// Whether `Py_EnterRecursiveCall`, called right after this with nothing in between, cannot run Python code.
+    #[cfg(py312)]
+    fn far_from_limit(&self) -> bool {
+        true
+    }
+    /// Whether `Py_EnterRecursiveCall`, called right after this with nothing in between, cannot run Python code.
+    ///
+    /// Read in CPython 3.10.11 to 3.10.22 and 3.11.9 to 3.11.18, in which `Python/ceval.c`,
+    /// `Include/internal/pycore_ceval.h`, `Include/cpython/pystate.h` and `Include/pythonrun.h` are the same within
+    /// each version:
+    /// * The exported `Py_EnterRecursiveCall` is `_Py_MakeRecCheck(tstate) && _Py_CheckRecursiveCall(tstate, where)`
+    ///   with the thread state of the calling thread, the one `PyThreadState_Get` returns. It does nothing else: no
+    ///   tracing, no trashcan, no frame.
+    /// * `_Py_MakeRecCheck` is `++tstate->recursion_depth > tstate->interp->ceval.recursion_limit` on 3.10 and
+    ///   `tstate->recursion_remaining-- <= 0` on 3.11. With `USE_STACKCHECK` it also calls `_Py_CheckRecursiveCall`
+    ///   every 64 calls, for `PyOS_CheckStack`; `pythonrun.h` defines that only for 32-bit Windows built with MSVC
+    ///   (`WIN32` and `_MSC_VER` without `MS_WIN64` or `_M_ARM`), and braced is not built for that (`POINTER` in
+    ///   `layout.rs` is 8). A CPython built with `USE_STACKCHECK` defined by hand is not covered.
+    /// * Only `_Py_CheckRecursiveCall` can make an exception (a `RecursionError`, or a `MemoryError` from the stack
+    ///   check) or end the process (overflowing again while one is handled, `recursion_headroom`). Making an exception
+    ///   can start the garbage collector, whose callbacks and the finalizers it calls are Python code. If it is not
+    ///   called, no Python code runs.
+    /// * So it is not called if on 3.10 `recursion_depth + 1 <= Py_GetRecursionLimit()`, which returns
+    ///   `interp->ceval.recursion_limit`, and on 3.11 if `recursion_remaining > 0`. On 3.11 `Py_SetRecursionLimit`
+    ///   updates `recursion_remaining` of every thread.
+    ///
+    /// Both are read here, right before the call, because Python code can change the limit whenever it runs.
+    #[cfg(not(py312))]
+    fn far_from_limit(&self) -> bool {
+        // SAFETY: as in `compare`; `self` proves the layout. Neither function runs Python code.
+        unsafe {
+            let count = i64::from((&raw const (*PyThreadState_Get()).recursion).read());
+            if cfg!(py311) {
+                count > RECURSION_MARGIN
+            } else {
+                count + 1 + RECURSION_MARGIN <= i64::from(Py_GetRecursionLimit())
+            }
+        }
+    }
 }
 
 /// Checks what `layout.rs` assumes about bit fields, and the reference counts, on objects created

@@ -24,7 +24,7 @@ MACROS = {"neon.rs": "neon", "sse.rs": "sse"}       # each has one block, and a 
 NO_SETTLE = {
     "settle_all": "is the part of `settle` that takes the references",
     "give_back": "gives back a reference that is not the last one; `settle` comes before the one that may be",
-    "enter_recursive": "`settle` only before 3.12, where the failure can start the garbage collector; later it runs no Python code",
+    "enter_recursive": "`settle` only before 3.12, where the failure can start the garbage collector, and only if the counter does not show that the call cannot fail; later it runs no Python code",
     "leave_recursive": "changes a counter",
     "Once::set": "writes to a place of its own; nothing is dropped",
     "Block::finish": "cuts the output to its size when the objects have been written; borrows none of them",
@@ -370,8 +370,12 @@ def cpython_section():
     pattern = r'^    \(\s*"\w+",\s*"((?:[^"\\]|\\.)+)",\s*\w+,?\s*\),$'
     only_310 = re.search(r"^const DICT_310_CONSTANTS.*?^\];", build, re.M | re.S)[0]
     private_constants = [re.findall(pattern, text, re.M | re.S) for text in (build.replace(only_310, ""), only_310)]
+    # Shorthands that build.rs defines: what they stand for in the newer versions, where they are not 0.
+    short = {a: b[1:-1] if b[0] + b[-1] == "()" else b
+             for a, b in reversed(re.findall(r"^#define (\w+_VALUE) (.+)$", build, re.M))}
     structures, other = {}, []
     for _, c in constants:
+        c = short.get(c, c)
         if m := re.fullmatch(r"offsetof\((?:struct )?(\w+), ([\w.]+)\)", c):
             structures.setdefault(m[1], []).append(m[2])
         elif m := re.fullmatch(r"sizeof\((Py\w+)\)", c):
@@ -379,9 +383,6 @@ def cpython_section():
         else:
             other.append(c)
     real = {"LONG_DIGIT_FIELD": "ob_digit", "LONG_TAG_FIELD": "lv_tag"}
-    # Shorthands that build.rs defines: what they stand for in the newer versions, where they are not 0.
-    short = {a: b.strip("()") for a, b in reversed(re.findall(r"^#define (\w+_VALUE) (.+)$", build, re.M))}
-    other = [short.get(c, c) for c in other]
     private = set(re.findall(PRIVATE_NAME, build))
     if private != set(PRIVATE_BUILD):
         raise Problem(f"private names in build.rs: {sorted(private)}, described: {sorted(PRIVATE_BUILD)}")
