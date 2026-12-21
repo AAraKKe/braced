@@ -3,13 +3,17 @@
  * Decimal to double uses the Eisel-Lemire algorithm (D. Lemire, "Number Parsing at a
  * Gigabyte per Second", 2021; M. Eisel). The code is derived from fast_float and
  * br_four_digits from simdjson, both MIT, see THIRD-PARTY-NOTICES.md; the table is computed by
- * csrc/generate_tables.py. The rare inputs that the algorithm cannot decide go to CPython's
- * correctly rounded PyOS_string_to_double. */
+ * csrc/generate_tables.py. Only the first 19 digits of a number take part; where the others
+ * decide, br_number_slow compares exactly.
+ *
+ * Other code in the process may have set the processor to another rounding mode or to treat
+ * subnormal numbers as zero, and the result must not depend on it. So this is integer arithmetic:
+ * do not divide, compare or convert doubles here. The one exception is in br_number: on AArch64,
+ * short numbers are divided after a look at the mode. */
 #ifndef BRACED_NUMBER_H
 #define BRACED_NUMBER_H
 
 #include "reader.h"
-#include <math.h>
 
 /* Ints in [0, BR_SMALL_INTS) are preallocated and shared. */
 #define BR_SMALL_INTS 1024
@@ -27,7 +31,6 @@ void br_number_release(void); /* back to the state before br_number_init */
 PyObject *br_int_get(br_ctx *c, int64_t v);
 
 extern const uint64_t br_pow10_u64[17];
-extern const double br_pow10_f64[16];
 
 #define BR_POW5_MIN (-342)
 #define BR_POW5_MAX 308
@@ -58,15 +61,21 @@ BR_INLINE double br_make_double(uint64_t bits)
     return d;
 }
 
-/* w * 10**q correctly rounded, HUGE_VAL if it overflows, NAN when undecided. w != 0. */
-BR_INLINE double br_eisel_lemire(uint64_t w, int64_t q)
+#define BR_INF_BITS (2047ULL << 52)
+
+/* The bits of w * 10**q correctly rounded, BR_INF_BITS if it overflows. w != 0.
+ *
+ * The product is cut off after 128 bits. That the rest cannot change the result is proved by Mushtak
+ * and Lemire, "Fast Number Parsing Without Fallback", 2023, and checked for the table by
+ * test_no_product_is_undecided in tests/test_loads_numbers.py. */
+BR_INLINE uint64_t br_eisel_lemire(uint64_t w, int64_t q)
 {
     BR_CHECK(w != 0);
     if (BR_UNLIKELY(q < BR_POW5_MIN)) {
-        return 0.0; /* w < 2**64 < 10**20, so the value is far below half the least subnormal */
+        return 0; /* w < 2**64 < 10**20, so the value is far below half the least subnormal */
     }
     if (BR_UNLIKELY(q > BR_POW5_MAX)) {
-        return HUGE_VAL;
+        return BR_INF_BITS;
     }
     const int lz = __builtin_clzll(w);
     w <<= lz;
@@ -79,9 +88,6 @@ BR_INLINE double br_eisel_lemire(uint64_t w, int64_t q)
         lo += hi2;
         hi += lo < hi2;
     }
-    if (BR_UNLIKELY(lo == UINT64_MAX && (q < -27 || q > 55))) {
-        return NAN;
-    }
     const int upper = (int)(hi >> 63);
     const int shift = upper + 64 - 52 - 3;
     uint64_t m = hi >> shift; /* 53 bits plus one rounding bit */
@@ -89,12 +95,12 @@ BR_INLINE double br_eisel_lemire(uint64_t w, int64_t q)
     int64_t e = (((152170 + 65536) * q) >> 16) + 63 + upper - lz + 1023;
     if (BR_UNLIKELY(e <= 0)) { /* subnormal or zero */
         if (1 - e >= 64) {
-            return 0.0;
+            return 0;
         }
         m >>= 1 - e;
         m += m & 1;
         m >>= 1;
-        return br_make_double(m); /* m == 2**52 is the least normal, encoded correctly */
+        return m; /* m == 2**52 is the least normal, encoded correctly */
     }
     /* Exactly halfway: only possible for small |q|; round to even. */
     if (BR_UNLIKELY(lo <= 1 && q >= -4 && q <= 23 && (m & 3) == 1) && (m << shift) == hi) {
@@ -107,9 +113,9 @@ BR_INLINE double br_eisel_lemire(uint64_t w, int64_t q)
         e++;
     }
     if (BR_UNLIKELY(e >= 2047)) {
-        return HUGE_VAL;
+        return BR_INF_BITS;
     }
-    return br_make_double((m & ~(1ULL << 52)) | ((uint64_t)e << 52));
+    return (m & ~(1ULL << 52)) | ((uint64_t)e << 52);
 }
 
 /* High bit set in every byte that is not an ASCII digit. */
@@ -180,16 +186,26 @@ BR_INLINE unsigned br_digits16(const uint8_t *s, uint64_t *w)
 #endif
 }
 
+/* Whether br_number divides numbers of at most 15 digits. The algorithm below takes less time than a
+ * division on x86-64, and more on AArch64. */
+#ifdef __aarch64__
+#define BR_DIVIDE 1
+#else
+#define BR_DIVIDE 0
+#endif
+
 /* w * 10**-nf for 0 < w < 10**19, 0 < nf <= 19: the same algorithm with the cases that
- * cannot happen in this range removed (zero, subnormal, overflow, undecided). */
-BR_INLINE double br_eisel_lemire_small(uint64_t w, unsigned nf)
+ * cannot happen in this range removed (zero, subnormal, overflow). */
+BR_INLINE uint64_t br_eisel_lemire_small(uint64_t w, unsigned nf)
 {
     const int lz = __builtin_clzll(w);
     w <<= lz;
     const uint64_t *t = br_pow5[-BR_POW5_MIN - (int)nf];
     uint64_t hi;
     uint64_t lo = br_mul128(w, t[0], &hi);
-    if (BR_UNLIKELY((hi & 0x1ff) == 0x1ff)) {
+    /* Always where short numbers come here: the branch would depend on whether the quotient is exact,
+     * as for 1.5 and 2.0, which is hard to predict in them. */
+    if (!BR_DIVIDE || BR_UNLIKELY((hi & 0x1ff) == 0x1ff)) {
         uint64_t hi2;
         (void)br_mul128(w, t[1], &hi2);
         lo += hi2;
@@ -199,13 +215,27 @@ BR_INLINE double br_eisel_lemire_small(uint64_t w, unsigned nf)
     const unsigned shift = upper + 9;
     uint64_t m = hi >> shift;
     const int e = ((-217706 * (int)nf) >> 16) + 63 + 1023 + (int)upper - lz;
-    if (BR_UNLIKELY(lo <= 1) && nf <= 4 && (m & 3) == 1 && (m << shift) == hi) {
+    /* Where short numbers come here, lo <= 1 and (m & 3) == 1 in one branch, for the same reason. */
+    if ((BR_DIVIDE ? BR_UNLIKELY(lo <= 1) && (m & 3) == 1 : BR_UNLIKELY(((lo >> 1) | ((m & 3) ^ 1)) == 0)) && nf <= 4
+        && (m << shift) == hi) {
         m &= ~1ULL;
     }
-    m = (m + (m & 1)) >> 1;
+    m = (m + 1) >> 1;
     /* m has its implicit bit (or rounded up to 2**53): adding it carries into e. */
-    return br_make_double(((uint64_t)(e - 1) << 52) + m);
+    return ((uint64_t)(e - 1) << 52) + m;
 }
+
+#if BR_DIVIDE
+extern const double br_pow10_f64[16];
+
+/* Whether the processor rounds to nearest, as it does unless told otherwise. */
+BR_INLINE int br_rounds_to_nearest(void)
+{
+    uint64_t fpcr;
+    __asm__ volatile("mrs %0, fpcr" : "=r"(fpcr));
+    return (fpcr & 0xc00000) == 0; /* RMode */
+}
+#endif
 
 typedef struct {
     uint64_t w;
@@ -310,18 +340,21 @@ BR_INLINE PyObject *br_number(br_ctx *c, const uint8_t *p, const uint8_t **pp, i
         if (BR_UNLIKELY((*s | 0x20) == 'e')) {
             goto slow;
         }
-        double f;
-        if (ni + nf <= 15) { /* w < 2**53 and 10**nf are exact: one rounding (Clinger) */
-            f = (double)w / br_pow10_f64[nf];
+#if BR_DIVIDE
+        /* Both operands are exact, so there is one rounding (Clinger), and the result is not
+         * subnormal. In other modes, go on below. */
+        if (ni + nf <= 15 && BR_LIKELY(br_rounds_to_nearest())) {
+            const double quotient = (double)w / br_pow10_f64[nf];
+            *pp = s;
+            return PyFloat_FromDouble(neg ? -quotient : quotient);
         }
-        else {
-            if (BR_UNLIKELY(ni + nf > 19)) {
-                goto slow;
-            }
-            f = BR_LIKELY(w != 0) ? br_eisel_lemire_small(w, nf) : 0.0;
+#endif
+        if (BR_UNLIKELY(ni + nf > 19)) {
+            goto slow;
         }
+        const uint64_t bits = BR_LIKELY(w != 0) ? br_eisel_lemire_small(w, nf) : 0;
         *pp = s;
-        return PyFloat_FromDouble(neg ? -f : f);
+        return PyFloat_FromDouble(br_make_double(bits | (uint64_t)neg << 63));
     }
     if (BR_UNLIKELY((ch | 0x20) == 'e')) {
         goto slow;

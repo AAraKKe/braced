@@ -13,7 +13,8 @@ that braced has its own code for a method that others described. "None stated" m
 
 | Subject | Where | Origin |
 |---|---|---|
-| Decimal digits to `float` | `br_eisel_lemire`, `br_eisel_lemire_small` in [`number.h`](../csrc/loads/number.h) | derived from [fast_float](https://github.com/fastfloat/fast_float) (MIT); the algorithm is by Michael Eisel and Daniel Lemire. Cases that it cannot decide go to CPython's `PyOS_string_to_double` |
+| Decimal digits to `float` | `br_eisel_lemire`, `br_eisel_lemire_small` in [`number.h`](../csrc/loads/number.h) | derived from [fast_float](https://github.com/fastfloat/fast_float) (MIT); the algorithm is by Michael Eisel and Daniel Lemire. That it needs no other method for undecided cases was proved by Noble Mushtak and Daniel Lemire, "Fast Number Parsing Without Fallback" |
+| `float` from more than 19 digits | `compare_to_midpoint` in [`number.c`](../csrc/loads/number.c) | own code: an exact comparison of two long integers |
 | Test for four digits at once | `br_four_digits` in `number.h` | derived from [simdjson](https://github.com/simdjson/simdjson) (MIT) |
 | Eight digits at once, in `loads` | `br_nondigits`, `br_parse8` in `number.h` | none stated |
 | `float` to shortest decimal digits | [`float.rs`](../rust/braced-core/src/float.rs) and the files in `float/` | derived from [zmij](https://github.com/dtolnay/zmij) 1.0.23 (MIT), which is based on Schubfach by Raffaello Giulietti |
