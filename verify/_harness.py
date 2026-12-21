@@ -590,8 +590,10 @@ def _isoformat(v: datetime.datetime) -> str:
     return f"{v.replace(tzinfo=None).isoformat()}{sign}{minutes // 60:02}:{minutes % 60:02}"
 
 
-def expected_roundtrip_value(obj: Any, lib: LibAdapter, option: int = 0) -> tuple[bool, Any]:
-    """What ``json.loads(lib.dumps(obj, option=option))`` has to be, as ``(known, value)``."""
+def expected_roundtrip_value(obj: Any, lib: LibAdapter, option: int = 0,
+                             fragments: dict[int, Any] | None = None) -> tuple[bool, Any]:
+    """What ``json.loads(lib.dumps(obj, option=option))`` has to be, as ``(known, value)``, with the keys in the order
+    of the output. ``fragments`` has the content of each Fragment in ``obj`` by its ``id``."""
     opt_non_str = bool(option & lib.opt("OPT_NON_STR_KEYS"))
     opt_naive_utc = bool(option & lib.opt("OPT_NAIVE_UTC"))
     opt_utc_z = bool(option & lib.opt("OPT_UTC_Z"))
@@ -599,6 +601,9 @@ def expected_roundtrip_value(obj: Any, lib: LibAdapter, option: int = 0) -> tupl
     opt_pass_dt = bool(option & lib.opt("OPT_PASSTHROUGH_DATETIME"))
     opt_pass_dc = bool(option & lib.opt("OPT_PASSTHROUGH_DATACLASS"))
     opt_pass_sub = bool(option & lib.opt("OPT_PASSTHROUGH_SUBCLASS"))
+    opt_sort = bool(option & lib.opt("OPT_SORT_KEYS"))
+    opt_numpy = bool(option & lib.opt("OPT_SERIALIZE_NUMPY"))
+    np = sys.modules.get("numpy")
     frag_type = lib.Fragment
 
     def fmt_dt(v: datetime.datetime) -> str:
@@ -620,8 +625,7 @@ def expected_roundtrip_value(obj: Any, lib: LibAdapter, option: int = 0) -> tupl
         tk = type(k)
         if tk is str:
             return True, k
-        if isinstance(k, str) and not opt_pass_sub:
-            return True, str.__str__(k)
+        # Subclasses of str as well; passthrough options do not apply to keys
         if not opt_non_str:
             return False, ""
         if k is None:
@@ -630,6 +634,8 @@ def expected_roundtrip_value(obj: Any, lib: LibAdapter, option: int = 0) -> tupl
             return True, "true" if k else "false"
         if isinstance(k, enum.Enum):
             return conv_key(k.value)
+        if isinstance(k, str):
+            return True, str.__str__(k)
         if isinstance(k, int):
             return True, str(int(k))
         if tk is float:
@@ -664,7 +670,7 @@ def expected_roundtrip_value(obj: Any, lib: LibAdapter, option: int = 0) -> tupl
                 out_l.append(cv)
             return True, out_l
         if tv is dict:
-            out_d: dict[str, Any] = {}
+            pairs = []
             for k, val in v.items():
                 ok_k, ck = conv_key(k)
                 if not ok_k:
@@ -672,10 +678,32 @@ def expected_roundtrip_value(obj: Any, lib: LibAdapter, option: int = 0) -> tupl
                 ok_v, cv = conv(val, depth + 1)
                 if not ok_v:
                     return False, None
-                out_d[ck] = cv
-            return True, out_d
+                pairs.append((ck, cv))
+            if opt_sort:
+                try:
+                    # by UTF-8 bytes, and keys that are the same text keep their order
+                    pairs.sort(key=lambda p: p[0].encode("utf-8"))
+                except UnicodeEncodeError:
+                    return False, None
+            # As json.loads: the first place and the last value of a key that is there twice
+            return True, dict(pairs)
         if frag_type is not None and tv is frag_type:
-            return False, None
+            content = (fragments or {}).get(id(v))
+            if not isinstance(content, (bytes, str)):
+                return False, None
+            try:
+                return True, json.loads(content)
+            except ValueError:
+                return False, None
+        if opt_numpy and np is not None and not lib.is_stdlib:
+            # Integers, bool and float64; float32, float16 and datetime64 have texts of their own.
+            if tv is np.ndarray:
+                if (v.ndim and v.flags.c_contiguous and v.dtype.isnative
+                        and (v.dtype.kind in "biu" or v.dtype == np.float64)):
+                    return conv(v.tolist(), depth + 1)
+                return False, None
+            if isinstance(v, np.generic) and (v.dtype.kind in "biu" or v.dtype == np.float64):
+                return conv(v.item(), depth + 1)
         if not lib.is_stdlib:
             if tv is datetime.datetime and not opt_pass_dt:
                 return True, fmt_dt(v)
@@ -688,14 +716,20 @@ def expected_roundtrip_value(obj: Any, lib: LibAdapter, option: int = 0) -> tupl
             if isinstance(v, enum.Enum):
                 return conv(v.value, depth + 1)
             if dataclasses.is_dataclass(v) and not isinstance(v, type) and not opt_pass_dc:
+                # The __dict__ of the instance if it has one and the class no __slots__, else the fields; in their
+                # order, also with OPT_SORT_KEYS
+                if isinstance(getattr(v, "__dict__", None), dict) and not hasattr(type(v), "__slots__"):
+                    items = list(vars(v).items())
+                else:
+                    items = [(f.name, getattr(v, f.name)) for f in dataclasses.fields(v)]
                 out_dc: dict[str, Any] = {}
-                for f in dataclasses.fields(v):
-                    if f.name.startswith("_"):
+                for name, value in items:
+                    if name.startswith("_"):
                         continue
-                    ok_v, cv = conv(getattr(v, f.name), depth + 1)
+                    ok_v, cv = conv(value, depth + 1)
                     if not ok_v:
                         return False, None
-                    out_dc[f.name] = cv
+                    out_dc[name] = cv
                 return True, out_dc
         if not opt_pass_sub:
             if isinstance(v, str):

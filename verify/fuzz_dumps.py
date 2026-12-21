@@ -6,7 +6,10 @@ Objects:
     wrong calculation of the output's size would show in
   - random trees; strings in every width, full of escapes, with lone surrogates; integers and floats
     at the limits of their types
-  - datetime, date, time, UUID, Enum, dataclass, subclasses, Fragment
+  - datetime (also in the time zones of zoneinfo, pytz and dateutil), date, time, UUID; enums of every
+    base type; dataclasses with a __dict__, with __slots__, with both, derived and nested; subclasses;
+    Fragments at any depth; keys of every type that OPT_NON_STR_KEYS allows
+  - NumPy arrays and scalars of every supported data type, shape and layout, if NumPy is installed
   - all options that the library has, alone and combined
 
 A finding is
@@ -93,6 +96,73 @@ class _ListSub(list):
 
 class _DictSub(dict):
     pass
+
+
+class _SampleFlag(enum.Flag):
+    R = 1
+    W = 2
+    X = 4
+
+
+class _SampleIntFlag(enum.IntFlag):
+    R = 1
+    W = 2
+
+
+class _SampleFloatEnum(float, enum.Enum):
+    HALF = 0.5
+    BIG = 1e300
+
+
+class _SampleValueEnum(enum.Enum):
+    """Members whose values are of other supported types."""
+
+    DATE = datetime.date(2020, 1, 2)
+    ID = uuid.UUID(int=7)
+    PAIR = (1, "x")
+    NONE = None
+    OTHER = _SampleEnum.B
+
+
+if sys.version_info >= (3, 11):
+    class _SampleStrEnum2(enum.StrEnum):
+        K = "key"
+        E = "é"
+
+    _STR_ENUMS: list[Any] = [_SampleStrEnum.FOO, _SampleStrEnum2.K, _SampleStrEnum2.E]
+else:
+    _STR_ENUMS = [_SampleStrEnum.FOO, _SampleStrEnum.BAR]
+
+_ENUM_MEMBERS: list[Any] = [*_SampleEnum, *_SampleIntEnum, *_SampleStrEnum, *_SampleFlag, *_SampleIntFlag,
+                            _SampleFlag.R | _SampleFlag.X, _SampleIntFlag.R | _SampleIntFlag.W, *_SampleFloatEnum,
+                            *_SampleValueEnum, *_STR_ENUMS]
+
+
+@dataclasses.dataclass(frozen=True)
+class _FrozenDC:
+    a: Any
+    b: Any = 2
+
+
+@dataclasses.dataclass
+class _ChildDC(_SampleDC):
+    c: Any = None
+
+
+@dataclasses.dataclass
+class _SlotsAndDictDC:
+    """Its fields decide what is written, not its `__dict__`."""
+
+    __slots__ = ("a", "b", "__dict__")
+    a: Any
+    b: Any
+
+
+@dataclasses.dataclass
+class _OuterDC:
+    inner: Any
+    items: list[Any]
+    _skipped: int = 0
 
 
 @dataclasses.dataclass
@@ -434,20 +504,32 @@ def gen_extended_types(rng: random.Random) -> Any:
     choice = rng.choice(
         [
             "dt",
+            "dt_zones",
             "date",
             "time",
             "uuid",
             "enum",
             "dataclass",
             "slots_dc",
+            "dataclass_forms",
             "subclasses",
             "fragment",
+            "nested_fragments",
             "non_str_keys",
+            "keys_of_every_type",
             "bundle",
         ]
     )
     if choice == "dt":
         return dt
+    if choice == "dt_zones":
+        return gen_zoned_datetimes(rng)
+    if choice == "dataclass_forms":
+        return gen_dataclass_forms(rng)
+    if choice == "nested_fragments":
+        return gen_nested_fragments(rng)
+    if choice == "keys_of_every_type":
+        return gen_keys_of_every_type(rng, dt, d, t, u)
     if choice == "date":
         return d
     if choice == "time":
@@ -455,7 +537,7 @@ def gen_extended_types(rng: random.Random) -> Any:
     if choice == "uuid":
         return u
     if choice == "enum":
-        return rng.choice([_SampleEnum.A, _SampleEnum.B, _SampleEnum.C, _SampleIntEnum.X, _SampleStrEnum.BAR])
+        return rng.choice(_ENUM_MEMBERS) if rng.random() < 0.5 else rng.sample(_ENUM_MEMBERS, rng.randint(1, 8))
     if choice == "dataclass":
         return _SampleDC(a=rng.choice(INT_BOUNDARIES[:15]), b=gen_string(rng, max_len=64))
     if choice == "slots_dc":
@@ -490,6 +572,167 @@ def gen_extended_types(rng: random.Random) -> Any:
         "dc": _SampleDC(1, "x"),
         "sdc": _SampleSlotsDC(1.5, [True]),
     }
+
+
+def _third_party_zones() -> list[Any]:
+    """Time zones of pytz and dateutil, the libraries that the group `test` installs, if they are there."""
+    zones: list[Any] = []
+    try:
+        import pytz
+
+        zones += [("pytz", pytz.timezone(name)) for name in ("Europe/Madrid", "Asia/Kolkata", "America/St_Johns")]
+    except ImportError:
+        pass
+    try:
+        from dateutil import tz as dateutil_tz
+
+        zones += [("dateutil", dateutil_tz.gettz(name)) for name in ("Europe/Madrid", "Australia/Lord_Howe")]
+        zones += [("dateutil", dateutil_tz.tzutc()), ("dateutil", dateutil_tz.tzoffset(None, -9000))]
+    except ImportError:
+        pass
+    return zones
+
+
+_ZONES = _third_party_zones()
+
+
+def gen_zoned_datetimes(rng: random.Random) -> Any:
+    """Datetimes in the time zones of zoneinfo, pytz and dateutil, years from 1970 on: these zones have offsets of whole
+    minutes there."""
+    out = []
+    for _ in range(rng.randint(1, 6)):
+        naive = datetime.datetime(rng.randint(1970, 2100), rng.randint(1, 12), rng.randint(1, 28), rng.randint(0, 23),
+                                  rng.randint(0, 59), rng.randint(0, 59), rng.choice([0, rng.randint(1, 999999)]))
+        r = rng.random()
+        if _ZONES and r < 0.5:
+            kind, zone = rng.choice(_ZONES)
+            out.append(zone.localize(naive) if kind == "pytz" else naive.replace(tzinfo=zone))
+        elif r < 0.8:
+            out.append(naive.replace(tzinfo=ZoneInfo(rng.choice(["Europe/Madrid", "Asia/Kathmandu", "UTC"]))))
+        else:
+            minutes = rng.randint(-23 * 60 - 59, 23 * 60 + 59)
+            out.append(naive.replace(tzinfo=datetime.timezone(datetime.timedelta(minutes=minutes))))
+    return out if rng.random() < 0.7 else {"at": out, "first": out[0]}
+
+
+def gen_dataclass_forms(rng: random.Random) -> Any:
+    """Dataclasses with a `__dict__`, with `__slots__`, with both, frozen, derived and nested; some instances with
+    attributes that are not fields, or without one of their fields."""
+    out: list[Any] = []
+    for _ in range(rng.randint(1, 5)):
+        kind = rng.choice(["dict", "extra", "deleted", "frozen", "child", "slots", "slots_and_dict", "nested"])
+        if kind == "dict":
+            out.append(_SampleDC(rng.randint(-5, 5), gen_string(rng, max_len=16)))
+        elif kind == "extra":
+            o = _SampleDC(1, "x")
+            o.extra = gen_scalar(rng)  # type: ignore[attr-defined]
+            o._private_extra = 5  # type: ignore[attr-defined]
+            out.append(o)
+        elif kind == "deleted":
+            o = _ChildDC(1, "x", c=[1])
+            del o.b
+            out.append(o)
+        elif kind == "frozen":
+            out.append(_FrozenDC(gen_scalar(rng)))
+        elif kind == "child":
+            out.append(_ChildDC(2, "y", c={"k": _FrozenDC(None)}))
+        elif kind == "slots":
+            out.append(_SampleSlotsDC(rng.choice(FLOAT_BOUNDARIES[:10]), [None]))
+        elif kind == "slots_and_dict":
+            o = _SlotsAndDictDC(rng.choice(_ENUM_MEMBERS), "b")
+            o.not_a_field = 1  # type: ignore[attr-defined]
+            out.append(o)
+        else:
+            out.append(_OuterDC(_SampleSlotsDC(1.5, [_SampleDC(3, "z")]), [_FrozenDC(1), {"d": _SampleDC(4, "w")}]))
+    return out if rng.random() < 0.6 else {"dcs": out}
+
+
+def gen_nested_fragments(rng: random.Random) -> Any:
+    """Fragments at several depths, next to other values, as the only value of a container, and in a row."""
+    contents = [b'{"raw":1,"b":[1,2]}', '{"z":"é"}', b"[]", b"123", "null", b'"text"', b"[[1],[2,{\"a\":{}}]]"]
+
+    def node(depth: int) -> Any:
+        if depth > 3 or rng.random() < 0.4:
+            return _FragmentSpec(rng.choice(contents))
+        if rng.random() < 0.5:
+            return [node(depth + 1) for _ in range(rng.randint(1, 4))]
+        return {f"k{i}": node(depth + 1) for i in range(rng.randint(1, 4))}
+
+    return [node(0) for _ in range(rng.randint(1, 3))]
+
+
+def gen_keys_of_every_type(rng: random.Random, dt: Any, d: Any, t: Any, u: Any) -> Any:
+    """Dicts whose keys are of every type that OPT_NON_STR_KEYS allows, some of which give the same text; meant to be
+    sorted as well. Floats other than the non-finite ones get a dict of their own, as their text is not checked."""
+    pool: list[Any] = [
+        "", "a", "é", "日本", "\U0001f600", "null", "true", "1", "2020-01-02",
+        None, True, False, 0, 1, -1, 10, 2**53, (1 << 64) - 1, -(1 << 63),
+        float("nan"), float("inf"), float("-inf"),
+        dt, d, t, u, datetime.datetime(2020, 1, 2, 3, 4, 5, tzinfo=datetime.timezone.utc),
+        datetime.datetime(2020, 1, 2, tzinfo=datetime.timezone(datetime.timedelta(hours=-3, minutes=-30))),
+        _SampleIntEnum.X, _SampleStrEnum.FOO, _SampleEnum.A, _SampleEnum.B, _SampleIntFlag.W, _SampleValueEnum.DATE,
+        *_STR_ENUMS, _StrSub("sub"), _IntSub(7),
+    ]
+    if rng.random() < 0.15:
+        return {rng.choice([0.5, -0.0, 1e20, 1e-7, 0.1, 123.456]): i for i in range(rng.randint(1, 6))}
+    keys = rng.sample(pool, rng.randint(1, len(pool)))
+    return {k: rng.choice([i, [i], {"n": i}]) for i, k in enumerate(keys)}
+
+
+try:
+    import numpy as np
+except ImportError:
+    np = None
+
+# The numbers of some options in orjson, which braced has as well (tests/test_module.py). The adapter of the standard
+# library does not know them.
+NON_STR_KEYS, NUMPY_OPTION, SORT_KEYS, STRICT_INTEGER = 4, 16, 32, 64
+
+_INT_DTYPES = ["int8", "int16", "int32", "int64", "uint8", "uint16", "uint32", "uint64"]
+_DATETIME_UNITS = ["Y", "M", "W", "D", "h", "m", "s", "ms", "us", "ns"]
+
+
+def _numpy_values(rng: random.Random, dtype: str, n: int) -> Any:
+    if dtype == "bool":
+        return np.array([rng.random() < 0.5 for _ in range(n)], dtype=bool)
+    if dtype in _INT_DTYPES:
+        info = np.iinfo(dtype)
+        edges = [int(info.min), int(info.max), 0, 1, -1 if info.min < 0 else 2]
+        return np.array([rng.choice(edges) if rng.random() < 0.3 else rng.randint(int(info.min), int(info.max))
+                         for _ in range(n)], dtype=dtype)
+    if dtype.startswith("float"):
+        pool = FLOAT_BOUNDARIES + [rng.uniform(-1e6, 1e6) for _ in range(4)] + [rng.random() for _ in range(4)]
+        with np.errstate(over="ignore"):
+            return np.array([rng.choice(pool) for _ in range(n)], dtype=dtype)
+    # datetime64 in the plain units, from 1970 to 2200; tests/test_dumps_numpy.py has multiples, NaT and the limits
+    unit = dtype
+    seconds = [rng.randint(0, 7258118400) for _ in range(n)]
+    return np.array([np.datetime64(s, "s") for s in seconds]).astype(f"datetime64[{unit}]")
+
+
+def gen_numpy(rng: random.Random) -> Any:
+    """Arrays and scalars of every supported data type, of one to three dimensions, without elements, in other
+    layouts, and among other values."""
+    dtype = rng.choice(_INT_DTYPES + ["float16", "float32", "float64", "bool"] + _DATETIME_UNITS)
+    kind = rng.choice(["1d", "2d", "3d", "empty", "scalars", "layouts", "among_others"])
+    if kind == "1d":
+        return _numpy_values(rng, dtype, rng.randint(1, 300))
+    if kind == "2d":
+        a, b = rng.randint(1, 20), rng.randint(1, 20)
+        return _numpy_values(rng, dtype, a * b).reshape(a, b)
+    if kind == "3d":
+        a, b, c = rng.randint(1, 5), rng.randint(1, 5), rng.randint(1, 5)
+        return _numpy_values(rng, dtype, a * b * c).reshape(a, b, c)
+    if kind == "empty":
+        return _numpy_values(rng, dtype, 0).reshape(rng.choice([(0,), (3, 0), (0, 3), (2, 0, 4), (2, 3, 0)]))
+    if kind == "scalars":
+        return [x for x in _numpy_values(rng, dtype, rng.randint(1, 12))]
+    if kind == "layouts":
+        a = _numpy_values(rng, dtype, 24).reshape(4, 6)
+        # Only the first is C contiguous; the others go to `default`, an error here
+        return rng.choice([a[1:3], a.T, a[:, ::2], a[::-1], np.asfortranarray(a)])
+    return {"array": _numpy_values(rng, dtype, rng.randint(1, 8)), "list": [1, "x", None],
+            "nested": [_numpy_values(rng, dtype, 2), {"s": _numpy_values(rng, dtype, 1)[0]}]}
 
 
 def gen_numeric_and_str_edges(rng: random.Random) -> Any:
@@ -527,20 +770,24 @@ def pick_option_mask(rng: random.Random, opt_values: Sequence[int], prefer_compa
     return mask
 
 
-def materialize_fragments(obj: Any, frag_cls: Any, family: str = "") -> Any:
-    """Put Fragments of the library in the place of each _FragmentSpec."""
+def materialize_fragments(obj: Any, frag_cls: Any, family: str = "", contents: dict[int, Any] | None = None) -> Any:
+    """Put Fragments of the library in the place of each _FragmentSpec. `contents` gets the content of each by `id`,
+    since orjson's Fragment does not show it."""
     if family and family != "extended_types":
         return obj
     if isinstance(obj, _FragmentSpec):
         if frag_cls is None:
             return obj  # json raises TypeError
-        return frag_cls(obj.content)
+        fragment = frag_cls(obj.content)
+        if contents is not None:
+            contents[id(fragment)] = obj.content
+        return fragment
     if type(obj) is list:
-        return [materialize_fragments(x, frag_cls) for x in obj]
+        return [materialize_fragments(x, frag_cls, "", contents) for x in obj]
     if type(obj) is tuple:
-        return tuple(materialize_fragments(x, frag_cls) for x in obj)
+        return tuple(materialize_fragments(x, frag_cls, "", contents) for x in obj)
     if type(obj) is dict:
-        return {k: materialize_fragments(v, frag_cls) for k, v in obj.items()}
+        return {k: materialize_fragments(v, frag_cls, "", contents) for k, v in obj.items()}
     return obj
 
 
@@ -567,10 +814,25 @@ def generate_case(
         family = "numeric_str_edges"
         obj = gen_numeric_and_str_edges(rng)
         opt = pick_option_mask(rng, opt_values)
+    elif bucket == 18 and np is not None:
+        family = "numpy"
+        obj = gen_numpy(rng)
+        opt = pick_option_mask(rng, opt_values)
+        # Without the option they all go to `default`. braced limits NumPy integers with OPT_STRICT_INTEGER
+        # and orjson does not, as docs/compatibility.md says.
+        if rng.random() < 0.9 and NUMPY_OPTION in opt_values:
+            opt |= NUMPY_OPTION
+        if STRICT_INTEGER in opt_values:
+            opt &= ~STRICT_INTEGER
     elif bucket in (16, 17, 18):
         family = "extended_types"
         obj = gen_extended_types(rng)
         opt = pick_option_mask(rng, opt_values)
+        if type(obj) is dict and any(type(k) is not str for k in obj) and NON_STR_KEYS in opt_values:
+            if rng.random() < 0.8:
+                opt |= NON_STR_KEYS
+            if rng.random() < 0.5:
+                opt |= SORT_KEYS
     else:
         family = "wide_container"
         obj = gen_wide_container(rng)
@@ -584,9 +846,25 @@ def generate_case(
 
 
 def _has_time(obj: Any) -> bool:
-    if isinstance(obj, dict):
-        return any(_has_time(v) for v in obj.values())
+    """Whether there is a `datetime.time` in `obj`, also as a key."""
+    if type(obj) is dict:
+        return any(_has_time(k) or _has_time(v) for k, v in obj.items())
+    if type(obj) in (list, tuple):
+        return any(_has_time(v) for v in obj)
     return type(obj) is datetime.time
+
+
+def _has_repeated_keys(out: bytes) -> bool:
+    """Whether an object in the output has a key twice."""
+    repeated = False
+
+    def pairs_hook(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        nonlocal repeated
+        repeated = repeated or len({k for k, _ in pairs}) != len(pairs)
+        return dict(pairs)
+
+    json.loads(out, object_pairs_hook=pairs_hook)
+    return repeated
 
 
 def _too_deep(obj: Any) -> bool:
@@ -600,7 +878,8 @@ def _too_deep(obj: Any) -> bool:
     return True
 
 
-def check_output(w: Worker, family: str, obj: Any, opt: int, out: Any) -> tuple[str, str] | None:
+def check_output(w: Worker, family: str, obj: Any, opt: int, out: Any,
+                 fragments: dict[int, Any] | None = None) -> tuple[str, str] | None:
     """(reason, detail) if the output is wrong on its own."""
     if type(out) is not bytes:
         return "no_bytes", f"a {type(out).__name__}"
@@ -615,9 +894,9 @@ def check_output(w: Worker, family: str, obj: Any, opt: int, out: Any) -> tuple[
         parsed = json.loads(out.decode("utf-8"))
     except Exception as exc:
         return "invalid_json", f"{type(exc).__name__}: {exc}; output {out[:200]!r}"
-    known, expected = expected_roundtrip_value(obj, w.lib, opt)
+    known, expected = expected_roundtrip_value(obj, w.lib, opt, fragments=fragments)
     if known:
-        ok, diff = values_equal_exact(parsed, expected)
+        ok, diff = values_equal_exact(parsed, expected, check_dict_order=True)
         if not ok:
             return "other_value", f"{diff}; output {out[:200]!r}"
     return None
@@ -627,7 +906,8 @@ def work(w: Worker) -> None:
     opt_values = tuple(w.lib.options.values())
     for cid in w.cases():
         family, raw_obj, opt = generate_case(w.seed, cid, opt_values)
-        obj = materialize_fragments(raw_obj, w.lib.Fragment, family)
+        fragments: dict[int, Any] = {}
+        obj = materialize_fragments(raw_obj, w.lib.Fragment, family, fragments)
         w.mark(f"{family}:lib")
         out = b""
         error: Exception | None = None
@@ -637,7 +917,7 @@ def work(w: Worker) -> None:
             error = exc
         else:
             w.accepted += 1
-            wrong = check_output(w, family, obj, opt, out)
+            wrong = check_output(w, family, obj, opt, out, fragments)
             if wrong:
                 w.report(family, *wrong)
                 continue
@@ -651,6 +931,9 @@ def work(w: Worker) -> None:
             continue
         names = [name for name, bit in w.lib.options.items() if opt & bit]
         if any(name not in w.ref.options for name in names):
+            continue
+        # The order of sorted keys that are the same text is defined by braced only (docs/compatibility.md).
+        if error is None and "OPT_SORT_KEYS" in names and _has_repeated_keys(out):
             continue
         ref_obj = materialize_fragments(raw_obj, w.ref.Fragment, family)
         ref_opt = sum(w.ref.options[name] for name in names)
