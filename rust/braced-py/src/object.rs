@@ -30,6 +30,7 @@ use crate::layout::*;
 use crate::sys::*;
 use core::cell::{Cell, UnsafeCell};
 use core::ffi::{CStr, c_ulong};
+use core::fmt;
 use core::marker::PhantomData;
 use core::mem::ManuallyDrop;
 use core::num::NonZeroU32;
@@ -412,12 +413,24 @@ impl<'q> Ref<'q, Any> {
         }
     }
 
-    #[cold]
-    pub fn type_name(self) -> String {
+    pub fn type_name(self) -> TypeName<'q> {
         // SAFETY: R1, R3; `tp_name` is a NUL-terminated string that lives as long as the type,
         // which the object keeps alive.
-        let name = unsafe { CStr::from_ptr((*self.ty()).name) };
-        name.to_string_lossy().into_owned()
+        TypeName(unsafe { CStr::from_ptr((*self.ty()).name) })
+    }
+}
+
+/// The name of a type, to be written into a message.
+pub struct TypeName<'q>(&'q CStr);
+impl fmt::Display for TypeName<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        for part in self.0.to_bytes().utf8_chunks() {
+            f.write_str(part.valid())?;
+            if !part.invalid().is_empty() {
+                f.write_str("\u{fffd}")?;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -507,23 +520,28 @@ impl<'q> Ref<'q, host::Str> {
         }
     }
 
-    /// Any string, by its storage kind.
+    /// Any string, by its storage kind. `None`: out of memory.
     #[inline(always)]
-    pub fn text(self) -> Text<'q> {
+    pub fn text(self) -> Option<Text<'q>> {
         #[cfg(not(py312))]
         if self.header().0 & STATE_READY == 0 {
             // A string made by the old wchar_t API and not looked at since.
             // SAFETY: R1. This only fills in the fields that are read below; it runs no Python
-            // code. It can fail for lack of memory, see the assertion.
-            unsafe { PyUnicode_GetLength(self.0.as_ptr()) };
-            assert!(self.header().0 & STATE_READY != 0, "out of memory");
+            // code, and neither does giving up the exception.
+            unsafe {
+                if PyUnicode_GetLength(self.0.as_ptr()) < 0 {
+                    PyErr_Clear();
+                    return None;
+                }
+            }
+            assert!(self.header().0 & STATE_READY != 0);
         }
         let p = self.cast::<Unicode>();
         let (state, len) = self.header();
         let compact = state & STATE_COMPACT != 0;
         if compact && state & STATE_ASCII != 0 {
             // SAFETY: R1, R3: a compact ASCII string has `length` immutable bytes after the header.
-            return Text::Utf8(unsafe { slice::from_raw_parts(self.cast::<AsciiHeader>().add(1).cast(), len) });
+            return Some(Text::Utf8(unsafe { slice::from_raw_parts(self.cast::<AsciiHeader>().add(1).cast(), len) }));
         }
         // SAFETY: R1, R3: `utf8`, when set, points to `utf8_length` bytes that the string owns;
         // once set it is never replaced or freed before the string. The characters, `length` units
@@ -531,17 +549,17 @@ impl<'q> Ref<'q, host::Str> {
         // string is compact, otherwise at `data`.
         unsafe {
             if !(*p).utf8.is_null() {
-                return Text::Utf8(slice::from_raw_parts((*p).utf8, (*p).utf8_length as usize));
+                return Some(Text::Utf8(slice::from_raw_parts((*p).utf8, (*p).utf8_length as usize)));
             }
             let data = if compact { p.add(1).cast() } else { (*self.cast::<Legacy>()).data };
             assert!(!data.is_null());
-            match state >> STATE_KIND_SHIFT & STATE_KIND_MASK {
+            Some(match state >> STATE_KIND_SHIFT & STATE_KIND_MASK {
                 1 if state & STATE_ASCII != 0 => Text::Utf8(slice::from_raw_parts(data, len)),
                 1 => Text::Ucs1(slice::from_raw_parts(data, len)),
                 2 => Text::Ucs2(slice::from_raw_parts(data.cast(), len)),
                 4 => Text::Ucs4(slice::from_raw_parts(data.cast(), len)),
                 _ => unreachable!(),
-            }
+            })
         }
     }
 }
@@ -889,10 +907,11 @@ impl<'a> Args<'a> {
 impl Gil {
     /// # Safety
     /// The thread is attached, and until it returns to Python no Python code runs except through
-    /// the result. `owed` outlives the result; it may be shared with other `Gil`s of this thread.
+    /// the result. `owed` outlives the result; it may be shared with other `Gil`s, of other threads, too.
     #[inline(always)]
     pub unsafe fn assume(owed: &Owed) -> Self {
-        // Sharing is fine because whatever leads to another `Gil` empties the list first.
+        // Sharing is fine because whatever leads to another `Gil`, or lets another thread run, empties
+        // the list first.
         Gil { owed: NonNull::from(owed), owing: Cell::new(0) }
     }
 
@@ -989,42 +1008,45 @@ impl Gil {
     }
 
     /// Where the instances of `ty` have the attribute `name`. `None` if it is anything but a name in `__slots__` of
-    /// `ty` itself. Never leaves an exception.
-    pub fn member(&mut self, ty: Owned<Any>, name: &Owned<Any>) -> Option<Member> {
-        let descr = self.get_attr(&ty, name);
-        if descr.is_none() {
-            self.clear_error();
-        }
-        let found = descr.as_ref().and_then(|d| ty.borrow(self).member(d.borrow(self)));
-        if let Some(d) = descr {
-            self.discard(d);
-        }
-        match found {
+    /// `ty` itself.
+    pub fn member(&mut self, ty: Owned<Any>, name: &Owned<Any>) -> Result<Option<Member>, NoMemory> {
+        let Some(descr) = self.get_attr(&ty, name) else {
+            let failed = self.forgive();
+            self.discard(ty);
+            return failed.map(|()| None);
+        };
+        let found = ty.borrow(self).member(descr.borrow(self));
+        self.discard(descr);
+        Ok(match found {
             Some((version, offset)) => Some(Member { ty, version, offset }),
             None => {
                 self.discard(ty);
                 None
             }
-        }
+        })
     }
 
-    /// Never leaves an exception.
-    pub fn has_attr(&mut self, o: &Owned<Any>, name: &Owned<Any>) -> bool {
+    /// An exception other than `MemoryError` means no.
+    pub fn has_attr(&mut self, o: &Owned<Any>, name: &Owned<Any>) -> Result<bool, NoMemory> {
         let at = self.settle();
         // SAFETY: as above.
-        unsafe { PyObject_HasAttr(o.ptr(&at), name.ptr(&at)) == 1 }
+        let r = unsafe { has_attr(o.ptr(&at), name.ptr(&at)) };
+        if r < 0 {
+            self.forgive()?;
+        }
+        Ok(r == 1)
     }
 
-    /// Whether the dict has this key. Never leaves an exception.
-    pub fn contains(&mut self, dict: &Owned<host::Dict>, key: &Owned<Any>) -> bool {
+    /// Whether the dict has this key. An exception other than `MemoryError` means no.
+    pub fn contains(&mut self, dict: &Owned<host::Dict>, key: &Owned<Any>) -> Result<bool, NoMemory> {
         let at = self.settle();
         // SAFETY: as above. This may call `__eq__` of keys in the dict, which is why the dict has
         // to be owned.
         let r = unsafe { PyDict_Contains(dict.ptr(&at), key.ptr(&at)) };
         if r < 0 {
-            self.clear_error();
+            self.forgive()?;
         }
-        r == 1
+        Ok(r == 1)
     }
 
     pub fn import(&mut self, name: &CStr) -> Option<Owned<Any>> {
@@ -1033,23 +1055,25 @@ impl Gil {
         unsafe { Owned::new(PyImport_ImportModule(name.as_ptr())) }
     }
 
-    /// The module if it has been imported already. Never leaves an exception.
-    pub fn imported(&mut self, name: &Owned<Any>) -> Option<Owned<Any>> {
+    /// The module if it has been imported already.
+    pub fn imported(&mut self, name: &Owned<Any>) -> Result<Option<Owned<Any>>, NoMemory> {
         let at = self.settle();
         // SAFETY: R2.
         let m = unsafe { Owned::new(PyImport_GetModule(name.ptr(&at))) };
         if m.is_none() {
-            self.clear_error();
+            self.forgive()?;
         }
-        m
+        Ok(m)
     }
 
-    pub fn datetime_types(&mut self) -> Option<DateTimeTypes> {
-        self.settle();
-        // SAFETY: attached. The capsule holds a `PyDateTime_CAPI` that lives forever, whose first
-        // members are references to these objects (R3).
+    /// From the capsule that `datetime` has for C code. `PyCapsule_Import` would get it, too, but makes
+    /// an `ImportError` of whatever goes wrong. `None`: a Python exception is set.
+    pub fn datetime_types(&mut self, capsule: &Owned<Any>) -> Option<DateTimeTypes> {
+        let at = self.settle();
+        // SAFETY: R2. The name says that a capsule holds a `PyDateTime_CAPI`, whose first members are
+        // references to these objects (R3). The capsule is alive until they have been copied.
         unsafe {
-            let api = PyCapsule_Import(c"datetime.datetime_CAPI".as_ptr(), 0).cast::<DateTimeApi>();
+            let api = PyCapsule_GetPointer(capsule.ptr(&at), c"datetime.datetime_CAPI".as_ptr()).cast::<DateTimeApi>();
             let own = |p| Ref::<Any>::new(p).map(Ref::to_owned);
             let DateTimeApi { date, datetime, time, delta, utc, .. } = *api.as_ref()?;
             Some(DateTimeTypes {
@@ -1148,6 +1172,20 @@ impl Gil {
         self.settle();
         // SAFETY: attached.
         unsafe { PyErr_Clear() }
+    }
+
+    /// Whether there is a current exception and it is a `MemoryError`.
+    pub fn no_memory(&self) -> bool {
+        // SAFETY: attached. Neither runs Python code.
+        unsafe { !PyErr_Occurred().is_null() && PyErr_ExceptionMatches(PyExc_MemoryError) != 0 }
+    }
+
+    /// Clears the current exception, if any, after which it counts as an answer. A `MemoryError` is
+    /// none and becomes the result.
+    pub fn forgive(&mut self) -> Result<(), NoMemory> {
+        let no_memory = self.no_memory();
+        self.clear_error();
+        if no_memory { Err(NoMemory) } else { Ok(()) }
     }
 
     /// Takes the current exception, if any, so that cleaning up can run Python code.
@@ -1275,6 +1313,10 @@ impl DerefMut for Block {
     }
 }
 
+/// Memory ran out. No exception is set.
+#[derive(Debug)]
+pub struct NoMemory;
+
 pub enum Exc<'a> {
     Encode(&'a Owned<Any>),
     Runtime,
@@ -1310,10 +1352,11 @@ pub fn self_check(gil: &mut Gil) -> Result<(), &'static str> {
         let ok = match o.borrow(gil).value() {
             Value::Ascii(s) => kind == 0 && s.bytes() == text.as_bytes(),
             Value::Str(s) => match s.text() {
-                Text::Ucs1(s) => kind == 1 && matches!(*s, [a, b'x'] if a as u32 == first),
-                Text::Ucs2(s) => kind == 2 && matches!(*s, [a, 0x78] if a as u32 == first),
-                Text::Ucs4(s) => kind == 4 && *s == [first, 0x78],
-                Text::Utf8(s) => kind != 0 && s == text.as_bytes(), // static single characters
+                Some(Text::Ucs1(s)) => kind == 1 && matches!(*s, [a, b'x'] if a as u32 == first),
+                Some(Text::Ucs2(s)) => kind == 2 && matches!(*s, [a, 0x78] if a as u32 == first),
+                Some(Text::Ucs4(s)) => kind == 4 && *s == [first, 0x78],
+                Some(Text::Utf8(s)) => kind != 0 && s == text.as_bytes(), // static single characters
+                None => false,
             },
             _ => false,
         };

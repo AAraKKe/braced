@@ -54,7 +54,7 @@ Run the commands of this page in Git Bash. The environment is activated with `. 
 `PY=python`.
 
 The sanitizer build, Miri and Valgrind are for Linux and macOS. The tests of stacks, memory and failing allocations run on
-Windows as well.
+Windows as well, except for those that make `malloc` itself fail.
 
 ## Test
 

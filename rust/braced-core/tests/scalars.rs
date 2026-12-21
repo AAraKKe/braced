@@ -1,5 +1,5 @@
 //! Numbers and strings against the standard library.
-use braced_core::Storage;
+use braced_core::{Storage, scratch};
 use braced_core::testing::*;
 
 const N: u64 = if cfg!(miri) { 9 } else { 2_000_000 };
@@ -247,7 +247,7 @@ fn strings() {
                 (0..n).map(|_| alphabet[(r.next() % dirty) as usize]).collect()
             })
             .collect();
-        let mut st = Storage::new(None, Heap, 0);
+        let mut st = Storage::new(scratch().unwrap(), Heap, 0);
         let (mut out, mut free) = st.start();
         for s in &strs {
             free = w_str(&mut out, free, s.as_bytes(), b',').ok().unwrap();

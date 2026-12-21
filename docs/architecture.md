@@ -110,9 +110,15 @@ collector handles that order faster.) On an error all references are released in
 
 ### Numbers and strings
 
-Floats use the Eisel-Lemire algorithm, with code derived from fast_float; the cases it cannot decide go to CPython's own conversion. Integers
-outside the range of 64 bits become the nearest float. Integers from 0 to 999 that follow one another in a list are
+Floats use the Eisel-Lemire algorithm, with code derived from fast_float. It takes the first 19 digits; where
+later ones decide, the number is compared exactly with the midpoint of two neighbouring floats. Integers outside
+the range of 64 bits become the nearest float. Integers from 0 to 999 that follow one another in a list are
 read by a small loop of their own; if a document turns out to have only short rows of them, the parser stops trying.
+
+Other code in the process may have set the processor to another rounding mode, or to treat subnormal numbers as zero. The results of
+`loads` and `dumps` do not depend on that: they come from integer arithmetic, or from operations that give the right result in every
+mode. The one exception is a division for short numbers on Arm, which is used only if the processor rounds to nearest.
+
 Strings must be valid UTF-8, and lone surrogate escapes are rejected.
 
 ### Caches
@@ -208,7 +214,7 @@ flowchart TD
 ### The path of a call
 
 1. CPython calls `py_dumps` ([`lib.rs`](../rust/braced-py/src/lib.rs)), which catches panics.
-2. `dumps` ([`dumps.rs`](../rust/braced-py/src/dumps.rs)) reads the arguments and takes the buffer of the thread.
+2. `dumps` ([`dumps.rs`](../rust/braced-py/src/dumps.rs)) reads the arguments and takes the buffer that is kept between calls.
 3. `braced_core::dumps` ([`write.rs`](../rust/braced-core/src/write.rs)) walks the objects. Strings, numbers, dates and NumPy
    arrays have files of their own next to it.
 4. Whenever it needs something from an object, it asks the `Host`, which `braced-py` implements in
@@ -248,8 +254,15 @@ is written up to its original length. A dict whose size changed raises `RuntimeE
 `braced-core` writes through safe slices ([`out.rs`](../rust/braced-core/src/out.rs)). Each token, for example
 a number with the comma before it, asks for a fixed-size array at the start of the free part of the buffer. If
 there is not enough room, the buffer grows first. No code relies on space that was reserved earlier for
-several elements, and there is no unchecked store. Short results are collected in a buffer that the thread
-keeps; longer ones go into growing `bytes` blocks.
+several elements, and there is no unchecked store. Short results are collected in a buffer that is kept
+between calls; longer ones go into growing `bytes` blocks.
+
+### Running out of memory
+
+Rust's `Box::new`, `format!` and the like end the process if an allocation fails, so `dumps` does not use them. It
+reserves memory with functions that report a failure, which becomes `MemoryError`. Thread-local variables have the same
+problem in the C library and Rust. What is kept between calls belongs to the module instead and is protected by the GIL, and
+the end of each thread's stack is kept in a slot from `pthread_key_create`.
 
 ### Owed references
 
@@ -320,8 +333,8 @@ becomes `SystemError`.
   references to their strings and integers, and a lookup returns a new reference, so replacing an entry cannot end the life
   of something that is in use.
 - `dumps` borrows the objects of the caller as long as no Python code can run, and owns or
-  [owes](#owed-references) references otherwise. The buffer of a thread is taken by a call and put back at its end; a nested call
-  from a callback finds none and allocates its own.
+  [owes](#owed-references) references otherwise. The module keeps one output buffer. A call takes it and puts it back at its
+  end; another call that starts in the meantime, from a callback or on another thread, finds none and allocates its own.
 - After a Rust panic, the references that the call held are not given back. The objects stay in memory.
 
 **Threads.** Neither function releases the GIL, so a long document blocks other threads while it is processed. They can run

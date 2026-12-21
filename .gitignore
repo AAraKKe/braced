@@ -12,12 +12,12 @@ __pycache__/
 .pytest_cache/
 
 # Downloaded by tools/fetch_test_data.py
-reference/
-bench/data/
+reference
+bench/data
 
 # Local environments, tools and notes
-.venv*/
-.rust/
+.venv*
+.rust
 bench/results/
 scratch/
 .DS_Store
