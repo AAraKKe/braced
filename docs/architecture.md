@@ -142,7 +142,8 @@ last time, including its closing quote, and skips the general path if the bytes 
 has a known sequence, its dict can be built from a prepared key table. Documents without repeated structure
 switch this off for themselves, and integers that do not repeat do the same for their cache. See [`shape.h`](../csrc/loads/shape.h).
 
-The caches live as long as the interpreter, and so do the keys and short strings in them.
+The caches live as long as the interpreter, and so do the keys and short strings in them. The same holds for the stack
+of finished values, up to 1 MiB: allocating it for each call can cost as much as the parsing.
 
 ### Fast objects
 
@@ -333,6 +334,9 @@ becomes `SystemError`.
 - The parser of `loads` owns a reference to every finished value on its stack until it moves into a container. The caches own
   references to their strings and integers, and a lookup returns a new reference, so replacing an entry cannot end the life
   of something that is in use.
+- The memory of that stack grows with the longest list. When a call ends, one block of at most 1 MiB is kept for the next one;
+  it owns no objects then. A call takes the block for itself, so one that starts inside of another one, from a finalizer, finds
+  none and allocates its own ([`stack.c`](../csrc/loads/stack.c)). The module frees it when the interpreter ends.
 - `dumps` borrows the objects of the caller as long as no Python code can run, and owns or
   [owes](#owed-references) references otherwise. The module keeps one output buffer. A call takes it and puts it back at its
   end; another call that starts in the meantime, from a callback or on another thread, finds none and allocates its own.

@@ -134,6 +134,7 @@ The limits that keep hostile input from using up the stack or the memory:
 | Text for NumPy arrays without elements | 64 MiB | `MAX_EMPTY` in [`array.rs`](../rust/braced-core/src/array.rs) | `JSONEncodeError` |
 | Dimensions of a NumPy array | 64, as in NumPy itself | `MAX_DIMENSIONS` in [`host.rs`](../rust/braced-core/src/host.rs) | treated as an array of an unsupported type |
 | Caches of `loads` | a fixed number of entries of limited size, together less than 4 MiB | `cache.h`, [`shape.h`](../csrc/loads/shape.h), [`number.h`](../csrc/loads/number.h) | a new key, string or integer replaces an old one; the shapes are all dropped before the next document |
+| Memory that `loads` keeps for the values of the next call | 1 MiB | `SPARE_MAX` in [`stack.c`](../csrc/loads/stack.c) | a larger block is freed at the end of the call |
 
 Everything else grows in proportion to the input or the output. There is no limit for the length of a document, a string or a
 number.
