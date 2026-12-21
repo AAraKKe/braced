@@ -55,10 +55,12 @@ def test_layout_of_this_build(path):
 def elf(loads, relro=None, machine=62, now=True, sections=(), eh_frame=None, stack=6, dynamic=()):
     """A 64-bit ELF file with program headers and sections: loads are (flags, offset, address, size, alignment),
     sections (flags, offset, size). eh_frame is (whether the program header is there, size of the section), for
-    .eh_frame or, on 32-bit Arm, .ARM.exidx. stack: the flags of PT_GNU_STACK. dynamic: more (tag, value)."""
+    .eh_frame or, on 32-bit Arm, .ARM.exidx. stack: the flags of PT_GNU_STACK. dynamic: more (tag, value).
+    relro is (address, size in memory); as in a module linked by lld, its offset in the file is another, and its
+    size in the file is smaller, so that only the address and the size in memory give its end."""
     headers = [(1, flags, offset, address, address, size, size, align) for flags, offset, address, size, align in loads]
     if relro:
-        headers.append((0x6474E552, 4, relro[0], relro[0], relro[0], relro[1], relro[1], 1))
+        headers.append((0x6474E552, 4, relro[0] - 0x1000, relro[0], relro[0], relro[1] - 0x100, relro[1], 1))
     if stack is not None:
         headers.append((0x6474E551, stack, 0, 0, 0, 0, 0, 16))
     sections = [(0, flags, offset, size) for flags, offset, size in sections]
@@ -123,8 +125,9 @@ def test_layout_rules(change, problem):
 def elf32(machine, align, relro_end, big=False):
     """A 32-bit ELF file: headers, code at 0x10000, data with RELRO from 0x20000 to `relro_end`, a stack that
     is not executable, `-z now`, and `.ARM.exidx` or `.eh_frame` with its program header. The dynamic section
-    has another address than offset, as in a real module, and the bytes after it in the file are an entry that
-    is not part of it: a reader that took one for the other would see lazy binding or relocations in the code."""
+    has another address than offset, as in a real module, so that a reader that took the address for the offset
+    would fail; and the bytes after it in the file are an entry that is not part of it, which a reader that took
+    the size in memory for the size in the file would see as relocations in the code."""
     o = ">" if big else "<"
     table = ".ARM.exidx" if machine == 40 else ".eh_frame"
     names = b"\0" + table.encode() + b"\0.shstrtab\0"
@@ -136,12 +139,11 @@ def elf32(machine, align, relro_end, big=False):
     beyond = struct.pack(o + "iI", 22, 0)                                             # DT_TEXTREL
     at = 52 + 32 * (len(headers) + 1)
     headers.append((2, at, at + 0x20000, 0, len(dynamic), len(dynamic) + len(beyond), 6, 4))
-    names = beyond + names
-    shoff = at + len(dynamic) + len(names)
-    sections = [(1 + len(beyond), 1, 2, 0x800, 0x80), (len(table) + 2 + len(beyond), 3, 0, at + len(dynamic), len(names))]
+    shoff = at + len(dynamic) + len(beyond) + len(names)
+    sections = [(1, 1, 2, 0x800, 0x80), (len(table) + 2, 3, 0, at + len(dynamic) + len(beyond), len(names))]
     head = b"\x7fELF\x01" + (b"\x02" if big else b"\x01") + b"\x01" + bytes(9) + struct.pack(
         o + "HHIIIIIHHHHHH", 3, machine, 1, 0, 52, shoff, 0, 52, 32, len(headers), 40, len(sections), 1)
-    body = b"".join(struct.pack(o + "8I", *h) for h in headers) + dynamic + names
+    body = b"".join(struct.pack(o + "8I", *h) for h in headers) + dynamic + beyond + names
     table = b"".join(struct.pack(o + "10I", name, kind, flags, 0, offset, size, 0, 0, 1, 0)
                      for name, kind, flags, offset, size in sections)
     return head + body + table
@@ -240,8 +242,9 @@ def test_budget(tmp_path):
     assert size_report.check_budget(rows, new) == []
     limit = new["limits"]["manylinux-x86_64"]["cp315"][1]
     assert limit % 1000 == 0 and installed + current["margin"]["installed"] <= limit < installed + current["margin"]["installed"] + 1000
+    for plat in ("manylinux-aarch64", "musllinux-aarch64"):                         # one page of 64 KiB more
+        assert size_report.margin(current, plat, "installed") >= 65536 + current["margin"]["installed"]
     wide = current["platform_margin"]["musllinux-aarch64"]["installed"]
-    assert wide > 65536 + current["margin"]["installed"] // 2
     arm = rows[2]["ours"]
     compressed, limit = new["limits"]["musllinux-aarch64"]["cp313"]
     assert arm["installed"] + wide <= limit < arm["installed"] + wide + 1000       # the margin of the platform
@@ -252,6 +255,11 @@ def test_budget(tmp_path):
     ({"platform_margin": {"manylinux-aarch64": 90000}}, "manylinux-aarch64"),
     ({"platform_margin": {"manylinux-aarch64": {"installed": True}}}, "installed"),
     ({"platform_margin": {"manylinux-aarch64": {"installed": 9.5}}}, "installed"),
+    ({"platform_margin": {"manylinux-aarch64": {"installed": -1}}}, "installed"),
+    ({"margin": {"compressed": 4000}}, "margin"),
+    ({"margin": {"compressed": 4000, "installed": 24000.5}}, "margin"),
+    ({"margin": {"compressed": -1, "installed": 24000}}, "margin"),
+    ({"margin": 4000}, "margin"),
     ({"platform_margin": {"manylinux-aarch64": {"instaled": 90000}}}, "instaled"),
     ({"platform_margin": {"manylinux-arch64": {"installed": 90000}}}, "manylinux-arch64"),
     ({"platform_margin": 90000}, "platform_margin"),

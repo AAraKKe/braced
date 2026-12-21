@@ -141,6 +141,10 @@ PLATFORM = re.compile(r"(many|musl)linux-(x86_64|aarch64|i686|armv7l|ppc64le|s39
 
 def margin(budget, plat, kind):
     """The margin for `kind` of a wheel for `plat`: that of the platform, if the budget gives one, or the general one."""
+    general = budget.get("margin")
+    kinds = ("compressed", "installed")
+    if not isinstance(general, dict) or any(type(general.get(k)) is not int or general[k] < 0 for k in kinds):
+        raise SystemExit(f"margin = {general!r} needs whole numbers for compressed and installed")
     special = budget.get("platform_margin", {})
     if not isinstance(special, dict):
         raise SystemExit("platform_margin is not a table")
@@ -153,7 +157,7 @@ def margin(budget, plat, kind):
             if k not in ("compressed", "installed") or type(value) is not int or value < 0:
                 raise SystemExit(f"platform_margin: {name}.{k} = {value!r} is not a margin")
     value = special.get(plat, {}).get(kind)
-    return budget["margin"][kind] if value is None else value
+    return general[kind] if value is None else value
 
 
 def write_budget(rows, budget, text, path):
