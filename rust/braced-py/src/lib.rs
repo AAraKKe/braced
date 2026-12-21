@@ -34,6 +34,12 @@ use sys::Ptr;
 /// call of `dumps` is running when the interpreter ends.
 static KNOWN: AtomicPtr<Known> = AtomicPtr::new(null_mut());
 
+/// `braced.dumps`.
+///
+/// # Safety
+/// To be called by CPython as [`METHODS`] says: the thread is attached, and the arguments are those of a function with
+/// `METH_FASTCALL | METH_KEYWORDS`. If this happens during another call of it, from Python code that `dumps` runs, the
+/// `Gil` of that call waits, as [`Gil::assume`] asks for.
 unsafe extern "C" fn py_dumps(_: Ptr, args: *const Ptr, nargs: isize, kwnames: Ptr) -> Ptr {
     // A panic means that a bounds check or an assertion caught a bug in this crate. References
     // held at that point are leaked, which is safe.

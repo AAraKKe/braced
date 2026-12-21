@@ -313,11 +313,7 @@ impl<'b, H: Host> Sink<'b, H> {
                 put_i64(t, 1, v)
             }),
             Value::Const(i) => token!(out, free, 9, |t| put_const(t, pre, i)),
-            Value::Float(v) if IN != LIST => token!(out, free, 1 + MAX_FLOAT, |t| {
-                let [p, t @ ..] = t;
-                *p = pre;
-                1 + float(t, v)
-            }),
+            Value::Float(v) if IN != LIST => token!(out, free, 1 + MAX_FLOAT, |t| float(t, pre, v)),
             Value::Float(v) => token!(out, free, 1 + MAX_FLOAT, |t| put_float(t, pre, v)),
             Value::Empty(text) => {
                 if self.depth >= MAX_DEPTH {
@@ -355,13 +351,15 @@ impl<'b, H: Host> Sink<'b, H> {
         }))
     }
 
+    /// A NumPy scalar. On x86-64 through the one copy of the writer: with [`put_float`] in here, these scalars became
+    /// slower on x86-64 processors, and elsewhere it saves a call.
     #[inline(never)]
     pub fn float(&mut self, free: Free<'b>, v: f64, pre: u8) -> Step<'b> {
-        Ok(token!(self.out, free, 1 + MAX_FLOAT, |t| {
-            let [p, t @ ..] = t;
-            *p = pre;
-            1 + float(t, v)
-        }))
+        if cfg!(target_arch = "x86_64") {
+            Ok(token!(self.out, free, 1 + MAX_FLOAT, |t| float(t, pre, v)))
+        } else {
+            Ok(token!(self.out, free, 1 + MAX_FLOAT, |t| put_float(t, pre, v)))
+        }
     }
 
     #[inline(never)]
@@ -522,9 +520,9 @@ impl<'b, H: Host> State<'b, '_, H> {
                 let r = if self.sink.flags & (flag::SORT_KEYS | flag::NON_STR_KEYS) != 0 {
                     self.dict_by_entries(free, &h, pre)
                 } else if FAST && self.host.dict_shared(&h).is_some() {
-                    self.dict::<FAST, SHARED>(free, &h, pre)
+                    self.dict::<FAST, SHARED, false>(free, &h, pre)
                 } else {
-                    self.dict::<FAST, ANY_DICT>(free, &h, pre)
+                    self.dict::<FAST, ANY_DICT, false>(free, &h, pre)
                 };
                 self.host.release(h);
                 r
@@ -717,6 +715,19 @@ impl<'b, H: Host> State<'b, '_, H> {
         }
     }
 
+    /// The item of a list that has no other, if [`State::dict`] can write it with the list.
+    #[inline(always)]
+    fn only_dict(&self, list: &H::Held<host::List>) -> Option<H::Held<host::Dict>> {
+        let &[Some(item)] = self.host.list_items(list) else { return None };
+        if self.sink.flags & (flag::SORT_KEYS | flag::NON_STR_KEYS) != 0 {
+            return None;
+        }
+        match self.host.container(item)? {
+            Value::Dict(r) => Some(self.host.hold(r)),
+            _ => None,
+        }
+    }
+
     #[inline(always)]
     fn starts_with_container(&self, list: &H::Held<host::List>) -> bool {
         match self.host.list_items(list) {
@@ -761,8 +772,21 @@ impl<'b, H: Host> State<'b, '_, H> {
     /// [`State::fast_list`] for lists of lists and dicts. In deeply nested documents and in those with many small lists,
     /// much of the time is spent between the items. Without the code for other items, the compiler has fewer registers
     /// to save and fewer constants to prepare, and the test for a list comes first.
+    ///
+    /// A list with one item goes to [`State::list_of_one`]. Both are jumped to from here, so that neither the loop nor
+    /// the functions that call this are compiled in another way for it.
+    ///
+    /// The one call goes to a function chosen before it. With a call in each branch, the compiler arranged the loop in
+    /// another way, and on Windows x86-64, where the fifth argument is passed on the stack, it made one of the two a real
+    /// call: a frame more for each level of nesting.
     #[inline(never)]
-    fn list_of_containers(&mut self, mut free: Free<'b>, list: &H::Held<host::List>, pre: u8) -> Step<'b> {
+    fn list_of_containers(&mut self, free: Free<'b>, list: &H::Held<host::List>, pre: u8) -> Step<'b> {
+        let next = if self.host.list_len(list) == 1 { Self::list_of_one } else { Self::containers };
+        next(self, free, list, pre)
+    }
+
+    #[inline(never)]
+    fn containers(&mut self, mut free: Free<'b>, list: &H::Held<host::List>, pre: u8) -> Step<'b> {
         let n = self.host.list_len(list);
         self.enter()?;
         free = self.sink.byte(free, pre)?;
@@ -799,6 +823,21 @@ impl<'b, H: Host> State<'b, '_, H> {
             };
             (c, i) = (b',', i + 1);
         }
+    }
+
+    /// A list with one item, which is a container. A dict alone is written with the list around it, see
+    /// [`State::dict`]. Out of line, so that the loops that test for it are compiled as without it.
+    #[inline(never)]
+    fn list_of_one(&mut self, free: Free<'b>, list: &H::Held<host::List>, pre: u8) -> Step<'b> {
+        let Some(only) = self.only_dict(list) else { return self.fast_list::<false>(free, list, pre) };
+        // Attributes of an object have a faster loop, which exists only for a dict alone.
+        let r = if self.host.dict_shared(&only).is_some() {
+            self.fast_list::<false>(free, list, pre)
+        } else {
+            self.dict::<true, ANY_DICT, true>(free, &only, pre)
+        };
+        self.host.release(only);
+        r
     }
 
     /// The same for everything but the fast case.
@@ -838,17 +877,32 @@ impl<'b, H: Host> State<'b, '_, H> {
     ///
     /// The dict is only ever asked for "the entry after this position", so foreign code may do
     /// what it likes to it. As in Python's own iteration, a change of size is an error.
+    ///
+    /// `IN_LIST`, only with `FAST`: writes a list with this dict as its only item. Processors predict where nested calls
+    /// return to only up to some depth, and here two levels take one call. What follows the dict is one bracket,
+    /// whatever has happened to the list in the meantime. This is a separate instance because the speed of the loop
+    /// depends on what else is in the function.
     #[inline(never)]
-    fn dict<const FAST: bool, const WHICH: u8>(
+    fn dict<const FAST: bool, const WHICH: u8, const IN_LIST: bool>(
         &mut self,
         mut free: Free<'b>,
         dict: &H::Held<host::Dict>,
-        pre: u8,
+        mut pre: u8,
     ) -> Step<'b> {
+        const { assert!(FAST || !IN_LIST) };
+        if IN_LIST {
+            self.enter()?;
+            free = self.sink.byte(free, pre)?;
+            pre = b'[';
+        }
         let n = self.host.dict_len(dict);
         self.enter()?;
         if n == 0 {
             self.leave();
+            if IN_LIST {
+                free = self.sink.empty(free, pre, *b"{}")?;
+                return self.end_list(free);
+            }
             return self.sink.empty(free, pre, *b"{}");
         }
         free = self.sink.byte(free, pre)?;
@@ -886,10 +940,21 @@ impl<'b, H: Host> State<'b, '_, H> {
             c = b',';
         }
         self.leave();
+        // The instances without `IN_LIST` are compiled as if it did not exist.
+        if IN_LIST {
+            free = if c == b',' { self.sink.byte(free, b'}')? } else { self.sink.close(free, c, b'}')? };
+            return self.end_list(free);
+        }
         if FAST && c == b',' {
             return self.sink.byte(free, b'}');
         }
         self.sink.close(free, c, b'}')
+    }
+
+    #[inline(always)]
+    fn end_list(&mut self, free: Free<'b>) -> Step<'b> {
+        self.leave();
+        self.sink.byte(free, b']')
     }
 
     /* Dicts that are not written in their own order or with their own keys. All entries are copied
@@ -1309,9 +1374,9 @@ impl<'b, H: Host> State<'b, '_, H> {
         match self.sink.check(fields)? {
             Fields::Instance(dict) => {
                 let r = if self.sink.flags & SLOW == 0 {
-                    self.dict::<true, CLASS>(free, &dict, pre)
+                    self.dict::<true, CLASS, false>(free, &dict, pre)
                 } else {
-                    self.dict::<false, CLASS>(free, &dict, pre)
+                    self.dict::<false, CLASS, false>(free, &dict, pre)
                 };
                 self.release(dict);
                 r

@@ -227,8 +227,9 @@ impl Short {
     pub fn float(v: f64) -> Self {
         let mut s = Short::new();
         if let Some(t) = s.buf.first_chunk_mut() {
-            s.len = float(t, v);
+            s.len = float(t, b'"', v) - 1;
         }
+        s.buf.copy_within(1.., 0); // without the quote
         s
     }
 
