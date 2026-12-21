@@ -2,6 +2,7 @@
 #include "number.h"
 #include "parser.h"
 #include "shape.h"
+#include "stack.h"
 
 /* Mostly the texts of yyjson (MIT, see THIRD-PARTY-NOTICES.md), which programs written for orjson
  * may look for. */
@@ -116,10 +117,11 @@ static int start(void)
     return br_number_init() < 0 || br_cache_init() < 0 ? -1 : 0;
 }
 
-/* Let go of every object held in a static variable and reset them all. */
+/* Let go of everything held in static variables and reset them all. */
 static void release(void)
 {
     live = 0;
+    br_stack_release();
     br_shape_release();
     br_cache_release();
     br_number_release();
