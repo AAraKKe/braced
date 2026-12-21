@@ -82,6 +82,8 @@ const CONSTANTS: &[(&str, &str)] = &[
     ("SLOT_VALUE", "offsetof(PyModuleDef_Slot, value)"),
     ("MOD_CREATE", "Py_mod_create"),
     ("MOD_INTERPRETERS", "MOD_INTERPRETERS_VALUE"),
+    ("THREAD_RECURSION", "THREAD_RECURSION_VALUE"),
+    ("THREAD_RECURSION_SIZE", "THREAD_RECURSION_SIZE_VALUE"),
 ];
 
 /// The same for what is in CPython's private headers; written to `layout_dict.rs`. These can change in any release,
@@ -180,6 +182,16 @@ const PRELUDE: &str = r#"
 #define LONG_TAG_FIELD ob_base.ob_size
 #define MOD_INTERPRETERS_VALUE 0
 #define LONG_TAG_BITS_VALUE 0
+#endif
+#if PY_VERSION_HEX >= 0x030B0000 && PY_VERSION_HEX < 0x030C0000
+#define THREAD_RECURSION_VALUE offsetof(PyThreadState, recursion_remaining)
+#define THREAD_RECURSION_SIZE_VALUE sizeof(((PyThreadState *)0)->recursion_remaining)
+#elif PY_VERSION_HEX < 0x030B0000
+#define THREAD_RECURSION_VALUE offsetof(PyThreadState, recursion_depth)
+#define THREAD_RECURSION_SIZE_VALUE sizeof(((PyThreadState *)0)->recursion_depth)
+#else
+#define THREAD_RECURSION_VALUE 0
+#define THREAD_RECURSION_SIZE_VALUE 0
 #endif
 "#;
 
@@ -382,6 +394,7 @@ fn c_type(rust: &str) -> &'static str {
         "*mut c_void" => "void *",
         "PyCapsule_Destructor" => "PyCapsule_Destructor",
         "*mut Interpreter" => "PyInterpreterState *",
+        "*mut ThreadState" => "PyThreadState *",
         "*mut ModuleDef" => "PyModuleDef *",
         _ => panic!("sys.rs: no C type for {rust}"),
     }
