@@ -4,6 +4,13 @@
 # the component miri) runs no C code and takes the minor version in BRACED_MIRI_MINOR. Without that and without
 # arguments it runs everything for 14, and then what concerns the dicts of 10, which have another layout.
 # BRACED_MIRI_TOOLCHAIN names another toolchain for it than `nightly`.
+# On x86-64 the crates are compiled for x86-64-v2, as in build.py, or for the baseline with
+# BRACED_X86_BASELINE=1. With the default and no cargo arguments, braced-simd and braced-core are then
+# tested a second time for the baseline, where braced-simd uses its SSE2 backend.
+# Miri also runs the tests of braced-simd for the x86-64 baseline, on every machine and without the
+# cargo arguments. It refuses an instruction that the target does not have, which the compiler does
+# not do inside an `unsafe` block, and so is the check that the SSE2 backend uses nothing newer, in
+# the code that the tests run. The assembly in `tail` is checked by neither.
 set -e
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 PY="${PY:-python3}"
@@ -18,9 +25,10 @@ case "$TARGET" in /*) ;; *) TARGET="$PWD/$TARGET" ;; esac
 export CARGO_TARGET_DIR="$TARGET"
 cd "$ROOT/rust"
 HOST="$(rustc -vV | sed -n 's/^host: //p')"
-case "$HOST" in     # as in build.py
-    x86_64-*) [ "${BRACED_X86_BASELINE:-}" = 1 ] && cpu=x86-64 || cpu=x86-64-v2
-              export RUSTFLAGS="${RUSTFLAGS:-} -Ctarget-cpu=$cpu" ;;
+FLAGS="${RUSTFLAGS:-}"
+case "$HOST:${BRACED_X86_BASELINE:-}" in     # as in build.py
+    x86_64-*:1) export RUSTFLAGS="$FLAGS -Ctarget-cpu=x86-64" CARGO_TARGET_DIR="$TARGET-x86-64" ;;
+    x86_64-*) export RUSTFLAGS="$FLAGS -Ctarget-cpu=x86-64-v2" ;;
 esac
 export RUST_MIN_STACK=67108864   # 254 nested levels of unoptimised frames
 if [ "$1" = miri ]; then
@@ -34,15 +42,17 @@ if [ "$1" = miri ]; then
         set -- -p braced-py -- 310 hostile
     fi
     cargo "+$nightly" miri test "$@"
-    # The SSE2 backend of braced-simd exists only on x86-64: on other machines, Miri runs its tests
-    # for an x86-64 target as well.
-    case "$HOST" in
-        x86_64-*) ;;
-        *) x86=x86_64-unknown-linux-gnu
-           export MIRI_SYSROOT="$CARGO_TARGET_DIR/miri-sysroot-$x86"
-           [ -d "$MIRI_SYSROOT" ] || cargo "+$nightly" miri setup --target "$x86"
-           cargo "+$nightly" miri test -p braced-simd --target "$x86" ;;
-    esac
+    # The SSE2 backend for the x86-64 baseline, whatever processor the caller's flags name
+    x86=x86_64-unknown-linux-gnu
+    export RUSTFLAGS="$FLAGS -Ctarget-cpu=x86-64" CARGO_TARGET_DIR="$TARGET-miri-$x86" MIRI_SYSROOT="$TARGET-miri-$x86/sysroot"
+    [ -d "$MIRI_SYSROOT" ] || cargo "+$nightly" miri setup --target "$x86"
+    cargo "+$nightly" miri test -p braced-simd --target "$x86"
     exit
 fi
-exec cargo test "$@"
+cargo test "$@"
+case "$HOST:${BRACED_X86_BASELINE:-}:$#" in
+    x86_64-*:1:*) ;;
+    x86_64-*:*:0) RUSTFLAGS="$FLAGS -Ctarget-cpu=x86-64" CARGO_TARGET_DIR="$TARGET-x86-64" \
+                      cargo test -p braced-simd -p braced-core ;;
+    x86_64-*) echo "rust/test.sh: with cargo arguments, no second run for the x86-64 baseline" >&2 ;;
+esac

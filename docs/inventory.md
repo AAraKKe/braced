@@ -107,7 +107,7 @@ Files without any: [`braced-core/array.rs`](../rust/braced-core/src/array.rs), [
 
 | Where | What | Relies on |
 | --- | --- | --- |
-| `sse2!` (the macro, 24 uses) | block | SSE2 is part of every x86-64 target, the only ones this module is compiled for. Loads/stores: the pointer is derived from a reference to an array of the full width, and the instructions have no alignment requirement. |
+| `sse2!` (the macro, 24 uses) | block | The module is compiled only for targets with SSE2, and the intrinsics used here need nothing else. |
 | `load` | block | The pointer comes from a reference to 16 bytes, and the instruction has no alignment requirement. |
 | `store` | block | As in `load`, for a mutable reference. |
 | `tail` | block | The bytes are readable. The compiler does not look into the instruction, so that its result is whatever is in memory, where an ordinary load of uninitialised bytes is undefined behaviour. `options` describes a plain load. `movdqu` is SSE2. |

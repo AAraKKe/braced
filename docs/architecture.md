@@ -98,7 +98,7 @@ least 128 bytes are readable, and anything of unbounded length checks the limit 
 zero-filled buffer on the stack and parsing goes on there. Nothing relies on the bytes behind the caller's
 object. Sanitizer builds check the rule with assertions.
 
-`loads` has SIMD code for little-endian AArch64 (NEON) and, for scanning strings and whitespace, x86-64 (SSE2). Elsewhere, and for decoding blocks of non-ASCII text and digits on x86-64, it uses portable C. `dumps` has it for AArch64 (NEON) and x86-64 (SSE4.1, as part of x86-64-v2, which the C module checks for at import).
+`loads` has SIMD code for little-endian AArch64 (NEON) and, for scanning strings and whitespace, x86-64 (SSE2). Elsewhere, and for decoding blocks of non-ASCII text and digits on x86-64, it uses portable C. `dumps` has it for AArch64 (NEON) and x86-64 (SSE4.1, as part of x86-64-v2, which the C module checks for at import). A Rust module built with `BRACED_X86_BASELINE=1` uses SSE2 sequences instead, for the x86-64 baseline.
 
 ### Parser
 
@@ -200,7 +200,7 @@ Four crates separate the logic from the code that touches Python:
 |---|---|---|
 | [`braced-core`](../rust/braced-core) | traversal, options, strings, numbers, dates, output buffer | `#![forbid(unsafe_code)]` |
 | [`braced-tables`](../rust/braced-tables) | constant tables | denied, except for the attribute that places two tables in a section |
-| [`braced-simd`](../rust/braced-simd) | a 16-byte vector type with a safe interface: NEON, SSE4.1 or portable | the code for NEON and SSE4.1, and one block in `lib.rs` |
+| [`braced-simd`](../rust/braced-simd) | a 16-byte vector type with a safe interface: NEON, SSE4.1, SSE2 or portable | the code for NEON, SSE4.1 and SSE2, and one block in `lib.rs` |
 | [`braced-py`](../rust/braced-py) | the extension module: everything that touches CPython | in six files |
 
 ```mermaid

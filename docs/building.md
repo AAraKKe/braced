@@ -99,7 +99,7 @@ imported.
 | `BRACED_NO_RUST=1` | no Rust module; needs `BRACED_C_DUMPS=1`, and the package then imports only with `BRACED_DUMPS=c` |
 | `BRACED_SANITIZE=1` | builds the C module with AddressSanitizer and UndefinedBehaviorSanitizer; not on Windows |
 | `BRACED_DEFINES="A B=1"` | extra preprocessor definitions for the C module, see the next table |
-| `BRACED_X86_BASELINE=1` | on x86-64, the Rust module for the x86-64 baseline (SSE2) instead of x86-64-v2, with the SSE2 backend of `braced-simd`. The C module still refuses processors without SSE4.2 and POPCNT at import |
+| `BRACED_X86_BASELINE=1` | on x86-64, the Rust module for the baseline of the target (SSE2; for Windows also SSE3 and CMPXCHG16B) instead of x86-64-v2, with the SSE2 backend of `braced-simd`. The C module still refuses processors without SSE4.2 and POPCNT at import. `rust/test.sh` tests for the baseline with it |
 
 `CC`, `CFLAGS`, `RUSTFLAGS` and `MACOSX_DEPLOYMENT_TARGET` work as usual. `ARCHFLAGS` may only name the architecture of the machine.
 On Windows, clang-cl takes more arguments from `CL` instead of `CFLAGS`.
