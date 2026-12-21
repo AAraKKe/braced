@@ -143,18 +143,19 @@ def margin(budget, plat, kind):
     """The margin for `kind` of a wheel for `plat`: that of the platform, if the budget gives one, or the general one."""
     general = budget.get("margin")
     kinds = ("compressed", "installed")
-    if not isinstance(general, dict) or any(type(general.get(k)) is not int or general[k] < 0 for k in kinds):
+    if (not isinstance(general, dict) or set(general) != set(kinds)
+            or any(type(general[k]) is not int or general[k] < 0 for k in kinds)):
         raise SystemExit(f"margin = {general!r} needs whole numbers for compressed and installed")
     special = budget.get("platform_margin", {})
     if not isinstance(special, dict):
         raise SystemExit("platform_margin is not a table")
-    for name, kinds in special.items():
+    for name, margins in special.items():
         if not PLATFORM.fullmatch(name):
             raise SystemExit(f"platform_margin: {name} is not a platform")
-        if not isinstance(kinds, dict):
+        if not isinstance(margins, dict):
             raise SystemExit(f"platform_margin: {name} is not a table")
-        for k, value in kinds.items():
-            if k not in ("compressed", "installed") or type(value) is not int or value < 0:
+        for k, value in margins.items():
+            if k not in kinds or type(value) is not int or value < 0:
                 raise SystemExit(f"platform_margin: {name}.{k} = {value!r} is not a margin")
     value = special.get(plat, {}).get(kind)
     return general[kind] if value is None else value

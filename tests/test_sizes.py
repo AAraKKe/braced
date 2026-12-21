@@ -57,10 +57,11 @@ def elf(loads, relro=None, machine=62, now=True, sections=(), eh_frame=None, sta
     sections (flags, offset, size). eh_frame is (whether the program header is there, size of the section), for
     .eh_frame or, on 32-bit Arm, .ARM.exidx. stack: the flags of PT_GNU_STACK. dynamic: more (tag, value).
     relro is (address, size in memory); as in a module linked by lld, its offset in the file is another, and its
-    size in the file is smaller, so that only the address and the size in memory give its end."""
+    size in the file is smaller. The offset differs by part of a page, so that a reader that took either for the
+    end would find it within a page."""
     headers = [(1, flags, offset, address, address, size, size, align) for flags, offset, address, size, align in loads]
     if relro:
-        headers.append((0x6474E552, 4, relro[0] - 0x1000, relro[0], relro[0], relro[1] - 0x100, relro[1], 1))
+        headers.append((0x6474E552, 4, relro[0] - 0x1100, relro[0], relro[0], relro[1] - 0x100, relro[1], 1))
     if stack is not None:
         headers.append((0x6474E551, stack, 0, 0, 0, 0, 0, 16))
     sections = [(0, flags, offset, size) for flags, offset, size in sections]
@@ -124,7 +125,8 @@ def test_layout_rules(change, problem):
 
 def elf32(machine, align, relro_end, big=False):
     """A 32-bit ELF file: headers, code at 0x10000, data with RELRO from 0x20000 to `relro_end`, a stack that
-    is not executable, `-z now`, and `.ARM.exidx` or `.eh_frame` with its program header. The dynamic section
+    is not executable, `-z now`, and `.ARM.exidx` or `.eh_frame` with its program header. RELRO has another
+    offset than address and a smaller size in the file than in memory, as in `elf`. The dynamic section
     has another address than offset, as in a real module, so that a reader that took the address for the offset
     would fail; and the bytes after it in the file are an entry that is not part of it, which a reader that took
     the size in memory for the size in the file would see as relocations in the code."""
@@ -133,7 +135,7 @@ def elf32(machine, align, relro_end, big=False):
     names = b"\0" + table.encode() + b"\0.shstrtab\0"
     headers = [(1, 0, 0, 0, 0x1000, 0x1000, 4, align), (1, 0x10000, 0x10000, 0, 0x1000, 0x1000, 5, align),
                (1, 0x20000, 0x20000, 0, 0x1000, 0x1000, 6, align),
-               (0x6474E552, 0x20000, 0x20000, 0, relro_end - 0x20000, relro_end - 0x20000, 4, 1),
+               (0x6474E552, 0x1EF00, 0x20000, 0, relro_end - 0x20100, relro_end - 0x20000, 4, 1),
                (0x6474E551, 0, 0, 0, 0, 0, 6, 16), (0x70000001 if machine == 40 else 0x6474E550, 0x800, 0x800, 0, 8, 8, 4, 4)]
     dynamic = struct.pack(o + "iIiI", 30, 8, 0, 0)
     beyond = struct.pack(o + "iI", 22, 0)                                             # DT_TEXTREL
@@ -260,6 +262,9 @@ def test_budget(tmp_path):
     ({"margin": {"compressed": 4000, "installed": 24000.5}}, "margin"),
     ({"margin": {"compressed": -1, "installed": 24000}}, "margin"),
     ({"margin": 4000}, "margin"),
+    ({"margin": {"compressed": 4000, "installed": 24000, "instaled": 5}}, "margin"),
+    ({"margin": {"compressed": 4000, "installed": True}}, "margin"),
+    ({"margin": None}, "margin"),
     ({"platform_margin": {"manylinux-aarch64": {"instaled": 90000}}}, "instaled"),
     ({"platform_margin": {"manylinux-arch64": {"installed": 90000}}}, "manylinux-arch64"),
     ({"platform_margin": 90000}, "platform_margin"),
