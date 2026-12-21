@@ -114,15 +114,15 @@ uninitialised memory, wrong alignment, broken aliasing rules. This covers the `u
 reach it.
 
 It does not see CPython, only the miniature version of it. It uses the portable code instead of NEON and SSE4.1, and the stack
-limits of the system are not asked for. The comparisons of the SSE2 code with the portable code also run under Miri, for the
-x86-64 baseline, except the one load written in assembly. Miri refuses an instruction that the target does not have, so this
-is also the check that the SSE2 code uses nothing newer, as far as the tests run it: the compiler allows any instruction
-inside an `unsafe` block, and neither checks the assembly. The random tests of numbers have far fewer rounds than without
-Miri.
+limits of the system are not asked for. The random tests of numbers have far fewer rounds than without Miri.
 
 A second run has the layouts of Python 3.10, for the tests about [its dicts](inventory.md#python-310) and about hostile
 callbacks. There the miniature version also makes tables that differ from CPython's in one point each, and allocations fail, every
 97th in turn under Miri and each of them without it. The test at import has to notice each of them, without reading anything outside the table.
+
+A third run compares the SSE2 code with the portable code, for the x86-64 baseline, except the one load written in assembly.
+Miri refuses an instruction that the target does not have, so this is also the check that the SSE2 code uses nothing newer,
+as far as the tests run it: the compiler allows any instruction inside an `unsafe` block, and neither checks the assembly.
 
 ### Sanitizers
 
