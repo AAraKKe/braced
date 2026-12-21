@@ -4,7 +4,7 @@ attributes, so RECORD stays right.
     python tools/ci/recompress_wheel.py WHEEL DEST_DIR
 
 The repair command for Windows in pyproject.toml. From Python 3.14 on, Python for Windows has zlib-ng, whose
-default level compresses the modules about 4 % worse than zlib's; at level 9 both are better than that.
+default level compresses the modules about 3 % worse than zlib's; at level 9 both are better than that.
 """
 import sys
 import zipfile

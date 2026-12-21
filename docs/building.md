@@ -209,7 +209,7 @@ structures that it does not cover. After the build,
 
 On musl, the functions that unwind a Rust panic are linked statically, so that the wheel needs no `libgcc_s`. On Windows the
 wheel is compressed again, at deflate's highest level, by [`recompress_wheel.py`](../tools/ci/recompress_wheel.py): Python
-3.14 and later for Windows use zlib-ng, whose default level makes the wheel about 4 % larger.
+3.14 and later for Windows use zlib-ng, whose default level makes the modules in the wheel about 3 % larger.
 
 ### Size
 
@@ -218,7 +218,7 @@ installed, and sorts the bytes of each module into kinds: code, constants, data,
 and padding, of which it lists the gaps between segments ([`tools/sections.py`](../tools/sections.py) reads ELF, Mach-O and PE
 files). CI runs it in the job `sizes`. It fails if a wheel is larger than its limit in
 [`tools/size_budget.toml`](../tools/size_budget.toml): the size when the limit was set, plus 4 KB compressed and 24 KB
-installed. A change that needs more raises the limits in the same pull request and says why there.
+installed, 90 KB on Linux for 64-bit Arm, where a module grows by pages of 64 KiB. A change that needs more raises the limits in the same pull request and says why there.
 
 ```sh
 python tools/size_report.py wheels/*.whl                                     # the artifacts wheels-* of a CI run

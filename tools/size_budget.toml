@@ -8,6 +8,9 @@
 #
 #     python tools/size_report.py wheels/*.whl --new-budget tools/size_budget.toml
 margin = { compressed = 4000, installed = 24000 }
+# On Linux for 64-bit Arm the code of a module grows by pages of 64 KiB, so the installed size jumps by that much when
+# a change crosses a page; the margin there is one such page more.
+platform_margin = { manylinux-aarch64 = { installed = 90000 }, musllinux-aarch64 = { installed = 90000 } }
 
 raised = [
     "The first limits",

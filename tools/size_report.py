@@ -134,13 +134,18 @@ def check_budget(rows, budget):
     return problems
 
 
+def margin(budget, plat, kind):
+    """The margin for `kind` of a wheel for `plat`: that of the platform, if the budget gives one, or the general one."""
+    return budget.get("platform_margin", {}).get(plat, {}).get(kind, budget["margin"][kind])
+
+
 def write_budget(rows, budget, text, path):
     """`text` with limits that the given wheels meet with the margins it states, rounded up to 1000 bytes. The
     limits of other platforms and Pythons stay."""
     limits = {plat: dict(pythons) for plat, pythons in budget.get("limits", {}).items()}
     for row in rows:
         python, plat = platform(row["ours"]["file"])
-        limits.setdefault(plat, {})[python] = [-(-(row["ours"][k] + budget["margin"][k]) // 1000) * 1000
+        limits.setdefault(plat, {})[python] = [-(-(row["ours"][k] + margin(budget, plat, k)) // 1000) * 1000
                                                for k in ("compressed", "installed")]
     body = [text.split("\n[limits.", 1)[0].rstrip()]
     for plat in sorted(limits):

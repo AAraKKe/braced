@@ -43,8 +43,8 @@ def test_layout_of_this_build(path):
     """What tools/check_wheel.py requires of the wheels, for the modules that the tests use."""
     data = open(path, "rb").read()
     if data[:4] == b"\x7fELF":
-        if check_wheel.elf_tables(data)[0] not in check_wheel.PAGES:
-            pytest.skip("no wheels are built for this processor")
+        if check_wheel.elf_tables(data)[0] not in check_wheel.PAGES or not sys.platform.startswith("linux"):
+            pytest.skip("no wheels are built for this processor or system")
         assert list(check_wheel.layout(data)) == []
     elif data[:4] == b"\xcf\xfa\xed\xfe":
         assert check_wheel.local_symbols(data) == 0
@@ -104,6 +104,7 @@ RELRO = (0x9100, 0xF00)
     ({"stack": 7}, "stack is executable"),
     ({"stack": None}, "no PT_GNU_STACK"),
     ({"dynamic": [(22, 0)]}, "relocations"),                                          # DT_TEXTREL
+    ({"dynamic": [(30, 4 | 8)]}, "relocations"),                                      # DF_TEXTREL with DF_BIND_NOW
     ({"loads": [GOOD[0], (5, 0x3000, 0x3000, 0x5000, 0), GOOD[2]]}, "aligned to 0 bytes"),
     ({"machine": 21}, "page size of processor 21 is not known"),                      # 64-bit PowerPC
     ({"machine": 183}, "not 65536"),                                                  # 64-bit Arm
@@ -117,6 +118,43 @@ def test_layout_rules(change, problem):
     arguments = {"loads": GOOD, "relro": RELRO, **change}
     found = list(check_wheel.layout(elf(**arguments)))
     assert found == [] if problem is None else any(problem in f for f in found), found
+
+
+def elf32(machine, align, relro_end, big=False):
+    """A 32-bit ELF file: headers, code at 0x10000, data with RELRO from 0x20000 to `relro_end`, a stack that
+    is not executable, `-z now`, and `.ARM.exidx` or `.eh_frame` with its program header."""
+    o = ">" if big else "<"
+    table = ".ARM.exidx" if machine == 40 else ".eh_frame"
+    names = b"\0" + table.encode() + b"\0.shstrtab\0"
+    headers = [(1, 0, 0, 0, 0x1000, 0x1000, 4, align), (1, 0x10000, 0x10000, 0, 0x1000, 0x1000, 5, align),
+               (1, 0x20000, 0x20000, 0, 0x1000, 0x1000, 6, align),
+               (0x6474E552, 0x20000, 0x20000, 0, relro_end - 0x20000, relro_end - 0x20000, 4, 1),
+               (0x6474E551, 0, 0, 0, 0, 0, 6, 16), (0x70000001 if machine == 40 else 0x6474E550, 0x800, 0x800, 0, 8, 8, 4, 4)]
+    dynamic = struct.pack(o + "iIiI", 30, 8, 0, 0)
+    at = 52 + 32 * (len(headers) + 1)
+    headers.append((2, at, at, 0, len(dynamic), len(dynamic), 6, 4))
+    shoff = at + len(dynamic) + len(names)
+    sections = [(1, 1, 2, 0x800, 0x80), (len(table) + 2, 3, 0, at + len(dynamic), len(names))]
+    head = b"\x7fELF\x01" + (b"\x02" if big else b"\x01") + b"\x01" + bytes(9) + struct.pack(
+        o + "HHIIIIIHHHHHH", 3, machine, 1, 0, 52, shoff, 0, 52, 32, len(headers), 40, len(sections), 1)
+    body = b"".join(struct.pack(o + "8I", *h) for h in headers) + dynamic + names
+    table = b"".join(struct.pack(o + "10I", name, kind, flags, 0, offset, size, 0, 0, 1, 0)
+                     for name, kind, flags, offset, size in sections)
+    return head + body + table
+
+
+@pytest.mark.parametrize("machine, align, relro_end, big, problem", [
+    (3, 0x1000, 0x21000, False, None),                                                # x86
+    (40, 0x10000, 0x30000, False, None),                                              # 32-bit Arm
+    (40, 0x10000, 0x30000, True, None),                                               # big-endian
+    (40, 0x1000, 0x21000, False, "not 65536"),
+    (40, 0x10000, 0x21000, False, "RELRO ends at 0x21000"),
+])
+def test_layout_32_bit(machine, align, relro_end, big, problem):
+    module = elf32(machine, align, relro_end, big)
+    found = list(check_wheel.layout(module))
+    assert found == [] if problem is None else any(problem in f for f in found), found
+    assert list(check_wheel.unwinding(module)) == []
 
 
 @pytest.mark.parametrize("eh_frame, problems", [
@@ -190,10 +228,13 @@ def test_budget(tmp_path):
     size_report.write_budget(rows, current, text, tmp_path / "new.toml")
     new = tomllib.loads((tmp_path / "new.toml").read_text(encoding="utf-8"))
     assert new["margin"] == current["margin"] and new["raised"] == current["raised"]
+    assert new["platform_margin"] == current["platform_margin"]
     assert new["limits"]["macos-arm64"] == current["limits"]["macos-arm64"]  # platforms without a wheel keep theirs
     assert size_report.check_budget(rows, new) == []
     limit = new["limits"]["manylinux-x86_64"]["cp315"][1]
     assert limit % 1000 == 0 and installed + current["margin"]["installed"] <= limit < installed + current["margin"]["installed"] + 1000
+    assert size_report.margin(current, "manylinux-aarch64", "installed") > 65536 + current["margin"]["installed"] // 2
+    assert size_report.margin(current, "manylinux-aarch64", "compressed") == current["margin"]["compressed"]
 
 
 def test_budget_covers_what_ci_builds():
