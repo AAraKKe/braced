@@ -206,6 +206,26 @@ structures that it does not cover. After the build,
 
 On musl, the functions that unwind a Rust panic are linked statically, so that the wheel needs no `libgcc_s`.
 
+### Size
+
+[`tools/size_report.py`](../tools/size_report.py) compares the size of each wheel with that of orjson, compressed and
+installed, and sorts the bytes of each module into kinds: code, constants, data, relocations, unwind tables, symbols, headers,
+and padding, of which it lists the gaps between segments ([`tools/sections.py`](../tools/sections.py) reads ELF, Mach-O and PE
+files). CI runs it in the job `sizes`. It fails if a wheel is larger than its limit in
+[`tools/size_budget.toml`](../tools/size_budget.toml): the size when the limit was set, plus 4 KB compressed and 24 KB
+installed. A change that needs more raises the limits in the same pull request and says why there.
+
+```sh
+python tools/size_report.py wheels/*.whl                                     # the artifacts wheels-* of a CI run
+python tools/size_report.py wheels/*.whl --new-budget tools/size_budget.toml   # limits from these wheels
+python tools/sections.py src/braced/_dumps_rs*                                # one module
+```
+
+Most of a wheel is code. What it contains beyond orjson's: two modules instead of one, each with its own headers, tables
+and page alignment; the unwind tables and landing pads that turn a panic into an exception (on musl also the unwinder,
+about 30 KB); code compiled separately for each NumPy element type and for output with and without indentation; and on Linux
+the alignment of segments.
+
 ### What is in a wheel
 
 | File | |

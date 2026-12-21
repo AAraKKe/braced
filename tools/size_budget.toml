@@ -1,0 +1,78 @@
+# The largest size of each wheel in bytes: [compressed, installed]. tools/size_report.py fails for a wheel that
+# is larger, or that has no limit here; CI runs it in the job `sizes`, on the wheels of every pull request.
+#
+# Each limit is the size of the wheel when the limit was set, plus the margin below, rounded up to 1000 bytes. So a
+# change may add 4 KB to the download, and 24 KB to the installed size (on macOS a module grows by pages of 16 KiB),
+# before it fails. A change that needs more raises the limits in the same pull request and adds a line to `raised`
+# that says why. To set the limits from the wheels of a CI run, with the artifacts `wheels-*` in wheels/:
+#
+#     python tools/size_report.py wheels/*.whl --new-budget tools/size_budget.toml
+margin = { compressed = 4000, installed = 24000 }
+
+raised = [
+    "The first limits",
+]
+
+[limits.macos-arm64]
+cp310 = [178000, 413000]
+cp311 = [183000, 415000]
+cp312 = [185000, 432000]
+cp313 = [191000, 448000]
+cp314 = [191000, 448000]
+cp315 = [191000, 448000]
+
+[limits.macos-x86_64]
+cp310 = [190000, 386000]
+cp311 = [195000, 395000]
+cp312 = [198000, 404000]
+cp313 = [203000, 412000]
+cp314 = [203000, 416000]
+cp315 = [203000, 417000]
+
+[limits.manylinux-aarch64]
+cp310 = [181000, 581000]
+cp311 = [186000, 581000]
+cp312 = [188000, 581000]
+cp313 = [194000, 581000]
+cp314 = [194000, 581000]
+cp315 = [194000, 581000]
+
+[limits.manylinux-x86_64]
+cp310 = [189000, 389000]
+cp311 = [194000, 400000]
+cp312 = [196000, 407000]
+cp313 = [201000, 417000]
+cp314 = [201000, 417000]
+cp315 = [202000, 422000]
+
+[limits.musllinux-aarch64]
+cp310 = [197000, 449000]
+cp311 = [202000, 449000]
+cp312 = [204000, 449000]
+cp313 = [211000, 514000]
+cp314 = [211000, 515000]
+cp315 = [211000, 515000]
+
+[limits.musllinux-x86_64]
+cp310 = [206000, 433000]
+cp311 = [211000, 445000]
+cp312 = [214000, 449000]
+cp313 = [219000, 461000]
+cp314 = [219000, 461000]
+cp315 = [219000, 465000]
+
+[limits.windows-arm64]
+cp310 = [177000, 350000]
+cp311 = [181000, 357000]
+cp312 = [184000, 362000]
+cp313 = [190000, 373000]
+cp314 = [195000, 374000]
+cp315 = [196000, 374000]
+
+[limits.windows-x86_64]
+cp310 = [186000, 374000]
+cp311 = [190000, 383000]
+cp312 = [193000, 386000]
+cp313 = [197000, 398000]
+cp314 = [202000, 399000]
+cp315 = [202000, 400000]
