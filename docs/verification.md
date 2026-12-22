@@ -170,7 +170,7 @@ source, and a block without a stated reason is an error. Whether a reason is tru
 ### Wheels
 
 [`check_wheel.py`](../tools/check_wheel.py) checks every wheel for [what it must and must not
-contain](building.md#what-is-in-a-wheel), how its modules are laid out, and that the Rust module has the tables through which
+contain](building.md#what-is-in-a-wheel), that the links in its description work on PyPI, how its modules are laid out, and that the Rust module has the tables through which
 a panic unwinds. The source distribution is checked by building a wheel
 from it. [`size_report.py`](../tools/size_report.py) fails for a wheel that is larger than its [budget](building.md#size).
 
@@ -199,6 +199,8 @@ skipped elsewhere.
 
 [`release.yml`](../.github/workflows/release.yml) builds and tests the wheels once more, in the same way as `ci.yml`. Before that, it checks the tag,
 its signature, that no entry is left in `changelog.d/`, and that `ci.yml` passed for the commit; after it, that there is exactly one wheel for each version of CPython on each platform.
+After the upload to PyPI, it
+compares the files there and in the draft with those it built, before the release becomes public.
 [releases.md](releases.md) describes what is fixed in the build and how to check a file, and
 [`test_release.py`](../tests/test_release.py) tests the script behind these checks, [`release.py`](../tools/release.py).
 

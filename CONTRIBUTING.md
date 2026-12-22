@@ -137,8 +137,7 @@ The tests in [`tests/security`](tests/security) have helpers for that.
 | [`packages`](.github/workflows/packages.yml) | every week, by hand | the wheels for every platform with their tests, their sizes, and [their speed](docs/benchmarks.md) |
 | [`fuzz`](.github/workflows/fuzz.yml) | every week, by hand | long fuzzing |
 | [`audit`](.github/workflows/audit.yml) | every week, by hand | the workflow files, against lists of known problems |
-| [`release`](.github/workflows/release.yml) | tags `v*`, by hand as a dry run | [a release](.github/RELEASING.md) as a draft |
-| [`publish-pypi`](.github/workflows/publish-pypi.yml) | by hand, by the maintainer | upload of a release to PyPI |
+| [`release`](.github/workflows/release.yml) | tags `v*`, by hand as a dry run | [a release](.github/RELEASING.md) on PyPI and GitHub, after the maintainer's approval |
 
 **Pull requests.** A pull request from a fork runs the complete `ci`, with a token that can only read and without secrets. The
 job `ok` sums it up and has to pass. So does the short workflow `changelog`. For your first pull request, the maintainer has to start it. Nothing a pull request builds is
@@ -155,8 +154,8 @@ gh workflow run ci.yml --repo YOU/braced --ref YOUR-BRANCH -f platforms=linux   
 `platforms` says for which systems the run also builds and tests wheels. Use it for a change that may behave differently on musl or on an
 Intel Mac: no other job of `ci` runs there.
 
-The weekly workflows stay off in a fork unless you enable each one. `release` ignores tags there, and `publish-pypi` can do nothing without
-the environment and the project on PyPI that only this repository has.
+The weekly workflows stay off in a fork unless you enable each one. `release` ignores tags there, so nothing
+is uploaded to PyPI, which accepts files only from this repository.
 
 **Locked packages.** CI installs the Python packages for the build, the tests and the changelog from `tools/ci/requirements-*.txt`, with exact versions and
 checksums. If you change a group in `pyproject.toml`, run `make locks` (it needs [`uv`](https://docs.astral.sh/uv/)) and commit the result; CI fails
