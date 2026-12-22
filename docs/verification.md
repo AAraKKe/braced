@@ -19,6 +19,8 @@ being checked is described in [security.md](security.md); how to set up a workin
 | [Fuzzing](#fuzzing) | `python verify/run_all.py --seconds 300 --seed 1` | both modules, random cases against Python's `json` |
 | [Inventory](#inventory) | `python tools/inventory.py --check` | that `unsafe` code and private CPython structures are documented |
 | [Wheels](#wheels) | `python tools/check_wheel.py dist/*.whl` | contents of the packages |
+| [Workflows](#the-workflows) | `pipx run zizmor==1.33.1 --persona pedantic .github` | the files that run CI and releases |
+| [Releases](#releases) | `python tools/release.py check` | that the version and the changelog agree; the other checks are in `release.yml` |
 
 ## Where each check runs
 
@@ -30,23 +32,27 @@ others did. In a pull request the benchmarks may be left out, and `ok` accepts t
 | Tests and orjson's suite, default build | all | | all | 3.11 to 3.15 | |
 | The tests about NumPy again, with NumPy 1, default build | 3.10, 3.12 | | 3.10, 3.12 | | |
 | Tests and orjson's suite, on the wheels | all, glibc and musl | all, glibc and musl | all | all | all, arm64 and x86-64 |
+| The same on glibc 2.17, on the manylinux wheels | all | all | | | |
 | Slow tests | 3.14 | | 3.14 | | |
 | Rust unit tests, with the Rust of the machine and with 1.89, the oldest supported | 3.14 | 3.14 | 3.14 | 3.14 | |
 | Tests of panics, with a module built by Rust 1.89 | 3.14 | 3.14 | | | |
 | Miri | | layouts of 3.14; tables of dicts of 3.10 | | | |
 | Sanitizers: tests and 60 seconds of fuzzing | 3.14 | 3.14 | | | |
 | Valgrind | 3.14 | 3.14 | | | |
-| Fuzzing, 3 minutes | 3.14 | 3.14 | 3.14 | 3.14 | |
+| Fuzzing, 2 minutes | 3.14 | 3.14 | 3.14 | 3.14 | |
 
 The version in the row of the Rust tests is the Python whose headers the crates are compiled with. The tests on the wheels are
 those of the default build without the ones that compile a variant of the C module
 ([`test_installed.py`](../tools/test_installed.py)). On a CPython release that is not
 [listed as tested](building.md#cpython-releases), the tests of `loads` and `dumps` run twice there, the second time with fast objects on.
 If the release that the wheel was built with is not listed for its system, or the wheel lacks a fast object that later releases
-of its version have, the test of the wheel fails.
+of its version have, the test of the wheel fails. On glibc 2.17 the test packages are those of the lock, too, and some of them have
+no wheel for it there: the tests that need pandas are skipped for every version, those that need NumPy for Python 3.11 and later,
+and those that compare with orjson for 3.15.
 
 [`fuzz.yml`](../.github/workflows/fuzz.yml) runs the fuzzing harness every week for 45 minutes on each of the four systems
-with Linux or Windows, and again on both Linux systems with sanitizers, on Python 3.14.
+with Linux or Windows, and again on both Linux systems with sanitizers, on Python 3.14. The other workflows are in the
+[table in CONTRIBUTING.md](../CONTRIBUTING.md#what-runs-on-github). The job `ok` does not depend on any of them.
 
 In CI, `BRACED_REQUIRE_ALL=1` turns a test that is skipped for want of a package, the data or a compiler into a failure. Tests
 for another system or Python version are skipped in any case, and reported. The tests on the wheels and the job with the
@@ -147,7 +153,8 @@ inside of the right block but at the wrong place. It is slow, so the number of c
 
 [`verify/`](../verify) generates cases from a seed, runs them in child processes, and treats a crash, a hang and a result that
 differs from Python's `json` as findings. [Its description](../verify/README.md) has the suites, the options and the differences
-between braced and `json` that are no findings. CI runs it once more with orjson as a second reference.
+between braced and `json` that are no findings. With `--ref orjson` it also compares the results with orjson's. That is done by hand
+and not in CI; the tests in [`tests/`](#tests) do compare with orjson there.
 
 The cases are random, with knowledge of the subject but without feedback about which code they reach. The harness does not
 measure coverage, and is not a coverage-guided fuzzer.
@@ -166,9 +173,21 @@ from it. [`size_report.py`](../tools/size_report.py) fails for a wheel that is l
 
 ### The workflows
 
-`actionlint` checks the files in `.github/workflows` for errors, and `zizmor` those in `.github` for common security mistakes of
-medium severity or higher, without access to the network. Actions are pinned
-to commits, and the workflow of the tests has a token that can only read.
+For every pull request, `actionlint` checks the files in `.github/workflows` for errors, and `zizmor` those in `.github` for common
+security mistakes of any severity. [`zizmor.yml`](../.github/zizmor.yml) names the two rules that are off. Some checks need the network
+and can start to fail without a change here: whether a vulnerability of an action is known, and whether a pinned commit belongs to the
+version next to it. [`audit.yml`](../.github/workflows/audit.yml) runs them every week.
+
+They do not see the settings of the repository, such as the rules for branches and tags, and they do not look into the actions.
+
+### Releases
+
+[`release.yml`](../.github/workflows/release.yml) builds and tests the wheels once more, in the same way as `ci.yml`. Before that, it checks the tag,
+its signature and that `ci.yml` passed for the commit; after it, that there is exactly one wheel for each version of CPython on each platform.
+[releases.md](releases.md) describes what is fixed in the build and how to check a file, and
+[`test_release.py`](../tests/test_release.py) tests the script behind these checks, [`release.py`](../tools/release.py).
+
+A dry run from a branch does everything except the checks of the tag and the steps that publish something. Those can only be seen to work in a release.
 
 ## What is not checked
 
@@ -196,4 +215,5 @@ to commits, and the workflow of the tests has a token that can only read.
   can only find a race that happens.
 - **Timing.** Neither module tries to take the same time for all inputs, and nothing measures it.
 - **Code coverage** is not measured.
-- **Reproducible builds.** CI does not build twice and compare. See [building.md](building.md#repeating-a-build).
+- **Reproducible builds.** CI does not build twice and compare. [releases.md](releases.md#how-reproducible-the-build-is) has the result of
+  one comparison, which did not include Windows or macOS on Arm.

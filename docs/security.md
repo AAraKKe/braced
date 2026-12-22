@@ -192,6 +192,20 @@ and a result that differs from the reference as failures.
 The normal build also runs under Valgrind, which covers the Rust module as well. [verification.md](verification.md) says on which
 systems and Python versions CI does each of these, what they can and cannot find, and what is not checked at all.
 
+## From the source to the package
+
+The sections above are about the code. Someone who can change what is built or downloaded does not need a bug in it. Against that:
+
+- A pull request is tested with a token that can only read, without secrets, and without a cache that a later run would use. Nothing that
+  it builds is used for a release.
+- Released files are built by one [workflow](../.github/workflows/release.yml), from a signed tag on a commit of `main` that passed `ci`. Actions are
+  pinned to commits, and the Python packages for the build to checksums.
+- The jobs that can sign files or create a release run no code of this repository.
+- Each file has a signed statement about the commit and the workflow it comes from. The upload to PyPI checks it, and so can everyone else.
+
+[releases.md](releases.md) has the details: how to verify a download, and which tools of the build have no checksum. The steps of a release,
+and what is left to the maintainer, are in [RELEASING.md](../.github/RELEASING.md).
+
 ## Limits
 
 What is **not** guaranteed:

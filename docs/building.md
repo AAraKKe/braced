@@ -187,7 +187,8 @@ The sdist contains everything needed to build the package, and braced's tests. T
 orjson's test suite and the benchmark documents, which `tools/fetch_test_data.py` downloads with `git`. The harness in
 `verify/` and the documentation are not in it either.
 
-The version number is in `pyproject.toml` and nowhere else; `setup.py` passes it to the compiler.
+The version number is in `pyproject.toml` and nowhere else; `setup.py` passes it to the compiler. Before a release it is
+the number of the version in development, so a build from Git has no mark of its own.
 
 Released wheels are built with [cibuildwheel](https://cibuildwheel.pypa.io), configured in `pyproject.toml`:
 
@@ -209,8 +210,13 @@ There is one wheel for each Python version from 3.10 to 3.15. The stable ABI is 
 structures that it does not cover. After the build,
 
 - [`tools/test_installed.py`](../tools/test_installed.py) runs the test suite and orjson's suite against the
-  installed wheel, and
-- [`tools/check_wheel.py`](../tools/check_wheel.py) checks its contents.
+  installed wheel,
+- [`tools/check_wheel.py`](../tools/check_wheel.py) checks its contents, and
+- for the manylinux wheels for x86-64 and AArch64, [`tools/ci/test_old_glibc.py`](../tools/ci/test_old_glibc.py) runs
+  `test_installed.py` once more in the manylinux2014 image, on glibc 2.17.
+
+CI builds and tests them with the exact versions of `setuptools`, `pytest` and the other Python packages in
+`tools/ci/requirements-*.txt`. How a release is made from these wheels, and how to verify one, is in [releases.md](releases.md).
 
 On musl, the functions that unwind a Rust panic are linked statically, so that the wheel needs no `libgcc_s`. On Windows the
 wheel is compressed again, at deflate's highest level, by [`recompress_wheel.py`](../tools/ci/recompress_wheel.py): Python
@@ -300,7 +306,8 @@ To build a module again from the same source, use the same of each of these:
 | Crates of Rust's standard library, for the small build | by the lock file in the source of that version of Rust, with checksums |
 | Python | by cibuildwheel for the wheels. Its headers decide about [fast objects](#cpython-releases) |
 | System libraries | the Linux image; on macOS and Windows the SDK of GitHub's machines, not pinned |
-| `setuptools` | not pinned; `pyproject.toml` has a lower limit |
+| `setuptools` | pinned with checksums for the released wheels in [`requirements-build.txt`](../tools/ci/requirements-build.txt); otherwise only the lower limit in `pyproject.toml` |
+| Dates of the files in the wheel | `SOURCE_DATE_EPOCH`; `wheels.yml` sets it to the time of the commit |
 
 The path of the Rust toolchain is replaced in the Rust module (`--remap-path-prefix`), unless it contains a space, and the files of
 braced are named relative to the repository. The small build keeps the file and line of each place that can panic, but not the

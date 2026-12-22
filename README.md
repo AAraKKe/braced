@@ -176,6 +176,7 @@ See [docs/security.md](docs/security.md) for the threat model, verification deta
 | [docs/provenance.md](docs/provenance.md) | Origin of the algorithms, and licences |
 | [docs/benchmarks.md](docs/benchmarks.md) | Benchmark harness, fixtures, and full numbers |
 | [docs/building.md](docs/building.md) | Building from source, options, and running tests |
+| [docs/releases.md](docs/releases.md) | Versioning policy, and how to verify a release |
 
 ## Contributing and security
 

@@ -101,7 +101,7 @@ def build(dest, env=os.environ):
         env["CC"] = clang_cl(env)
         env["BRACED_PYTHON_LIBS"] = os.path.join(sys.base_exec_prefix, "libs")
     flags = env.get("RUSTFLAGS", "").split()
-    # SSE4.2 and older, which every x86-64 CPU since 2009 has. csrc/common/module.c checks it at import.
+    # SSE4.2, POPCNT and older extensions (the level x86-64-v2). csrc/common/module.c checks them at import.
     if (triple or target(env)).startswith("x86_64-"):
         flags.append("-Ctarget-cpu=x86-64-v2")
     # Cargo names the files of the crates relative to rust/; SystemError names them relative to the repository.
