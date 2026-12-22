@@ -9,8 +9,7 @@ export PATH="$HOME/.cargo/bin:$PATH" RUSTUP_TOOLCHAIN=1.89.0 CARGO_BUILD_JOBS=2
 cp -a /src /work
 cd /work
 /opt/python/cp314-cp314/bin/python -m venv /venv
-/venv/bin/python -m pip install -q --upgrade pip
-/venv/bin/python -m pip install -q --group test
+/venv/bin/python -m pip install -q --build-constraint tools/ci/requirements-build.txt --require-hashes -r tools/ci/requirements-test.txt
 make build PY=/venv/bin/python
 grep -q 'release: 1\.89\.0' build/release/rust/*/.rustc_info.json
 # The Rust dumps is the one in use, as the tests of it skip otherwise.

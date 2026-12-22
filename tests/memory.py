@@ -23,3 +23,16 @@ else:
     def peak():
         r = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
         return r // 1024 if sys.platform == "darwin" else r
+
+
+def kept(work, limit, rounds=3):
+    """The growth of `now()` in KiB over each call of `work`, called until one stays under `limit`, at most `rounds`
+    times. Memory that `work` keeps grows in every round. The allocator's own growth, such as a new region or pages
+    touched for the first time, is positive as well but does not repeat, so the next round stays under the limit. A
+    growth that happens only once is therefore not caught."""
+    grown = []
+    while len(grown) < rounds and not (grown and grown[-1] < limit):
+        before = now()
+        work()
+        grown.append(now() - before)
+    return grown

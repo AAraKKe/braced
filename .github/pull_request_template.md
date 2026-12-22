@@ -1,11 +1,14 @@
-<!-- Thank you. Please keep one change per pull request. -->
+<!--
+Thank you. Please keep to one subject per pull request. CONTRIBUTING.md says what a change must come with.
+Do not describe a security problem here: see SECURITY.md.
+-->
 
-## What this changes
+## What this changes, and why
 
 ## How it was tested
 
-<!-- Which tests cover it. A change to loads or dumps needs a test that fails without it. -->
+<!-- What you ran, and what you did not run. A change to loads or dumps needs a test that fails without it. -->
 
 - [ ] `make test` passes
-- [ ] The change does not add `unsafe` to `rust/braced-core` (the compiler rejects it)
-- [ ] If it touches the C code: the sanitizer run (`make test-asan`) passes
+- [ ] If it touches C code: `make test-asan` passes
+- [ ] If users will notice it: an entry in `changelog.d/`, see "Changelog entries" in CONTRIBUTING.md
