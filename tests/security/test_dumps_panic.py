@@ -71,7 +71,7 @@ for args, kwargs in (((1, 2), {}), ((), {"x": 1}), ((1,), {"x": 1})):
 
 def test_many_panics_keep_no_memory():
     """Each panic frees what it raised with, and the output buffer that it took from the call before. A leak of
-    16 bytes per panic would be 780 KiB."""
+    16 bytes per panic would be 780 KiB in every round."""
     run(SETUP + """
 import memory
 def many(n):
@@ -79,10 +79,8 @@ def many(n):
         assert dumps([1]) == b"[1]"
         panics()
 many(5000)
-before = memory.now()
-many(50000)
-grown = memory.now() - before
-assert grown < 256, f"{grown} KiB more after 50000 panics"
+grown = memory.kept(lambda: many(50000), 256)
+assert grown[-1] < 256, f"KiB more after each round of 50000 panics: {grown}"
 check()
 """)
 
