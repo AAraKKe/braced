@@ -311,7 +311,8 @@ To build a module again from the same source, use the same of each of these:
 
 The path of the Rust toolchain is replaced in the Rust module (`--remap-path-prefix`), unless it contains a space, and the files of
 braced are named relative to the repository. The small build keeps the file and line of each place that can panic, but not the
-column. On Windows, `/Brepro` leaves the time stamp out of the C module. Whether two builds give identical files is not tested.
+column. On Windows, `/Brepro` leaves the time stamp out of the C module. No test compares two builds;
+[releases.md](releases.md#how-reproducible-the-build-is) says where two of them gave identical files.
 
 ## CPython releases
 

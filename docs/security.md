@@ -264,4 +264,5 @@ What is **not** guaranteed:
 
   [`test_dumps_panic.py`](../tests/security/test_dumps_panic.py) asserts the outcome at every failure point on the systems
   where it runs, including these.
-- **Compilers and dependencies are trusted**: the C compiler, Rust and its standard library, and CPython.
+- **Compilers and dependencies are trusted**: the C compiler, Rust and its standard library, and CPython. For released files, so are
+  GitHub, its machines, and the account of the maintainer.
