@@ -14,7 +14,8 @@ BRACED_NO_RUST=1     no Rust module: the package then only imports with BRACED_D
 BRACED_SANITIZE=1    ASan+UBSan for the C module (see Makefile)
 BRACED_DEFINES="A B=1"  extra preprocessor defines, for test variants such as BRACED_NO_SIMD or
                       BRACED_TEST_HASH=0 (every cached string in one slot)
-BRACED_X86_BASELINE=1  on x86-64, the Rust module for the baseline of the target instead of x86-64-v2
+BRACED_X86_BASELINE=1  on x86-64, the Rust module for the baseline of the target instead of x86-64-v2;
+                      its dumps is much slower, see docs/building.md
 """
 import glob
 import importlib.util
@@ -96,8 +97,6 @@ class BuildExt(build_ext):
                          BUILD=os.path.abspath(self.build_temp),
                          CARGO_ARGS="" if private else "--locked --offline")
         sysroot = rust_build.ask_rustc(build_env, "--print", "sysroot").strip()
-        if " " not in sysroot:  # otherwise panic messages carry the path of this machine's toolchain
-            flags.append(f"--remap-path-prefix={sysroot}=/rust")
         if sys.platform == "darwin":
             archs = env.get("ARCHFLAGS", "").replace("-arch", "").split()
             if archs not in ([], [platform.machine()]):

@@ -16,12 +16,15 @@ Include what you can of:
 - a minimal script or input that shows the problem;
 - what happens (crash, wrong output, hang) and what you expected.
 
-You can expect an acknowledgement within 7 days. Once a fix is ready it is released together
-with a GitHub security advisory that credits you, unless you prefer otherwise.
+You can expect an acknowledgement within 7 days. The problem is fixed in private and stays
+private until a release with the fix can be installed. Then a GitHub security advisory is
+published, with a CVE number if the problem gets one, that credits you unless you prefer
+otherwise. Please do not publish details before that.
 
 ## Supported versions
 
-braced has not had a stable release yet. Until 1.0, only the latest release receives fixes.
+Until 1.0, only the latest release receives fixes, as a new version. [docs/releases.md](docs/releases.md)
+describes how versions are numbered and how to verify a download.
 
 ## Scope
 

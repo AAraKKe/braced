@@ -12,6 +12,7 @@
 #   make wheel       a wheel in dist/; BRACED_RUST_STD=private makes the small one that is released
 #   make sdist       the source distribution, in dist/
 #   make bench       build and data, then a comparison with orjson
+#   make locks       the versions with hashes that CI installs, in tools/ci/
 #   make clean       removes build/ and the modules in src/braced/
 #
 # Variables:
@@ -40,7 +41,16 @@ PRELOAD := LD_PRELOAD
 PRELOAD_LIBS = ldd $(ASAN)/braced/_braced*.so | grep -oE '/[^ ]*lib(a|ub)san[^ ]*' | tr '\n' ' '
 endif
 
-.PHONY: build data test test-slow asan test-asan test-rust rust wheel sdist bench clean
+# The versions that CI installs, for all supported Pythons and platforms: the newest that have been
+# on PyPI for a week. Needs uv.
+LOCK := uv pip compile -q pyproject.toml --universal --python-version 3.10 --generate-hashes --exclude-newer "1 week" --upgrade --custom-compile-command "make locks"
+locks:
+	$(LOCK) --group build --only-binary :all: --emit-build-options -o tools/ci/requirements-build.txt
+	$(LOCK) --group test -o tools/ci/requirements-test.txt
+	$(LOCK) --group numpy1 --only-binary :all: --emit-build-options -o tools/ci/requirements-numpy1.txt
+	$(LOCK) --group changelog --only-binary :all: --emit-build-options -o tools/ci/requirements-changelog.txt
+
+.PHONY: build data test test-slow asan test-asan test-rust rust wheel sdist bench locks clean
 
 build:
 	$(RUSTENV) BRACED_C_DUMPS=1 $(PY) setup.py -q build_ext --inplace --build-temp $(BUILD)/release

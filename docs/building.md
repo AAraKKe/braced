@@ -27,6 +27,11 @@ This works with any stable Rust toolchain from 1.89 on. It uses the standard lib
 crates have no dependencies outside this repository, and `cargo` runs with `--locked --offline`, so it downloads
 nothing. (`pip` fetches `setuptools` unless it is told not to.)
 
+When memory runs out during a panic, the module relies on two properties of the standard library, which the comment at
+the top of [`reserve.rs`](../rust/braced-py/src/reserve.rs) names. They hold in 1.89 and in the Rust that the wheels are
+built with. For a build with another Rust, only the tests in
+[`test_dumps_panic.py`](../tests/security/test_dumps_panic.py) check them.
+
 ## Windows
 
 Both modules are built for the ABI of Microsoft's compiler, like Python itself, but not with it: the C code uses builtins
@@ -75,7 +80,7 @@ size.
 |---|---|
 | `build-std` (cargo) | builds `std` and `panic_unwind` from source |
 | `build-std-features` (cargo) | `panic-unwind` and `optimize_for_size`; leaves out the backtrace code |
-| `-Zlocation-detail=none` | no source positions in panic messages |
+| `-Zlocation-detail=file,line` | the file and line of a panic, which `SystemError` reports, without the column |
 | `-Zfmt-debug=none` | no derived `Debug` output |
 | `-Zuse-sync-unwind=yes` | unwind tables that are exact at calls only, which is where panics start |
 
@@ -99,7 +104,7 @@ imported.
 | `BRACED_NO_RUST=1` | no Rust module; needs `BRACED_C_DUMPS=1`, and the package then imports only with `BRACED_DUMPS=c` |
 | `BRACED_SANITIZE=1` | builds the C module with AddressSanitizer and UndefinedBehaviorSanitizer; not on Windows |
 | `BRACED_DEFINES="A B=1"` | extra preprocessor definitions for the C module, see the next table |
-| `BRACED_X86_BASELINE=1` | on x86-64, the Rust module for the baseline of the target (SSE2; for Windows also SSE3 and CMPXCHG16B) instead of x86-64-v2, with the SSE2 backend of `braced-simd`. The C module still refuses processors without SSE4.2 and POPCNT at import. `rust/test.sh` tests for the baseline with it |
+| `BRACED_X86_BASELINE=1` | on x86-64, the Rust module for the baseline of the target (SSE2; for Windows also SSE3 and CMPXCHG16B) instead of x86-64-v2, with the SSE2 backend of `braced-simd`. Its `dumps` is [much slower](#a-module-for-the-x86-64-baseline). `rust/test.sh` tests for the baseline with it |
 
 `CC`, `CFLAGS`, `RUSTFLAGS` and `MACOSX_DEPLOYMENT_TARGET` work as usual. `ARCHFLAGS` may only name the architecture of the machine.
 On Windows, clang-cl takes more arguments from `CL` instead of `CFLAGS`.
@@ -115,6 +120,23 @@ On Windows, clang-cl takes more arguments from `CL` instead of `CFLAGS`.
 `setup.py` sets `BRACED_VERSION`, from `pyproject.toml`, and `BRACED_NO_DUMPS` when the C `dumps` is not built.
 Tests also use `BRACED_DRIFT` and some names that begin with `BR_`. `BRACED_NO_INT128` is for a test program and
 selects 64-bit arithmetic in the C `dumps`.
+
+### A module for the x86-64 baseline
+
+braced for x86-64 needs a processor with SSE4.2 and POPCNT. Only older ones, such as Intel Core 2 and AMD
+Phenom II, need code for the x86-64 baseline. `BRACED_X86_BASELINE=1` compiles the Rust module, and so `dumps`, for it. **On any
+other processor this build only has disadvantages:**
+
+- `dumps` is much slower than in the default build: over all documents of the benchmark it has 0.53 to 0.58 of its speed, and
+  a quarter to a third for short strings and for strings with many escapes. SSE2 has no instruction for a table lookup, which `dumps`
+  uses for strings and floats.
+- `dumps` is also slower than orjson 3.13.0, with 0.66 to 0.91 of its speed. With NumPy arrays it is faster than orjson.
+- The module is about 9 % larger.
+
+These are results on x86-64 machines with Linux, macOS and Windows, with Python 3.10 and 3.15. `loads` is the same in both builds.
+
+The switch does not make braced run on such a processor yet: the C module does not know about it, and refuses processors without
+SSE4.2 and POPCNT at import. The wheels are always the default build.
 
 ### Run time
 
@@ -183,7 +205,8 @@ The sdist contains everything needed to build the package, and braced's tests. T
 orjson's test suite and the benchmark documents, which `tools/fetch_test_data.py` downloads with `git`. The harness in
 `verify/` and the documentation are not in it either.
 
-The version number is in `pyproject.toml` and nowhere else; `setup.py` passes it to the compiler.
+The version number is in `pyproject.toml` and nowhere else; `setup.py` passes it to the compiler. Before a release it is
+the number of the version in development, so a build from Git has no mark of its own.
 
 Released wheels are built with [cibuildwheel](https://cibuildwheel.pypa.io), configured in `pyproject.toml`:
 
@@ -205,8 +228,13 @@ There is one wheel for each Python version from 3.10 to 3.15. The stable ABI is 
 structures that it does not cover. After the build,
 
 - [`tools/test_installed.py`](../tools/test_installed.py) runs the test suite and orjson's suite against the
-  installed wheel, and
-- [`tools/check_wheel.py`](../tools/check_wheel.py) checks its contents.
+  installed wheel,
+- [`tools/check_wheel.py`](../tools/check_wheel.py) checks its contents, and
+- for the manylinux wheels for x86-64 and AArch64, [`tools/ci/test_old_glibc.py`](../tools/ci/test_old_glibc.py) runs
+  `test_installed.py` once more in the manylinux2014 image, on glibc 2.17.
+
+CI builds and tests them with the exact versions of `setuptools`, `pytest` and the other Python packages in
+`tools/ci/requirements-*.txt`. How a release is made from these wheels, and how to verify one, is in [releases.md](releases.md).
 
 On musl, the functions that unwind a Rust panic are linked statically, so that the wheel needs no `libgcc_s`. On Windows the
 wheel is compressed again, at deflate's highest level, by [`recompress_wheel.py`](../tools/ci/recompress_wheel.py): Python
@@ -296,10 +324,13 @@ To build a module again from the same source, use the same of each of these:
 | Crates of Rust's standard library, for the small build | by the lock file in the source of that version of Rust, with checksums |
 | Python | by cibuildwheel for the wheels. Its headers decide about [fast objects](#cpython-releases) |
 | System libraries | the Linux image; on macOS and Windows the SDK of GitHub's machines, not pinned |
-| `setuptools` | not pinned; `pyproject.toml` has a lower limit |
+| `setuptools` | pinned with checksums for the released wheels in [`requirements-build.txt`](../tools/ci/requirements-build.txt); otherwise only the lower limit in `pyproject.toml` |
+| Dates of the files in the wheel | `SOURCE_DATE_EPOCH`; `wheels.yml` sets it to the time of the commit |
 
-The path of the Rust toolchain is replaced in the Rust module (`--remap-path-prefix`), unless it contains a space, and the small build
-has no source positions in it at all. On Windows, `/Brepro` leaves the time stamp out of the C module. Whether two builds give identical files is not tested.
+The path of the Rust toolchain is replaced in the Rust module (`--remap-path-prefix`), unless it contains a space, and the files of
+braced are named relative to the repository. The small build keeps the file and line of each place that can panic, but not the
+column. On Windows, `/Brepro` leaves the time stamp out of the C module. No test compares two builds;
+[releases.md](releases.md#how-reproducible-the-build-is) says where two of them gave identical files.
 
 ## CPython releases
 

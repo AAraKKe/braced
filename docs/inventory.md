@@ -58,15 +58,16 @@ in the script covers them, and the exceptions are in the last table of this sect
 | [`braced-simd/neon.rs`](../rust/braced-simd/src/neon.rs) | 32 | 1 | 0 | 0 |
 | [`braced-simd/sse.rs`](../rust/braced-simd/src/sse.rs) | 33 | 1 | 0 | 0 |
 | [`braced-simd/sse2.rs`](../rust/braced-simd/src/sse2.rs) | 30 | 1 | 0 | 0 |
-| [`braced-py/lib.rs`](../rust/braced-py/src/lib.rs) | 15 | 7 | 1 | 1 |
+| [`braced-py/lib.rs`](../rust/braced-py/src/lib.rs) | 19 | 10 | 1 | 1 |
 | [`braced-py/object/dict310.rs`](../rust/braced-py/src/object/dict310.rs) | 7 | 4 | 2 | 0 |
 | [`braced-py/object/numpy.rs`](../rust/braced-py/src/object/numpy.rs) | 21 | 3 | 0 | 0 |
 | [`braced-py/object.rs`](../rust/braced-py/src/object.rs) | 79 | 8 | 3 | 0 |
+| [`braced-py/reserve.rs`](../rust/braced-py/src/reserve.rs) | 9 | 4 | 2 | 0 |
 | [`braced-py/stack.rs`](../rust/braced-py/src/stack.rs) | 7 | 0 | 0 | 0 |
 | [`braced-py/sys.rs`](../rust/braced-py/src/sys.rs) | 10 | 7 | 0 | 0 |
-| Total | 235 | 33 | 6 | 3 |
+| Total | 248 | 40 | 8 | 3 |
 
-Files without any: [`braced-core/array.rs`](../rust/braced-core/src/array.rs), [`braced-core/decimals.rs`](../rust/braced-core/src/decimals.rs), [`braced-core/float/direct.rs`](../rust/braced-core/src/float/direct.rs), [`braced-core/float/late.rs`](../rust/braced-core/src/float/late.rs), [`braced-core/float.rs`](../rust/braced-core/src/float.rs), [`braced-core/host.rs`](../rust/braced-core/src/host.rs), [`braced-core/int.rs`](../rust/braced-core/src/int.rs), [`braced-core/lib.rs`](../rust/braced-core/src/lib.rs), [`braced-core/out.rs`](../rust/braced-core/src/out.rs), [`braced-core/string.rs`](../rust/braced-core/src/string.rs), [`braced-core/time.rs`](../rust/braced-core/src/time.rs), [`braced-core/write.rs`](../rust/braced-core/src/write.rs), [`braced-simd/portable.rs`](../rust/braced-simd/src/portable.rs), [`braced-py/dumps.rs`](../rust/braced-py/src/dumps.rs), [`braced-py/host.rs`](../rust/braced-py/src/host.rs), [`braced-py/layout.rs`](../rust/braced-py/src/layout.rs).
+Files without any: [`braced-core/array.rs`](../rust/braced-core/src/array.rs), [`braced-core/decimals.rs`](../rust/braced-core/src/decimals.rs), [`braced-core/float/direct.rs`](../rust/braced-core/src/float/direct.rs), [`braced-core/float/late.rs`](../rust/braced-core/src/float/late.rs), [`braced-core/float.rs`](../rust/braced-core/src/float.rs), [`braced-core/host.rs`](../rust/braced-core/src/host.rs), [`braced-core/int.rs`](../rust/braced-core/src/int.rs), [`braced-core/lib.rs`](../rust/braced-core/src/lib.rs), [`braced-core/out.rs`](../rust/braced-core/src/out.rs), [`braced-core/string.rs`](../rust/braced-core/src/string.rs), [`braced-core/time.rs`](../rust/braced-core/src/time.rs), [`braced-core/write.rs`](../rust/braced-core/src/write.rs), [`braced-simd/portable.rs`](../rust/braced-simd/src/portable.rs), [`braced-py/dumps.rs`](../rust/braced-py/src/dumps.rs), [`braced-py/hook.rs`](../rust/braced-py/src/hook.rs), [`braced-py/host.rs`](../rust/braced-py/src/host.rs), [`braced-py/layout.rs`](../rust/braced-py/src/layout.rs).
 
 #### [`braced-tables/lib.rs`](../rust/braced-tables/src/lib.rs)
 
@@ -126,22 +127,29 @@ Files without any: [`braced-core/array.rs`](../rust/braced-core/src/array.rs), [
 | `guarded` | block | CPython calls this with the thread attached. |
 | `guarded` | block | Given, so CPython calls this with the thread attached and a matching set of arguments. |
 | `guarded` | block | Still attached, and the panic ended every use of the first `Gil`. |
+| `internal_error` | block | Given. |
 | `raise` | block | Given. |
-| `create` | block | CPython calls this with the thread attached. |
-| `create` | block | See `KNOWN`; `set_known` has just made sure that it is there. |
-| `create` | block | Attached; NUL-terminated. `True` and `False` are immortal or at least never freed, and the new reference is taken by the function itself. |
+| `create` | block | CPython calls `create` with the thread attached, which is what `create_module` needs. |
+| `create` | block | Attached, and the panic ended every use of the `Gil` of `create_module`. |
+| `create_module` | block | CPython calls this with the thread attached. |
+| `create_module` | block | See `KNOWN`; `set_known` has just made sure that it is there. |
+| `create_module` | block | Attached; NUL-terminated. `True` and `False` are immortal or at least never freed, and the new reference is taken by the function itself. |
 | `set_known` | block | From `Box::into_raw`, and not shared. |
 | `set_known` | block | That is how it is declared. |
-| `release_known` | block | Given. |
-| `release_known` | block | From `Box::into_raw`, and nobody uses it or will, see `KNOWN`. |
+| `release_known` | block | Attached, as this function requires; the swap leaves no other copy of the pointer. |
+| `release` | block | Attached, as this function requires. |
+| `release` | block | From `Box::into_raw`, and nobody uses it or will, see `KNOWN`. |
 | `PyInit__dumps_rs` | block | Attached; MODULE is a valid definition that lives forever. |
 | `unsafe impl<T> Sync for Static<T>` | `impl` | Handed to CPython, which accesses them under the GIL. |
 | `py_dumps` | `fn` | To be called by CPython as [`METHODS`] says: the thread is attached, and the arguments are those of a function with `METH_FASTCALL \| METH_KEYWORDS`. If this happens during another call of it, from Python code that `dumps` runs, the `Gil` of that call waits, as [`Gil::assume`] asks for. |
 | `py_panic_for_tests` | `fn` | Not stated: only CPython calls it |
 | `guarded` | `fn` | The arguments of a function registered as METH_FASTCALL \| METH_KEYWORDS, which CPython calls. |
+| `internal_error` | `fn` | The thread is attached and has no `Gil`. |
 | `raise` | `fn` | The thread is attached and has no `Gil`. |
 | `create` | `fn` | To be called by CPython's import system. |
+| `create_module` | `fn` | As `create`. |
 | `release_known` | `fn` | The thread is attached, and the interpreter about to end or the import failing. |
+| `release` | `fn` | As `release_known`; `known` is null or came from `KNOWN`, which no longer has it. |
 | `PyInit__dumps_rs` | `fn` | To be called by CPython's import system. |
 | `unsafe(no_mangle)` | attribute | Gives the function the name by which CPython looks for it |
 
@@ -286,6 +294,26 @@ Files without any: [`braced-core/array.rs`](../rust/braced-core/src/array.rs), [
 | `Args::new` | `fn` | The arguments CPython passed to such a function, which has just been entered. `get` and `name` are not called after the first use of the `Gil` by `&mut`, other than to raise. |
 | `Gil::assume` | `fn` | The thread is attached, and until it returns to Python no Python code runs except through the result. `owed` outlives the result; it may be shared with other `Gil`s, of other threads, too. |
 | `Gil::at_exit` | `fn` | `f` can be called with the thread attached and any pointer. |
+
+#### [`braced-py/reserve.rs`](../rust/braced-py/src/reserve.rs)
+
+| Where | What | Relies on |
+| --- | --- | --- |
+| `refused_zeroed` | block | A block of at least `layout.size()` bytes that nobody else uses. |
+| `Allocator::alloc` | block | The caller's contract is that of `System`. |
+| `Allocator::alloc_zeroed` | block | As above. |
+| `Allocator::dealloc` | block | Not from the reserve, so from `System` with this layout. |
+| `Allocator::realloc` | block | The caller ensures that this layout is valid. |
+| `Allocator::realloc` | block | From `System` with this layout; the caller ensures `size` is valid for it. |
+| `Allocator::realloc` | block | A valid layout of non-zero size, as `size` is non-zero for `realloc`. |
+| `Allocator::realloc` | block | Both are valid for the smaller size, and they are different allocations. |
+| `Allocator::realloc` | block | `p` was allocated with `layout` by this allocator. |
+| `unsafe impl Sync for Reserve` | `impl` | Every block is used by at most one owner, which `USED` ensures. |
+| `unsafe impl GlobalAlloc for Allocator` | `impl` | Blocks of the reserve are 16-aligned and BLOCK long, handed out once until given back, and recognised by their address; everything else goes to `System` with the layout it was asked for. None of the functions can unwind. |
+| `Allocator::alloc` | `fn` | That of [`GlobalAlloc::alloc`]. |
+| `Allocator::alloc_zeroed` | `fn` | That of [`GlobalAlloc::alloc_zeroed`]. |
+| `Allocator::dealloc` | `fn` | That of [`GlobalAlloc::dealloc`]: `p` came from this allocator with `layout`. |
+| `Allocator::realloc` | `fn` | That of [`GlobalAlloc::realloc`]: `p` came from this allocator with `layout`, and `size` is non-zero and fits that alignment. |
 
 #### [`braced-py/stack.rs`](../rust/braced-py/src/stack.rs)
 

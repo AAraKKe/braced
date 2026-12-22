@@ -1,0 +1,6 @@
+# Checks that are off, https://docs.zizmor.sh/audits/
+rules:
+  anonymous-definition:
+    disable: true # a job without a name is shown with its id
+  self-repository:
+    disable: true # for reusable workflows `./` means this commit as well, and actionlint cannot read `$/`
