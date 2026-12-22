@@ -95,8 +95,6 @@ class BuildExt(build_ext):
                          BUILD=os.path.abspath(self.build_temp),
                          CARGO_ARGS="" if private else "--locked --offline")
         sysroot = rust_build.ask_rustc(build_env, "--print", "sysroot").strip()
-        if " " not in sysroot:  # otherwise panic messages carry the path of this machine's toolchain
-            flags.append(f"--remap-path-prefix={sysroot}=/rust")
         if sys.platform == "darwin":
             archs = env.get("ARCHFLAGS", "").replace("-arch", "").split()
             if archs not in ([], [platform.machine()]):
