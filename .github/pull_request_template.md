@@ -11,4 +11,4 @@ Do not describe a security problem here: see SECURITY.md.
 
 - [ ] `make test` passes
 - [ ] If it touches C code: `make test-asan` passes
-- [ ] If users will notice it: an entry under "Unreleased" in `CHANGELOG.md`
+- [ ] If users will notice it: an entry in `changelog.d/`, see "Changelog entries" in CONTRIBUTING.md

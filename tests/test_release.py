@@ -36,11 +36,19 @@ def project(version):
     return f'[project]\nname = "braced"\nversion = "{version}"\n'
 
 
-def changelog(*sections, unreleased="", links=None):
+def changelog(*sections, links=None):
     """`sections` are (version, date, body), newest first."""
-    text = f"# Changelog\n\n## [Unreleased]\n\n{unreleased}\n\n"
-    text += "".join(f"## [{v}] - {date}\n\n{body}\n\n" for v, date, body in sections)
+    text = "# Changelog\n\nAbout it.\n\n" + "".join(f"## [{v}] - {date}\n\n{body}\n\n" for v, date, body in sections)
     return text + (release.links([s[0] for s in sections]) if links is None else links) + "\n"
+
+
+def entries(folder, **files):
+    """A folder with these entries. `_` in a name stands for a dot, `p` before it for a plus sign."""
+    folder.mkdir(exist_ok=True)
+    for name, text in files.items():
+        name = name.replace("_", ".").replace("p", "+", 1) + ".md"
+        (folder / name).write_text(text, encoding="utf-8")
+    return folder
 
 
 ONE = ("0.1.0", "2027-01-02", "- First.")
@@ -49,41 +57,35 @@ TWO = ("0.2.0", "2027-01-09", "- Second.")
 
 def test_this_repository():
     release.check(*[(needs.ROOT / name).read_text(encoding="utf-8") for name in ("pyproject.toml", "CHANGELOG.md")])
+    release.read_entries(needs.ROOT / "changelog.d")
 
 
 def test_links():
-    assert release.links([]) == f"[Unreleased]: {URL}/commits/main"
+    assert release.links(["0.1.0"]) == f"[0.1.0]: {URL}/releases/tag/v0.1.0"
     assert release.links(["0.2.0", "0.1.0"]).split("\n") == [
-        f"[Unreleased]: {URL}/compare/v0.2.0...main",
         f"[0.2.0]: {URL}/compare/v0.1.0...v0.2.0",
         f"[0.1.0]: {URL}/releases/tag/v0.1.0",
     ]
 
 
-@pytest.mark.parametrize("version, text, done", [
-    ("0.1.0", changelog(unreleased="- New."), False),               # before the first release
-    ("0.1.0", changelog(), False),
-    ("0.1.0", changelog(ONE), True),                                # the released commit
-    ("0.1.1", changelog(ONE), False),
-    ("0.10.0", changelog(TWO, ONE, unreleased="- New."), False),
-])
-def test_check_accepts(version, text, done):
-    assert release.check(project(version), text) == (version, done)
+@pytest.mark.parametrize("version, text", [("0.1.0", changelog(ONE)), ("0.2.0", changelog(TWO, ONE))])
+def test_check_accepts(version, text):
+    assert release.check(project(version), text) == version
 
 
 @pytest.mark.parametrize("version, text, message", [
-    ("0.1", changelog(), "not of the form"),
-    ("0.1.0rc1", changelog(), "not of the form"),
-    ("0.1.0.dev0", changelog(), "not of the form"),                 # orjson's tests want digits only
-    ("0.01.0", changelog(), "not of the form"),
-    ("0.1.9", changelog(TWO, ONE), "already in"),
-    ("0.1.0", changelog(ONE, unreleased="- New."), "next version"), # forgotten after a release
-    ("0.2.0", changelog(ONE, TWO), "falling order"),
+    ("0.1", changelog(ONE), "not of the form"),
+    ("0.1.0rc1", changelog(ONE), "not of the form"),
+    ("0.1.0.dev0", changelog(ONE), "not of the form"),              # orjson's tests want digits only
+    ("0.01.0", changelog(ONE), "not of the form"),
+    ("0.1.0", changelog(TWO, ONE), "newest section"),
+    ("0.2.0", changelog(ONE), "newest section"),                    # not set by `prepare`
+    ("0.1.0", changelog(ONE, TWO), "falling order"),
     ("0.1.0", changelog(ONE, ONE), "falling order"),
     ("0.1.0", changelog(("0.1.0", "soon", "- First.")), "YYYY-MM-DD"),
     ("0.1.0", changelog(("0.1.0", "2027-01-02", "")), "is empty"),
-    ("0.1.0", changelog(ONE, links=f"[Unreleased]: {URL}/commits/main"), "must end with these links"),
-    ("0.1.0", changelog(ONE).replace("[Unreleased]\n", "[0.2.0] - 2027-01-09\n", 1), "first section"),
+    ("0.1.0", changelog(ONE, links=f"[0.1.0]: {URL}"), "must end with these links"),
+    ("0.1.0", changelog(ONE).replace("## ", "## [Unreleased]\n\n- New.\n\n## "), "YYYY-MM-DD"),
     ("0.1.0", "# Changelog\n", "no sections"),
 ])
 def test_check_rejects(version, text, message):
@@ -96,65 +98,105 @@ def test_date_must_exist():
         release.check(project("0.1.0"), changelog(("0.1.0", "2027-02-30", "- First.")))
 
 
-def test_tag():
-    assert release.check(project("0.2.0"), changelog(TWO, ONE), "v0.2.0") == ("0.2.0", True)
-    for version, text, tag in [
-        ("0.2.0", changelog(TWO, ONE), "v0.1.0"),
-        ("0.2.0", changelog(TWO, ONE), "0.2.0"),
-        ("0.2.0", changelog(TWO, ONE), "v0.2.0rc1"),
-        ("0.2.0", changelog(TWO, ONE), ""),
-        ("0.3.0", changelog(TWO, ONE), "v0.3.0"),                   # still in development
-    ]:
+def test_tag(tmp_path):
+    files = project("0.2.0"), changelog(TWO, ONE)
+    assert release.check(*files, tag="v0.2.0") == "0.2.0"
+    for tag in ("v0.1.0", "0.2.0", "v0.2.0rc1", "", "v0.3.0"):
         with pytest.raises(SystemExit, match="needs the version"):
-            release.check(project(version), text, tag)
+            release.check(*files, tag=tag)
+    # Between releases there may be entries, but not at a tag.
+    left = release.read_entries(entries(tmp_path / "changelog.d", **{"7_fixed": "Left."}))
+    assert release.check(*files, left) == "0.2.0"
+    with pytest.raises(SystemExit, match=r"not in it: 7\.fixed\.md"):
+        release.check(*files, left, "v0.2.0")
 
 
-def test_two_releases():
-    files = project("0.1.0"), changelog(unreleased="### Added\n\n- First.")
-    files = release.prepare(*files, "0.1.0", TODAY)
-    assert files == (project("0.1.0"), changelog(("0.1.0", TODAY, "### Added\n\n- First.")).replace("\n\n\n\n", "\n\n"))
-    release.check(*files, "v0.1.0")
-
-    pyproject, text = release.after(*files, "0.2.0")
-    assert (pyproject, text) == (project("0.2.0"), files[1])
-    text = text.replace("## [Unreleased]\n", "## [Unreleased]\n\n- Second.\n")
-    assert release.check(pyproject, text) == ("0.2.0", False)
-    # What was planned as 0.2.0 may become a patch release.
-    pyproject, text = release.prepare(pyproject, text, "0.1.1", TODAY)
-    release.check(pyproject, text, "v0.1.1")
-    assert re.findall(r"^## .*|^- .*", text, re.M) == [
-        "## [Unreleased]", f"## [0.1.1] - {TODAY}", "- Second.", f"## [0.1.0] - {TODAY}", "- First."]
+def test_entries(tmp_path):
+    folder = tmp_path / "changelog.d"
+    assert release.read_entries(folder) == {}
+    entries(folder, **{"51_fixed": "A.", "51_fixed_1": "B.", "7_added": "C.", "pbig-numbers_eol": "D."})
+    (folder / ".DS_Store").write_bytes(b"\xff")
+    assert {p.name: kind for p, kind in release.read_entries(folder).items()} == {
+        "51.fixed.md": "fixed", "51.fixed.1.md": "fixed", "7.added.md": "added", "+big-numbers.eol.md": "eol"}
 
 
-def test_prepare_and_after_refuse():
-    for version, text, new in [
-        ("0.1.0", changelog(), "0.1.0"),                                     # nothing to release
-        ("0.1.0", changelog(ONE), "0.2.0"),                                  # the same, after a release
-        ("0.2.0", changelog(ONE, unreleased="- New."), "0.1.0"),             # released before
-        ("0.2.0", changelog(ONE, unreleased="- New."), "0.2"),
-    ]:
-        with pytest.raises(SystemExit):
-            release.prepare(project(version), text, new, TODAY)
-    for new in ("0.1.0", "0.0.9"):
-        with pytest.raises(SystemExit, match="already in"):
-            release.after(project("0.1.0"), changelog(ONE), new)
+@pytest.mark.parametrize("name, text, message", [
+    ("51.feature.md", "Text.", "KIND is one of added, "),
+    ("51.Fixed.md", "Text.", "KIND is one of"),
+    ("51.md", "Text.", "KIND is one of"),
+    ("51.fixed", "Text.", "KIND is one of"),
+    ("51.fixed.rst", "Text.", "KIND is one of"),
+    ("051.fixed.md", "Text.", "KIND is one of"),                    # towncrier takes it for 51.fixed.md
+    ("numbers.fixed.md", "Text.", "KIND is one of"),
+    ("51.fixed.md", "", "is empty"),
+    ("+a.fixed.md", " \n\n", "is empty"),
+])
+def test_entries_are_rejected(tmp_path, name, text, message):
+    entries(tmp_path / "changelog.d", **{"1_fixed": "Good."})
+    (tmp_path / "changelog.d" / name).write_text(text, encoding="utf-8")
+    with pytest.raises(SystemExit, match=message):
+        release.read_entries(tmp_path / "changelog.d")
 
 
-@pytest.mark.parametrize("new", ["", "0.2", "0.2.0.dev0", "0.2.0\n", r"\g<0>", '0.2.0"\ndescription = "x'])
-def test_only_a_version_is_written(new):
-    with pytest.raises(SystemExit, match="not of the form"):
-        release.after(project("0.1.0"), changelog(ONE), new)
-    with pytest.raises(SystemExit, match="not of the form"):
-        release.prepare(project("0.1.0"), changelog(unreleased="- New."), new, TODAY)
+@pytest.mark.parametrize("kinds, before, after", [
+    (["security"], "0.3.5", "2.3.5"),
+    (["fixed"], "0.3.5", "2.3.5"),
+    (["added"], "0.4.0", "2.4.0"),
+    (["eol"], "0.4.0", "2.4.0"),
+    (["changed"], "0.4.0", "3.0.0"),
+    (["removed"], "0.4.0", "3.0.0"),
+    (["fixed", "security", "fixed"], "0.3.5", "2.3.5"),             # the highest wins
+    (["fixed", "added", "security"], "0.4.0", "2.4.0"),
+    (["added", "removed", "eol", "fixed"], "0.4.0", "3.0.0"),
+])
+def test_next_version(kinds, before, after):
+    assert release.next_version("0.3.4", kinds) == before
+    assert release.next_version("2.3.4", kinds) == after
+
+
+@pytest.mark.skipif(not (needs.ROOT / "docs").is_dir(), reason="the source distribution has no documentation")
+def test_every_kind_is_documented_and_known_to_towncrier():
+    assert set(release.KINDS) == {"security", "fixed", "added", "eol", "changed", "removed"}
+    text = (needs.ROOT / "pyproject.toml").read_text(encoding="utf-8").split("[tool.towncrier]\n", 1)[1].split("\n[", 1)[0]
+    assert re.findall(r'\{ directory = "(\w+)", name = "', text) == list(release.KINDS)
+    # The rows look like: | what changes | `kind`, `kind` | from 1.0 on | before 1.0 |
+    rows = re.findall(r"^\| .+ \| (`\w+`(?:, `\w+`)*) \| (\w+) \| (\w+) \|$", (needs.ROOT / "docs" / "releases.md").read_text(encoding="utf-8"), re.M)
+    part = {"major": release.MAJOR, "minor": release.MINOR, "patch": release.PATCH}
+    documented = [(kind, (part[before], part[after])) for kinds, after, before in rows for kind in re.findall(r"\w+", kinds)]
+    assert len(documented) == len(release.KINDS) and dict(documented) == release.KINDS
+    contributing = (needs.ROOT / "CONTRIBUTING.md").read_text(encoding="utf-8")
+    assert re.findall(r"^\| `(\w+)` \|", contributing, re.M) == list(release.KINDS)
+
+
+def test_choose():
+    some = {"a": "fixed", "b": "added"}
+    assert release.choose("0.1.2", some) == ("0.2.0", "0.2.0 follows from 0.1.2 and the kinds of the entries: added, fixed")
+    assert release.choose("0.1.2", some, "1.0.0") == ("1.0.0", "as given; 0.2.0 follows from 0.1.2 and the kinds of the entries: added, fixed")
+    assert release.choose("0.1.2", some, "0.1.10")[0] == "0.1.10"
+    for wanted in ("0.1.2", "0.1.1", "0.0.9"):
+        with pytest.raises(SystemExit, match="not higher than 0.1.2"):
+            release.choose("0.1.2", some, wanted)
+    for wanted in ("", "0.2", "v0.2.0", "0.2.0.dev0", "0.2.0\n", r"\g<0>", '0.2.0"\ndescription = "x'):
+        with pytest.raises(SystemExit, match="not of the form"):
+            release.choose("0.1.2", some, wanted)
+    for wanted in (None, "0.2.0"):
+        with pytest.raises(SystemExit, match="nothing to release"):
+            release.choose("0.1.2", {}, wanted)
+
+
+def test_prepare_keeps_what_is_there():
+    section = f"## [0.2.0] - {TODAY}\n\n### Added\n\n- Second."
+    pyproject, text = release.prepare(project("0.1.0"), changelog(ONE), "0.2.0", section)
+    assert (pyproject, text) == (project("0.2.0"), changelog(("0.2.0", TODAY, "### Added\n\n- Second."), ONE))
+    with pytest.raises(SystemExit, match="is empty"):
+        release.prepare(project("0.1.0"), changelog(ONE), "0.2.0", f"## [0.2.0] - {TODAY}")
 
 
 def test_notes():
     body = "See [a](docs/a.md#b), [c](https://example.org/x) and [d](#e)."
-    text = changelog(("0.1.0", "2027-01-02", body), unreleased="- Later.")
-    out = release.notes(project("0.1.0"), text.replace("- Later.", ""))
-    assert out.startswith(f"See [a]({URL}/blob/v0.1.0/docs/a.md#b), [c](https://example.org/x) and [d](#e).\n")
-    assert "[0.1.0]:" not in out
-    assert release.notes(project("0.1.1"), text).startswith("- Later.\n")
+    out = release.notes(project("0.2.0"), changelog(("0.2.0", "2027-01-09", body), ONE))
+    assert out.startswith(f"See [a]({URL}/blob/v0.2.0/docs/a.md#b), [c](https://example.org/x) and [d](#e).\n")
+    assert "[0.2.0]:" not in out and "First" not in out
 
 
 MACHINES = [{"name": "manylinux-x86_64"}, {"name": "windows-arm64"}]
@@ -314,21 +356,197 @@ def test_matrix_rejects(monkeypatch, pythons):
         matrix.main()
 
 
-def test_command_line(capsys, monkeypatch, tmp_path):
+@pytest.fixture
+def copy(tmp_path, monkeypatch):
+    """What a release changes, with the settings of this repository."""
     for name in ("pyproject.toml", "CHANGELOG.md"):
-        (tmp_path / name).write_text({"pyproject.toml": project("0.1.0")}.get(name) or changelog(unreleased="- First."), encoding="utf-8")
+        shutil.copyfile(needs.ROOT / name, tmp_path / name)
     monkeypatch.setattr(release, "ROOT", tmp_path)
+    return tmp_path
 
+
+@pytest.fixture
+def run(copy, capsys, monkeypatch):
     def run(*args):
         monkeypatch.setattr("sys.argv", ["release.py", *args])
         release.main()
         return capsys.readouterr().out
+    return run
 
-    assert run("check") == "0.1.0 is in development\n"
-    run("prepare", "0.1.0")
-    assert "has its section" in run("check", "--tag", "v0.1.0") and run("notes").startswith("- First.\n")
-    run("next", "0.2.0")
-    assert run("check") == "0.2.0 is in development\n"
+
+def contents(folder):
+    return {p.relative_to(folder).as_posix(): p.read_bytes() for p in folder.rglob("*") if p.is_file()}
+
+
+def section_of(version):
+    """What stands in for towncrier where the tests are not about it."""
+    return lambda *_: f"## [{version}] - {TODAY}\n\n### Fixed\n\n- New."
+
+
+def test_command_line(copy, run, monkeypatch):
+    version = release.read_version((copy / "pyproject.toml").read_text(encoding="utf-8"))
+    new = release.next_version(version, ["fixed"])
+    assert run("check") == f"{version} has its section in the changelog. Entries since then: none\n"
+    assert run("check", "--tag", "v" + version)
+    entries(copy / "changelog.d", **{"1_fixed": "New."})
+    assert run("check").endswith(f": 1, which make {new}\n")
+    with pytest.raises(SystemExit, match="not in it: 1.fixed.md"):
+        run("check", "--tag", "v" + version)
+    monkeypatch.setattr(release, "render", section_of(new))
+    assert run("prepare").startswith(f"Prepared {new} ({new} follows from {version} ")
+    assert set(contents(copy)) == {"pyproject.toml", "CHANGELOG.md"}
+    assert run("check", "--tag", "v" + new) and run("notes").startswith("### Fixed\n\n- New.\n")
+    for path in ("pyproject.toml", "CHANGELOG.md"):
+        assert b"\r" not in (copy / path).read_bytes()
+
+
+def test_a_failure_changes_nothing(copy, run, monkeypatch):
+    before = contents(copy)
+    for args in ([], ["9.0.0"]):
+        with pytest.raises(SystemExit, match="nothing to release"):
+            run("prepare", *args)
+    entries(copy / "changelog.d", **{"1_fixed": "One.", "2_fixed": "Two."})
+    before = contents(copy)
+    with pytest.raises(SystemExit, match="not higher than"):
+        run("prepare", "0.0.0")
+    monkeypatch.setattr(release, "render", section_of("8.0.0"))
+    with pytest.raises(SystemExit):
+        run("prepare", "9.0.0")
+    monkeypatch.setattr(release, "render", section_of("9.0.0"))
+    unlink = release.Path.unlink
+
+    def fail(path):
+        if path.name == "2.fixed.md":
+            raise PermissionError(path)
+        unlink(path)
+    monkeypatch.setattr(release.Path, "unlink", fail)
+    with pytest.raises(PermissionError):
+        run("prepare", "9.0.0")
+    assert contents(copy) == before
+
+
+@pytest.fixture
+def towncrier():
+    """The workflow `changelog` is sure to run these tests: it installs towncrier. The test packages of `ci`
+    do not include it, so BRACED_REQUIRE_ALL does not ask for it."""
+    return pytest.importorskip("towncrier", reason="needs towncrier (pip install --group changelog)")
+
+
+def test_prepare_with_towncrier(copy, run, towncrier, monkeypatch):
+    class date(datetime.date):
+        today = classmethod(lambda cls: TODAY)
+    monkeypatch.setattr(release.datetime, "date", date)
+    settings = (copy / "pyproject.toml").read_text(encoding="utf-8")
+    (copy / "pyproject.toml").write_text(re.sub(r'(?m)^version = ".*"$', 'version = "0.1.0"', settings), encoding="utf-8")
+    (copy / "CHANGELOG.md").write_text(changelog(ONE), encoding="utf-8")
+    entries(copy / "changelog.d", **{
+        "61_security": "`loads` refuses it.", "9_fixed": "`dumps` writes “é” as [documented](docs/a.md)\nin the second line.\n",
+        "10_fixed": "Ten.", "15_fixed_2": "Fifteen.", "pname_added": "An option.\n\n```python\nx = 1\n```", "12_eol": "CPython 3.10.",
+        "13_changed": "Changed.", "14_removed": "Removed."})
+    assert run("prepare") == "Prepared 0.2.0 (0.2.0 follows from 0.1.0 and the kinds of the entries: added, changed, removed, eol, fixed, security).\n"
+
+    def link(number):
+        return f"([#{number}]({URL}/pull/{number}))"
+    body = f"""### Added
+
+- An option.
+
+  ```python
+  x = 1
+  ```
+
+### Changed
+
+- Changed. {link(13)}
+
+### Removed
+
+- Removed. {link(14)}
+
+### End of support
+
+- CPython 3.10. {link(12)}
+
+### Fixed
+
+- `dumps` writes “é” as [documented](docs/a.md)
+  in the second line. {link(9)}
+- Ten. {link(10)}
+- Fifteen. {link(15)}
+
+### Security
+
+- `loads` refuses it. {link(61)}"""
+    assert (copy / "CHANGELOG.md").read_bytes().decode() == changelog(("0.2.0", TODAY, body), ONE)
+    assert set(contents(copy)) == {"pyproject.toml", "CHANGELOG.md"}
+    assert run("check", "--tag", "v0.2.0")
+
+    # The next one, with a version of the maintainer's choice.
+    entries(copy / "changelog.d", **{"70_fixed": "More."})
+    assert run("prepare", "1.0.0").startswith("Prepared 1.0.0 (as given; 0.2.1 follows from 0.2.0 ")
+    assert (copy / "CHANGELOG.md").read_bytes().decode() == changelog(
+        ("1.0.0", TODAY, f"### Fixed\n\n- More. {link(70)}"), ("0.2.0", TODAY, body), ONE)
+
+
+def test_a_failure_of_towncrier_changes_nothing(copy, run, towncrier):
+    entries(copy / "changelog.d", **{"1_fixed": "One."})
+    settings = (copy / "pyproject.toml").read_text(encoding="utf-8")
+    (copy / "pyproject.toml").write_text(settings.replace("[tool.towncrier]\n", '[tool.towncrier]\ntemplate = "missing.md"\n'), encoding="utf-8")
+    before = contents(copy)
+    with pytest.raises(SystemExit, match="towncrier failed"):
+        run("prepare")
+    assert contents(copy) == before
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the step runs on Linux")
+@pytest.mark.parametrize("changes, passed", [
+    ({"src/a.py": "2"}, False),
+    ({"csrc/a.c": "2", "tests/a.py": "2"}, False),
+    ({"rust/a.rs": "2"}, False),
+    ({"src/a.py": None}, False),
+    ({"src/a.py": "2", "changelog.d/1.fixed.md": "Old."}, True),
+    ({"src/a.py": "2", "changelog.d/2.fixed.md": "New."}, True),
+    ({"src/a.py": "2", "changelog.d/+name.added.md": "New."}, True),
+    ({"src/a.py": "2", "changelog.d/1.fixed.md": None}, False),
+    ({"src/a.py": "2", "CHANGELOG.md": "- New."}, False),                                           # the old way
+    ({"tests/a.py": "2", "docs/a.md": "2", "tools/a.py": "2", "CHANGELOG.md": "2"}, True),
+    ({"pyproject.toml": "0.0.1", "CHANGELOG.md": "2", "changelog.d/1.fixed.md": None}, True),       # a release
+    ({"pyproject.toml": "0.0.1", "CHANGELOG.md": "2", "src/a.py": "2"}, True),                      # with its fix
+])
+def test_changelog_yml_wants_an_entry(tmp_path, towncrier, changes, passed):
+    """The step of changelog.yml itself, on the merge of a pull request."""
+    for program in ("bash", "git"):
+        if not shutil.which(program):
+            needs.missing(program)
+    step = workflow("changelog.yml").split("- name: A change to src/, csrc/ or rust/ has an entry\n", 1)[1].split("run: |\n", 1)[1].split("\n      # ", 1)[0]
+    settings = re.sub(r'(?m)^version = ".*"$', 'version = "0.0.0"', (needs.ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    env = {"PATH": f"{os.path.dirname(sys.executable)}:{os.environ['PATH']}", "HOME": str(tmp_path), "GIT_CONFIG_NOSYSTEM": "1",
+           **{f"GIT_{who}_{what}": "a@example.org" for who in ("AUTHOR", "COMMITTER") for what in ("NAME", "EMAIL")}}
+
+    def git(*args):
+        subprocess.run(["git", *args], cwd=tmp_path, env=env, check=True, capture_output=True)
+
+    def commit(files):
+        for name, text in files.items():
+            path = tmp_path / name
+            path.parent.mkdir(exist_ok=True)
+            if text is None:
+                path.unlink()
+            else:
+                path.write_text(settings.replace('"0.0.0"', f'"{text}"') if name == "pyproject.toml" else text, encoding="utf-8")
+        git("add", "-A")
+        git("commit", "-q", "-m", "x")
+
+    git("init", "-q", "-b", "main")
+    commit({"pyproject.toml": "0.0.0", "CHANGELOG.md": "1", "src/a.py": "1", "changelog.d/1.fixed.md": "Before."})
+    git("switch", "-q", "-c", "change")
+    commit(changes)
+    git("switch", "-q", "main")
+    commit({"src/b.py": "1", "changelog.d/3.fixed.md": "Merged in between."})
+    git("merge", "-q", "--no-ff", "-m", "x", "change")
+    p = subprocess.run(["bash", "-e", "-c", step], cwd=tmp_path, env=env, capture_output=True, text=True)
+    assert (p.returncode == 0) == passed, p.stdout + p.stderr
+    assert passed or "::error::" in p.stdout
 
 
 def test_machines_are_those_of_the_matrix():

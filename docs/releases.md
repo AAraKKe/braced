@@ -17,20 +17,26 @@ braced follows [Semantic Versioning](https://semver.org). The public interface i
 Not part of it: the text of error messages, the modules `braced._braced` and `braced._dumps_rs`, the variables that begin with
 `BRACED_`, how the package is built, and speed, size and memory use.
 
-| Change | From 1.0 on | Before 1.0 |
-|---|---|---|
-| removes or changes something in the list above | major | minor |
-| adds something, for example an option or a platform | minor | minor |
-| ends support for a version of CPython that has reached its end of life | minor | minor |
-| corrects a result that contradicts the documentation | patch | patch |
+| Change | Kind | From 1.0 on | Before 1.0 |
+|---|---|---|---|
+| removes or changes something in the list above | `removed`, `changed` | major | minor |
+| adds something, for example an option or a platform | `added` | minor | minor |
+| ends support for a version of CPython that has reached its end of life | `eol` | minor | minor |
+| corrects a result that contradicts the documentation, or improves something that is not in the list above | `fixed` | patch | patch |
+| fixes a security problem | `security` | patch | patch |
+
+The kind is that of the entry in `changelog.d/` which [comes with the change](../CONTRIBUTING.md#changelog-entries). The entries since
+the last release decide the next version: it is the highest that one of them asks for. The maintainer may choose a higher one.
 
 Compatibility with orjson does not change these rules. If a newer orjson behaves differently, braced takes that over in a
 version that permits the change.
 
-**Security fixes** are patch releases of the newest version. A fix may change behaviour, if the old behaviour is the problem;
+**Security fixes** are patch releases of the newest version, unless changes that need a higher one are already waiting for the next
+release. A fix may change behaviour, if the old behaviour is the problem;
 the changelog then says so under "Security". [SECURITY.md](../SECURITY.md) says which versions get fixes.
 
-[CHANGELOG.md](../CHANGELOG.md) lists the changes. A version number is used once: a bad release is followed by a new version, never
+[CHANGELOG.md](../CHANGELOG.md) lists the changes of each release. Those that are not released yet are the files in `changelog.d/`, if
+there are any. A version number is used once: a bad release is followed by a new version, never
 replaced.
 
 ## Contents of a release

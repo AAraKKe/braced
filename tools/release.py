@@ -1,19 +1,23 @@
 """Version, changelog and files of a release. .github/RELEASING.md describes the whole process.
 
-    python tools/release.py check [--tag vX.Y.Z]     do the version, the changelog and the tag agree?
-    python tools/release.py prepare X.Y.Z            for a release: sets the version, dates the changelog
-    python tools/release.py next X.Y.Z               after a release: sets the version that comes next
+    python tools/release.py check [--tag vX.Y.Z]     do the version, the changelog, its entries and the tag agree?
+    python tools/release.py prepare [X.Y.Z]          for a release: sets the version, writes its section of the changelog
     python tools/release.py notes                    the release notes, from the changelog
     python tools/release.py bundle ARTIFACTS OUT     collect the files of a release, with checksums
 
-The version in pyproject.toml is the next one, and changes are listed under "Unreleased" in
-CHANGELOG.md, until `prepare` gives the version a section of its own. That commit is the release.
-CI runs `check` on every change, and .github/workflows/release.yml uses the rest.
+A change that users notice adds a file to changelog.d/, as CONTRIBUTING.md describes. `prepare` makes a
+section of CHANGELOG.md from these files, with towncrier, and removes them. The kinds of the entries
+decide the version. pyproject.toml has the version of the last release until then. The commit with the
+new version is the release.
+
+CI runs `check` on every change, and .github/workflows/release.yml uses the rest except `prepare`. Only
+`prepare` needs more than the standard library: python -m pip install --group changelog
 """
 import argparse
 import datetime
 import hashlib
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -24,6 +28,21 @@ ROOT = Path(__file__).resolve().parent.parent
 URL = "https://github.com/AAraKKe/braced"
 NUMBER = r"(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)"
 VERSION_LINE = re.compile(r'^version = "(.+)"$', re.M)
+
+# The kinds of entries, and which part of the version each one raises: before 1.0, and from 1.0 on.
+# These are the rules in docs/releases.md, and [tool.towncrier] in pyproject.toml has the headings.
+# tests/test_release.py compares the three.
+MAJOR, MINOR, PATCH = 0, 1, 2
+KINDS = {
+    "added": (MINOR, MINOR),
+    "changed": (MINOR, MAJOR),
+    "removed": (MINOR, MAJOR),
+    "eol": (MINOR, MINOR),          # support for a version of CPython that has reached its end of life
+    "fixed": (PATCH, PATCH),
+    "security": (PATCH, PATCH),
+}
+# The number of the pull request, or + and any name. A number after the kind tells two entries apart.
+ENTRY = re.compile(r"(?:[1-9]\d*|\+[\w-]+)\.([a-z]+)(?:\.[1-9]\d*)?\.md", re.A)
 
 
 def number(version):
@@ -64,17 +83,14 @@ def split(changelog):
 
 def links(versions):
     """The link definitions that belong to these released versions, newest first."""
-    newest = f"compare/v{versions[0]}...main" if versions else "commits/main"
-    lines = [f"[Unreleased]: {URL}/{newest}"]
-    for version, before in zip(versions, [*versions[1:], None]):
-        lines.append(f"[{version}]: {URL}/" + (f"compare/v{before}...v{version}" if before else f"releases/tag/v{version}"))
-    return "\n".join(lines)
+    return "\n".join(f"[{version}]: {URL}/" + (f"compare/v{before}...v{version}" if before else f"releases/tag/v{version}")
+                     for version, before in zip(versions, [*versions[1:], None]))
 
 
 def released(sections):
     """The versions that have a section, newest first."""
     versions = []
-    for title, body in sections[1:]:
+    for title, body in sections:
         match = re.fullmatch(rf"\[({NUMBER})\] - (\d{{4}}-\d\d-\d\d)", title)
         if not match:
             raise SystemExit(f"CHANGELOG.md: the heading `## {title}` is not of the form `## [X.Y.Z] - YYYY-MM-DD`")
@@ -85,57 +101,102 @@ def released(sections):
     return versions
 
 
-def check(pyproject, changelog, tag=None):
-    """Returns the version and whether it is released, that is, has a section in the changelog."""
+def read_entries(folder):
+    """The entries for the next release as {path: kind}. Git does not keep the folder when it is empty."""
+    entries = {}
+    for path in sorted(folder.glob("[!.]*")):
+        match = ENTRY.fullmatch(path.name)
+        if not match or match[1] not in KINDS:
+            raise SystemExit(f"{folder.name}/{path.name}: the name must be NUMBER.KIND.md or +NAME.KIND.md, where KIND is one of {', '.join(KINDS)}")
+        if not path.read_text(encoding="utf-8").strip():
+            raise SystemExit(f"{folder.name}/{path.name} is empty")
+        entries[path] = match[1]
+    return entries
+
+
+def next_version(version, kinds):
+    """The version that follows `version` with changes of these kinds."""
+    parts = number(version)
+    part = min(KINDS[kind][parts >= (1, 0, 0)] for kind in kinds)
+    return ".".join(map(str, (*parts[:part], parts[part] + 1, 0, 0)[:3]))
+
+
+def check(pyproject, changelog, entries=(), tag=None):
+    """Returns the version, which is that of the newest section of the changelog."""
     version = read_version(pyproject)
     _, sections, defined = split(changelog)
-    if sections[0][0] != "[Unreleased]":
-        raise SystemExit("CHANGELOG.md: the first section must be `## [Unreleased]`")
     versions = released(sections)
     numbers = [number(v) for v in versions]
     if numbers != sorted(set(numbers), reverse=True):
         raise SystemExit("CHANGELOG.md: the versions must be in falling order, each once")
     if defined != links(versions):
         raise SystemExit(f"CHANGELOG.md must end with these links:\n\n{links(versions)}")
-    if numbers and number(version) < numbers[0]:
-        raise SystemExit(f"pyproject.toml has {version}, but {versions[0]} is already in CHANGELOG.md")
-    done = versions[:1] == [version]
-    if done and sections[0][1]:
-        raise SystemExit(f"{version} has a section in CHANGELOG.md, and more changes are listed under Unreleased. Move them to that "
-                         "section if it is not released yet. Otherwise choose the next version: python tools/release.py next X.Y.Z")
-    if tag is not None and (tag != "v" + version or not done):
+    if version != versions[0]:
+        raise SystemExit(f"pyproject.toml has the version {version}, but the newest section of CHANGELOG.md is {versions[0]}. "
+                         "Only `python tools/release.py prepare` changes the two")
+    if tag is not None and tag != "v" + version:
         raise SystemExit(f"the tag {tag} needs the version {tag[1:]} in pyproject.toml and a section for it in CHANGELOG.md")
-    return version, done
+    if tag is not None and entries:
+        raise SystemExit(f"the tag {tag} needs a changelog with all changes, but these are not in it: {', '.join(p.name for p in entries)}")
+    return version
 
 
-def prepare(pyproject, changelog, version, today):
-    """Both files for the release of `version`: what is listed under Unreleased becomes its section."""
-    _, done = check(pyproject, changelog)
-    head, sections, _ = split(changelog)
-    if done or not sections[0][1]:
-        raise SystemExit("there is nothing to release: no change is listed under Unreleased in CHANGELOG.md")
-    sections[:1] = [("[Unreleased]", ""), (f"[{version}] - {today}", sections[0][1])]
-    text = "\n\n".join(f"## {title}\n\n{body}".strip() for title, body in sections)
-    new = with_version(pyproject, version), f"{head}{text}\n\n{links(released(sections))}\n"
-    check(*new, "v" + version)
+def render(root, version, today):
+    """The section of the changelog that towncrier makes from the entries."""
+    command = [sys.executable, "-m", "towncrier", "build", "--draft", "--dir", str(root), "--version", version, "--date", str(today)]
+    # As a draft, towncrier only prints the section: it would also stage its changes in Git, and it does not know about the links.
+    p = subprocess.run(command, capture_output=True, encoding="utf-8", env={**os.environ, "PYTHONUTF8": "1"})
+    if p.returncode:
+        raise SystemExit(f"{p.stderr}towncrier failed. If it is not installed: python -m pip install --group changelog")
+    return p.stdout.strip()
+
+
+def prepare(pyproject, changelog, version, section):
+    """Both files for the release of `version`, whose section of the changelog is `section`."""
+    before = links(released(split(changelog)[1]))
+    at = re.search(r"^## ", changelog, re.M).start()
+    text = f"{changelog[:at]}{section}\n\n{changelog[at:]}".rstrip().removesuffix(before)
+    new = with_version(pyproject, version), text + links(released(split(text)[1])) + "\n"
+    check(*new, tag="v" + version)
     return new
 
 
-def after(pyproject, changelog, version):
-    """Both files after a release, when `version` is what comes next."""
-    new = with_version(pyproject, version), changelog
-    if check(*new)[1]:
-        raise SystemExit(f"{version} is already in CHANGELOG.md")
-    return new
+def choose(version, entries, wanted=None):
+    """The version of the next release, and why it is that one."""
+    if not entries:
+        raise SystemExit("there is nothing to release: changelog.d/ has no entries")
+    kinds = sorted(set(entries.values()), key=list(KINDS).index)
+    derived = next_version(version, kinds)
+    why = f"{derived} follows from {version} and the kinds of the entries: {', '.join(kinds)}"
+    if wanted is None:
+        return derived, why
+    if not re.fullmatch(NUMBER, wanted):
+        raise SystemExit(f"the version {wanted!r} is not of the form X.Y.Z")
+    if number(wanted) <= number(version):
+        raise SystemExit(f"the version {wanted} is not higher than {version}, the last one released")
+    return wanted, f"as given; {why}"
+
+
+def replace(files):
+    """Writes the files in {path: text}, and removes those whose text is None: all of them, or none."""
+    before = {path: path.read_bytes() for path in files}
+    try:
+        for path, text in files.items():
+            if text is None:
+                path.unlink()
+            else:
+                path.write_bytes(text.encode())
+    except BaseException:
+        for path, content in before.items():
+            path.write_bytes(content)
+        raise
 
 
 def notes(pyproject, changelog):
     """The section of the version as Markdown that works outside the repository."""
-    version, done = check(pyproject, changelog)
-    ref = "v" + version if done else "main"
-    body = split(changelog)[1][1 if done else 0][1]
-    body = re.sub(r"\]\((?![a-z]+:|#)", f"]({URL}/blob/{ref}/", body)
-    return f"{body}\n\nHow to verify the files: [docs/releases.md]({URL}/blob/{ref}/docs/releases.md#verifying-a-download).\n"
+    blob = f"{URL}/blob/v{check(pyproject, changelog)}"
+    body = re.sub(r"\]\((?![a-z]+:|#)", f"]({blob}/", split(changelog)[1][0][1])
+    return f"{body}\n\nHow to verify the files: [docs/releases.md]({blob}/docs/releases.md#verifying-a-download).\n"
 
 
 def machines():
@@ -184,8 +245,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = ap.add_subparsers(dest="command", required=True)
     commands.add_parser("check").add_argument("--tag")
-    commands.add_parser("prepare").add_argument("version")
-    commands.add_parser("next").add_argument("version")
+    commands.add_parser("prepare").add_argument("version", nargs="?")
     commands.add_parser("notes")
     b = commands.add_parser("bundle")
     b.add_argument("artifacts", type=Path)
@@ -194,12 +254,15 @@ def main():
     paths = [ROOT / "pyproject.toml", ROOT / "CHANGELOG.md"]
     texts = [p.read_text(encoding="utf-8") for p in paths]
     if args.command == "check":
-        version, done = check(*texts, args.tag)
-        print(version, "has its section in the changelog" if done else "is in development")
-    elif args.command in ("prepare", "next"):
-        new = prepare(*texts, args.version, datetime.date.today()) if args.command == "prepare" else after(*texts, args.version)
-        for path, text in zip(paths, new):
-            path.write_text(text, encoding="utf-8")
+        entries = read_entries(ROOT / "changelog.d")
+        version = check(*texts, entries, args.tag)
+        print(f"{version} has its section in the changelog. Entries since then:", f"{len(entries)}, which make {choose(version, entries)[0]}" if entries else "none")
+    elif args.command == "prepare":
+        entries = read_entries(ROOT / "changelog.d")
+        version, why = choose(check(*texts, entries), entries, args.version)
+        new = prepare(*texts, version, render(ROOT, version, datetime.date.today()))
+        replace({**dict(zip(paths, new)), **dict.fromkeys(entries)})
+        print(f"Prepared {version} ({why}).")
     elif args.command == "notes":
         print(notes(*texts), end="")
     else:
