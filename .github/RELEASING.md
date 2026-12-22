@@ -48,7 +48,8 @@ For the maintainer. What versions mean, and how users verify a release, is in [d
    ```
 
    Its summary shows the wheels and the release notes; the files are in the artifact `release`.
-7. Merge, and wait until `ci` has passed on `main`.
+7. Merge, and wait until `ci` has passed on `main`. It builds no wheels there. If a change to the build was merged since the wheels of the pull request
+   were built, update its branch first, so that they are built again.
 
 ## Tag
 
@@ -132,7 +133,8 @@ issue, a pull request, a branch or a run of GitHub Actions in this repository.
    pull request, and run `python tools/release.py prepare`. If other entries are waiting, the release contains those changes as well,
    and their kinds count for the version. Rebase it to one commit on `main`.
 4. Merge it from the advisory. GitHub applies no branch rules to that merge, and from now on the fix is public. Go on without a
-   break: wait for `ci` on `main`, then tag, check and publish as above.
+   break: as there was no pull request, nobody has built the wheels yet. Start `gh workflow run ci.yml --ref main -f platforms=all`, wait
+   for it and for the run of the merge, then tag, check and publish as above.
 5. When the files can be installed, publish the advisory with the fixed version, and thank the reporter there.
 
 If the problem is in another project, such as CPython or orjson, it is reported to that project in private, and not mentioned here.

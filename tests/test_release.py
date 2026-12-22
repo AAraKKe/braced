@@ -305,7 +305,8 @@ def plan_of_ci_yml():
 
 def test_ci_yml_looks_at_files_that_exist():
     """A file that is renamed must not silently stop to count."""
-    paths = [p.strip("'") for p in re.search(r"files=\((.*?)\)", plan_of_ci_yml(), re.S)[1].split()]
+    files = re.search(r"files=\((.*?)\n +\)", plan_of_ci_yml(), re.S)[1]
+    paths = [p.strip("'") for p in re.sub(r"#.*", "", files).split()]
     assert len(paths) > 10
     for path in paths:
         assert list(needs.ROOT.glob(path)), path
