@@ -15,7 +15,8 @@ BRACED_SANITIZE=1    ASan+UBSan for the C module (see Makefile)
 BRACED_DEFINES="A B=1"  extra preprocessor defines, for test variants such as BRACED_NO_SIMD or
                       BRACED_TEST_HASH=0 (every cached string in one slot)
 BRACED_X86_BASELINE=1  on x86-64, the Rust module for the baseline of the target instead of x86-64-v2;
-                      its dumps is much slower, see docs/building.md
+                      its dumps is much slower, and the import still needs SSE4.2 and POPCNT, see
+                      docs/building.md
 """
 import glob
 import importlib.util

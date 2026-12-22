@@ -104,7 +104,7 @@ imported.
 | `BRACED_NO_RUST=1` | no Rust module; needs `BRACED_C_DUMPS=1`, and the package then imports only with `BRACED_DUMPS=c` |
 | `BRACED_SANITIZE=1` | builds the C module with AddressSanitizer and UndefinedBehaviorSanitizer; not on Windows |
 | `BRACED_DEFINES="A B=1"` | extra preprocessor definitions for the C module, see the next table |
-| `BRACED_X86_BASELINE=1` | on x86-64, the Rust module for the baseline of the target (SSE2; for Windows also SSE3 and CMPXCHG16B) instead of x86-64-v2, with the SSE2 backend of `braced-simd`. Its `dumps` is [much slower](#a-module-for-the-x86-64-baseline). `rust/test.sh` tests for the baseline with it |
+| `BRACED_X86_BASELINE=1` | on x86-64, the Rust module for the baseline of the target (SSE2; for Windows also SSE3 and CMPXCHG16B) instead of x86-64-v2, with the SSE2 backend of `braced-simd`. Its `dumps` is [much slower](#a-module-for-the-x86-64-baseline), and braced still refuses processors without SSE4.2 and POPCNT at import. `rust/test.sh` tests for the baseline with it |
 
 `CC`, `CFLAGS`, `RUSTFLAGS` and `MACOSX_DEPLOYMENT_TARGET` work as usual. `ARCHFLAGS` may only name the architecture of the machine.
 On Windows, clang-cl takes more arguments from `CL` instead of `CFLAGS`.
@@ -123,20 +123,24 @@ selects 64-bit arithmetic in the C `dumps`.
 
 ### A module for the x86-64 baseline
 
-braced for x86-64 needs a processor with SSE4.2 and POPCNT. Only older ones, such as Intel Core 2 and AMD
-Phenom II, need code for the x86-64 baseline. `BRACED_X86_BASELINE=1` compiles the Rust module, and so `dumps`, for it. **On any
-other processor this build only has disadvantages:**
+`BRACED_X86_BASELINE=1` compiles the Rust module, and so `dumps`, for the x86-64 baseline. **It does not make braced run on more
+processors yet:** the C module does not know about the switch, and refuses processors without SSE4.2 and POPCNT at import. The
+processors that need baseline code are those without these instructions, such as Intel Core 2 and AMD Phenom II, and virtual
+machines that hide them.
 
-- `dumps` is much slower than in the default build: over all documents of the benchmark it has 0.53 to 0.58 of its speed, and
-  a quarter to a third for short strings and for strings with many escapes. SSE2 has no instruction for a table lookup, which `dumps`
-  uses for strings and floats.
-- `dumps` is also slower than orjson 3.13.0, with 0.66 to 0.91 of its speed. With NumPy arrays it is faster than orjson.
-- The module is about 9 % larger.
+On all processors that braced supports today, this build only has disadvantages:
 
-These are results on x86-64 machines with Linux, macOS and Windows, with Python 3.10 and 3.15. `loads` is the same in both builds.
+- `dumps` is much slower than in the default build. The geometric mean over all documents of the benchmark is 0.53 to 0.58 of its
+  speed, depending on the machine; strings with many escapes have about a quarter, and short strings a quarter to a third. SSE2 has
+  no instruction for a table lookup, which `dumps` uses for strings and floats.
+- `dumps` is also slower than orjson 3.13.0: the geometric mean is 0.66 to 0.91 of its speed. With NumPy arrays it is faster
+  than orjson, 1.8 to 2.3 times.
+- The Rust module is about 9 % larger.
 
-The switch does not make braced run on such a processor yet: the C module does not know about it, and refuses processors without
-SSE4.2 and POPCNT at import. The wheels are always the default build.
+`loads` is the same in both builds. The numbers are from the workflow `compare`, with Python 3.10 and 3.15 on an Intel Core i7-8700B
+(macOS), and on AMD EPYC 7763, 9V45 and 9V74 and Intel Xeon Platinum 8573C (Linux and Windows).
+
+The wheels are always the default build.
 
 ### Run time
 

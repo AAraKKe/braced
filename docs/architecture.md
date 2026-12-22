@@ -98,7 +98,7 @@ least 128 bytes are readable, and anything of unbounded length checks the limit 
 zero-filled buffer on the stack and parsing goes on there. Nothing relies on the bytes behind the caller's
 object. Sanitizer builds check the rule with assertions.
 
-`loads` has SIMD code for little-endian AArch64 (NEON) and, for scanning strings and whitespace, x86-64 (SSE2). Elsewhere, and for decoding blocks of non-ASCII text and digits on x86-64, it uses portable C. `dumps` has it for AArch64 (NEON) and x86-64 (SSE4.1, as part of x86-64-v2, which the C module checks for at import). A Rust module built with `BRACED_X86_BASELINE=1` uses SSE2 sequences instead, for the x86-64 baseline; that build is [slower than the default and, in `dumps`, than orjson](building.md#a-module-for-the-x86-64-baseline).
+`loads` has SIMD code for little-endian AArch64 (NEON) and, for scanning strings and whitespace, x86-64 (SSE2). Elsewhere, and for decoding blocks of non-ASCII text and digits on x86-64, it uses portable C. `dumps` has it for AArch64 (NEON) and x86-64 (SSE4.1, as part of x86-64-v2, which the C module checks for at import). A Rust module built with `BRACED_X86_BASELINE=1` uses SSE2 sequences instead, for the x86-64 baseline; the check at import stays, and that build is [slower than the default and, in `dumps`, than orjson](building.md#a-module-for-the-x86-64-baseline).
 
 ### Parser
 

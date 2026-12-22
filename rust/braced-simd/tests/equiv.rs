@@ -101,14 +101,14 @@ macro_rules! suite {
             /// The table lookups at the ends of their tables, in every lane, against what they promise.
             #[test]
             fn lookup_edges() {
-                const EDGES: [u8; 11] = [0, 15, 16, 17, 31, 32, 33, 127, 128, 129, 255];
+                const EDGES: [u8; 15] = [0, 15, 16, 17, 31, 32, 33, 64, 79, 127, 128, 129, 143, 144, 255];
                 let t: [u8; 16] = core::array::from_fn(|k| 0x40 + k as u8);
                 let u: [u8; 16] = core::array::from_fn(|k| 0x80 + k as u8);
                 let fill: [u8; 16] = core::array::from_fn(|k| 0xc0 + k as u8);
                 let (p, q, pu, qu) = (A::load(&t), B::load(&t), A::load(&u), B::load(&u));
                 for &k in &EDGES {
                     for lane in 0..16 {
-                        let i: [u8; 16] = core::array::from_fn(|j| if j == lane { k } else { EDGES[(3 * j + lane) % 11] });
+                        let i: [u8; 16] = core::array::from_fn(|j| if j == lane { k } else { EDGES[(4 * j + lane) % EDGES.len()] });
                         let lookup = i.map(|k| if k < 16 { t[k as usize] } else { 0 });
                         assert_eq!((a(p.lookup(A::load(&i))), b(q.lookup(B::load(&i)))), (lookup, lookup), "{i:?}");
                         let both = i.map(|k| match k {

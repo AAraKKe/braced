@@ -151,7 +151,7 @@ number.
 ## Where `unsafe` is
 
 [inventory.md](inventory.md) lists every block with the reason why it is sound, and is generated from the source. It counts each use
-of the macros `neon!` and `sse!` as a block, as does the following table. The table also counts one block of a test in
+of the macros `neon!`, `sse!` and `sse2!` as a block, as does the following table. The table also counts one block of a test in
 `object/numpy.rs`.
 
 The compiler does not check the memory safety of `unsafe` Rust, so its amount and place matter. Counted with
