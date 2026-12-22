@@ -344,8 +344,15 @@ objects of one call in practice: they would take minutes.
 
 Containers may nest 254 levels deep. Before callbacks and at intervals during the descent, the code compares
 the stack pointer with the end of the thread's stack and raises `RecursionError` while there is still room
-([`stack.rs`](../rust/braced-py/src/stack.rs)). A Rust panic, which would be a bug in braced, is caught and
-becomes `SystemError`.
+([`stack.rs`](../rust/braced-py/src/stack.rs)). A Rust panic, which would be a bug in braced, is caught and becomes
+`SystemError`, whose message gives the file and line of the panic: a path in the repository, or in the standard library.
+The module installs a panic hook that prints nothing and keeps that place, without allocating
+([`hook.rs`](../rust/braced-py/src/hook.rs)). One place for the process suffices because the module's Rust code runs
+only with the GIL, and from the hook until the panic is caught it runs no Python code. When the system refuses a request
+that is small and the thread panics (`std::thread::panicking()`, true from the start of the panic until it is caught),
+the module's allocator serves it from a small reserve ([`reserve.rs`](../rust/braced-py/src/reserve.rs)), so that the
+text of the panic's message, its payload and the unwinder's exception object exist also when memory runs out. A larger
+request, such as one for the output, fails in the ordinary way.
 
 ## Memory and threads
 

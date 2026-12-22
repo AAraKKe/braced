@@ -32,6 +32,8 @@ on:
 permissions:
   contents: read
 
+cache-mode: none
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
@@ -88,6 +90,7 @@ jobs:
         shell: bash
     env:
       CIBW_BUILD: ${{ matrix.build }}
+      CIBW_SKIP: ${{ matrix.skip }}
       CIBW_ARCHS: ${{ matrix.archs }}
       CIBW_TEST_SKIP: "*"       # ci.yml tests the wheels
     steps:
@@ -117,6 +120,7 @@ jobs:
           name: compare-wheels-${{ matrix.name }}
           path: wheels
           if-no-files-found: error
+          overwrite: true # when the job is run again
 
   run:
     needs: [plan, build]
@@ -148,20 +152,21 @@ jobs:
         with:
           name: compare-wheels-${{ matrix.name }}
           path: wheels
-      - run: sh tools/ci/python.sh -m pip install wheels/head/*-cp"$PYTHON"-*.whl orjson==3.13.0
-      - run: python -m pip install numpy
-        if: matrix.container == ''       # there are no wheels for 32-bit systems
+      - name: orjson and NumPy, from the packages for the tests  # there is no NumPy for 32-bit systems
+        run: sh tools/ci/python.sh -m pip install --build-constraint tools/ci/requirements-build.txt --require-hashes -r tools/ci/requirements-test.txt
+      - run: sh tools/ci/python.sh -m pip install --no-index wheels/head/*-cp"$PYTHON"-*.whl
       - run: python tools/fetch_test_data.py
       - run: sh tools/ci/python.sh bench/bench.py --base wheels/base/*-cp"$PYTHON"-*.whl --json "bench-$NAME-cp$PYTHON-$JOB.json"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}         # a wrong result fails the job, and has to be in the summary
         with:
           name: bench-${{ matrix.name }}-cp${{ matrix.python }}-${{ matrix.job }}
+          overwrite: true # when the job is run again
           path: bench-*.json
 
   merge:
     needs: [plan, run]
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -179,6 +184,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: comparison
+          overwrite: true # when the job is run again
           path: |
             comparison.md
             comparison.html

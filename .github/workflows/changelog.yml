@@ -1,0 +1,56 @@
+# Does a pull request that changes the library come with an entry in changelog.d/? CONTRIBUTING.md
+# describes the entries. The label `no changelog` is for changes that users cannot notice.
+#
+# This is not part of ci.yml, because it has to run again when a label changes. It runs for every pull
+# request, so that it can be required for merging, with a token that can only read.
+name: changelog
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+
+permissions:
+  contents: read
+
+cache-mode: none
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  changelog:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2 # the merge of the pull request, and as its first parent the branch it goes to
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+      - run: python -m pip install --require-hashes -r tools/ci/requirements-changelog.txt
+      - name: The lock has all that the group `changelog` asks for (if not, run `make locks`)
+        run: python -m pip install --no-index --group changelog
+      - name: Every entry has a known kind and a text
+        run: python tools/release.py check
+      - name: A change to src/, csrc/ or rust/ has an entry
+        if: ${{ !contains(github.event.pull_request.labels.*.name, 'no changelog') }}
+        run: |
+          if git diff --quiet HEAD^1 HEAD -- src csrc rust; then
+            echo "No change to src/, csrc/ or rust/, so no entry is needed."
+            exit
+          fi
+          # towncrier accepts a change to CHANGELOG.md instead of an entry. Only a release makes one.
+          if ! git diff --quiet HEAD^1 HEAD -- CHANGELOG.md && git diff --quiet -G'^version = ' HEAD^1 HEAD -- pyproject.toml; then
+            echo "::error::Describe the change in a file in changelog.d/ instead of CHANGELOG.md, see CONTRIBUTING.md."
+            exit 1
+          fi
+          if ! python -m towncrier check --compare-with HEAD^1; then
+            echo "::error::A change to src/, csrc/ or rust/ needs an entry in changelog.d/, see CONTRIBUTING.md. If users cannot notice it, the maintainer sets the label 'no changelog'."
+            exit 1
+          fi
+      # ci.yml runs the other tests of tools/release.py. Nothing there has towncrier.
+      - name: The tests that need towncrier
+        run: python -m pytest -q -rs tests/test_release.py

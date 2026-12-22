@@ -8,6 +8,8 @@ mod host;
 #[allow(dead_code)]
 mod layout;
 mod object;
+mod hook;
+mod reserve;
 mod stack;
 #[cfg(not(test))]
 mod sys;
@@ -49,17 +51,19 @@ unsafe extern "C" fn py_dumps(_: Ptr, args: *const Ptr, nargs: isize, kwnames: P
 }
 
 /// `_panic_for_tests()` panics where `dumps` would, in the same wrapper, which turns the panic into
-/// `SystemError`. It holds no reference when it panics, only the output buffer, as `dumps` does. It is there to show that a panic unwinds in the module
-/// that is shipped, however it was linked (`tests/security/test_dumps_panic.py`).
+/// `SystemError`: with a fixed message, or with an argument through a bounds check of `core`, whose message
+/// has arguments. It holds no reference when it panics, only the output buffer, as `dumps` does. It is there
+/// to show that a panic unwinds in the module that is shipped, however it was linked
+/// (`tests/security/test_dumps_panic.py`).
 unsafe extern "C" fn py_panic_for_tests(_: Ptr, args: *const Ptr, nargs: isize, kwnames: Ptr) -> Ptr {
     // SAFETY: registered below as METH_FASTCALL | METH_KEYWORDS.
     unsafe {
         guarded(args, nargs, kwnames, |host, args, known| {
-            if !args.is_empty() {
-                host.gil().raise(Exc::Type, "_panic_for_tests() takes no arguments", None);
+            if args.len() != args.positional() || args.positional() > 1 {
+                host.gil().raise(Exc::Type, "_panic_for_tests() takes at most one positional argument", None);
                 return None;
             }
-            dumps::panic_for_tests(known)
+            dumps::panic_for_tests(known, args.positional() == 1)
         })
     }
 }
@@ -77,7 +81,7 @@ unsafe fn guarded(
     kwnames: Ptr,
     call: impl FnOnce(&mut PyHost, &Args, &'static Known) -> Option<Owned<Any>>,
 ) -> Ptr {
-    let r = catch_unwind(AssertUnwindSafe(|| {
+    let r = catching(|| {
         // SAFETY: see `KNOWN`.
         let Some(known) = (unsafe { KNOWN.load(Ordering::Acquire).as_ref() }) else {
             // SAFETY: CPython calls this with the thread attached.
@@ -88,12 +92,24 @@ unsafe fn guarded(
         let (gil, args) = unsafe { (Gil::assume(&known.local.owed), Args::new(args, nargs, kwnames)) };
         let mut host = PyHost::new(gil, known);
         call(&mut host, &args, known)
-    }));
-    into_raw(r.unwrap_or_else(|_| {
+    }, || {
         // SAFETY: still attached, and the panic ended every use of the first `Gil`.
-        unsafe { raise(Exc::System, "braced.dumps: internal error") };
+        unsafe { internal_error("braced.dumps: internal error") };
         None
-    }))
+    });
+    into_raw(r)
+}
+
+/// Raises `SystemError` for a panic: `what`, and where it happened if that is known.
+///
+/// # Safety
+/// The thread is attached and has no `Gil`.
+#[cold]
+#[inline(never)]
+unsafe fn internal_error(what: &str) {
+    let message = hook::Message::new(what, hook::caught());
+    // SAFETY: given.
+    unsafe { raise(Exc::System, message.as_str()) };
 }
 
 /// The current exception, if there is one, becomes the cause.
@@ -125,7 +141,9 @@ static METHODS: Static<[MethodDef; 3]> = Static(UnsafeCell::new([
         name: c"_panic_for_tests".as_ptr(),
         func: Some(py_panic_for_tests),
         flags: METH_FASTCALL_KEYWORDS,
-        doc: c"_panic_for_tests()\n--\n\nPanic in Rust, which raises SystemError. For the tests only.".as_ptr(),
+        doc: c"_panic_for_tests(*args)\n--\n\nPanic in Rust, which raises SystemError: with a fixed message, \
+               or through a bounds check if one argument is given. For the tests only."
+            .as_ptr(),
     },
     MethodDef { name: core::ptr::null(), func: None, flags: 0, doc: core::ptr::null() },
 ]));
@@ -161,6 +179,35 @@ static MODULE: Static<ModuleDef> = Static(UnsafeCell::new(ModuleDef {
 /// # Safety
 /// To be called by CPython's import system.
 unsafe extern "C" fn create(_spec: Ptr, _def: *mut ModuleDef) -> Ptr {
+    // Before anything that could panic.
+    std::panic::set_hook(Box::new(hook::hook));
+    catching(
+        // SAFETY: CPython calls `create` with the thread attached, which is what `create_module` needs.
+        || unsafe { create_module() },
+        || {
+            // SAFETY: attached, and the panic ended every use of the `Gil` of `create_module`.
+            unsafe { internal_error("braced._dumps_rs: internal error during import") };
+            null_mut()
+        },
+    )
+}
+
+/// Runs `f`, and `on_panic` if it panics. Every function that CPython calls goes through this, so
+/// that no panic reaches CPython, apart from `PyInit__dumps_rs` and the installation of the hook in
+/// `create`, which cannot panic. `on_panic` calls [`hook::caught`], which forgets where the panic was.
+/// The payload is freed first, so that the blocks of the reserve that it holds are free while the
+/// exception is raised.
+#[inline(always)]
+fn catching<R>(f: impl FnOnce() -> R, on_panic: impl FnOnce() -> R) -> R {
+    catch_unwind(AssertUnwindSafe(f)).unwrap_or_else(|payload| {
+        drop(payload);
+        on_panic()
+    })
+}
+
+/// # Safety
+/// As `create`.
+unsafe fn create_module() -> Ptr {
     let owed = Owed::new();
     // SAFETY: CPython calls this with the thread attached.
     let mut gil = unsafe { Gil::assume(&owed) };
@@ -244,12 +291,19 @@ fn set_known(gil: &mut Gil) -> bool {
 /// # Safety
 /// The thread is attached, and the interpreter about to end or the import failing.
 unsafe extern "C" fn release_known(_: Ptr) {
-    let known = KNOWN.swap(null_mut(), Ordering::AcqRel);
+    // A panic here leaves the objects in memory, which is safe.
+    // SAFETY: attached, as this function requires; the swap leaves no other copy of the pointer.
+    catching(|| unsafe { release(KNOWN.swap(null_mut(), Ordering::AcqRel)) }, || drop(hook::caught()))
+}
+
+/// # Safety
+/// As `release_known`; `known` is null or came from `KNOWN`, which no longer has it.
+unsafe fn release(known: *mut Known) {
     if known.is_null() {
         return;
     }
     let owed = Owed::new();
-    // SAFETY: given.
+    // SAFETY: attached, as this function requires.
     let mut gil = unsafe { Gil::assume(&owed) };
     // SAFETY: from `Box::into_raw`, and nobody uses it or will, see `KNOWN`.
     unsafe { Box::from_raw(known) }.release(&mut gil);

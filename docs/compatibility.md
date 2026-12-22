@@ -196,7 +196,7 @@ Code should not depend on how another library handles these cases. braced does t
 
 ## Platforms
 
-braced is a proof of concept. This is what it is built for and tested on.
+braced is an early version. This is what it is built for and tested on.
 
 | | Works | Does not work |
 |---|---|---|
@@ -209,8 +209,9 @@ braced is a proof of concept. This is what it is built for and tested on.
 Free-threaded builds and subinterpreters are excluded because caches and exception classes are shared by the
 whole process and protected by the GIL.
 
-CPython patch releases that braced does not list as tested work, with a slower `loads`; see
-[fast objects](architecture.md#fast-objects).
+CPython patch releases that braced does not list as tested work, more slowly: unless both the release that braced was
+built with and the one it runs on are listed, `loads` builds lists and dicts, and `dumps` reads the entries of dicts, through
+CPython's public functions. See [fast objects](architecture.md#fast-objects) and [building.md](building.md#cpython-releases).
 
 On a 32-bit system the results are the same, for integers of up to 64 bits as well. Two things differ: the
 [fast objects](architecture.md#fast-objects) are off, so lists and dicts are built and dicts are read with CPython's
@@ -236,17 +237,14 @@ wheel.
 The script leaves out three tests that compare a name with the string `orjson`: `test_dumps_module_str` and
 `test_loads_module_str` in `test_api.py`, and `test_fragment_repr` in `test_fragment.py`.
 
-**22 tests are skipped** by conditions in the suite itself (14 on Python 3.15), when all packages of the dependency group
-`test` are installed (NumPy has none for Python 3.10 on Windows for Arm):
+**12 tests are skipped** by conditions in the suite itself (4 on Python 3.15), when all packages of the dependency group
+`test` are installed (NumPy and pandas have none for Python 3.10 on Windows for Arm):
 
 | Reason | Tests |
 |---|---|
 | `frozendict` needs Python 3.15 | 8 |
-| pendulum is not installed | 7 |
 | the suite turns the test off (`test_numpy.py`) | 1 |
-| pandas is not installed | 2 |
 | only for a library without `memoryview` or `bytearray` support | 2 |
-| Faker is not installed | 1 |
 | needs `ORJSON_RUNNER_MEMORY_GIB` to be set | 1 |
 
 ### braced's own tests

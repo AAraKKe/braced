@@ -1,4 +1,5 @@
 # Keeps the pinned GitHub Actions current. The project has no Python or Rust dependencies at run time.
+# The Python packages that CI uses are updated with `make locks`.
 version: 2
 updates:
   - package-ecosystem: github-actions

@@ -17,7 +17,7 @@
 </p>
 
 > [!WARNING]
-> `braced` is a proof of concept and is not ready for use. It explores how much faster and safer an `orjson`-compatible JSON library can be, so do not use it in production. Nothing is on PyPI, and the API and behaviour may still change.
+> **Status:** `braced` 0.0.1 is an early version. Its interface follows `orjson`, with the differences listed in [docs/compatibility.md](docs/compatibility.md), and may still change. It is not yet recommended for production. The [documentation](docs/) describes the design, how it is tested, and its limits.
 
 <p align="center">
   <picture>
@@ -39,9 +39,15 @@ It implements `braced.loads` in C and `braced.dumps` in Rust, with the serialise
 
 The API and option flags match `orjson`; intentional differences are listed in [docs/compatibility.md](docs/compatibility.md). The name means both "what sits between braces" and "braced with C and Rust".
 
-## Trying it from source
+## Installing
 
-`braced` is not on PyPI. To try it, build from Git with a C compiler and Rust 1.89 or newer (see [docs/building.md](docs/building.md) for build options and development setup):
+Wheels for the platforms under [Status](#status) are on PyPI:
+
+```bash
+pip install braced
+```
+
+To build from Git instead, you need a C compiler and Rust 1.89 or newer (see [docs/building.md](docs/building.md) for build options and development setup):
 
 ```bash
 pip install git+https://github.com/AAraKKe/braced
@@ -154,13 +160,9 @@ See [docs/security.md](docs/security.md) for the threat model, verification deta
 
 - CPython 3.10 to 3.15 (with the GIL) with no runtime dependencies.
 - Built and tested in CI on Linux (glibc and musl, x86-64 and Arm; with glibc also 32-bit x86 and Arm), macOS (Apple Silicon and Intel) and Windows (x86-64 and Arm).
-- On x86-64, requires a processor with SSE4.2 and POPCNT (2009 or later), on 32-bit x86 SSSE3 and SSE4.1; otherwise importing fails with a clear error.
+- On x86-64, requires a processor with SSE4.2 and POPCNT (the level x86-64-v2), on 32-bit x86 SSSE3 and SSE4.1; otherwise importing fails with a clear error.
 
-**Missing before a first release**
-
-- **Wheels on PyPI:** installation is from Git source only.
-
-**Not planned for the first release**
+**Not supported yet**
 
 - **Free-threaded Python** (`t` builds) and **subinterpreters** (importing outside the main interpreter raises `ImportError`).
 
@@ -176,6 +178,7 @@ See [docs/security.md](docs/security.md) for the threat model, verification deta
 | [docs/provenance.md](docs/provenance.md) | Origin of the algorithms, and licences |
 | [docs/benchmarks.md](docs/benchmarks.md) | Benchmark harness, fixtures, and full numbers |
 | [docs/building.md](docs/building.md) | Building from source, options, and running tests |
+| [docs/releases.md](docs/releases.md) | Versioning policy, and how to verify a release |
 
 ## Contributing and security
 

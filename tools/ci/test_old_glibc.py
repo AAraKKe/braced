@@ -7,8 +7,9 @@ The wheels are built in the manylinux_2_28 image, so the tests that cibuildwheel
 the manylinux2014 image (CentOS 7, glibc 2.17) with the CPython of the wheel. Needs Docker on Linux,
 and the test data of tools/fetch_test_data.py. The images are pinned here, apart from cibuildwheel's.
 
-Some test packages have no wheel for glibc 2.17; ABSENT lists them, and their tests are skipped. Any
-other package that cannot be installed is an error.
+The test packages are those of tools/ci/requirements-test.txt, with their hashes. Some of them have no
+wheel for glibc 2.17 in the version there; ABSENT lists them, and their tests are skipped. Any other
+package that cannot be installed is an error.
 """
 import os
 import platform
@@ -22,8 +23,8 @@ IMAGES = {
     "x86_64": "quay.io/pypa/manylinux2014_x86_64@sha256:cc6823d5b35a317f75c55431a036eb74dbf8b1e2d1bcdc46da5a6d3033e61e9c",
     "aarch64": "quay.io/pypa/manylinux2014_aarch64@sha256:0cc97fd7dd03b7cc3165d195da5740db842514d4759238b9c33bafefd27529f5",
 }
-# Test packages without a wheel for glibc 2.17, by CPython.
-ABSENT = {"cp314": {"numpy"}, "cp315": {"numpy", "orjson"}}
+# Locked test packages without a wheel for glibc 2.17, by CPython.
+ABSENT = {"cp310": {"pandas"}, **{f"cp31{n}": {"numpy", "pandas"} for n in range(1, 5)}, "cp315": {"numpy", "orjson", "pandas"}}
 ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -47,9 +48,9 @@ def outside(wheels):
 
 
 def requirements():
-    import tomllib
-    with open(ROOT / "pyproject.toml", "rb") as f:
-        return [r for r in tomllib.load(f)["dependency-groups"]["test"] if isinstance(r, str)]
+    """The entries of the lock, each with its marker and hashes."""
+    text = (ROOT / "tools/ci/requirements-test.txt").read_text(encoding="utf-8")
+    return [e.rstrip(" \\") + "\n" for e in re.findall(r"^[A-Za-z0-9][^\n]*(?:\n[ \t]+--hash[^\n]*)*", text, re.M)]
 
 
 def inside(wheels):
@@ -66,11 +67,15 @@ def inside(wheels):
         subprocess.run([python, "-m", "venv", "--clear", env], check=True)
         pip = [env / "bin/python", "-m", "pip", "install", "-q", "--disable-pip-version-check", "--only-binary", ":all:"]
         subprocess.run([*pip, wheel], check=True)
+        # One at a time, so that a package without a wheel here leaves out only itself. The lock has all
+        # dependencies, hence --no-deps.
         for r in requirements():
             name = re.match(r"[\w.-]+", r)[0].lower()
-            if subprocess.call([*pip, r]) != 0:
+            lock = env / "requirement.txt"
+            lock.write_text(r, encoding="utf-8")
+            if subprocess.call([*pip, "--no-deps", "--require-hashes", "-r", lock]) != 0:
                 if name not in ABSENT.get(tag, ()):
-                    sys.exit(f"cannot install {r}")
+                    sys.exit(f"cannot install {r.splitlines()[0]}")
                 print(f"left out: {name}, which has no wheel for {tag} on glibc 2.17", flush=True)
         # Outside the repository, so that the package is imported from the environment.
         failed |= subprocess.call([env / "bin/python", ROOT / "tools/test_installed.py"], cwd="/tmp") != 0
