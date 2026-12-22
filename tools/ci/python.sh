@@ -10,4 +10,5 @@ if ! docker inspect braced-python > /dev/null 2>&1; then
     docker run -d --name braced-python --platform "$CONTAINER" -v "$PWD:/braced" -w /braced \
         -e GITHUB_SHA -e ImageOS -e ImageVersion "python:3.${PYTHON#3}-slim-trixie" sleep infinity > /dev/null
 fi
-exec docker exec braced-python python "$@"
+# Without setarch the kernel says that this is a 64-bit machine, and pip would look for its packages.
+exec docker exec braced-python setarch linux32 python "$@"

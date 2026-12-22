@@ -37,19 +37,21 @@ others did. In a pull request the benchmarks may be left out, and `ok` accepts t
 | Slow tests | 3.14 | | 3.14 | | |
 | Rust unit tests, with the Rust of the machine and with 1.89, the oldest supported | 3.14 | 3.14 | 3.14 | 3.14 | |
 | Tests of panics, with a module built by Rust 1.89 | 3.14 | 3.14 | | | |
-| Miri | | layouts of 3.14; tables of dicts of 3.10; as an i686 machine 3.10 and 3.14 | | | |
+| Miri | | layouts of 3.14; tables of dicts of 3.10 | | | |
 | Sanitizers: tests and 60 seconds of fuzzing | 3.14 | 3.14 | | | |
 | Valgrind | 3.14 | 3.14 | | | |
 | Fuzzing, 2 minutes | 3.14 | 3.14 | 3.14 | 3.14 | |
 
-32-bit Linux has a job of its own, in containers with the official images of Python 3.10 and 3.14 for i686 and armv7l, and
-3.12 for i686: 3.12 and 3.13 mark immortal objects differently there. It runs the tests, orjson's suite, the Rust unit tests,
-the tests with sanitizers with 60 seconds of fuzzing, and the fuzzing harness for 3 minutes. Valgrind runs only on machines that
-run armv7l code themselves: on 32-bit x86 it knows no SSE4.1, and under QEMU it does not run. Where GitHub's Arm machine cannot run
-32-bit code, armv7l is emulated, and the tests about NumPy are skipped, because building NumPy would take hours; on i686 they run
-with Python 3.14. On i686, the tests run on a build with Clang, too, and [`old_processors.sh`](../tools/ci/old_processors.sh)
-checks with an emulator that the import refuses processors without SSE2, SSE3, SSSE3 or SSE4.1, for that build, the default one
-and the wheel for 3.14. The tests on the wheels cover all versions for i686 and armv7l.
+**32-bit Linux.** `ci.yml` runs the tests and the Rust unit tests on i686 with Python 3.14, in a container with the official image
+of Python. The tests on the wheels cover all versions for i686 and armv7l, wherever wheels are built.
+[`linux-32bit.yml`](../.github/workflows/linux-32bit.yml) has the rest every week, on i686 and armv7l with Python 3.10 and 3.14, and with
+3.12 on i686, as 3.12 and 3.13 mark immortal objects differently there: the tests, orjson's suite, the Rust unit tests,
+the tests with sanitizers with 60 seconds of fuzzing, the fuzzing harness for 3 minutes, and Miri acting as an i686 machine with 3.10
+and 3.14. Valgrind runs only on machines that run armv7l code themselves: on 32-bit x86 it knows no SSE4.1, and under QEMU it does
+not run. Where GitHub's Arm machine cannot run 32-bit code, armv7l is emulated. NumPy has to be built there; the tests about it run
+in the weekly job with Python 3.14, unless it is emulated, and are skipped in the others. On i686, the tests run on a build with
+Clang, too, and [`old_processors.sh`](../tools/ci/old_processors.sh) checks with an emulator that the import refuses processors
+without SSE2, SSE3, SSSE3 or SSE4.1, for that build, the default one and the wheel for 3.14.
 
 The version in the row of the Rust tests is the Python whose headers the crates are compiled with. The tests on the wheels are
 those of the default build without the ones that compile a variant of the C module
@@ -61,8 +63,8 @@ no wheel for it there: the tests that need pandas are skipped for every version,
 and those that compare with orjson for 3.15.
 
 [`fuzz.yml`](../.github/workflows/fuzz.yml) runs the fuzzing harness every week for 45 minutes on each of the four 64-bit systems
-with Linux or Windows, and again on both Linux systems with sanitizers, on Python 3.14. 32-bit Linux has both as well, on 3.10 and 3.14. The other workflows are in the
-[table in CONTRIBUTING.md](../CONTRIBUTING.md#what-runs-on-github). The job `ok` does not depend on any of them.
+with Linux or Windows, and again on both Linux systems with sanitizers, on Python 3.14. 32-bit Linux has
+both as well, on 3.10 and 3.14. The other workflows are in the [table in CONTRIBUTING.md](../CONTRIBUTING.md#what-runs-on-github). The job `ok` does not depend on any of them.
 
 In CI, `BRACED_REQUIRE_ALL=1` turns a test that is skipped for want of a package, the data or a compiler into a failure. Tests
 for another system or Python version are skipped in any case, and reported. The tests on the wheels and the job with the

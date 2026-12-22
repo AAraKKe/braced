@@ -66,9 +66,8 @@ jobs:
         with:
           name: wheels-${{ matrix.name }}
           path: wheels
-      - name: orjson and NumPy, from the packages for the tests  # there is no NumPy for 32-bit systems
-        run: sh tools/ci/python.sh -m pip install --build-constraint tools/ci/requirements-build.txt --require-hashes -r tools/ci/requirements-test.txt
-      - run: sh tools/ci/python.sh -m pip install --no-index wheels/*-cp"$PYTHON"-*.whl
+      - run: tools/ci/install_to_measure.sh wheels/*-cp"$PYTHON"-*.whl
+        shell: bash
       - run: python tools/fetch_test_data.py
       - run: sh tools/ci/python.sh bench/bench.py --json "bench-$NAME-cp$PYTHON-$JOB.json"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

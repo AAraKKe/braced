@@ -134,76 +134,29 @@ jobs:
           if grep -qi skipped panic-tests.txt; then echo 'a test of panics was skipped'; exit 1; fi
 
   linux-32bit:
-    # Everything that the jobs above and below do on 64-bit systems, in containers with the official image
-    # of Python. CPython 3.10 stores integers in another way than later versions there. Some machines have
-    # to emulate 32-bit Arm, see tools/ci/arm32.sh.
-    name: 32-bit ${{ matrix.arch }} cp${{ matrix.python }}
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 180
-    strategy:
-      fail-fast: false
-      matrix:
-        arch: [i686, armv7l]
-        python: ["3.10", "3.14"]
-        include:
-          - {arch: i686, runner: ubuntu-24.04, platform: linux/386}
-          - {arch: armv7l, runner: ubuntu-24.04-arm, platform: linux/arm/v7}
-          # 3.12 and 3.13 mark immortal objects with another count than 3.14 on 32-bit systems
-          - {arch: i686, python: "3.12", runner: ubuntu-24.04, platform: linux/386}
+    # One 32-bit system, in a container. linux-32bit.yml has the others every week, with sanitizers, fuzzing and
+    # Miri, and the wheels for 32-bit systems are tested where they are built.
+    name: 32-bit i686 cp3.14
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - run: python3 tools/fetch_test_data.py
       - name: Start the container
-        env:
-          PLATFORM: ${{ matrix.platform }}
-          PYTHON: ${{ matrix.python }}
-        run: tools/ci/start_32bit.sh "$PLATFORM" "$PYTHON" clang qemu-user
-      - name: Build, then the tests
-        run: docker exec py make test ARGS="-rs -n auto"
-      - name: orjson's own test suite
-        run: docker exec -e PYTHONPATH=src py python tools/run_orjson_suite.py -q -rs
+        run: tools/ci/start_32bit.sh linux/386 3.14
       - name: Unit tests of the crates
         run: docker exec py make test-rust
-      - name: The tests with sanitizers
-        run: docker exec py make test-asan ARGS="-rs -n auto"
-      - name: Fuzzing with sanitizers
-        run: docker exec py python verify/run_all.py --asan --seconds 60 --seed "$GITHUB_RUN_NUMBER"
-      - name: Fuzzing under Valgrind, for the Rust code as well
-        # QEMU cannot run Valgrind, and Valgrind on 32-bit x86 knows no SSE4.1, which braced needs there
-        if: env.EMULATED != 'true' && matrix.arch != 'i686'
-        run: docker exec py tools/ci/valgrind.sh "$GITHUB_RUN_NUMBER"
-      - name: Fuzzing, compared with json and orjson
-        run: |
-          docker exec py python verify/run_all.py --seconds 120 --seed "$GITHUB_RUN_NUMBER"
-          docker exec py python verify/run_all.py --ref orjson --seconds 60 --seed "$GITHUB_RUN_NUMBER"
-      - name: Old processors
-        if: matrix.arch == 'i686'
-        run: docker exec py tools/ci/old_processors.sh
-      - name: Built with Clang, which computes with x87 registers under other conditions
-        if: matrix.arch == 'i686'
-        run: |
-          docker exec -e CC=clang -e "LDSHARED=clang -shared" py make build BUILD=build/clang
-          docker exec py tools/ci/old_processors.sh
-          docker exec -e PYTHONPATH=src -e BRACED_INSTALLED_ONLY=1 py python -m pytest -q -rs -n auto tests
+      - name: Build, then the tests
+        run: docker exec py make test ARGS="-rs -n auto"
 
   miri:
-    # Looks for undefined behaviour in the unsafe Rust code. It can act as another machine than this one.
-    name: miri ${{ matrix.target || 'aarch64' }} cp3${{ matrix.minor || '14' }}
+    # Looks for undefined behaviour in the unsafe Rust code. linux-32bit.yml does the same for 32-bit x86.
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - {target: "", minor: ""}   # 14, and then the tests about the dicts of 10
-          - {target: i686-unknown-linux-gnu, minor: 10}
-          - {target: i686-unknown-linux-gnu, minor: 14}
     env:
       BRACED_MIRI_TOOLCHAIN: nightly-2026-12-11
-      BRACED_MIRI_TARGET: ${{ matrix.target }}
-      BRACED_MIRI_MINOR: ${{ matrix.minor }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

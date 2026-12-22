@@ -44,7 +44,7 @@ replaced.
 Each [GitHub Release](https://github.com/AAraKKe/braced/releases) belongs to a signed tag `vX.Y.Z` and has
 
 - a wheel for each supported version of CPython on each platform: Linux with glibc and with musl, macOS, and Windows, all on x86-64 and
-  64-bit Arm, see [building.md](building.md#wheels-and-source-distribution),
+  64-bit Arm, and 32-bit Linux with glibc on i686 and ARMv7, see [building.md](building.md#wheels-and-source-distribution),
 - the source distribution,
 - `SHA256SUMS`, with the checksums of these files.
 

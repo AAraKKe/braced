@@ -4,8 +4,9 @@
     python tools/ci/matrix.py builds|benchmarks PLATFORMS [--pythons 310,315] [--jobs 3]
 
 PLATFORMS is `linux`, `linux-macos`, `linux-32bit`, `windows` or `all`; the first two are only 64-bit systems.
-One list for all workflows, so the benchmarks run on exactly the machines that have a wheel. `builds` gives one job for each machine that is measured,
-to build wheels for those Pythons only. A machine that has no CPython 3.10 gets its oldest one instead.
+One list for all workflows, so the benchmarks run on machines that have a wheel. `builds` gives one job for
+each machine that is measured, to build wheels for those Pythons only. A machine that has no CPython 3.10
+gets its oldest one instead.
 """
 import argparse
 import json

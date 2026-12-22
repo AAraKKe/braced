@@ -70,6 +70,17 @@ docker exec py make test
 x86-64 processors run i686 code themselves, and some 64-bit Arm ones run ARMv7 code; elsewhere Docker needs QEMU. Use a
 clean copy of the repository, because what is in `build/` depends on the machine.
 
+What is slower or missing in comparison with 64-bit Linux:
+
+- `loads` builds lists and dicts, and `dumps` reads dicts, through CPython's public functions: the
+  [fast objects](architecture.md#fast-objects) rely on 64-bit layouts.
+- On ARMv7 both directions use portable code instead of vector instructions.
+- Numbers need more instructions, because products of 64-bit integers are put together from 32-bit ones.
+- The speed on i686 is measured next to orjson's like that of other platforms. That on ARMv7 is not, because some of
+  GitHub's Arm machines can only emulate it.
+- There are no wheels for musl. NumPy has no wheels for either processor; its arrays work with a NumPy built from source.
+- A document can have at most 2 GiB.
+
 ## Small build
 
 The released wheels are built with `BRACED_RUST_STD=private`:

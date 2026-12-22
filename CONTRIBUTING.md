@@ -135,6 +135,7 @@ The tests in [`tests/security`](tests/security) have helpers for that.
 | [`changelog`](.github/workflows/changelog.yml) | pull requests, also when a label changes | [the entry in `changelog.d/`](#changelog-entries) |
 | [`compare`](.github/workflows/compare.yml) | pull requests that change the code, by hand | [speed before and after the change](docs/benchmarks.md) |
 | [`fuzz`](.github/workflows/fuzz.yml) | every week, by hand | long fuzzing |
+| [`linux-32bit`](.github/workflows/linux-32bit.yml) | every week, by hand | tests, sanitizers, short fuzzing and Miri on 32-bit Linux; `ci` has only the tests on i686 with one Python |
 | [`audit`](.github/workflows/audit.yml) | every week, by hand | the workflow files, against lists of known problems |
 | [`release`](.github/workflows/release.yml) | tags `v*`, by hand as a dry run | [a release](.github/RELEASING.md) as a draft |
 | [`publish-pypi`](.github/workflows/publish-pypi.yml) | by hand, by the maintainer | upload of a release to PyPI |
@@ -148,7 +149,7 @@ variables or secrets, and runs on free machines only. It starts for pushes to th
 within it. To test another branch before you open a pull request, choose **Run workflow** on the page of `ci`, or:
 
 ```sh
-gh workflow run ci.yml --repo YOU/braced --ref YOUR-BRANCH -f platforms=linux      # or none, linux-macos, windows, all
+gh workflow run ci.yml --repo YOU/braced --ref YOUR-BRANCH -f platforms=linux      # or none, linux-macos, linux-32bit, windows, all
 ```
 
 The weekly workflows stay off in a fork unless you enable each one. `release` ignores tags there, and `publish-pypi` can do nothing without
