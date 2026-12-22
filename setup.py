@@ -191,10 +191,14 @@ def description():
 
     def absolute(match):
         before, path = match.groups()
-        if "src" in before:
+        if path is None:                                    # code
+            return match[0]
+        if "src" in before or before.startswith("!"):
             return f"{before}https://raw.githubusercontent.com/AAraKKe/braced/v{version}/{path}"
         return f"{before}https://github.com/AAraKKe/braced/{'tree' if path.endswith('/') else 'blob'}/v{version}/{path}"
-    return re.sub(r'(\]\(|\b(?:src|srcset|href)=")(?![a-z]+:|#)([^)"\s]+)', absolute, text)
+    # tools/check_wheel.py refuses the forms of links that this does not know.
+    code = r"^```.*?^```|`[^`\n]+`"
+    return re.sub(code + r'|(!\[[^\]]*\]\(|\]\(|\b(?:src|srcset|href)=")(?![a-z]+:|#)(?:\.?/)?([^)"\s]+)', absolute, text, flags=re.M | re.S)
 
 
 setup(ext_modules=modules, cmdclass={"build_ext": BuildExt},

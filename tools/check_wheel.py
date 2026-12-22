@@ -163,8 +163,12 @@ def relative_links(meta):
     """Links in the description of the package that lead nowhere on PyPI, which has only the text."""
     if "\nDescription-Content-Type: text/markdown" not in meta or "\n# " not in meta and "\n## " not in meta:
         yield "no description in Markdown"
-    for link in re.findall(r'(?:\]\(|\b(?:src|srcset|href)=")(?!https://|#)([^)"\s]*)', meta):
+    text = re.sub(r"^```.*?^```|`[^`\n]+`", "", meta.split("\n\n", 1)[-1], flags=re.M | re.S)     # without code
+    for link in re.findall(r'(?:\]\(|\b(?:src|srcset|href)="|^ {0,3}\[[^\]]+\]: *)(?! |https://|#)([^)"\s]*)', text, re.M):
         yield f"the description has the relative link {link}"
+    # Forms that setup.py does not make absolute.
+    for link in re.findall(r'<[^>]*\b((?:src|srcset|href)\s*=(?!")[^>]*|srcset="[^",]*,[^"]*)', text):
+        yield f"the description has a link in a form that setup.py does not know: {link}"
 
 
 def problems(path):
