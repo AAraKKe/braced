@@ -18,20 +18,21 @@ raised = [
     "The first limits",
     """Set again from the wheels of the merge with main at 8b9ac22, whose pull requests had changed the modules; \
     the installed limits on Linux for 64-bit Arm rose by the larger margin there, not by growth""",
-    """manylinux x86-64 for CPython 3.10, compressed, by 1000: the dict tables for 3.10 had left 22 bytes of it, and \
-    the README in the metadata of every wheel grew by 90 bytes""",
+    """The allocator of the Rust module, its reserve for panics and the panic hook, which keeps the place of a panic: \
+    the compressed limits of Python 3.10, whose module had grown by reading the tables of dicts, and the installed \
+    limits of Python 3.13 to 3.15 on macOS for Arm, where the module grew by two pages of 16 KiB""",
 ]
 
 [limits.macos-arm64]
-cp310 = [180000, 428000]
+cp310 = [188000, 428000]
 cp311 = [184000, 429000]
 cp312 = [187000, 446000]
-cp313 = [192000, 446000]
-cp314 = [192000, 446000]
-cp315 = [193000, 446000]
+cp313 = [192000, 479000]
+cp314 = [192000, 479000]
+cp315 = [193000, 479000]
 
 [limits.macos-x86_64]
-cp310 = [193000, 396000]
+cp310 = [201000, 396000]
 cp311 = [198000, 405000]
 cp312 = [201000, 409000]
 cp313 = [205000, 422000]
@@ -39,7 +40,7 @@ cp314 = [205000, 426000]
 cp315 = [205000, 426000]
 
 [limits.manylinux-aarch64]
-cp310 = [183000, 584000]
+cp310 = [190000, 584000]
 cp311 = [188000, 584000]
 cp312 = [190000, 584000]
 cp313 = [196000, 584000]
@@ -47,7 +48,7 @@ cp314 = [196000, 584000]
 cp315 = [196000, 584000]
 
 [limits.manylinux-x86_64]
-cp310 = [192000, 399000]
+cp310 = [199000, 399000]
 cp311 = [197000, 411000]
 cp312 = [200000, 420000]
 cp313 = [204000, 432000]
@@ -55,7 +56,7 @@ cp314 = [204000, 432000]
 cp315 = [205000, 436000]
 
 [limits.musllinux-aarch64]
-cp310 = [201000, 648000]
+cp310 = [208000, 648000]
 cp311 = [206000, 648000]
 cp312 = [208000, 648000]
 cp313 = [214000, 648000]
@@ -63,7 +64,7 @@ cp314 = [214000, 648000]
 cp315 = [214000, 648000]
 
 [limits.musllinux-x86_64]
-cp310 = [209000, 441000]
+cp310 = [217000, 441000]
 cp311 = [214000, 453000]
 cp312 = [217000, 457000]
 cp313 = [222000, 470000]
@@ -71,7 +72,7 @@ cp314 = [222000, 470000]
 cp315 = [223000, 474000]
 
 [limits.windows-arm64]
-cp310 = [181000, 360000]
+cp310 = [188000, 360000]
 cp311 = [184000, 368000]
 cp312 = [186000, 371000]
 cp313 = [192000, 382000]
@@ -79,7 +80,7 @@ cp314 = [191000, 382000]
 cp315 = [191000, 383000]
 
 [limits.windows-x86_64]
-cp310 = [190000, 384000]
+cp310 = [196000, 384000]
 cp311 = [193000, 393000]
 cp312 = [196000, 397000]
 cp313 = [200000, 409000]

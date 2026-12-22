@@ -27,6 +27,11 @@ This works with any stable Rust toolchain from 1.89 on. It uses the standard lib
 crates have no dependencies outside this repository, and `cargo` runs with `--locked --offline`, so it downloads
 nothing. (`pip` fetches `setuptools` unless it is told not to.)
 
+When memory runs out during a panic, the module relies on two properties of the standard library, which the comment at
+the top of [`reserve.rs`](../rust/braced-py/src/reserve.rs) names. They hold in 1.89 and in the Rust that the wheels are
+built with. For a build with another Rust, only the tests in
+[`test_dumps_panic.py`](../tests/security/test_dumps_panic.py) check them.
+
 ## Windows
 
 Both modules are built for the ABI of Microsoft's compiler, like Python itself, but not with it: the C code uses builtins
@@ -75,7 +80,7 @@ size.
 |---|---|
 | `build-std` (cargo) | builds `std` and `panic_unwind` from source |
 | `build-std-features` (cargo) | `panic-unwind` and `optimize_for_size`; leaves out the backtrace code |
-| `-Zlocation-detail=none` | no source positions in panic messages |
+| `-Zlocation-detail=file,line` | the file and line of a panic, which `SystemError` reports, without the column |
 | `-Zfmt-debug=none` | no derived `Debug` output |
 | `-Zuse-sync-unwind=yes` | unwind tables that are exact at calls only, which is where panics start |
 
@@ -304,9 +309,9 @@ To build a module again from the same source, use the same of each of these:
 | `setuptools` | pinned with checksums for the released wheels in [`requirements-build.txt`](../tools/ci/requirements-build.txt); otherwise only the lower limit in `pyproject.toml` |
 | Dates of the files in the wheel | `SOURCE_DATE_EPOCH`; `wheels.yml` sets it to the time of the commit |
 
-The path of the Rust toolchain is replaced in the Rust module (`--remap-path-prefix`), unless it contains a space, and the small build
-has no source positions in it at all. On Windows, `/Brepro` leaves the time stamp out of the C module. No test
-compares two builds; [releases.md](releases.md#how-reproducible-the-build-is) says where two of them gave identical files.
+The path of the Rust toolchain is replaced in the Rust module (`--remap-path-prefix`), unless it contains a space, and the files of
+braced are named relative to the repository. The small build keeps the file and line of each place that can panic, but not the
+column. On Windows, `/Brepro` leaves the time stamp out of the C module. Whether two builds give identical files is not tested.
 
 ## CPython releases
 
