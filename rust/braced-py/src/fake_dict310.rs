@@ -338,9 +338,10 @@ pub unsafe fn _PyDict_Next(d: Ptr, pos: *mut isize, k: *mut Ptr, v: *mut Ptr, ha
 pub unsafe fn PyLong_AsSsize_t(o: Ptr) -> isize {
     unsafe {
         let o = o.cast::<Long>();
-        let digits = o.cast::<u8>().add(offset_of!(Long, digit)).cast::<u32>();
+        let digits = o.cast::<u8>().add(offset_of!(Long, digit)).cast::<Digit>();
         let n = (*o).tag;
-        let v = (0..n.unsigned_abs().min(3)).fold(0, |v: u64, i| v.wrapping_add((*digits.add(i) as u64) << (30 * i)));
+        let v = (0..n.unsigned_abs().min(64 / DIGIT_BITS + 1))
+            .fold(0, |v: u64, i| v.wrapping_add(u64::from(*digits.add(i)).wrapping_shl((DIGIT_BITS * i) as u32)));
         (v as isize).wrapping_mul(n.signum())
     }
 }

@@ -503,7 +503,7 @@ private headers, and are the same that the feature `dict` of `loads` uses. `buil
 
 | When | Guard |
 |---|---|
-| Compilation | Dicts that share their keys need Python 3.13 or newer. If a value differs or the header is missing, the build prints a warning and leaves the direct reading out. |
+| Compilation | A 64-bit system. Dicts that share their keys need Python 3.13 or newer. If a value differs or the header is missing, the build prints a warning and leaves the direct reading out. |
 | Import | The feature `dict` of `loads` must be on, which includes the [list of releases](#private-structures) and `BRACED_SAFE_OBJECTS`. |
 | | `DictLayout::check` reads one dict of each kind directly and with `PyDict_Next`, and compares the results. |
 | Use | Without one of these conditions, `PyDict_Next` is used. It also reads all dicts with another kind of table. |
@@ -528,7 +528,7 @@ anything differs:
 
 | When | Guard |
 |---|---|
-| Compilation | A final release of 3.10 and not a debug build (`KNOWN_BUILD` above), and these values. |
+| Compilation | A 64-bit system, a final release of 3.10 and not a debug build (`KNOWN_BUILD` above), and these values. |
 | Import | `BRACED_SAFE_OBJECTS` and the [list of releases](#private-structures), as for the features of `loads`. Not on a debug build of Python, which can load a module that was built for another one. |
 | | `check` in [`dict310.rs`](../rust/braced-py/src/object/dict310.rs) has CPython make dicts and compares every entry, with its hash, with `_PyDict_Next`: keys that are all strings, and keys that are not; full tables, tables with deleted entries, and tables that have grown; tables of every size from 8 to 65536, whose indices have 1, 2 and 4 bytes. Before it reads a table, it compares the fields of the dict and the size that `_PyDict_SizeOf` returns for the table. Nothing that it calls while it holds a table runs Python code. |
 | | An empty dict and one that shares its keys must be recognised as such. They are left to `PyDict_Next`. |

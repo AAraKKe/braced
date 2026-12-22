@@ -1466,8 +1466,8 @@ impl RecursionCounter {
     /// * `_Py_MakeRecCheck` is `++tstate->recursion_depth > tstate->interp->ceval.recursion_limit` on 3.10 and
     ///   `tstate->recursion_remaining-- <= 0` on 3.11. With `USE_STACKCHECK` it also calls `_Py_CheckRecursiveCall`
     ///   every 64 calls, for `PyOS_CheckStack`; `pythonrun.h` defines that only for 32-bit Windows built with MSVC
-    ///   (`WIN32` and `_MSC_VER` without `MS_WIN64` or `_M_ARM`), and braced is not built for that (`POINTER` in
-    ///   `layout.rs` is 8). A CPython built with `USE_STACKCHECK` defined by hand is not covered.
+    ///   (`WIN32` and `_MSC_VER` without `MS_WIN64` or `_M_ARM`), and braced is not built for that (`rust/build.py`
+    ///   knows no 32-bit Windows target). A CPython built with `USE_STACKCHECK` defined by hand is not covered.
     /// * Only `_Py_CheckRecursiveCall` can make an exception (a `RecursionError`, or a `MemoryError` from the stack
     ///   check) or end the process (overflowing again while one is handled, `recursion_headroom`). Making an exception
     ///   can start the garbage collector, whose callbacks and the finalizers it calls are Python code. If it is not

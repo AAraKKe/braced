@@ -222,7 +222,8 @@ fn main() {
     }
     if env::var_os("CARGO_CFG_MIRI").is_some() {
         // The tests run against fake_sys.rs, which uses layout.rs itself.
-        let minor = env::var("BRACED_MIRI_MINOR").map_or(14, |v| v.parse().expect("BRACED_MIRI_MINOR"));
+        let minor = env::var("BRACED_MIRI_MINOR").ok().filter(|v| !v.is_empty());
+        let minor = minor.map_or(14, |v| v.parse().expect("BRACED_MIRI_MINOR"));
         // The tables of dicts in layout.rs are those of 64-bit systems.
         if env::var("CARGO_CFG_TARGET_POINTER_WIDTH").as_deref() == Ok("64") {
             println!("cargo::rustc-cfg=dict_entries");

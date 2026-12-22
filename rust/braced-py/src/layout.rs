@@ -169,7 +169,7 @@ pub const DICT_ENTRIES: bool = cfg!(dict_entries);
 #[cfg(not(miri))]
 pub const SHARED_ENTRIES: bool = cfg!(shared_entries);
 #[cfg(miri)]
-pub const SHARED_ENTRIES: bool = cfg!(py313);
+pub const SHARED_ENTRIES: bool = cfg!(all(dict_entries, py313));
 #[repr(C)]
 pub struct BytesObject {
     pub ob: Var,

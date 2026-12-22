@@ -220,8 +220,9 @@ The oldest macOS that a wheel works on is that of the Python it is for, and at l
 (Python 3.10 and 3.11), 10.13 (3.12 and 3.13) or 10.15 (3.14 and 3.15) on x86-64. The name of the file states it. For Windows there
 is no limit in the name; braced needs what Python and Rust need.
 
-The manylinux wheels are built in the manylinux_2_28 image, with its compilers, but use only functions that glibc 2.17 has.
-auditwheel therefore also gives them the tags `manylinux2014` and `manylinux_2_17`, and pip installs them on glibc 2.17 and newer.
+The manylinux wheels for x86-64 and AArch64 are built in the manylinux_2_28 image, with its compilers, but use only functions
+that glibc 2.17 has. auditwheel therefore also gives them the tags `manylinux2014` and `manylinux_2_17`, and pip installs them
+on glibc 2.17 and newer.
 
 There is one wheel for each Python version from 3.10 to 3.15. The stable ABI is not used, because both modules depend on
 structures that it does not cover. After the build,
