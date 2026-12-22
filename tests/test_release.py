@@ -599,6 +599,8 @@ def test_prepare_opens_a_pull_request(github):
     ("behind", "not the newest commit of main"),
     ("another branch", "not the newest commit of main"),
     ("a fork", "releases are made in"),
+    ("the branch exists", "there is a branch release-0.1.1 already"),
+    ("the branch exists on GitHub", "there is a branch release-0.1.1 already"),
     ("a secret", r"\+hole\.security\.md: a security fix"),
 ])
 def test_prepare_refuses_and_changes_nothing(github, problem, message):
@@ -615,16 +617,37 @@ def test_prepare_refuses_and_changes_nothing(github, problem, message):
         git.commit("More", more="x")
     elif problem == "a fork":
         git("remote", "set-url", "origin", "https://github.com/someone/braced.git")
+    elif problem == "the branch exists":
+        git("branch", "release-0.1.1")
+    elif problem == "the branch exists on GitHub":
+        git("push", "--quiet", "origin", "main:refs/heads/release-0.1.1")
+        git("update-ref", "-d", "refs/remotes/origin/release-0.1.1")
     else:
         entries(git.folder / "changelog.d", phole_security="A hole.")
     before = contents(git.folder / "changelog.d"), git("rev-parse", "HEAD"), git("status", "--porcelain")
     with pytest.raises(SystemExit, match=message):
         script("prepare")
     assert (contents(git.folder / "changelog.d"), git("rev-parse", "HEAD"), git("status", "--porcelain")) == before
-    assert not git.asked.exists() and "release-0.1.1" not in git("branch", "--all")
+    assert not git.asked.exists() and ("the branch exists" in problem or "release-0.1.1" not in git("branch", "--all"))
     if problem == "a secret":                                       # for the private fork of the advisory
         assert script("prepare", "--local").startswith("Prepared 0.1.1 (")
         assert not git.asked.exists() and "release-0.1.1" not in git("branch", "--all")
+
+
+def test_prepare_says_how_to_go_on(github):
+    git, script = github
+    hook = git.folder / ".git" / "hooks" / "pre-push"
+    hook.parent.mkdir(exist_ok=True)
+    hook.write_text("#!/bin/sh\necho no network >&2\nexit 1\n", encoding="utf-8")
+    hook.chmod(0o755)
+    with pytest.raises(SystemExit, match="no network") as error:
+        script("prepare")
+    hook.unlink()
+    left = str(error.value).split("go on with these commands:\n\n")[1]
+    assert left.startswith("git push ") and "\ngh pr create " in left
+    subprocess.run(["sh", "-ec", left], cwd=git.folder, check=True, capture_output=True)
+    assert git("log", "--format=%s", "origin/main..origin/release-0.1.1") == "Release 0.1.1"
+    assert git.asked.read_text(encoding="utf-8").startswith("pr create ")
 
 
 def test_tag(github, monkeypatch):
@@ -661,8 +684,21 @@ def test_tag_goes_on_after_a_failed_push(github):
     git("tag", "v0.1.1", "v0.1.0")
     with pytest.raises(SystemExit, match="for another commit"):
         script("tag", "--yes")
-    git("tag", "--delete", "v0.1.1")
-    git("tag", "--sign", "v0.1.1", "--message", "braced 0.1.1", commit)
+    git("tag", "--force", "v0.1.1", commit)                         # without a signature, which release.yml would refuse
+    script("tag", "--yes")
+    assert git("ls-remote", "origin", "refs/tags/v0.1.1^{}").split()[0] == commit
+    assert "BEGIN PGP SIGNATURE" in git("cat-file", "tag", "v0.1.1")
+
+
+def test_tag_takes_the_commit_that_set_the_version(github):
+    git, script = github
+    commit = merge_release(git, script)
+    git.commit("Another table", **{"pyproject.toml": project("0.1.1") + '\n[tool.other]\nversion = "3"\n'})
+    entries(git.folder / "changelog.d", **{"9_fixed": "Later."})
+    (git.folder / "changelog.d" / ".gitkeep").write_text("", encoding="utf-8")
+    git.commit("Later")
+    git("push", "--quiet", "origin", "main")
+    git.ci("success")
     script("tag", "--yes")
     assert git("ls-remote", "origin", "refs/tags/v0.1.1^{}").split()[0] == commit
 

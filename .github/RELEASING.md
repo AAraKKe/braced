@@ -80,6 +80,7 @@ public at that point except the tag and the attestations.
 - For a reason that has nothing to do with the code, such as the network: "Re-run failed jobs". Do not start the workflow by hand on the
   tag; it refuses that. If the job `draft` stopped halfway, delete the
   incomplete draft first. The job `pypi` leaves out what an earlier attempt has uploaded.
+  Never choose "Re-run all jobs" once `pypi` has started: that builds the files again, and new ones may differ from those that are on PyPI already.
 - Because of the code or a workflow: the tag stays, without a release. Fix the problem, with an entry of the kind `fixed` which says that this version
   was not published, and release the next one.
 
