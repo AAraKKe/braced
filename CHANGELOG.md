@@ -6,7 +6,9 @@ version may change behaviour.
 
 ## [Unreleased]
 
-First version, a proof of concept that is not ready for use.
+## [0.0.1] - 2026-12-22
+
+First version: an early one, not yet recommended for production.
 
 ### Added
 
@@ -18,4 +20,5 @@ First version, a proof of concept that is not ready for use.
   (the level x86-64-v2); without them the import raises `ImportError`.
 - Not supported: free-threaded Python and subinterpreters.
 
-[Unreleased]: https://github.com/AAraKKe/braced/commits/main
+[Unreleased]: https://github.com/AAraKKe/braced/compare/v0.0.1...main
+[0.0.1]: https://github.com/AAraKKe/braced/releases/tag/v0.0.1

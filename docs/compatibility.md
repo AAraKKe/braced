@@ -194,7 +194,7 @@ Code should not depend on how another library handles these cases. braced does t
 
 ## Platforms
 
-braced is a proof of concept. This is what it is built for and tested on.
+braced is an early version. This is what it is built for and tested on.
 
 | | Works | Does not work |
 |---|---|---|

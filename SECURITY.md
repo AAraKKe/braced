@@ -23,8 +23,7 @@ otherwise. Please do not publish details before that.
 
 ## Supported versions
 
-Nothing has been released yet, so fixes go to the branch `main`. After that and until 1.0, only
-the latest release receives fixes, as a new patch version. [docs/releases.md](docs/releases.md)
+Until 1.0, only the latest release receives fixes, as a new patch version. [docs/releases.md](docs/releases.md)
 describes how versions are numbered and how to verify a download.
 
 ## Scope
