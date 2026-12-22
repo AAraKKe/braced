@@ -1,5 +1,5 @@
 # Size of every wheel of this run next to orjson's wheel for the same Python and platform.
-# Called by ci.yml.
+# Called by ci.yml and release.yml.
 name: sizes
 
 on:
@@ -7,6 +7,8 @@ on:
 
 permissions:
   contents: read
+
+cache-mode: none
 
 jobs:
   report:
@@ -28,6 +30,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: sizes
+          overwrite: true # when the job is run again
           path: |
             sizes.md
             sizes.json

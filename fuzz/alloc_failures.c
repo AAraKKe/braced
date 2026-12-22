@@ -23,8 +23,9 @@ static const PyMemAllocatorDomain domains[3] = {PYMEM_DOMAIN_RAW, PYMEM_DOMAIN_M
 static long countdown = -1; /* < 0: disarmed; 0: failing */
 static int single;
 static long failures;
+static size_t failed_size; /* of the first request that failed */
 
-static int fail_now(void)
+static int fail_now(size_t n)
 {
     if (countdown < 0) return 0;
 #ifdef FAIL_MALLOC
@@ -34,7 +35,7 @@ static int fail_now(void)
         countdown--;
         return 0;
     }
-    failures++;
+    if (failures++ == 0) failed_size = n;
     if (single) countdown = -1;
 #ifdef FAIL_MALLOC
     errno = ENOMEM;
@@ -44,9 +45,9 @@ static int fail_now(void)
 
 #if defined(FAIL_MALLOC) && defined(__APPLE__)
 /* calls from this library are not diverted */
-static void *f_malloc(size_t n) { return fail_now() ? NULL : malloc(n); }
-static void *f_calloc(size_t k, size_t n) { return fail_now() ? NULL : calloc(k, n); }
-static void *f_realloc(void *p, size_t n) { return fail_now() ? NULL : realloc(p, n); }
+static void *f_malloc(size_t n) { return fail_now(n) ? NULL : malloc(n); }
+static void *f_calloc(size_t k, size_t n) { return fail_now(k * n) ? NULL : calloc(k, n); }
+static void *f_realloc(void *p, size_t n) { return fail_now(n) ? NULL : realloc(p, n); }
 __attribute__((used, section("__DATA,__interpose"))) static const void *const instead[][2] = {
     {(const void *)f_malloc, (const void *)malloc},
     {(const void *)f_calloc, (const void *)calloc},
@@ -61,38 +62,38 @@ extern void *__libc_malloc(size_t), *__libc_calloc(size_t, size_t), *__libc_real
 #endif
 Py_EXPORTED_SYMBOL void *malloc(size_t n)
 {
-    return fail_now() ? NULL : REAL(void *(*)(size_t), malloc)(n);
+    return fail_now(n) ? NULL : REAL(void *(*)(size_t), malloc)(n);
 }
 Py_EXPORTED_SYMBOL void *calloc(size_t k, size_t n)
 {
-    return fail_now() ? NULL : REAL(void *(*)(size_t, size_t), calloc)(k, n);
+    return fail_now(k * n) ? NULL : REAL(void *(*)(size_t, size_t), calloc)(k, n);
 }
 Py_EXPORTED_SYMBOL void *realloc(void *p, size_t n)
 {
-    return fail_now() ? NULL : REAL(void *(*)(void *, size_t), realloc)(p, n);
+    return fail_now(n) ? NULL : REAL(void *(*)(void *, size_t), realloc)(p, n);
 }
 #ifndef __GLIBC__
 /* musl's own refuses everything if only the others are replaced. posix_memalign calls it. */
 Py_EXPORTED_SYMBOL void *aligned_alloc(size_t align, size_t n)
 {
-    return fail_now() ? NULL : REAL(void *(*)(size_t, size_t), aligned_alloc)(align, n);
+    return fail_now(n) ? NULL : REAL(void *(*)(size_t, size_t), aligned_alloc)(align, n);
 }
 #endif
 #else
 static void *h_malloc(void *ctx, size_t n)
 {
     PyMemAllocatorEx *a = ctx;
-    return fail_now() ? NULL : a->malloc(a->ctx, n);
+    return fail_now(n) ? NULL : a->malloc(a->ctx, n);
 }
 static void *h_calloc(void *ctx, size_t k, size_t n)
 {
     PyMemAllocatorEx *a = ctx;
-    return fail_now() ? NULL : a->calloc(a->ctx, k, n);
+    return fail_now(k * n) ? NULL : a->calloc(a->ctx, k, n);
 }
 static void *h_realloc(void *ctx, void *p, size_t n)
 {
     PyMemAllocatorEx *a = ctx;
-    return fail_now() ? NULL : a->realloc(a->ctx, p, n);
+    return fail_now(n) ? NULL : a->realloc(a->ctx, p, n);
 }
 static void h_free(void *ctx, void *p)
 {
@@ -115,6 +116,7 @@ Py_EXPORTED_SYMBOL PyObject *oom_call(PyObject *f, PyObject *args, PyObject *kwa
     }
 #endif
     failures = 0;
+    failed_size = 0;
     single = once;
     countdown = k;
     PyObject *r = PyObject_Call(f, args, kwargs);
@@ -136,4 +138,10 @@ Py_EXPORTED_SYMBOL PyObject *oom_call(PyObject *f, PyObject *args, PyObject *kwa
     Py_XDECREF(r);
     Py_XDECREF(exc);
     return out;
+}
+
+/* The size of the first request that failed in the last oom_call, 0 if none did. */
+Py_EXPORTED_SYMBOL size_t oom_failed_size(void)
+{
+    return failed_size;
 }
