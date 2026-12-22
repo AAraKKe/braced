@@ -23,7 +23,7 @@ For the maintainer. What versions mean, and how users verify a release, is in [d
 
 ## Prepare
 
-1. `main` is green, and the last weekly runs of `fuzz` and `audit` are, too.
+1. `main` is green, and the last weekly runs of `packages`, `fuzz` and `audit` are, too.
 2. The machines in [`matrix.py`](../tools/ci/matrix.py) are those that this release supports: Linux with glibc and with musl, macOS, and
    Windows, each on x86-64 and 64-bit Arm. A release needs a wheel from each of them for every version of CPython in `pyproject.toml`; if
    one is missing, `release.yml` stops before it attests anything.
@@ -39,14 +39,15 @@ For the maintainer. What versions mean, and how users verify a release, is in [d
    gives the entries a section with today's date in `CHANGELOG.md`, and removes their files. It prints the version and the reason. To
    choose a higher version, such as 1.0.0, add it: `prepare X.Y.Z`. Read the section and edit it where necessary: it becomes the release notes.
 5. Check that the README, the classifiers in `pyproject.toml` and the supported versions in `SECURITY.md` are still true.
-6. Open the pull request, and make a dry run on its branch. It builds and tests everything without a tag or a release:
+6. Open the pull request. Because it changes the version, `ci` builds and tests the wheels for all platforms. Do not merge before that
+   has passed: a mistake that is found after tagging costs a version number. If `release.yml` or `release.py` changed since the last release,
+   make a dry run on the branch as well. It does all that a tag does, but for the attestations and the draft:
 
    ```sh
    gh workflow run release.yml --ref BRANCH
    ```
 
-   Its summary shows the wheels and the release notes; the files are in the artifact `release`. Do not leave this out: a
-   mistake that is found after tagging costs a version number.
+   Its summary shows the wheels and the release notes; the files are in the artifact `release`.
 7. Merge, and wait until `ci` has passed on `main`.
 
 ## Tag
