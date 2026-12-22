@@ -162,53 +162,74 @@ def unwinding(module):
     yield "not ELF, 64-bit Mach-O or PE, so its unwind tables were not found"
 
 
-# The option of setup.py and rust/build.py; -falign-loops=32 for GCC.
-LOOP_OPTION = "-x86-experimental-pref-innermost-loop-alignment=5"
+def function_starts(macho):
+    """Where the functions of a 64-bit Mach-O file begin, relative to the start of the file in memory."""
+    count, = struct.unpack_from("<I", macho, 16)
+    at, starts = 32, []
+    for _ in range(count):
+        command, size, offset, length = struct.unpack_from("<4I", macho, at)
+        if command == 0x26:                                         # LC_FUNCTION_STARTS: differences, in ULEB128
+            address = value = shift = 0
+            for byte in macho[offset:offset + length]:
+                value |= (byte & 0x7F) << shift
+                shift += 7
+                if byte < 0x80:
+                    if value == 0:                                  # the end, then padding
+                        break
+                    address += value
+                    starts.append(address)
+                    value = shift = 0
+        at += size
+    return starts
 
 
-def disassembler():
-    """objdump of binutils or of LLVM: Xcode's on macOS, binutils' on Linux, LLVM's on Windows, where clang-cl builds."""
-    found = shutil.which("objdump") or shutil.which("llvm-objdump")
-    llvm = os.path.join(os.environ.get("ProgramFiles", r"C:\Program Files"), "LLVM", "bin", "llvm-objdump.exe")
-    return found or (llvm if os.path.exists(llvm) else None)
-
-
-def loop_alignment(module):
-    """Of the innermost loops that have padding in front of them, how many begin at 16 bytes past a multiple of 32,
-    and how many there are; None without a disassembler. setup.py and rust/build.py align innermost loops to 32 bytes
-    on x86-64, so where their jumps fall depends on their own code only. A loop is found as the target of a
-    conditional jump back over at most 1 KiB. It is innermost if no other jump back lands inside it, from inside or
-    from code placed after it, where a compiler puts rare paths and sometimes inner loops; that leaves out some
-    innermost loops too, but needs no symbols and no knowledge of the code that a compiler makes. Raises OSError or
-    CalledProcessError if the disassembler cannot read the module."""
-    tool = disassembler()
+def alignment(macho):
+    """What is wrong with the alignment of functions and innermost loops to 32 bytes in a module for Intel Macs. The
+    options are in setup.py, which gives the reason, and in rust/build.py. Two of them are internal options of LLVM, so a
+    newer compiler may ignore them."""
+    starts = function_starts(macho)
+    if off := sum(start % 32 != 0 for start in starts):
+        yield f"{off} of {len(starts)} functions do not begin at a multiple of 32: the option for functions had no effect on them"
+    if len(starts) < 20:
+        yield f"only {len(starts)} functions found, so the table of functions was not read correctly"
+    tool = shutil.which("objdump") or shutil.which("llvm-objdump")
     if tool is None:
-        return None
+        yield "no objdump, which comes with Xcode, so the alignment of loops was not checked"
+        return
     with tempfile.TemporaryDirectory() as directory:
         name = os.path.join(directory, "module")
         with open(name, "wb") as f:
-            f.write(module)
-        out = subprocess.run([tool, "-d", "--no-show-raw-insn", name], capture_output=True, text=True, check=True).stdout
-    return padded_loops(out)
+            f.write(macho)
+        run = subprocess.run([tool, "-d", "--no-show-raw-insn", name], capture_output=True, text=True)
+    if run.returncode:
+        yield f"{tool} could not read it, so the alignment of loops was not checked: {run.stderr.strip()}"
+        return
+    off, loops = padded_loops(run.stdout)
+    if loops < 20:
+        yield f"only {loops} innermost loops found, so the disassembly was not read correctly"
+    elif off * 4 > loops:                                           # about half without the option, at most 4 % with it
+        yield (f"{off} of {loops} innermost loops begin 16 bytes past a multiple of 32: the option "
+               "-x86-experimental-pref-innermost-loop-alignment had no effect")
 
 
 def padded_loops(disassembly):
-    """loop_alignment for the output of objdump -d --no-show-raw-insn, of binutils or of LLVM."""
+    """Of the innermost loops that have padding in front of them, how many begin at 16 bytes past a multiple of 32, and
+    how many there are, from the output of LLVM's objdump -d --no-show-raw-insn. A loop is found as the target of a
+    conditional jump back over at most 1 KiB. It is innermost if no other jump back lands inside it, from inside or from
+    code placed after it, where a compiler puts rare paths and sometimes inner loops. That leaves out some innermost
+    loops too, but needs no symbols and no knowledge of the code that a compiler makes."""
     code = [(int(m[1], 16), m[2], m[3]) for line in disassembly.splitlines()
             if (m := re.match(r"\s*([0-9a-f]+):\s+(\S+)\s*(.*)", line))]
     at = {address: i for i, (address, _, _) in enumerate(code)}
-    back = [(a, int(m[1], 16), op not in ("jmp", "jmpq")) for a, op, rest in code
-            if op.startswith("j") and (m := re.match(r"(?:0x)?([0-9a-f]+)\b", rest)) and 0 <= a - int(m[1], 16) <= 1024]
+    back = [(a, int(m[1], 16), op != "jmp") for a, op, rest in code
+            if op.startswith("j") and (m := re.match(r"0x([0-9a-f]+)\b", rest)) and 0 <= a - int(m[1], 16) <= 1024]
     end = {}
     for a, t, conditional in back:
         if conditional and t in at:
             end[t] = max(end.get(t, a), a)
-    heads = {t for t in end if not any(t < t2 <= end[t] for _, t2, _ in back)}
-
-    def padding(op, rest):
-        return op.startswith("nop") or op in ("data16", "cs") or (op == "xchg" and rest.replace(" ", "") == "%ax,%ax")
-    padded = [h for h in heads if at[h] and padding(*code[at[h] - 1][1:])]
-    return sum(h % 32 == 16 for h in padded), len(padded)
+    heads = [t for t in end if not any(t < t2 <= end[t] for _, t2, _ in back)]
+    padded = [t for t in heads if at[t] and code[at[t] - 1][1].startswith(("nop", "data16"))]
+    return sum(t % 32 == 16 for t in padded), len(padded)
 
 
 def problems(path):
@@ -245,20 +266,9 @@ def problems(path):
                     yield f"{n}: needs {dll}"
             if not any(re.fullmatch(r"python3\d\d\.dll", dll, re.I) for dll in needs):
                 yield f"{n}: does not need Python, so its imports were not read correctly"
-        if n.endswith((".so", ".pyd")) and re.search(r"x86_64|amd64", os.path.basename(path), re.I):
-            try:
-                found = loop_alignment(data)
-            except (OSError, subprocess.CalledProcessError) as e:
-                found = f"{n}: {disassembler()} could not read it, so the alignment of loops was not checked: {e}"
-            if isinstance(found, str):
-                yield found
-            elif found is None:
-                yield f"{n}: no objdump or llvm-objdump, so the alignment of loops was not checked"
-            elif found[1] < 20:
-                yield f"{n}: only {found[1]} innermost loops found, so the disassembly was not read correctly"
-            elif found[0] * 4 > found[1]:  # about half without the option; with it at most 9 % for LLVM, 15 % for GCC
-                yield (f"{n}: {found[0]} of {found[1]} innermost loops begin 16 bytes past a multiple of 32: the loop "
-                       f"alignment option had no effect ({LOOP_OPTION}, see setup.py)")
+        if n.endswith(".so") and re.search(r"-macosx_\w+_x86_64\.whl$", path):
+            for problem in alignment(data):
+                yield f"{n}: {problem}"
         if "/_dumps_rs." in n:
             for problem in unwinding(data):
                 yield f"{n}: {problem}"

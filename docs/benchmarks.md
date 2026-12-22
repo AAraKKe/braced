@@ -143,12 +143,11 @@ No bar covers:
 
 - processors that did not occur, other compilers, other builds of Python;
 - the placement of code: an unrelated change can move a loop to another address and make it a few percent faster or
-  slower, in every process of every job. On x86-64 the innermost loops that run often begin at a multiple of 32 bytes
-  ([compiler options](building.md#compiler-options)), so such a loop no longer moves relative to those boundaries when
-  code elsewhere changes; a penalty that its own code carries stays, and the loops that are not aligned still move.
-  Before that, `dumps` of `bools_nulls` became 8 to 17 % slower on an i7-8700B with Python 3.10 and 3.11 through a
-  change that did not touch its loop: in both builds one jump of the loop crossed or ended at a 32-byte boundary, but
-  the loop began at 0 bytes past a multiple of 32 in the faster build and at 16 in the slower one;
+  slower, in every process of every job. On the i7-8700B of the Intel Macs it was up to 19 %, for the same machine code:
+  in `dumps` of `ints_small`, two of the jumps that recognize an integer lie on 32-byte boundaries if the function
+  begins 16 bytes past a multiple of 32, and none if it begins at one. There, functions and innermost loops therefore
+  begin at multiples of 32 bytes ([compiler options](building.md#compiler-options)), so that this effect depends on a
+  function's own code only;
 - other documents.
 
 ### Many comparisons

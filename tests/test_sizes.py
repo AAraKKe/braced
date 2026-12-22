@@ -300,10 +300,10 @@ def test_budget_covers_what_ci_builds():
         assert set(budget["limits"].get(machine, {})) >= pythons, machine
 
 
-# objdump -d --no-show-raw-insn of LLVM and of binutils: an innermost loop at 0x20 and one at 0x70, each behind
+# objdump -d --no-show-raw-insn of LLVM: an innermost loop at 0x20 and one at 0x70, each behind
 # padding, an outer loop at 0x50 around the second, also behind padding, a loop without padding at 0xa0, and a jump
 # back that closes no loop.
-LLVM_LOOPS = """
+LOOPS = """
       1c: 	nopl	(%rax)
       20: 	addq	$0x1, %rax
       24: 	cmpq	%rdx, %rax
@@ -321,28 +321,13 @@ LLVM_LOOPS = """
       a0: 	incq	%rdi
       a3: 	jne	0xa0 <f+0xa0>
 """
-GNU_LOOPS = """
-  401c1c:	nopl   0x0(%rax)
-  401c20:	add    $0x1,%rax
-  401c24:	cmp    %rdx,%rax
-  401c27:	jne    401c20 <f+0x20>
-  401c4c:	nopl   0x0(%rax)
-  401c50:	mov    %rdi,%rcx
-  401c60:	data16 cs nopw 0x0(%rax,%rax,1)
-  401c6e:	xchg   %ax,%ax
-  401c70:	add    $0x1,%rcx
-  401c74:	jb     401c70 <f+0x70>
-  401c76:	dec    %rsi
-  401c79:	jne    401c50 <f+0x50>
-"""
 
 
-@pytest.mark.parametrize("disassembly", [LLVM_LOOPS, GNU_LOOPS], ids=["llvm", "binutils"])
-def test_padded_loops(disassembly):
-    """The check of the loop alignment finds both formats of objdump, and counts only innermost loops behind padding."""
-    assert check_wheel.padded_loops(disassembly) == (1, 2)
+def test_padded_loops():
+    """The check of the loop alignment counts only innermost loops behind padding."""
+    assert check_wheel.padded_loops(LOOPS) == (1, 2)
     # without the padding in front of it, the loop at 0x70 is not counted
-    unpadded = re.sub(r"(6[0-9a-f]:\s+)(nop|data16|xchg).*", r"\1movq %rax, %rbx", disassembly)
+    unpadded = re.sub(r"(6[0-9a-f]:\s+)(nop|data16).*", r"\1movq %rax, %rbx", LOOPS)
     assert check_wheel.padded_loops(unpadded) == (0, 1)
     assert check_wheel.padded_loops("") == (0, 0)
     # a loop around one that a jump without condition closes is not innermost either
@@ -352,3 +337,31 @@ def test_padded_loops(disassembly):
     outside = "  c0:\tnop\n  d0:\tincq %rax\n  d8:\tdecq %rcx\n  e8:\tjne 0xd0\n  f0:\tjmp 0xd8\n"
     assert check_wheel.padded_loops(outside) == (0, 0)
     assert check_wheel.padded_loops(outside.replace("jmp 0xd8", "jmp 0xd0")) == (1, 1)
+
+
+def macho(starts):
+    """A 64-bit Mach-O file with nothing but another command and a table of functions that begin at `starts`."""
+    table = b""
+    for last, start in zip([0, *starts], starts):
+        value = start - last
+        while value > 0x7F:
+            table += bytes([value & 0x7F | 0x80])
+            value >>= 7
+        table += bytes([value])
+    commands = struct.pack("<II8x", 0x2A, 16) + struct.pack("<4I", 0x26, 16, 64, len(table) + 3)
+    return b"\xcf\xfa\xed\xfe" + struct.pack("<12xII8x", 2, len(commands)) + commands + table + bytes(3)
+
+
+def test_function_starts():
+    """The check of the function alignment reads the table that the linker leaves in a stripped module."""
+    starts = [0x640, 0x660, 0x6E0, 0x5000, 0x45020]
+    assert check_wheel.function_starts(macho(starts)) == starts
+    assert check_wheel.function_starts(macho([])) == []
+
+
+def test_alignment_of_functions_is_checked():
+    good = [32 * i for i in range(20, 60)]
+    said = " ".join(check_wheel.alignment(macho(good)))
+    assert "functions" not in said and "loops" in said      # there is no code, so no loop is found
+    said = " ".join(check_wheel.alignment(macho([*good, 32 * 60 + 16])))
+    assert "1 of 41 functions do not begin at a multiple of 32" in said

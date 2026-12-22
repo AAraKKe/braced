@@ -139,27 +139,21 @@ if c_dumps:
 else:
     macros.append(("BRACED_NO_DUMPS", "1"))
 
-# On x86-64, innermost loops start at a multiple of 32 bytes. Intel processors from Skylake to Cascade Lake, with the
-# microcode for Intel's jump conditional code erratum, do not keep a jump that crosses or ends at a 32-byte boundary in
-# the cache of decoded instructions, so a loop with such a jump runs slower. Where a loop's jumps fall then depends on
-# its own code only, not on the code in front of it. Padding the jumps themselves would remove the effect, but LLVM does
-# that for ELF only, not for macOS, and it costs time on processors that do not need it. With link-time optimisation the
-# code is made by the linker, so it gets the option: as an option of LLVM that is read when the code is made, since
-# Apple's linker sets the others before it reads them. tools/check_wheel.py checks the result. rust/build.py does the
-# same.
-LOOP_ALIGNMENT = "-x86-experimental-pref-innermost-loop-alignment=5"
-if sys.platform == "win32":  # the machine of this Python, as in rust_build.target
-    x86_64 = sysconfig.get_platform() == "win-amd64"
-elif sys.platform == "darwin":  # ARCHFLAGS may name another than this machine's, for the C module alone
-    x86_64 = (env.get("ARCHFLAGS", "").replace("-arch", "").split() or [platform.machine()]) == ["x86_64"]
-else:
-    x86_64 = platform.machine().lower() in ("x86_64", "amd64")
+# On Intel Macs, functions and innermost loops start at a multiple of 32 bytes. Intel processors from Skylake to Cascade
+# Lake, with the microcode for Intel's jump conditional code erratum, do not keep a jump that crosses or ends at a 32-byte
+# boundary in the cache of decoded instructions, so a loop with such a jump runs slower. With the alignment, where the
+# jumps of a function fall depends on its own code only, not on the code in front of it. Padding the jumps themselves
+# would remove the effect, but LLVM does that for ELF only. With link-time optimisation the linker makes the code, so the
+# option for loops goes there; functions keep the alignment that the compiler gave them. tools/check_wheel.py checks the
+# result. rust/build.py does the same.
+INTEL_MAC = sys.platform == "darwin" and (
+    env.get("ARCHFLAGS", "").replace("-arch", "").split() or [platform.machine()]) == ["x86_64"]
 
 if sys.platform == "win32":  # clang-cl and lld-link, see BuildExt
     cflags = ["/std:c11", "/clang:-O3", "-flto", "/W4", "-Wshadow", "-Wno-unused-parameter",
               "-Wno-visibility",  # in the headers of Python 3.10 and 3.11
               "-fno-strict-aliasing", "/Brepro"]
-    ldflags = ["/OPT:LLDLTO=3", "/Brepro"] + (["/mllvm:" + LOOP_ALIGNMENT] if x86_64 else [])
+    ldflags = ["/OPT:LLDLTO=3", "/Brepro"]
     if sanitize:
         raise SystemExit("BRACED_SANITIZE is not supported on Windows")
 else:
@@ -175,11 +169,9 @@ else:
     else:
         cflags += ["-O3", "-flto", "-g0"]
         ldflags += ["-flto"]
-        if x86_64 and sys.platform == "darwin":
-            ldflags += ["-Wl,-mllvm," + LOOP_ALIGNMENT]
-        elif x86_64:  # GCC, which keeps the option of each function through link-time optimisation
-            cflags += ["-falign-loops=32"]
-            ldflags += ["-falign-loops=32"]
+        if INTEL_MAC:
+            cflags += ["-falign-functions=32"]
+            ldflags += ["-Wl,-mllvm,-x86-experimental-pref-innermost-loop-alignment=5"]
         if sys.platform.startswith("linux"):  # no symbol table
             ldflags += ["-Wl,-s"]
         if sys.platform == "darwin":  # no names of functions that are not exported
