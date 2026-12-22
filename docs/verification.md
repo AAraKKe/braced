@@ -20,7 +20,8 @@ being checked is described in [security.md](security.md); how to set up a workin
 | [Inventory](#inventory) | `python tools/inventory.py --check` | that `unsafe` code and private CPython structures are documented |
 | [Wheels](#wheels) | `python tools/check_wheel.py dist/*.whl` | contents of the packages |
 | [Workflows](#the-workflows) | `pipx run zizmor==1.33.1 --persona pedantic .github` | the files that run CI and releases |
-| [Releases](#releases) | `python tools/release.py check` | that the version and the changelog agree; the other checks are in `release.yml` |
+| [Changelog](#the-changelog) | `python tools/release.py check` | that the version and the changelog agree, and the names of the entries |
+| [Releases](#releases) | in `release.yml` | the tag, and that the files of a release are complete |
 
 ## Where each check runs
 
@@ -180,10 +181,22 @@ version next to it. [`audit.yml`](../.github/workflows/audit.yml) runs them ever
 
 They do not see the settings of the repository, such as the rules for branches and tags, and they do not look into the actions.
 
+### The changelog
+
+[`release.py`](../tools/release.py) checks for every change that `pyproject.toml` has the version of the newest section of `CHANGELOG.md`, that the
+sections and links there are in order, and that every entry in `changelog.d/` has a known kind and a text. For a pull request that
+changes `src/`, `csrc/` or `rust/`, [`changelog.yml`](../.github/workflows/changelog.yml) also requires an
+[entry](../CONTRIBUTING.md#changelog-entries), unless the maintainer has set the label `no changelog`. Whether an entry has the right
+kind is for a reader to judge.
+
+[`test_release.py`](../tests/test_release.py) tests the script, and that its rules for the next version are those in
+[releases.md](releases.md#versions). The tests that need `towncrier`, which writes the new section, run in `changelog.yml` and are
+skipped elsewhere.
+
 ### Releases
 
 [`release.yml`](../.github/workflows/release.yml) builds and tests the wheels once more, in the same way as `ci.yml`. Before that, it checks the tag,
-its signature and that `ci.yml` passed for the commit; after it, that there is exactly one wheel for each version of CPython on each platform.
+its signature, that no entry is left in `changelog.d/`, and that `ci.yml` passed for the commit; after it, that there is exactly one wheel for each version of CPython on each platform.
 [releases.md](releases.md) describes what is fixed in the build and how to check a file, and
 [`test_release.py`](../tests/test_release.py) tests the script behind these checks, [`release.py`](../tools/release.py).
 

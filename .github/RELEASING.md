@@ -28,14 +28,16 @@ For the maintainer. What versions mean, and how users verify a release, is in [d
    Windows, each on x86-64 and 64-bit Arm. A release needs a wheel from each of them for every version of CPython in `pyproject.toml`; if
    one is missing, `release.yml` stops before it attests anything.
 3. Update the locked packages with `make locks`, in a pull request of its own, if that was not done lately.
-4. In a branch, choose the version by the [rules](../docs/releases.md#versions) and run
+4. In a branch, run
 
    ```sh
-   python tools/release.py prepare X.Y.Z
+   python -m pip install --group changelog
+   python tools/release.py prepare
    ```
 
-   This sets the version in `pyproject.toml`, gives the entries under "Unreleased" in `CHANGELOG.md` their own section with
-   today's date, and updates the links. Edit the section: it becomes the release notes.
+   This works out the version from the entries in `changelog.d/` by the [rules](../docs/releases.md#versions), sets it in `pyproject.toml`,
+   gives the entries a section with today's date in `CHANGELOG.md`, and removes their files. It prints the version and the reason. To
+   choose a higher version, such as 1.0.0, add it: `prepare X.Y.Z`. Read the section and edit it where necessary: it becomes the release notes.
 5. Check that the README, the classifiers in `pyproject.toml` and the supported versions in `SECURITY.md` are still true.
 6. Open the pull request, and make a dry run on its branch. It builds and tests everything without a tag or a release:
 
@@ -68,8 +70,8 @@ public at that point except the tag and the attestations.
 - For a reason that has nothing to do with the code, such as the network: "Re-run failed jobs". Do not start the workflow by hand on the
   tag; it refuses that. If the job `draft` stopped halfway, delete the
   incomplete draft first.
-- Because of the code or a workflow: the tag stays, without a release. Fix the problem, and release the next patch version. In
-  its section of the changelog, say that the one before was not published.
+- Because of the code or a workflow: the tag stays, without a release. Fix the problem, with an entry of the kind `fixed` which says that this version
+  was not published, and release the next one.
 
 ## Check the draft
 
@@ -100,8 +102,8 @@ verify` finds that; the checksums alone do not. Compare the list of wheels with 
    It downloads the files of the release, checks them in the same way as above, and waits. Approve the job `pypi`. If the
    upload stops halfway, start it again with `-f skip_existing=true`. Without the variable, only the check runs.
 3. Check the page on PyPI, and install from there in a new environment.
-4. Choose the next version in a pull request, with `python tools/release.py next X.Y.Z`. CI insists on it as soon as a change is
-   listed under "Unreleased".
+
+`pyproject.toml` keeps the version of this release until the next one is prepared.
 
 ## A bad release
 
@@ -125,7 +127,9 @@ issue, a pull request, a branch or a run of GitHub Actions in this repository.
    request a CVE in the advisory; that can take some days.
 2. Start a temporary private fork from the advisory and fix the problem there, with a test. GitHub runs no workflows in it, so run
    everything yourself: `make test test-slow test-asan test-rust`, orjson's suite, and the fuzzing harness.
-3. Put the release into the same change: `python tools/release.py prepare X.Y.Z`, with the fix under "### Security". Rebase it to one commit on `main`.
+3. Put the release into the same change: describe the fix in `changelog.d/+NAME.security.md`, without a number because there is no public
+   pull request, and run `python tools/release.py prepare`. If other entries are waiting, the release contains those changes as well,
+   and their kinds count for the version. Rebase it to one commit on `main`.
 4. Merge it from the advisory. GitHub applies no branch rules to that merge, and from now on the fix is public. Go on without a
    break: wait for `ci` on `main`, then tag, check and publish as above.
 5. When the files can be installed, publish the advisory with the fixed version, and thank the reporter there.

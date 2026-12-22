@@ -55,6 +55,9 @@ test = [
 build = ["build", "setuptools>=77", "maturin"]
 # For the tests with NumPy 1.
 numpy1 = ["numpy<2"]
+# For the changelog: `python tools/release.py prepare`, and the workflow `changelog`, which also runs the
+# tests that need towncrier.
+changelog = ["towncrier", "pytest"]
 
 [tool.setuptools.packages.find]
 where = ["src"]
@@ -67,6 +70,22 @@ testpaths = ["tests"]
 pythonpath = ["tests", "tests/security"]    # helper modules; braced itself comes from PYTHONPATH or is installed
 markers = ["slow: takes long, or measures time or memory; run with `-m slow`"]
 addopts = "-m 'not slow'"
+
+# Entries for CHANGELOG.md, see CONTRIBUTING.md. tools/release.py has the kinds as well, with the version
+# that each one leads to, and puts the section that towncrier makes into the changelog.
+[tool.towncrier]
+directory = "changelog.d"
+filename = "CHANGELOG.md"
+title_format = "## [{version}] - {project_date}"
+issue_format = "[#{issue}](https://github.com/AAraKKe/braced/pull/{issue})"
+type = [
+    { directory = "added", name = "Added" },
+    { directory = "changed", name = "Changed" },
+    { directory = "removed", name = "Removed" },
+    { directory = "eol", name = "End of support" },
+    { directory = "fixed", name = "Fixed" },
+    { directory = "security", name = "Security" },
+]
 
 [tool.cibuildwheel]
 # The versions of a release; tools/release.py reads them here, too. Free-threaded builds (cp3??t) are

@@ -4,8 +4,6 @@ Notable changes to braced, in the format of [Keep a Changelog](https://keepachan
 [Semantic Versioning](https://semver.org); [docs/releases.md](docs/releases.md) says what that covers. Before 1.0, a minor
 version may change behaviour.
 
-## [Unreleased]
-
 ## [0.0.1] - 2026-12-22
 
 First version: an early one, not yet recommended for production.
@@ -20,5 +18,4 @@ First version: an early one, not yet recommended for production.
   (the level x86-64-v2); without them the import raises `ImportError`.
 - Not supported: free-threaded Python and subinterpreters.
 
-[Unreleased]: https://github.com/AAraKKe/braced/compare/v0.0.1...main
 [0.0.1]: https://github.com/AAraKKe/braced/releases/tag/v0.0.1

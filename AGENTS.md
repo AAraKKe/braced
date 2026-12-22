@@ -77,8 +77,9 @@ generator. Do not turn off a check to gain speed.
 - After a change to `unsafe` code, to a `SAFETY` comment or to the use of CPython's structures, run `python tools/inventory.py`
   and commit `docs/inventory.md`.
 - Say what you ran and what you did not run. Do not report a check as passed if you did not see it pass.
-- One subject per pull request. Update the documentation if behaviour, options or switches change, and list what users will
-  notice under "Unreleased" in `CHANGELOG.md`.
+- One subject per pull request. Update the documentation if behaviour, options or switches change. Describe what users will
+  notice in a file in `changelog.d/`, such as `51.fixed.md`, see [CONTRIBUTING.md](CONTRIBUTING.md#changelog-entries). Do not edit
+  `CHANGELOG.md`.
 
 ## Security problems
 

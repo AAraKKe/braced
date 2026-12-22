@@ -132,6 +132,7 @@ The tests in [`tests/security`](tests/security) have helpers for that.
 | Workflow | When | What |
 |---|---|---|
 | [`ci`](.github/workflows/ci.yml) | pull requests, pushes to `main`, by hand | all tests, sanitizers, Miri, short fuzzing, wheels for every platform and their sizes; not for pull requests: speed |
+| [`changelog`](.github/workflows/changelog.yml) | pull requests, also when a label changes | [the entry in `changelog.d/`](#changelog-entries) |
 | [`compare`](.github/workflows/compare.yml) | pull requests that change the code, by hand | [speed before and after the change](docs/benchmarks.md) |
 | [`fuzz`](.github/workflows/fuzz.yml) | every week, by hand | long fuzzing |
 | [`audit`](.github/workflows/audit.yml) | every week, by hand | the workflow files, against lists of known problems |
@@ -139,7 +140,7 @@ The tests in [`tests/security`](tests/security) have helpers for that.
 | [`publish-pypi`](.github/workflows/publish-pypi.yml) | by hand, by the maintainer | upload of a release to PyPI |
 
 **Pull requests.** A pull request from a fork runs the complete `ci`, with a token that can only read and without secrets. The
-job `ok` sums it up and has to pass. For your first pull request, the maintainer has to start it. Nothing a pull request builds is
+job `ok` sums it up and has to pass. So does the short workflow `changelog`. For your first pull request, the maintainer has to start it. Nothing a pull request builds is
 used anywhere else.
 
 **In your fork.** GitHub keeps workflows off in a new fork until you enable them on its Actions tab. After that, `ci` needs no settings,
@@ -153,7 +154,7 @@ gh workflow run ci.yml --repo YOU/braced --ref YOUR-BRANCH -f platforms=linux   
 The weekly workflows stay off in a fork unless you enable each one. `release` ignores tags there, and `publish-pypi` can do nothing without
 the environment and the project on PyPI that only this repository has.
 
-**Locked packages.** CI installs the Python packages for the build and the tests from `tools/ci/requirements-*.txt`, with exact versions and
+**Locked packages.** CI installs the Python packages for the build, the tests and the changelog from `tools/ci/requirements-*.txt`, with exact versions and
 checksums. If you change a group in `pyproject.toml`, run `make locks` (it needs [`uv`](https://docs.astral.sh/uv/)) and commit the result; CI fails
 otherwise. Tools that are not used for a release have a fixed version but no checksum: `actionlint` and `zizmor`, and `cibuildwheel` in
 `compare`.
@@ -167,7 +168,33 @@ For every change:
 - A change to `unsafe` code, to a `SAFETY` comment or to the use of CPython's structures, in Rust or C, needs a run of
   `python tools/inventory.py`, which updates [docs/inventory.md](docs/inventory.md). A test fails without it.
 - One subject per pull request. Update the documentation if behaviour, options or switches change.
-- An entry under "Unreleased" in [CHANGELOG.md](CHANGELOG.md) if users will notice the change. Do not change the version number.
+- A [changelog entry](#changelog-entries) if users will notice the change. Do not edit `CHANGELOG.md`, and do not change the version number.
+
+### Changelog entries
+
+An entry is a file in `changelog.d/` with one sentence or a short paragraph for the users of the library, in Markdown. Its name is the
+number of the pull request and the kind of the change. For example, `changelog.d/51.added.md`:
+
+```markdown
+Wheels for CPython 3.16, on all platforms.
+```
+
+| Kind | For |
+|---|---|
+| `added` | something new, such as an option or a platform |
+| `changed` | different behaviour of something that is there |
+| `removed` | something that is gone |
+| `eol` | the end of support for a version of CPython that has reached its end of life |
+| `fixed` | a corrected mistake, or an improvement that changes no behaviour, such as speed |
+| `security` | a fixed security problem; see [SECURITY.md](SECURITY.md) first |
+
+The kinds decide the number of the next version, by the [rules for versions](docs/releases.md#versions). Before you know the number
+of the pull request, use a name of your choice after a plus sign: `changelog.d/+python316.added.md`. For a second entry of the same kind, add a number:
+`51.added.1.md`. The release turns all entries into a section of [CHANGELOG.md](CHANGELOG.md), with links to the pull requests, and removes the files.
+
+The workflow `changelog` requires an entry if a pull request changes something in `src/`, `csrc/` or `rust/`. If users cannot notice
+the change, say so in the pull request, and the maintainer sets the label `no changelog`. `python tools/release.py check` checks the
+names of the entries and that none is empty.
 
 ### `loads` and the other C code (`csrc/`)
 
