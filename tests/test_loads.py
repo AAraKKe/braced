@@ -241,6 +241,19 @@ def test_escapes_at_every_place_of_a_block():
                 _like_json(('["' + text + 'n",1,"' + text + 't\\\\"]').encode())
 
 
+def test_lengths_of_the_pieces_between_escapes():
+    """Pieces of up to 16 bytes are copied with 16 bytes at once, but only where the str has room for them."""
+    lengths = (0, 1, 3, 4, 7, 8, 9, 15, 16, 17, 18, 31, 32, 33)
+    for first in (0, 1, 5, 15, 16, 17, 33, 70):
+        for middle in lengths:
+            for last in lengths:
+                pieces = "a" * first, "b" * middle, "c" * last
+                assert braced.loads(r'["%s\n%s\"%s",1]' % pieces + " " * 90) == ['%s\n%s"%s' % pieces, 1]
+                assert braced.loads(r'["%s\\%s\u00e9%s",1]' % pieces + " " * 90) == ["%s\\%s\xe9%s" % pieces, 1]
+                for wrong in (r"\x", r"\u00g0", r"\0", r"\ "):
+                    _like_json((r'["%s\t%s' % pieces[:2] + wrong + r'%s\n",1]' % pieces[2] + " " * 90).encode())
+
+
 def test_special_bytes_around_the_end_of_a_short_string():
     """What is after the end must not matter, and what is before it always must."""
     for length in (*range(0, 20), *range(45, 70)):

@@ -562,38 +562,40 @@ static PyObject *ascii_escapes_short(br_ctx *c, const uint8_t *s, const uint8_t 
         return NULL;
     }
     uint8_t *d = PyUnicode_1BYTE_DATA(u);
-    uint8_t *const dend = d + n;
-    for (;;) {
-        const uint8_t *const stop_at = q + (esc != 0 ? (unsigned)__builtin_ctzll(esc) : end);
+    /* One round for each escape and one for the end. The usual round has three jumps: one test
+     * decides whether 16 bytes may be copied, and the test of the escape is the jump back. */
+    esc |= 1ULL << end;
+    Py_ssize_t room = (Py_ssize_t)n - 16; /* bytes left in the str, less 16 */
+    uint8_t r;
+    do {
+        const uint8_t *const stop_at = q + (unsigned)__builtin_ctzll(esc);
         const size_t len = (size_t)(stop_at - s);
-        BR_CHECK(len <= (size_t)(dend - d));
-        if (BR_LIKELY(len <= 16 && dend - d >= 16)) {
+        BR_CHECK((Py_ssize_t)len <= room + 16);
+        if (BR_LIKELY(((16 - (Py_ssize_t)len) | room) >= 0)) { /* len <= 16 and room >= 0 */
             BR_CHECK(c->lim - s >= 16);
             br_vstore(d, br_vload(s));
         }
-        else if (len <= 16) {
-            br_copy16(d, s, len);
-        }
-        else {
+        else if (len > 16) {
             memcpy(d, s, len);
         }
+        else {
+            br_copy16(d, s, len);
+        }
         d += len;
-        if (esc == 0) {
-            break;
-        }
         esc &= esc - 1;
-        const uint8_t r = simple_escape[stop_at[1]];
-        if (BR_UNLIKELY(r == 0)) {
-            Py_DECREF(u);
-            return NULL;
+        if (esc == 0) {
+            BR_CHECK(d == PyUnicode_1BYTE_DATA(u) + n);
+            c->p = q + end + 1;
+            *handled = 1;
+            return u;
         }
+        r = simple_escape[stop_at[1]];
         *d++ = r;
+        room -= (Py_ssize_t)len + 1;
         s = stop_at + 2;
-    }
-    BR_CHECK(d == dend);
-    c->p = q + end + 1;
-    *handled = 1;
-    return u;
+    } while (BR_LIKELY(r != 0));
+    Py_DECREF(u); /* \u or not valid: the general path */
+    return NULL;
 }
 #endif
 
