@@ -12,10 +12,8 @@ shift 2
 if [ "$platform" = linux/arm/v7 ]; then tools/ci/arm32.sh; fi
 docker run -d --name py --platform "$platform" -v "$PWD:/braced" -w /braced -e PY=python -e BRACED_REQUIRE_ALL=1 \
     -e PATH=/root/.cargo/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin "python:$python-bookworm" sleep infinity
-if [ $# != 0 ]; then
-    docker exec py apt-get -qq update
-    docker exec py apt-get -qq install -y --no-install-recommends "$@"
-fi
+docker exec py apt-get -qq update
+docker exec py apt-get -qq install -y --no-install-recommends jq "$@"      # jq is for tests/test_release.py
 docker exec py tools/ci/install_rust.sh
 # The pip of the older images does not know --build-constraint.
 echo "pip==26.3.1 --hash=sha256:5a08f47025d7d2502ca1434017098ba9ad26ab253cbfde8065aa4accc0d22afb" |
