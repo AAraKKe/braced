@@ -310,11 +310,11 @@ def test_views_and_memory_of_others():
     assert dumps(a[500:].reshape(5, 100)) == braced.dumps(a[500:].reshape(5, 100).tolist())
     a.setflags(write=False)
     assert both(a) == braced.dumps(a.tolist())
-    # not aligned
+    # not aligned: the output is that of the same values in an aligned array
     for dtype in ("i8", "i4", "u2", "f8", "f4", "M8[s]"):
         want = np.arange(100).astype(dtype)
         b = np.frombuffer(b"\0" + want.tobytes(), dtype, offset=1)
-        assert not b.flags.aligned and both(b) == dumps(want)
+        assert want.flags.aligned and not b.flags.aligned and dumps(b) == both(want)
 
 
 def test_byte_order():
