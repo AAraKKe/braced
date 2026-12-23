@@ -6,6 +6,7 @@ import platform
 import subprocess
 import sys
 import sysconfig
+import warnings
 from pathlib import Path
 
 import pytest
@@ -53,6 +54,11 @@ def test_kernels(tmp_path, defines):
          "-I" + sysconfig.get_path("include"), "-Icsrc/common", "-Icsrc/dumps",
          "fuzz/dumps_kernels.c", "-o", str(exe)],
         cwd=ROOT, env=env, check=True)
-    p = subprocess.run([str(exe), os.environ.get("BRACED_KERNEL_ITERATIONS", "50000")],
-                       capture_output=True, text=True, env=env)
+    command = [str(exe), os.environ.get("BRACED_KERNEL_ITERATIONS", "50000")]
+    p = subprocess.run(command, capture_output=True, text=True, env=env)
+    if "LeakSanitizer has encountered a fatal error" in p.stderr:
+        # It cannot look for leaks where it cannot stop the process, as under QEMU.
+        warnings.warn("LeakSanitizer cannot run here: tested without its check")
+        env["ASAN_OPTIONS"] += ":detect_leaks=0"
+        p = subprocess.run(command, capture_output=True, text=True, env=env)
     assert p.returncode == 0, p.stderr[-4000:]
