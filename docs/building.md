@@ -302,8 +302,10 @@ of its 32 bytes. Most of the last Intel Macs have such processors. Compilers beg
 most, so a change anywhere in a module can move the jumps of any other function onto those boundaries. With the alignment, where
 the jumps of a function fall depends on that function's own code. A jump that this code puts on a boundary stays there. The short
 jumps outside of all functions, through which the module calls CPython and the C library, are not aligned. On an i7-8700B with
-Python 3.15, the alignment made `loads` of `ints_small` 1.21 (1.17–1.27) and of `str_nonascii` 1.11 (1.04–1.22) times as fast,
-and no document measurably slower.
+Python 3.15, in six jobs, the alignment made `loads` of `ints_small` 1.20 (1.14–1.27) and of `str_nonascii` 1.10 (1.03–1.22) times
+as fast, and the mean of all documents 1.019 (1.001–1.037). `str_escapes` had 0.96 (0.88–1.04): no measurable difference, but below 1
+in each job. There, the code of the function that decodes escapes puts jumps of its inner loop on boundaries, at the new
+position but not at the old one.
 
 The jumps themselves are not padded, because LLVM does that only for ELF. Innermost loops are aligned as well, so that they stay
 in place when other code of their function changes, and a loop of up to 32 bytes lies in one block. LLVM does so only for loops
