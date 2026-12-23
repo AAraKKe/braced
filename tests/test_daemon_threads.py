@@ -7,6 +7,7 @@ import sys
 
 import pytest
 
+import braced
 from test_dumps_hostile import child_env
 
 START = r"""
@@ -95,6 +96,8 @@ else:
 
 @pytest.mark.parametrize("script", SCRIPTS)
 def test_python_ends_during_a_call(script):
+    if script == "tzinfo" and braced.dumps.__module__ != "braced._dumps_rs":
+        pytest.skip("the dumps in C does not write datetime")
     for _ in range(3):
         p = subprocess.run([sys.executable, "-c", START + SCRIPTS[script]], capture_output=True, text=True, timeout=120, env=child_env())
         assert (p.returncode, p.stdout, p.stderr) == (0, "end ", "")
