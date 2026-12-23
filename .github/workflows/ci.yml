@@ -1,7 +1,8 @@
 # Every push to main and every pull request: the tests on Linux and Windows for each supported CPython,
-# the slow tests, the Rust tests, sanitizers and a short fuzzing run, on x86-64 and 64-bit Arm where the
-# code differs, the wheels for all platforms and their sizes, and a check of the workflow files. Pushes
-# and runs started by hand also compare the speed with orjson's.
+# and for the oldest and the newest on Linux on Arm and macOS, the slow tests, the Rust tests, sanitizers
+# and a short fuzzing run, on x86-64 and 64-bit Arm where the code differs, and a check of the workflow
+# files. A pull request that changes how the wheels are built, as every release does, also gets the
+# wheels for all platforms and their sizes. packages.yml has them every week, with the benchmarks.
 #
 # Pull requests from forks get a read-only token and no secrets; nothing here needs more. In a fork
 # it runs without any setting: CONTRIBUTING.md describes what runs where.
@@ -14,10 +15,10 @@ on:
   workflow_dispatch:
     inputs:
       platforms:
-        description: Platforms to build wheels and run benchmarks on
+        description: Platforms to build and test wheels for
         type: choice
-        options: [all, linux-macos, linux, windows, none]
-        default: all
+        options: [none, linux, linux-macos, windows, all]
+        default: none
 
 permissions:
   contents: read
@@ -42,6 +43,11 @@ jobs:
         python: ["3.10", "3.11", "3.12", "3.13", "3.14", "3.15"]
         exclude:  # actions/setup-python has none
           - {runner: windows-11-arm, python: "3.10"}
+        include:
+          - {runner: ubuntu-24.04-arm, python: "3.10"}
+          - {runner: ubuntu-24.04-arm, python: "3.15"}
+          - {runner: macos-15, python: "3.10"}
+          - {runner: macos-15, python: "3.15"}
     defaults:
       run:
         shell: bash
@@ -217,42 +223,61 @@ jobs:
       - name: The version and the changelog agree
         run: python3 tools/release.py check
 
+  plan:
+    # For which platforms this run builds wheels.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      wheels: ${{ steps.wheels.outputs.platforms }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2 # the merge of a pull request, and as its first parent the branch it goes to
+      - name: Does the change concern how wheels are built, tested or measured?
+        id: wheels
+        env:
+          EVENT: ${{ github.event_name }}
+          PLATFORMS: ${{ inputs.platforms || 'none' }}
+        run: |
+          files=(
+            pyproject.toml setup.py MANIFEST.in 'rust/*.toml' rust/Cargo.lock rust/build.py
+            tools/ci tools/rustenv.sh tools/check_wheel.py tools/size_report.py tools/size_budget.toml tools/sections.py
+            tools/test_installed.py tools/fetch_test_data.py tools/run_orjson_suite.py
+            csrc/loads/fastobj.h # the releases of CPython that the test of a wheel wants to be listed
+            .github/workflows/wheels.yml .github/workflows/sizes.yml
+          )
+          if [ "$EVENT" = pull_request ] && ! git diff --quiet HEAD^1 HEAD -- "${files[@]}"; then
+            PLATFORMS=all
+          fi
+          echo "platforms=$PLATFORMS" | tee -a "$GITHUB_OUTPUT"
+
   wheels:
-    # `ok` below has the same condition. Only a run started by hand has inputs.
-    if: inputs.platforms != 'none'
+    needs: plan
+    # `ok` below has the same condition.
+    if: needs.plan.outputs.wheels != 'none'
     uses: ./.github/workflows/wheels.yml
     with:
-      platforms: ${{ inputs.platforms || 'all' }}
+      platforms: ${{ needs.plan.outputs.wheels }}
 
   sizes:
     needs: wheels
     uses: ./.github/workflows/sizes.yml
 
-  benchmarks:
-    needs: wheels
-    if: github.event_name != 'pull_request'
-    uses: ./.github/workflows/benchmarks.yml
-    with:
-      platforms: ${{ inputs.platforms || 'all' }}
-      # A run that is started by hand can be published, see docs/benchmarks.md.
-      jobs: ${{ github.event_name == 'workflow_dispatch' && 3 || 1 }}
-
   ok:
     # The one status to require in the rules for main.
     if: always()
-    needs: [test, slow, rust, miri, sanitizers, fuzz, workflows, wheels, sizes, benchmarks]
+    needs: [test, slow, rust, miri, sanitizers, fuzz, workflows, plan, wheels, sizes]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - name: Every job passed, or was skipped for a known reason
         env:
           RESULTS: ${{ toJSON(needs) }}
-          WHEELS: ${{ inputs.platforms != 'none' }}
-          BENCHMARKS: ${{ github.event_name != 'pull_request' }}
+          WHEELS: ${{ needs.plan.outputs.wheels != 'none' }}
         run: |
           echo "$RESULTS" | jq -r 'to_entries[] | "\(.value.result)\t\(.key)"'
-          echo "$RESULTS" | jq -e --argjson wheels "$WHEELS" --argjson benchmarks "$BENCHMARKS" '
-            (if $wheels then [] else ["wheels", "sizes", "benchmarks"] end
-             + if $benchmarks then [] else ["benchmarks"] end) as $may_skip
+          echo "$RESULTS" | jq -e --argjson wheels "$WHEELS" '
+            (if $wheels then [] else ["wheels", "sizes"] end) as $may_skip
             | all(to_entries[]; .key as $job | .value.result == "success"
                   or (.value.result == "skipped" and any($may_skip[]; . == $job)))' > /dev/null

@@ -26,13 +26,15 @@ being checked is described in [security.md](security.md); how to set up a workin
 ## Where each check runs
 
 [`ci.yml`](../.github/workflows/ci.yml) runs for every pull request and every push to `main`. Its job `ok` succeeds only if all
-others did. In a pull request the benchmarks may be left out, and `ok` accepts that. "All" means CPython 3.10 to 3.15, each in the newest patch release that the machine offers.
+others did. It builds and tests the wheels only for a pull request that changes how they are
+built, tested or measured, as every release does, or if a run by hand asks for them. [`packages.yml`](../.github/workflows/packages.yml) does that for all
+platforms every week, and [`release.yml`](../.github/workflows/release.yml) for every release. "All" means CPython 3.10 to 3.15, each in the newest patch release that the machine offers.
 
 | Check | Linux x86-64 | Linux Arm | Windows x86-64 | Windows Arm | macOS |
 |---|---|---|---|---|---|
-| Tests and orjson's suite, default build | all | | all | 3.11 to 3.15 | |
-| The tests about NumPy again, with NumPy 1, default build | 3.10, 3.12 | | 3.10, 3.12 | | |
-| Tests and orjson's suite, on the wheels | all, glibc and musl | all, glibc and musl | all | all | all, arm64 and x86-64 |
+| Tests and orjson's suite, default build | all | 3.10, 3.15 | all | 3.11 to 3.15 | 3.10, 3.15, arm64 |
+| The tests about NumPy again, with NumPy 1, default build | 3.10, 3.12 | 3.10 | 3.10, 3.12 | | 3.10, arm64 |
+| Tests and orjson's suite, on the wheels, where they are built | all, glibc and musl | all, glibc and musl | all | all | all, arm64 and x86-64 |
 | The same on glibc 2.17, on the manylinux wheels | all | all | | | |
 | Slow tests | 3.14 | | 3.14 | | |
 | Rust unit tests, with the Rust of the machine and with 1.89, the oldest supported | 3.14 | 3.14 | 3.14 | 3.14 | |
@@ -168,8 +170,9 @@ source, and a block without a stated reason is an error. Whether a reason is tru
 ### Wheels
 
 [`check_wheel.py`](../tools/check_wheel.py) checks every wheel for [what it must and must not
-contain](building.md#what-is-in-a-wheel), how its modules are laid out, for Intel Macs that functions and innermost loops are
-aligned, and that the Rust module has the tables through which a panic unwinds. The source distribution is checked by building a wheel
+contain](building.md#what-is-in-a-wheel), that the links in its description work on PyPI, how its modules are laid out, for
+Intel Macs that functions and innermost loops are aligned, and that the Rust module has the tables through which a panic
+unwinds. The source distribution is checked by building a wheel
 from it. [`size_report.py`](../tools/size_report.py) fails for a wheel that is larger than its [budget](building.md#size).
 
 ### The workflows
@@ -197,6 +200,8 @@ skipped elsewhere.
 
 [`release.yml`](../.github/workflows/release.yml) builds and tests the wheels once more, in the same way as `ci.yml`. Before that, it checks the tag,
 its signature, that no entry is left in `changelog.d/`, and that `ci.yml` passed for the commit; after it, that there is exactly one wheel for each version of CPython on each platform.
+After the upload to PyPI, it
+compares the files there and in the draft with those it built, before the release becomes public.
 [releases.md](releases.md) describes what is fixed in the build and how to check a file, and
 [`test_release.py`](../tests/test_release.py) tests the script behind these checks, [`release.py`](../tools/release.py).
 

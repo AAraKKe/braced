@@ -201,7 +201,7 @@ The sections above are about the code. Someone who can change what is built or d
 - Released files are built by one [workflow](../.github/workflows/release.yml), from a signed tag on a commit of `main` that passed `ci`. Actions are
   pinned to commits, and the Python packages for the build to checksums.
 - The jobs that can sign files or create a release run no code of this repository.
-- Each file has a signed statement about the commit and the workflow it comes from. The upload to PyPI checks it, and so can everyone else.
+- Each file has a signed statement about the commit and the workflow it comes from. The upload to PyPI checks it for every file, and so can everyone else.
 
 [releases.md](releases.md) has the details: how to verify a download, and which tools of the build have no checksum. The steps of a release,
 and what is left to the maintainer, are in [RELEASING.md](../.github/RELEASING.md).
