@@ -378,10 +378,15 @@ impl<'b, H: Host> Sink<'b, H> {
             Scalar::Big(v) => self.number(free, Number::Big(v), pre),
             Scalar::Float(v) => self.float(free, v, pre),
             Scalar::Float32(v) => self.float32(free, v, pre),
-            Scalar::Moment(v, unit, multiple) => match Ticks::new(unit, multiple) {
-                Some(ticks) => self.moment(free, &self.moments(ticks, multiple), v, pre),
-                None => self.fail(Error::Unit(unit)),
-            },
+            Scalar::Moment(v, unit, multiple) => self.scalar_moment(free, v, unit, multiple, pre),
+        }
+    }
+    /// A function of its own, because the conversion made the one for all NumPy scalars slower for the other types.
+    #[inline(never)]
+    fn scalar_moment(&mut self, free: Free<'b>, v: i64, unit: time::Unit, multiple: i32, pre: u8) -> Step<'b> {
+        match Ticks::new(unit, multiple) {
+            Some(ticks) => self.moment(free, &self.moments(ticks, multiple), v, pre),
+            None => self.fail(Error::Unit(unit)),
         }
     }
 

@@ -291,7 +291,9 @@ Python's is compared with the NumPy types seen so far; a new one is verified fir
 The `Host` trait describes an array as a data type, a shape and `Elements`, which copies blocks of values out of the array.
 [`array.rs`](../rust/braced-core/src/array.rs) in `braced-core` turns them into text: one loop for each data type, and no
 Python object for any element. Large integers, and floats with [few decimals](../rust/braced-core/src/decimals.rs), have
-loops of their own. The first number of a block selects the loop; each of them writes any number correctly. NumPy's structures, which are part of its stable C interface, are known only to
+loops of their own. Which integers are large depends on the processor and on the length of the rows. Some numbers of a block
+select the loop; each of them writes any number correctly. Arrays of up to eight integers have a small loop, too. NumPy's
+structures, which are part of its stable C interface, are known only to
 [`object/numpy.rs`](../rust/braced-py/src/object/numpy.rs) and `layout.rs` in `braced-py`.
 
 ### Checking CPython's layouts
