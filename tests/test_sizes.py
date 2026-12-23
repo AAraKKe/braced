@@ -349,7 +349,7 @@ def macho(starts):
             value >>= 7
         table += bytes([value])
     commands = struct.pack("<II8x", 0x2A, 16) + struct.pack("<4I", 0x26, 16, 64, len(table) + 3)
-    return b"\xcf\xfa\xed\xfe" + struct.pack("<12xII8x", 2, len(commands)) + commands + table + bytes(3)
+    return b"\xcf\xfa\xed\xfe" + struct.pack("<I8xII8x", 0x01000007, 2, len(commands)) + commands + table + bytes(3)
 
 
 def test_function_starts():
@@ -365,3 +365,25 @@ def test_alignment_of_functions_is_checked():
     assert "functions" not in said and "loops" in said      # there is no code, so no loop is found
     said = " ".join(check_wheel.alignment(macho([*good, 32 * 60 + 16])))
     assert "1 of 41 functions do not begin at a multiple of 32" in said
+    said = " ".join(check_wheel.alignment(macho(good[:19])))
+    assert "only 19 functions found" in said
+
+
+@pytest.mark.parametrize("off, loops, want", [
+    (0, 19, "only 19"), (0, 20, None), (5, 20, None), (6, 20, "6 of 20"), (25, 100, None), (26, 100, "had no effect")])
+def test_verdict_on_loops(off, loops, want):
+    said = " ".join(check_wheel.loop_problems(off, loops))
+    assert want in said if want else not said
+
+
+@pytest.mark.parametrize("cpu, checked", [(0x01000007, True), (0x0100000C, False)])
+def test_alignment_is_checked_in_wheels_for_intel_macs(tmp_path, cpu, checked):
+    """The processor in the module decides, not the name of the wheel."""
+    module = bytearray(macho([32 * i + 16 for i in range(20, 60)]))
+    module[4:8] = struct.pack("<I", cpu)
+    path = tmp_path / "braced-1-cp315-cp315-any.whl"
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr("braced-1.dist-info/METADATA", "Name: braced\nVersion: 1\n")
+        z.writestr("braced/_braced.cpython-315-darwin.so", bytes(module))
+    said = " ".join(check_wheel.problems(str(path)))
+    assert ("40 of 40 functions do not begin at a multiple of 32" in said) is checked

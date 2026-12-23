@@ -168,8 +168,8 @@ source, and a block without a stated reason is an error. Whether a reason is tru
 ### Wheels
 
 [`check_wheel.py`](../tools/check_wheel.py) checks every wheel for [what it must and must not
-contain](building.md#what-is-in-a-wheel), how its modules are laid out, and that the Rust module has the tables through which
-a panic unwinds. The source distribution is checked by building a wheel
+contain](building.md#what-is-in-a-wheel), how its modules are laid out, for Intel Macs that functions and innermost loops are
+aligned, and that the Rust module has the tables through which a panic unwinds. The source distribution is checked by building a wheel
 from it. [`size_report.py`](../tools/size_report.py) fails for a wheel that is larger than its [budget](building.md#size).
 
 ### The workflows

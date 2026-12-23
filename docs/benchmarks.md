@@ -146,8 +146,8 @@ No bar covers:
   slower, in every process of every job. On the i7-8700B of the Intel Macs it was up to 19 %, for the same machine code:
   in `dumps` of `ints_small`, two of the jumps that recognize an integer lie on 32-byte boundaries if the function
   begins 16 bytes past a multiple of 32, and none if it begins at one. There, functions and innermost loops therefore
-  begin at multiples of 32 bytes ([compiler options](building.md#compiler-options)), so that this effect depends on a
-  function's own code only;
+  begin at multiples of 32 bytes ([compiler options](building.md#compiler-options)), so that where the
+  jumps of a function fall depends on its own code only;
 - other documents.
 
 ### Many comparisons

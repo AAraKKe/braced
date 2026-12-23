@@ -2,7 +2,8 @@
 unexpected, no C `dumps`, one version number, no path of the machine that built them, for the
 manylinux wheels on x86-64 and AArch64 nothing that glibc 2.17 lacks, and for Windows no libraries
 that a computer with Python may not have. On Linux the modules must keep code on pages of its own and
-protect all of RELRO with the largest pages of the processor; on macOS they must have no local symbols.
+protect all of RELRO with the largest pages of the processor; on macOS they must have no local symbols,
+and for Intel Macs functions and innermost loops must be aligned to 32 bytes.
 The Rust module must have the tables through which a panic unwinds, as the panic becomes SystemError
 only then.
 
@@ -204,10 +205,14 @@ def alignment(macho):
     if run.returncode:
         yield f"{tool} could not read it, so the alignment of loops was not checked: {run.stderr.strip()}"
         return
-    off, loops = padded_loops(run.stdout)
+    yield from loop_problems(*padded_loops(run.stdout))
+
+
+def loop_problems(off, loops):
+    """What the two numbers from padded_loops say."""
     if loops < 20:
         yield f"only {loops} innermost loops found, so the disassembly was not read correctly"
-    elif off * 4 > loops:                                           # about half without the option, at most 4 % with it
+    elif off * 4 > loops:                                           # about half without the option, a few percent with it
         yield (f"{off} of {loops} innermost loops begin 16 bytes past a multiple of 32: the option "
                "-x86-experimental-pref-innermost-loop-alignment had no effect")
 
@@ -266,7 +271,7 @@ def problems(path):
                     yield f"{n}: needs {dll}"
             if not any(re.fullmatch(r"python3\d\d\.dll", dll, re.I) for dll in needs):
                 yield f"{n}: does not need Python, so its imports were not read correctly"
-        if n.endswith(".so") and re.search(r"-macosx_\w+_x86_64\.whl$", path):
+        if n.endswith(".so") and data[:8] == b"\xcf\xfa\xed\xfe\x07\0\0\1":         # 64-bit Mach-O for x86-64
             for problem in alignment(data):
                 yield f"{n}: {problem}"
         if "/_dumps_rs." in n:

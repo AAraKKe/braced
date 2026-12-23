@@ -8,7 +8,7 @@ How to build braced from source, for users and packagers. To work on braced itse
 | | |
 |---|---|
 | Python | CPython 3.10 to 3.15 with its headers, 64-bit, with the GIL |
-| C compiler | Clang or GCC: C11 and some GNU extensions. On Windows clang-cl, [see below](#windows) |
+| C compiler | Clang or GCC: C11 and some GNU extensions. On Intel Macs Xcode 13 or newer, or its command line tools. On Windows clang-cl, [see below](#windows) |
 | Rust | 1.89 or newer, with `cargo` |
 | Python packages | `setuptools` 77 or newer; `pip` installs it for the build |
 | System | Linux (glibc or musl), macOS or Windows, on x86-64 (x86-64-v2: SSE4.2 and POPCNT) or 64-bit Arm |
@@ -267,7 +267,7 @@ not by this check. The tests check the same of the modules they use (`tests/test
 
 In a wheel for Intel Macs, `check_wheel.py` also checks that every function begins at a multiple of 32 bytes, and that of the
 innermost loops with padding in front of them at most a quarter begin 16 bytes past one. Without the option of the next section
-about half of them do, with it at most 4 %. For the loops it needs `objdump`, which comes with Xcode.
+about half of them do, with it a few percent. For the loops it needs `objdump`, which comes with Xcode.
 
 ### Compiler options
 
@@ -297,16 +297,17 @@ compressed wheel. On x86-64, lld fills the gap after the code with breakpoint in
 
 **Why code is aligned on Intel Macs.** Intel processors from Skylake to Cascade Lake, with the microcode for Intel's jump
 conditional code erratum, run a jump that crosses or ends at a 32-byte boundary from the slower decoders, and with it the rest
-of its 32 bytes. The last Intel Macs have such processors. Compilers begin functions and loops at multiples of 16 bytes, so a
+of its 32 bytes. Most of the last Intel Macs have such processors. Compilers begin functions and loops at multiples of 16 bytes, so a
 change anywhere in a module can move the jumps of any other function onto those boundaries: such changes made `dumps` of
 `bools_nulls` and `ints_small` 8 to 19 % slower on an i7-8700B, with the same machine code for the loop. With the alignment,
 where the jumps of a function fall depends on that function's own code. A jump that this code puts on a boundary stays there.
+The short jumps outside of all functions, through which the modules call CPython, are not aligned.
 The jumps themselves are not padded, because LLVM does that only for ELF. Innermost loops are aligned as well, so that they stay
 in place when other code of their function changes, and a loop of up to 32 bytes lies in one block. LLVM does so only for loops
 that run often and are mostly entered by a jump. In the Rust module, the options are internal ones of LLVM, and so is the one
 for loops in the C module: Apple's linker takes only options that are read when the code is made, and `-falign-loops` has no
-effect there. So `check_wheel.py` checks the result. The option for loops needs LLVM 12 or newer; a linker that does not know it
-stops with an error. On other systems the options are not used: there no processor with the erratum is among those measured, and
+effect there. So `check_wheel.py` checks the result. The option for loops needs LLVM 12 or newer, so Xcode 13; an older
+linker stops with an error. On other systems the options are not used: there no processor with the erratum is among those measured, and
 on AMD EPYC and newer Xeon processors the alignment of loops made some documents 1 to 5 % faster and others 1 to 3 % slower.
 
 To the C options, setuptools adds those that Python itself was compiled with, and `CFLAGS`. On Windows `setup.py` replaces them: the
