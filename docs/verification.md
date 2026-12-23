@@ -45,7 +45,8 @@ platforms every week, and [`release.yml`](../.github/workflows/release.yml) for 
 | Fuzzing, 2 minutes | 3.14 | 3.14 | 3.14 | 3.14 | |
 
 **32-bit Linux.** `ci.yml` runs the tests and the Rust unit tests on i686 with Python 3.14, in a container with the official image
-of Python. The tests on the wheels cover all versions for i686 and armv7l, wherever wheels are built.
+of Python. The tests on the wheels cover all versions for i686 and armv7l, wherever wheels are built. Those for i686 run once more
+on glibc 2.17, without psutil, which has no wheel for it. There is no image with that glibc for armv7l.
 [`linux-32bit.yml`](../.github/workflows/linux-32bit.yml) has the rest every week, on i686 and armv7l with Python 3.10 and 3.14, and with
 3.12 on i686, as 3.12 and 3.13 mark immortal objects differently there: the tests, orjson's suite, the Rust unit tests,
 the tests with sanitizers with 60 seconds of fuzzing, the fuzzing harness for 3 minutes, and Miri acting as an i686 machine with 3.10

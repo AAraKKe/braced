@@ -240,7 +240,9 @@ def limit(mode, k):
         return "dyld"
     if GLIBC:
         new = tuple(map(int, LIBC_VERSION.split(".")[:2])) >= (2, 28)
-        return "glibc" if new and (platform.machine() != "aarch64" or sys.maxsize < 2**32) else "glibc, perhaps"
+        # A 64-bit kernel may give its own name to a 32-bit process.
+        seen = platform.machine() in ("x86_64", "i686", "i386") or "arm" in platform.machine() or sys.maxsize < 2**32
+        return "glibc" if new and seen else "glibc, perhaps"
     return None
 
 

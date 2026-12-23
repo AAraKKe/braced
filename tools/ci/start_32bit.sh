@@ -15,7 +15,7 @@ docker run -d --name py --platform "$platform" -v "$PWD:/braced" -w /braced -e P
 docker exec py apt-get -qq update
 docker exec py apt-get -qq install -y --no-install-recommends jq "$@"      # jq is for tests/test_release.py
 docker exec py tools/ci/install_rust.sh
-# The version that cibuildwheel uses. The pip of the older images does not know --build-constraint.
+# The pip of the older images does not know --build-constraint.
 echo "pip==26.3.1 --hash=sha256:5a08f47025d7d2502ca1434017098ba9ad26ab253cbfde8065aa4accc0d22afb" |
     docker exec -i py python -m pip install -q --require-hashes -r /dev/stdin
 # A 64-bit kernel gives its own name unless asked not to, and pip would look for that machine's packages.

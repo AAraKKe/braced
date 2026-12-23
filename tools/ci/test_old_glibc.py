@@ -1,4 +1,4 @@
-"""Test manylinux wheels on glibc 2.17, the oldest that their tags allow.
+"""Test manylinux wheels on glibc 2.17, the oldest that Rust supports.
 
     python3 tools/ci/test_old_glibc.py wheelhouse/*.whl
 
@@ -61,7 +61,7 @@ def inside(wheels):
     if libc != "glibc 2.17":
         sys.exit("not glibc 2.17")
     failed = False
-    absent = ABSENT_I686 if platform.machine() == "i686" else set()
+    absent = ABSENT_I686 if sys.maxsize < 2**32 else set()
     for wheel in wheels:
         tag = Path(wheel).name.split("-")[2]
         print(f"\n{wheel}", flush=True)

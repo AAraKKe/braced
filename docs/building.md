@@ -228,7 +228,8 @@ Released wheels are built with [cibuildwheel](https://cibuildwheel.pypa.io), con
 
 | Platform | Architectures |
 |---|---|
-| manylinux 2.17 (manylinux2014) | x86-64, AArch64, i686 |
+| manylinux 2.17 (manylinux2014) | x86-64, AArch64 |
+| manylinux 2.5 (manylinux1), tested from 2.17 on | i686 |
 | manylinux 2.31 | armv7l |
 | musllinux 1.2 | x86-64, AArch64 |
 | macOS | arm64, x86-64 |
