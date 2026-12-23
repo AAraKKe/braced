@@ -6,8 +6,11 @@
 set -eu
 sh /src/tools/ci/install_rust.sh 1.89.0
 export PATH="$HOME/.cargo/bin:$PATH" RUSTUP_TOOLCHAIN=1.89.0 CARGO_BUILD_JOBS=2
+# Neither files of an earlier run, nor the toolchain that a checkout may have in .rust/ for another system.
+rm -rf /work /build
 cp -a /src /work
 cd /work
+rm -rf .rust
 /opt/python/cp314-cp314/bin/python -m venv /venv
 /venv/bin/python -m pip install -q --build-constraint tools/ci/requirements-build.txt --require-hashes -r tools/ci/requirements-test.txt
 # Not in build/, which may have files of another build if this is run by hand.
