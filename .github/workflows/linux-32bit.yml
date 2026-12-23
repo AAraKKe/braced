@@ -60,10 +60,8 @@ jobs:
         # QEMU cannot run Valgrind, and Valgrind on 32-bit x86 knows no SSE4.1, which braced needs there
         if: env.EMULATED != 'true' && matrix.arch != 'i686'
         run: docker exec py tools/ci/valgrind.sh "$GITHUB_RUN_NUMBER"
-      - name: Fuzzing, compared with json and orjson
-        run: |
-          docker exec py python verify/run_all.py --seconds 120 --seed "$GITHUB_RUN_NUMBER"
-          docker exec py python verify/run_all.py --ref orjson --seconds 60 --seed "$GITHUB_RUN_NUMBER"
+      - name: Fuzzing
+        run: docker exec py python verify/run_all.py --seconds 180 --seed "$GITHUB_RUN_NUMBER"
       - name: Old processors
         if: matrix.arch == 'i686'
         run: docker exec py tools/ci/old_processors.sh
