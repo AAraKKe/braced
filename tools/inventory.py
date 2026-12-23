@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parent.parent
 DOCUMENT = ROOT / "docs" / "inventory.md"
 CRATES = ("braced-core", "braced-tables", "braced-simd", "braced-py")
 TEST_FILES = ("fake_sys.rs", "fake_dict310.rs", "tests.rs")
-MACROS = {"neon.rs": "neon", "sse.rs": "sse"}       # each has one block, and a macro of this name around it
+MACROS = {"neon.rs": "neon", "sse.rs": "sse", "sys.rs": "stopping"}      # each has a macro of this name with one block
 
 # Methods of `Gil`, and functions that get one by `&mut`, that use `unsafe` without `settle` in front of it.
 NO_SETTLE = {
@@ -196,7 +196,7 @@ def unsafe_code(path):
     starts = [0] + [m.end() for m in re.finditer("\n", text)]
     out = {"block": [], "fn": [], "impl": [], "extern": [], "attribute": []}
     last = 0
-    for m in re.finditer(r"\bunsafe\b\s*(\{|\(|impl\b|extern\s+(?:\"C\"|\"system\"|\s)*\s*(fn\s+\w+|fn\b|\{)|fn\s+\w+|fn\b)?", code):
+    for m in re.finditer(r"\bunsafe\b\s*(\{|\(|impl\b|extern\s+(?:\"C\"|\"system\"|\s)*\s*(fn\s+\w+|fn\b|\{)|fn\s+\$?\w+|fn\b)?", code):
         what, at = m[1] or "", m.start()
         line = bisect.bisect_right(starts, at)
         where = f"{path.relative_to(ROOT)}:{line}"
@@ -214,7 +214,7 @@ def unsafe_code(path):
         elif what == "(":
             out["attribute"].append(text[at:closing(code, m.end() - 1)])
             last = at       # its comment is not that of the next block
-        elif re.search(r"\bfn\s+\w+$", what):
+        elif re.search(r"\bfn\s+\$?\w+$", what):
             name = re.search(r"\w+$", what)[0]
             # the documentation is right in front of the function and its attributes
             before = text[:starts[line - 1]].rstrip().split("\n")
@@ -231,7 +231,7 @@ def unsafe_code(path):
             out["fn"].append((full, comment(doc, 0, len(doc), "Safety")))
         elif what.endswith("{"):
             body = code[m.end():closing(code, m.end() - 1)]
-            out["extern"].append((place(all_scopes, at), re.findall(r"\bfn (\w+)|\bstatic (?:mut )?(\w+)", body)))
+            out["extern"].append((place(all_scopes, at), re.findall(r"\bfn (\$?\w+)|\bstatic (?:mut )?(\w+)", body)))
         elif "fn" not in what or not re.match(r"\s*\(", code[m.end():]):
             raise Problem(f"{where}: an `unsafe` that tools/inventory.py does not know")
         # else: the type of a function pointer
@@ -307,7 +307,8 @@ def rust_section():
             if where.endswith("!") and where != MACROS.get(path.name, "") + "!":
                 raise Problem(f"{path.relative_to(ROOT)}: the uses of the macro {where} are not counted")
             if where.endswith("!"):
-                where = f"{where}` (the macro, {count_uses(read(path), where[:-1])} uses)"
+                uses = count_uses(read(path), where[:-1])
+                where = f"{where}` (the macro, {uses} use{'s' * (uses != 1)})"
             else:
                 where += "`"
             items.append([f"`{where}", "block", cell(said)])
@@ -315,7 +316,7 @@ def rust_section():
         items += [[f"`{name}`", "`fn`", cell(said or "Not stated: only CPython calls it")] for name, said in u["fn"]]
         items += [[f"`{what}`", "attribute", ATTRIBUTES[what[7:].split(" ")[0].rstrip(")")]] for what in u["attribute"]]
         for where, names in u["extern"]:
-            if path.name == "sys.rs":
+            if path.name == "sys.rs" and ("", "PyUnicode_Type") in names:
                 said = f"Declares {len(names)} functions and objects of CPython; `build.rs` has the C compiler compare them with `Python.h`"
             else:
                 said = "Declares " + (", ".join(f"`{a or b}`" for a, b in names) or "nothing, and links a library")

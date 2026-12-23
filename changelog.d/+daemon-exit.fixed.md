@@ -1,0 +1,1 @@
+`dumps` no longer ends the process, mostly with "FATAL: exception not rethrown", when Python ends while a daemon thread is in Python code that `dumps` has called, such as a `default` function. The thread now waits until the process ends, as it does with later releases of Python. This concerned Linux with glibc and Python 3.10 to 3.12, and early releases of 3.13.

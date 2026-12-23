@@ -63,8 +63,8 @@ in the script covers them, and the exceptions are in the last table of this sect
 | [`braced-py/object.rs`](../rust/braced-py/src/object.rs) | 82 | 9 | 3 | 0 |
 | [`braced-py/reserve.rs`](../rust/braced-py/src/reserve.rs) | 9 | 4 | 2 | 0 |
 | [`braced-py/stack.rs`](../rust/braced-py/src/stack.rs) | 7 | 0 | 0 | 0 |
-| [`braced-py/sys.rs`](../rust/braced-py/src/sys.rs) | 10 | 7 | 0 | 0 |
-| Total | 223 | 40 | 8 | 3 |
+| [`braced-py/sys.rs`](../rust/braced-py/src/sys.rs) | 13 | 8 | 0 | 0 |
+| Total | 226 | 41 | 8 | 3 |
 
 Files without any: [`braced-core/array.rs`](../rust/braced-core/src/array.rs), [`braced-core/decimals.rs`](../rust/braced-core/src/decimals.rs), [`braced-core/float/direct.rs`](../rust/braced-core/src/float/direct.rs), [`braced-core/float/late.rs`](../rust/braced-core/src/float/late.rs), [`braced-core/float.rs`](../rust/braced-core/src/float.rs), [`braced-core/host.rs`](../rust/braced-core/src/host.rs), [`braced-core/int.rs`](../rust/braced-core/src/int.rs), [`braced-core/lib.rs`](../rust/braced-core/src/lib.rs), [`braced-core/out.rs`](../rust/braced-core/src/out.rs), [`braced-core/string.rs`](../rust/braced-core/src/string.rs), [`braced-core/time.rs`](../rust/braced-core/src/time.rs), [`braced-core/write.rs`](../rust/braced-core/src/write.rs), [`braced-simd/portable.rs`](../rust/braced-simd/src/portable.rs), [`braced-py/dumps.rs`](../rust/braced-py/src/dumps.rs), [`braced-py/hook.rs`](../rust/braced-py/src/hook.rs), [`braced-py/host.rs`](../rust/braced-py/src/host.rs), [`braced-py/layout.rs`](../rust/braced-py/src/layout.rs).
 
@@ -328,6 +328,9 @@ Files without any: [`braced-core/array.rs`](../rust/braced-core/src/array.rs), [
 
 | Where | What | Relies on |
 | --- | --- | --- |
+| `drop in stopping` | block | Only reads a variable; needs no GIL. |
+| `drop in stopping` | block | Pointer and length come from a string. |
+| `stopping!` (the macro, 1 use) | block | The same conditions as those of this function. |
 | `call` | block | The variable arguments are objects, then null. |
 | `call2` | block | The variable arguments are objects, then null. |
 | `call_method` | block | The variable arguments are objects, then null. |
@@ -338,6 +341,7 @@ Files without any: [`braced-core/array.rs`](../rust/braced-core/src/array.rs), [
 | `take_raised` | block | Attached. `PyErr_Fetch` hands over three references or nulls, and after normalising a non-null exception `v` is an instance. |
 | `set_raised` | block | As above. |
 | `set_raised` | block | As above; `PyErr_Restore` takes over one reference to each argument. |
+| `name in stopping!` | `fn` | As for the function of CPython. |
 | `call` | `fn` | Attached thread, valid objects. |
 | `call2` | `fn` | Attached thread, valid objects. |
 | `call_method` | `fn` | Attached thread, valid objects. |
@@ -346,6 +350,9 @@ Files without any: [`braced-core/array.rs`](../rust/braced-core/src/array.rs), [
 | `take_raised` | `fn` | Attached thread. |
 | `set_raised` | `fn` | Attached thread; `e` is an exception instance, and the caller gives away a reference to it. |
 | `(module)` | `extern` | Declares 81 functions and objects of CPython; `build.rs` has the C compiler compare them with `Python.h` |
+| `drop in stopping` | `extern` | Declares `pause`, `usleep`, `write` |
+| `stopping!` | `extern` | Declares `$name` |
+| `(module)` | `extern` | Declares `PyObject_CallFunctionObjArgs`, `PyObject_CallMethodObjArgs` |
 
 #### Functions that take the `Gil` by `&mut` and do not call `settle` first
 

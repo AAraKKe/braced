@@ -387,6 +387,15 @@ an allocation starts the garbage collector. Caches and other static variables ar
 such code. The stack and the output buffer of a call are never shared. Where such code can run in the middle of a function, a
 static variable is read again afterwards, and written only once the new value is there.
 
+A daemon thread can be in such code when Python ends. CPython never gives it the GIL again: it ends the thread with
+`pthread_exit`, or, since 3.14 and in later releases of 3.13, lets it wait for ever. In glibc `pthread_exit` unwinds the stack. In
+Rust code destructors would then run without the GIL, and catching this kind of unwinding ends the process. So in builds for
+glibc and Python before 3.14, the functions of CPython that can run Python code are called through wrappers that stop the
+thread for good at that moment (`stopping` in [`sys.rs`](../rust/braced-py/src/sys.rs)). To glibc such a thread has begun to exit: a later
+`setuid`, for example, does not reach it, unlike a thread that CPython itself lets wait. If anything else unwinds the stack while
+Python is not ending, `dumps` writes a message to stderr after about a second and aborts the process. `loads` needs nothing of the kind,
+as C has no destructors.
+
 **Without the GIL** none of that would hold. The build of `_dumps_rs` stops for a free-threaded Python, and
 subinterpreters are refused at import, also those that share the GIL of the main one.
 
