@@ -481,7 +481,7 @@ static CONSTS: Aligned<[[u8; 8]; 4]> = Aligned([*b"null\0\0\0\0", *b"true\0\0\0\
 impl<'b, H: Host> State<'b, '_, H> {
     /// Writes the value if it is a leaf, otherwise takes a reference to it.
     ///
-    /// This is the only place where a borrowed item exists, and nothing in here can run foreign
+    /// Apart from [`State::rows`], this is the only place where a borrowed item exists, and nothing in here can run foreign
     /// code: the host is only available as `&H`. (As a reference to the reference, because the loops
     /// would otherwise load that for every item, although only few need it.)
     #[inline(always)]

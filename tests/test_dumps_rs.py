@@ -406,6 +406,17 @@ def test_a_row_that_changes():
         row = [*start, object(), 2]
         assert dumps([[1], row, [1]], default=lengthen) == b"[[1],[" + done + b"0,2],[1]]"
 
+    # The list of the rows grows, and is written up to the length that it had.
+    for row, text in (([1, object()], b"[1,0]"), ([1, object(), 2], b"[1,0,2]")):
+        for before, after in (([[5]], [[2]]), ([], []), ([[]], [[1.5], ["a"]])):
+            rows = [*before, row, *after]
+            want = b"[" + b",".join([*map(dumps, before), text, *map(dumps, after)]) + b"]"
+
+            def add(_):
+                rows.extend([[3], [4, "b"]])  # noqa: B023
+                return 0
+            assert dumps(rows, default=add) == want
+
 
 def test_rows_of_floats():
     """Two floats in a row in a list of eight items or more are written in a loop of their own, up to the next item of

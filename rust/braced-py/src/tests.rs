@@ -972,6 +972,31 @@ fn recursion_limit_with_owed_references() {
     }
 }
 
+/// On every version: each 16th container is entered with a call, a list of numbers in a list is not counted, and all
+/// calls are undone.
+#[test]
+fn recursive_calls_are_paired() {
+    let _s = Session::new();
+    unsafe {
+        for containers in [2, 15, 16, 17, 18, 31, 32, 33, 34] {
+            for (last, text) in [(list(&[int(1), int(2)]), "[1,2]"), (list(&[int(1), str("a"), int(2)]), "[1,\"a\",2]")] {
+                let o = (1..containers).fold(last, |o, _| list(&[o, int(7)]));
+                let calls = Rc::new(Cell::new(0));
+                let seen = calls.clone();
+                ON_RECURSION_CALL.with_borrow_mut(|f| *f = Some(Rc::new(move |_| seen.set(seen.get() + 1))));
+                let start = recursion_depth();
+                let got = dumps(o, None, 0).unwrap();
+                ON_RECURSION_CALL.with_borrow_mut(|f| *f = None);
+                let around = containers - 1;
+                assert_eq!(got, format!("{}{text}{}", "[".repeat(around), ",7]".repeat(around)));
+                assert_eq!(calls.get(), (containers - (text == "[1,2]") as usize) / 16, "{containers} {text}");
+                assert_eq!(recursion_depth(), start, "{containers} {text}");
+                Py_DecRef(o);
+            }
+        }
+    }
+}
+
 #[test]
 fn cache_utf8() {
     let _s = Session::new();

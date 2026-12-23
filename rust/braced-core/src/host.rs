@@ -356,7 +356,7 @@ pub trait Host {
     fn as_const(&self, r: Self::Ref<'_, Any>) -> Option<u32>;
     /// The number if [`Host::value`] is a `Float`.
     fn as_float(&self, r: Self::Ref<'_, Any>) -> Option<f64>;
-    /// The list if it is one, also an empty one.
+    /// The same object if it is a list (not a subclass), also an empty one, for which [`Host::container`] gives `Empty`.
     fn as_list<'q>(&'q self, r: Self::Ref<'q, Any>) -> Option<Self::Ref<'q, List>>;
     /// The number if [`Host::value`] is an `Int`.
     fn as_i64(&self, r: Self::Ref<'_, Any>) -> Option<i64>;

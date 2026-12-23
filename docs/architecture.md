@@ -280,9 +280,9 @@ document. `braced-py` notes such references instead, and takes them only before 
 code. Most documents never need them. The step that takes them, `Gil::settle`, is in
 [`object.rs`](../rust/braced-py/src/object.rs) together with the other invariants of the `unsafe` code.
 
-Every 16 levels of nesting `dumps` calls `Py_EnterRecursiveCall`. (In a list that begins with such a row, a row of numbers
-is written along with the list around it. It takes no reference of its own and is not counted for this call, only for the
-limit of 254 levels.) Before Python 3.12, when that call fails it makes the
+Every 16 levels of nesting `dumps` calls `Py_EnterRecursiveCall`. (A list of numbers in a list is written along
+with that list, as long as all items before it were lists of numbers, too. It takes no reference of its own and is not
+counted for this call, only for the limit of 254 levels.) Before Python 3.12, when that call fails it makes the
 `RecursionError` at once, and making it can start the garbage collector, which runs Python code. So the references are
 taken before the call if it can fail. On 3.10 and 3.11 `dumps` reads the counter that the call compares with the limit,
 in the thread state, and takes them only within 64 levels of the limit. Otherwise it would take them at every 16th level,
