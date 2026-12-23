@@ -301,6 +301,112 @@ def test_indent_at_any_depth():
             assert dumps(v, option=braced.OPT_INDENT_2).decode() == json.dumps(v, indent=2)
 
 
+def test_rows_in_a_list():
+    """Lists in a list are written without a reference to them, up to their first item that is not a number."""
+    class Text(str):
+        pass
+
+    class Int(int):
+        pass
+
+    ints = [0, 7, -1, 2**30 - 1, 2**30, -(2**60), 2**63 - 1, -(2**63)]
+    floats = [0.5, -0.0, 1e300, float("inf")]
+    others = [2**63, 2**64 - 1, "a", "\u00e9", "\U0001f600\n", None, True, False, Int(5), Text("t"), datetime.date(2026, 1, 2),
+              [], {}, (), [1], [[], 2], {"a": [1]}, (1, [2])]
+    values = [*ints, *floats, *others]
+    text = {id(x): dumps(x) for x in values}
+
+    def check(rows):
+        want = b"[" + b",".join(b"[" + b",".join(text[id(x)] for x in row) + b"]" for row in rows) + b"]"
+        before = [sys.getrefcount(row) for row in rows]
+        assert dumps(rows) == want, rows
+        assert dumps([rows, rows]) == b"[" + want + b"," + want + b"]"
+        assert dumps({"a": rows}) == b'{"a":' + want + b"}"
+        assert [sys.getrefcount(row) for row in rows] == before
+
+    for n in (1, 2):
+        for row in itertools.product(values, repeat=n):
+            check([list(row)])
+            check([list(row), [values[0]], list(row)])
+    rng = random.Random(10)
+    kinds = (ints, floats, values)
+    for _ in range(3000):
+        kind = rng.choice(kinds)
+        rows = [[rng.choice(kind) for _ in range(rng.randrange(8))] for _ in range(rng.randrange(1, 6))]
+        for row in rows:
+            if row and rng.random() < 0.5:
+                row[rng.randrange(len(row))] = rng.choice(values)
+        check(rows)
+    with pytest.raises(braced.JSONEncodeError, match="64-bit"):
+        dumps([[1, 2**64]])
+    with pytest.raises(braced.JSONEncodeError, match="surrogates"):
+        dumps([[1, "\ud800"], [2]])
+    with pytest.raises(braced.JSONEncodeError, match="53-bit"):
+        dumps([[1, 1 << 53]], option=braced.OPT_STRICT_INTEGER)
+    assert dumps([[1, Int(5), 2]] * 2, option=braced.OPT_PASSTHROUGH_SUBCLASS, default=lambda _: "x") == b'[[1,"x",2],[1,"x",2]]'
+    assert dumps([[1, 2], [0.5]], option=braced.OPT_INDENT_2) == json.dumps([[1, 2], [0.5]], indent=2).encode()
+
+
+def test_rows_at_the_end_of_the_output():
+    """Every item checks the space for itself, and so do the brackets."""
+    for row in ([-(2**63)], [-(2**63)] * 3, [-1.2345678901234567e-300] * 2, [True, "ab"], ["\u00e9", 1]):
+        part = dumps(row)
+        for n in range(16000, 16800, 7):
+            assert dumps([["x" * n]] + [row] * 60) == b'[["' + b"x" * n + b'"],' + b",".join([part] * 60) + b"]"
+
+
+def test_rows_at_the_depth_limit():
+    for row in ([1], [1, 2], [0.5], ["a", 1], [True] * 5, [1, []], [1, {}], [0.5, []], ["a", [], 1], [1, "a", ()], [None, [1]],
+                [1, "a", 2], [1, [], 2], [1, [5], 2], [0.5, {"a": 1}, 1]):
+        text = dumps(row)
+        levels = max(itertools.accumulate((c in b"[{") - (c in b"]}") for c in text))
+        for depth in range(250 - levels, 258 - levels):
+            for make, end in ((lambda v: [v], b"]"), (lambda v: [v, 3], b",3]"), (lambda v: [v, [3]], b",[3]]")):
+                doc = row
+                for _ in range(depth):
+                    doc = make(doc)
+                if depth + levels <= 254:
+                    assert dumps(doc) == b"[" * depth + text + end * depth
+                else:
+                    with pytest.raises(braced.JSONEncodeError, match="Recursion limit reached"):
+                        dumps(doc)
+
+
+def test_rows_with_other_items_at_any_depth():
+    """The rest of such a row counts as a level. At every 16th, `dumps` calls `Py_EnterRecursiveCall`."""
+    for row in ([1, "a", 2], [1, [], 2], [0.5, [5], 2]):
+        for depth in range(50):
+            doc = [row] * 3
+            for _ in range(depth):
+                doc = [doc]
+            assert dumps(doc) == json.dumps(doc, separators=(",", ":")).encode()
+
+
+def test_a_row_that_changes():
+    """From the first item that is not a number on, the row is held, and it is looked at again after a call into Python."""
+    for start in ([1, 2], [0.5, 1.5], ["a", 1], [True, None], []):
+        done = dumps(start)[1:-1] + b"," * bool(start)
+        for left in (0, 1, 3, 4, 20):
+            row = [*start, object(), *range(30)]
+            rows = [[1], row, [2]]
+
+            def shorten(_):
+                del row[left:]  # noqa: B023
+                rows.clear()  # noqa: B023
+                return 0
+            tail = b"".join(b",%d" % i for i in range(30)[:max(left - len(start) - 1, 0)])
+            assert dumps(rows, default=shorten) == b"[[1],[" + done + b"0" + tail + b"]]"
+
+        row = [*start, object()]
+
+        def lengthen(_):
+            row.extend([7] * 50)  # noqa: B023
+            return 0
+        assert dumps([row, [1]], default=lengthen) == b"[[" + done + b"0],[1]]"
+        row = [*start, object(), 2]
+        assert dumps([[1], row, [1]], default=lengthen) == b"[[1],[" + done + b"0,2],[1]]"
+
+
 def test_rows_of_floats():
     """Two floats in a row in a list of eight items or more are written in a loop of their own, up to the next item of
     another type."""

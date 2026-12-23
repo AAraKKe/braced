@@ -74,7 +74,8 @@ struct State<'b, 'h, H: Host> {
     order: Vec<Order>,
     /// Stack of key texts, see [`Key::Text`].
     texts: Vec<u8>,
-    /// For the rest of a list in [`State::fast_list`]: how many items to write, and how many of them are written.
+    /// For [`State::rows`], [`State::containers`] and the rest of a list in [`State::fast_list`]: how many items to write,
+    /// and how many of them are written, or [`NOT_OPEN`].
     rest: (usize, usize),
 }
 
@@ -783,19 +784,157 @@ impl<'b, H: Host> State<'b, '_, H> {
     ///
     /// The one call goes to a function chosen before it. With a call in each branch, the compiler arranged the loop in
     /// another way, and on Windows x86-64, where the fifth argument is passed on the stack, it made one of the two a real
-    /// call: a frame more for each level of nesting.
+    /// call: a frame more for each level of nesting. For the same reason the loops begin the list themselves, in
+    /// [`State::open`].
     #[inline(never)]
     fn list_of_containers(&mut self, free: Free<'b>, list: &H::Held<host::List>, pre: u8) -> Step<'b> {
-        let next = if self.host.list_len(list) == 1 { Self::list_of_one } else { Self::containers };
+        let n = self.host.list_len(list);
+        self.rest = (n, NOT_OPEN);
+        let next = if n == 1 { Self::list_of_one } else if self.starts_with_row(list) { Self::rows } else { Self::containers };
         next(self, free, list, pre)
     }
 
+    /// The same for a list for which [`State::list_of_one`] has no faster way.
+    #[inline(always)]
+    fn lists(&mut self, free: Free<'b>, list: &H::Held<host::List>, pre: u8) -> Step<'b> {
+        self.rest = (self.host.list_len(list), NOT_OPEN);
+        let next = if self.starts_with_row(list) { Self::rows } else { Self::containers };
+        next(self, free, list, pre)
+    }
+
+    /// Where [`State::rows`] and [`State::containers`] begin: `State::rest`, after the bracket if it is still to come.
+    #[inline(always)]
+    fn open(&mut self, mut free: Free<'b>, mut c: u8) -> Result<(Free<'b>, u8, usize, usize), Fail> {
+        let (n, mut i) = self.rest;
+        if i == NOT_OPEN {
+            self.enter()?;
+            free = self.sink.byte(free, c)?;
+            (c, i) = (b'[', 0);
+        }
+        Ok((free, c, n, i))
+    }
+
+    /// Whether the first item is a list that is empty, or begins and ends with a number.
+    #[inline(always)]
+    fn starts_with_row(&self, list: &H::Held<host::List>) -> bool {
+        let &[Some(item), ..] = self.host.list_items(list) else { return false };
+        let Some(row) = self.host.as_list(item) else { return false };
+        let row = self.host.items(row);
+        if row.is_empty() {
+            return true;
+        }
+        let number = |r| self.host.as_i64(r).is_some() || self.host.as_float(r).is_some();
+        matches!((row, row), (&[Some(first), ..], &[.., Some(last)]) if number(first) && number(last))
+    }
+
+    /// [`State::containers`] for lists of numbers.
+    ///
+    /// Many documents have lists of a few numbers: coordinates, pairs, the rows of a table. A reference to each, a level
+    /// of nesting and a function that can write anything take longer than the numbers. Nothing here can run foreign code
+    /// as long as there are only numbers, so a row needs no reference: it stays in the list around it.
+    ///
+    /// The first item of another kind ends this. The rest of its row and the rows after it are written as in other
+    /// documents. A separate loop, because in that of [`State::containers`] the tests slowed down all other lists.
     #[inline(never)]
-    fn containers(&mut self, mut free: Free<'b>, list: &H::Held<host::List>, pre: u8) -> Step<'b> {
-        let n = self.host.list_len(list);
+    fn rows(&mut self, free: Free<'b>, list: &H::Held<host::List>, c: u8) -> Step<'b> {
+        let (mut free, mut c, n, mut i) = self.open(free, c)?;
+        // At the limit, the general function reports the error.
+        while self.sink.depth < MAX_DEPTH {
+            let items = self.host.list_items(list);
+            let items = items.get(..n).unwrap_or(items);
+            let Some(&Some(item)) = items.get(i) else { break };
+            let r = match self.host.container(item) {
+                Some(Value::List(r)) => r,
+                Some(Value::Empty(text)) => {
+                    free = self.sink.empty(free, c, text)?;
+                    (c, i) = (b',', i + 1);
+                    continue;
+                }
+                _ => break,
+            };
+            let row = self.host.items(r);
+            let mut end = 0;
+            free = Self::numbers(&self.host, &mut self.sink, free, row, c, &mut end)?;
+            if end == 0 {
+                break;
+            }
+            (c, i) = (b',', i + 1);
+            if end == row.len() {
+                free = self.sink.byte(free, b']')?;
+                continue;
+            }
+            let h = self.host.hold(r);
+            let r = self.rest_of_list(free, &h, end);
+            self.host.release(h);
+            free = r?;
+            break;
+        }
+        self.rest = (n, i);
+        self.containers(free, list, c)
+    }
+
+    /// Writes `pre`, the bracket and the items of `row` up to the first that is not a number. `end` is the index of that
+    /// item, or the length. If it is 0, nothing is written.
+    #[inline(always)]
+    fn numbers(
+        host: &H,
+        sink: &mut Sink<'b, H>,
+        mut free: Free<'b>,
+        row: &[Option<H::Ref<'_, Any>>],
+        pre: u8,
+        end: &mut usize,
+    ) -> Step<'b> {
+        let mut i = 0;
+        while let Some(&Some(item)) = row.get(i) {
+            if let Some(x) = host.as_i64(item) {
+                free = token!(sink.out, free, 2 + MAX_INT, |t| {
+                    if i == 0 {
+                        [t[0], t[1]] = [pre, b'['];
+                        put_i64(t, 2, x)
+                    } else {
+                        t[0] = b',';
+                        put_i64(t, 1, x)
+                    }
+                });
+                i += 1;
+                // Without the test for the first item.
+                while let Some(&Some(item)) = row.get(i)
+                    && let Some(x) = host.as_i64(item)
+                {
+                    free = token!(sink.out, free, 1 + MAX_INT, |t| {
+                        t[0] = b',';
+                        put_i64(t, 1, x)
+                    });
+                    i += 1;
+                }
+            } else if let Some(x) = host.as_float(item) {
+                let mut c = b',';
+                if i == 0 {
+                    free = sink.byte(free, pre)?;
+                    c = b'[';
+                }
+                free = Self::floats(host, sink, free, row, i + 1, x, c, end)?;
+                i = *end;
+            } else {
+                break;
+            }
+        }
+        *end = i;
+        Ok(free)
+    }
+
+    /// The items of an open list from the one at `i` on, and its end.
+    #[inline(never)]
+    fn rest_of_list(&mut self, free: Free<'b>, list: &H::Held<host::List>, i: usize) -> Step<'b> {
         self.enter()?;
-        free = self.sink.byte(free, pre)?;
-        let (mut c, mut i) = (b'[', 0);
+        self.rest = (self.host.list_len(list), i);
+        self.fast_list::<true>(free, list, b',')
+    }
+
+    /// A list that has nothing but containers, up to the first other item. `State::rest` says where to go on.
+    #[inline(never)]
+    fn containers(&mut self, free: Free<'b>, list: &H::Held<host::List>, c: u8) -> Step<'b> {
+        let (mut free, mut c, n, mut i) = self.open(free, c)?;
         loop {
             let items = self.host.list_items(list);
             let items = items.get(..n).unwrap_or(items);
@@ -834,7 +973,7 @@ impl<'b, H: Host> State<'b, '_, H> {
     /// [`State::dict`]. Out of line, so that the loops that test for it are compiled as without it.
     #[inline(never)]
     fn list_of_one(&mut self, free: Free<'b>, list: &H::Held<host::List>, pre: u8) -> Step<'b> {
-        let Some(only) = self.only_dict(list) else { return self.fast_list::<false>(free, list, pre) };
+        let Some(only) = self.only_dict(list) else { return self.lists(free, list, pre) };
         // Attributes of an object have a faster loop, which exists only for a dict alone.
         let r = if self.host.dict_shared(&only).is_some() {
             self.fast_list::<false>(free, list, pre)
@@ -1449,6 +1588,9 @@ impl<'b, H: Host> State<'b, '_, H> {
 }
 
 type Entries<'q, H> = (Option<host::Entries<'q, H>>, Option<host::Shared<'q, H>>);
+
+/// In `State::rest`, the place of the next item in a list whose bracket is not written yet.
+const NOT_OPEN: usize = usize::MAX;
 
 /// What [`next_entry`] reads, as it is now. At most one of the two is there.
 #[inline(always)]

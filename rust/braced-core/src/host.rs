@@ -249,6 +249,18 @@ pub enum Fields<H: Host + ?Sized> {
 /// }
 /// ```
 ///
+/// Nor can the items of a list that is only borrowed be used after a reference was given up:
+///
+/// ```compile_fail,E0502
+/// use braced_core::host::{Any, Host, List, Value};
+/// fn bad<H: Host>(host: &mut H, list: &H::Held<List>, other: H::Held<Any>) {
+///     let Some(Some(Value::List(row))) = host.list_item(list, 0).map(|r| host.container(r)) else { return };
+///     let items = host.items(row);
+///     host.release(other);                    // may run `__del__`, which may clear the list
+///     let _ = items.len();
+/// }
+/// ```
+///
 /// And for the entries of a dict:
 ///
 /// ```compile_fail,E0502
@@ -310,6 +322,9 @@ pub trait Host {
     /// What the list holds now. This borrows the host, so the end of the last use comes before
     /// anything that could change the list.
     fn list_items<'q>(&'q self, list: &'q Self::Held<List>) -> &'q [Option<Self::Ref<'q, Any>>];
+    /// The same for a list without a reference of our own. As long as the host is borrowed, no foreign code runs, so
+    /// nothing can change the container that `r` was read from, and that keeps the list alive.
+    fn items<'q>(&'q self, r: Self::Ref<'q, List>) -> &'q [Option<Self::Ref<'q, Any>>];
     /// `None` past the *current* end.
     fn list_item<'q>(&'q self, list: &'q Self::Held<List>, i: usize) -> Option<Self::Ref<'q, Any>>;
     fn tuple_item<'q>(&'q self, tuple: &'q Self::Held<Tuple>, i: usize) -> Option<Self::Ref<'q, Any>>;
@@ -341,6 +356,10 @@ pub trait Host {
     fn as_const(&self, r: Self::Ref<'_, Any>) -> Option<u32>;
     /// The number if [`Host::value`] is a `Float`.
     fn as_float(&self, r: Self::Ref<'_, Any>) -> Option<f64>;
+    /// The list if it is one, also an empty one.
+    fn as_list<'q>(&'q self, r: Self::Ref<'q, Any>) -> Option<Self::Ref<'q, List>>;
+    /// The number if [`Host::value`] is an `Int`.
+    fn as_i64(&self, r: Self::Ref<'_, Any>) -> Option<i64>;
     /// The value of a NumPy scalar. `None` for other objects, and for some scalars until `numpy` has
     /// seen one of their type.
     fn scalar<'q>(&'q self, r: Self::Ref<'q, Any>) -> Option<Scalar>;
