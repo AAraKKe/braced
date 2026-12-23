@@ -56,11 +56,15 @@ PyObject *br_loads(PyObject *module, PyObject *obj);
 int br_dumps_init(PyObject *module);
 int br_loads_init(PyObject *module);
 
-/* Have fn called when the main interpreter is being finalized: after the last Python code
- * (but for finalizers of objects in cycles), while references can still be released. Code
- * that keeps objects in static variables must let go of them there and reset the variables,
- * because a host can call Py_Initialize() and import the module again. name identifies fn and
- * must be a string literal. Returns 0, or -1 with an exception set. */
-int br_at_interpreter_exit(const char *name, void (*fn)(void));
+#if PY_VERSION_HEX < 0x030D0000
+#define Py_IsFinalizing _Py_IsFinalizing /* its name until then */
+#endif
+
+/* What module.c calls at the end. The main interpreter is being finalized, but Python code can still run, and references
+ * can still be released. Let go of everything in static variables. Calls that follow work without them. */
+void br_loads_release(void);
+/* The interpreter is gone, with all objects: reset the static variables without looking at what they refer to, because a
+ * host can call Py_Initialize() and import the module again. */
+void br_loads_forget(void);
 
 #endif

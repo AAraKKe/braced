@@ -32,12 +32,34 @@ use braced_core::host::Any;
 use braced_core::boxed;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use core::ffi::{CStr, c_void};
-use std::sync::atomic::{AtomicPtr, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicUsize, Ordering};
 use sys::Ptr;
 
-/// Set from the first import until the interpreter ends. Not changed or freed in between, and no
-/// call of `dumps` is running when the interpreter ends.
+/// Set from the first import that succeeds until the interpreter ends, and not changed in between. What it points to is
+/// freed only if no call of `dumps` is running, see [`release_known`], and otherwise never.
 static KNOWN: AtomicPtr<Known> = AtomicPtr::new(null_mut());
+
+/// Whether [`forget`] will be called.
+static REGISTERED: AtomicBool = AtomicBool::new(false);
+
+/// How many calls are running.
+static RUNNING: AtomicUsize = AtomicUsize::new(0);
+
+/// One of [`RUNNING`]. Changed under the GIL only.
+struct Running;
+impl Running {
+    #[inline(always)]
+    fn new() -> Self {
+        RUNNING.store(RUNNING.load(Ordering::Relaxed).wrapping_add(1), Ordering::Relaxed);
+        Self
+    }
+}
+impl Drop for Running {
+    #[inline(always)]
+    fn drop(&mut self) {
+        RUNNING.store(RUNNING.load(Ordering::Relaxed).wrapping_sub(1), Ordering::Relaxed);
+    }
+}
 
 /// `braced.dumps`.
 ///
@@ -82,6 +104,7 @@ unsafe fn guarded(
     call: impl FnOnce(&mut PyHost, &Args, &'static Known) -> Option<Owned<Any>>,
 ) -> Ptr {
     let r = catching(|| {
+        let _running = Running::new();
         // SAFETY: see `KNOWN`.
         let Some(known) = (unsafe { KNOWN.load(Ordering::Acquire).as_ref() }) else {
             // SAFETY: CPython calls this with the thread attached.
@@ -261,6 +284,14 @@ fn set_known(gil: &mut Gil) -> bool {
     if !KNOWN.load(Ordering::Acquire).is_null() {
         return true;
     }
+    if !REGISTERED.load(Ordering::Relaxed) {
+        // SAFETY: attached. `forget` can be called when no thread will go on in this module.
+        if unsafe { sys::Py_AtExit(Some(forget)) } < 0 {
+            gil.raise(Exc::Import, "braced cannot be imported: no room for another function of Py_AtExit", None);
+            return false;
+        }
+        REGISTERED.store(true, Ordering::Relaxed);
+    }
     let Some(known) = Known::new(gil) else { return false };
     let mut known = Some(known);
     let Some(place) = boxed::<_, 1>(core::iter::from_fn(|| known.take())) else {
@@ -271,12 +302,23 @@ fn set_known(gil: &mut Gil) -> bool {
         return false;
     };
     let known = Box::into_raw(place).cast::<Known>(); // an array of one is laid out like its element
-    if KNOWN.compare_exchange(null_mut(), known, Ordering::AcqRel, Ordering::Acquire).is_err() {
-        // looking things up let another thread import this, too, and it may be in use already
-        // SAFETY: from `Box::into_raw`, and not shared.
-        unsafe { Box::from_raw(known) }.release(gil);
+    // Looking things up can have let another thread import this, too, and before 3.12 code that the garbage collector
+    // called, which `register` can start as well. That module may be in use already, so its objects stay.
+    let registered = register(gil);
+    if registered && KNOWN.compare_exchange(null_mut(), known, Ordering::AcqRel, Ordering::Acquire).is_ok() {
         return true;
     }
+    let error = gil.take_error();
+    // SAFETY: from `Box::into_raw`, and not shared.
+    unsafe { Box::from_raw(known) }.release(gil);
+    if let Some(e) = error {
+        gil.raise_again(e);
+    }
+    registered
+}
+
+/// Has [`release_known`] called at the end of the interpreter. `false`: a Python exception is set.
+fn register(gil: &mut Gil) -> bool {
     // Unique, because a process can have loaded several copies of this library.
     let mut key = *b"braced._dumps_rs ................\0";
     let address = &raw const KNOWN as usize;
@@ -288,12 +330,31 @@ fn set_known(gil: &mut Gil) -> bool {
     unsafe { gil.at_exit(CStr::from_bytes_until_nul(&key).unwrap_or_default(), release_known) }
 }
 
+/// Frees what `KNOWN` points to if this is the end of the interpreter and no call is running, and otherwise does nothing.
+/// CPython calls it when it clears the dict with the capsule, but `gc.get_objects()` can find that dict, always since 3.13,
+/// before if an object in it is known to the collector. So Python code can take the capsule out at any time, also a
+/// finalizer during a call.
+///
 /// # Safety
-/// The thread is attached, and the interpreter about to end or the import failing.
+/// The thread is attached.
 unsafe extern "C" fn release_known(_: Ptr) {
+    // SAFETY: attached, as this function requires.
+    if unsafe { sys::Py_IsFinalizing() } == 0 || RUNNING.load(Ordering::Relaxed) != 0 {
+        return;
+    }
     // A panic here leaves the objects in memory, which is safe.
-    // SAFETY: attached, as this function requires; the swap leaves no other copy of the pointer.
+    // SAFETY: attached, as this function requires. No call is running that could use it; the swap leaves no other copy
+    // of the pointer.
     catching(|| unsafe { release(KNOWN.swap(null_mut(), Ordering::AcqRel)) }, || drop(hook::caught()))
+}
+
+/// Called by CPython when the interpreter is gone, with all objects, and nothing can prevent that. If `KNOWN` still
+/// refers to some, that is a leak, but the next interpreter does not use them. A call can have been left in the middle,
+/// by a thread that CPython has stopped.
+extern "C" fn forget() {
+    KNOWN.store(null_mut(), Ordering::Release);
+    RUNNING.store(0, Ordering::Relaxed);
+    REGISTERED.store(false, Ordering::Relaxed);
 }
 
 /// # Safety

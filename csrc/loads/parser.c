@@ -9,11 +9,15 @@
  * restores the key, value, key, value, ... layout described here.
  *
  * Every reference on the value stack is owned; on failure all of them are released in
- * one place. Nothing here runs Python code: the only objects created or destroyed are
- * exact str, int, float, bool, None, list and dict. (On CPython < 3.12 allocating a
- * container may still start a garbage collection, hence finalizers; that is harmless
- * because all state is per call, except the caches, which are consistent between statements,
- * and the spare value stack, which belongs to one call at a time.) */
+ * one place. Nothing here runs Python code since CPython 3.12: the only objects created
+ * or destroyed are exact str, int, float, bool, None, list and dict. (Before, allocating a
+ * container may start a garbage collection, hence finalizers, and so may every
+ * allocation that fails, because the exception is an object, too. Such code can also put
+ * keys with an __eq__ of their own into a dict that is not finished. That is harmless because
+ * br_loads holds the input, and all state is per call, except the caches and the spare
+ * value stack. The caches are consistent whenever something is allocated, and after a
+ * failure nothing relies on their being as they were before it. The spare stack belongs to
+ * one call at a time.) */
 #include "parser.h"
 #include "number.h"
 #include "shape.h"
@@ -177,8 +181,9 @@ static BR_NOINLINE void unshape(const br_shape *nd, PyObject **base)
 /* New list of v[0..n), consuming the references on success only. */
 BR_INLINE PyObject *new_list(PyObject **v, Py_ssize_t n)
 {
-    PyObject *l = PyList_New(br_fast_list ? 0 : n);
-    if (br_fast_list) {
+    const int fast = br_fast_list; /* once: code that runs in PyList_New can import the module again */
+    PyObject *l = PyList_New(fast ? 0 : n);
+    if (fast) {
         if (BR_LIKELY(l != NULL) && BR_UNLIKELY(br_list_fill(l, v, n) < 0)) {
             Py_CLEAR(l);
         }

@@ -27,8 +27,8 @@ NO_SETTLE = {
     "enter_recursive": "`settle` only before 3.12, where the failure can start the garbage collector, and only if the counter does not show that the call cannot fail; later it runs no Python code",
     "leave_recursive": "changes a counter",
     "Once::set": "writes to a place of its own; nothing is dropped",
-    "Block::finish": "cuts the output to its size when the objects have been written; borrows none of them",
     "self_check": "runs at import, when nothing is owed; frees its objects through `Gil`",
+    "register": "`Gil::at_exit`, the only call, does",
     "set_known": "runs at import; only takes back memory of its own",
     "Types::matches": "only reads the fields of the object that it made; all calls go through methods of `Gil`",
 }
@@ -62,6 +62,7 @@ PRIVATE_NAME = r"\b(?:_Py\w+|DK_\w+|DICT_KEYS_\w+|SHARED_KEYS_\w+|get_insertion_
 PRIVATE_C = {
     "_PyDict_NewPresized": ("exported function", "3.10 to 3.15", "a dict with room for its items"),
     "_PyDict_SetItem_Take2": ("exported function", "3.14, 3.15", "`PyDict_SetItem` that takes over both references"),
+    "_Py_IsFinalizing": ("exported function", "3.10 to 3.12", "`Py_IsFinalizing`, which is public since 3.13"),
     "_PyGCHead_NEXT": ("inline function or macro", "as the feature `gc`", "the lists of the garbage collector"),
     "_PyGCHead_PREV": ("inline function or macro", "as the feature `gc`", "the same"),
     "_PyGCHead_SET_NEXT": ("inline function or macro", "as the feature `gc`", "the same"),
@@ -77,6 +78,7 @@ PRIVATE_RUST = {
     "_Py_TrueStruct": ("exported object", "all", "`True`; `Py_True` is a macro for its address"),
     "_Py_FalseStruct": ("exported object", "all", "`False`; `Py_False` is a macro for its address"),
     "_PyObject_LookupAttr": ("exported function", "3.10 to 3.12", "an attribute that may be missing; later versions have `PyObject_GetOptionalAttr`"),
+    "_Py_IsFinalizing": ("exported function", "3.10 to 3.12", "`Py_IsFinalizing`, which is public since 3.13"),
     "_PyDict_Next": ("exported function", "3.10", "the test at import: `PyDict_Next` that also returns the hash"),
     "_PyDict_SizeOf": ("exported function", "3.10", "the test at import: the size of a dict with its table"),
     "_PyDict_NewPresized": ("exported function", "3.10", "the test at import: a table of a certain size with few entries"),

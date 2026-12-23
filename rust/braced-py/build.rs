@@ -393,6 +393,7 @@ fn c_type(rust: &str) -> &'static str {
         "*mut c_char" => "char *",
         "*mut c_void" => "void *",
         "PyCapsule_Destructor" => "PyCapsule_Destructor",
+        "ExitFunction" => "void (*)(void)",
         "*mut Interpreter" => "PyInterpreterState *",
         "*mut ThreadState" => "PyThreadState *",
         "*mut ModuleDef" => "PyModuleDef *",

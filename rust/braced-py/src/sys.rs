@@ -13,6 +13,7 @@ pub type Ptr = *mut Object;
 pub enum Interpreter {}
 #[allow(non_camel_case_types)]
 pub type PyCapsule_Destructor = Option<unsafe extern "C" fn(Ptr)>;
+pub type ExitFunction = Option<extern "C" fn()>;
 
 // On Windows, statics can only be imported if their library is known here. build.rs says which
 // library `pythonXY` stands for.
@@ -90,6 +91,10 @@ unsafe extern "C" {
     #[cfg(not(py312))]
     pub fn PyUnicode_GetLength(o: Ptr) -> isize;
     pub fn PyLong_FromLongLong(v: i64) -> Ptr;
+    #[cfg(not(py312))]
+    pub fn PyGC_Disable() -> c_int;
+    #[cfg(not(py312))]
+    pub fn PyGC_Enable() -> c_int;
     pub fn PyErr_NoMemory() -> Ptr;
     pub fn PyErr_Clear();
     pub fn PyErr_Occurred() -> Ptr;
@@ -114,12 +119,19 @@ unsafe extern "C" {
     pub fn PyObject_SetAttrString(o: Ptr, name: *const c_char, v: Ptr) -> c_int;
     pub fn PyModuleDef_Init(def: *mut ModuleDef) -> Ptr;
     pub fn PyInterpreterState_Get() -> *mut Interpreter;
+    #[cfg(py313)]
+    pub fn Py_IsFinalizing() -> c_int;
+    #[cfg(not(py313))]
+    pub fn _Py_IsFinalizing() -> c_int;
+    pub fn Py_AtExit(f: ExitFunction) -> c_int;
     pub fn PyInterpreterState_Main() -> *mut Interpreter;
     pub fn PyInterpreterState_GetDict(interp: *mut Interpreter) -> Ptr;
     pub fn PyCapsule_New(p: *mut c_void, name: *const c_char, f: PyCapsule_Destructor) -> Ptr;
     pub fn PyCapsule_GetPointer(o: Ptr, name: *const c_char) -> *mut c_void;
     pub fn PyDict_SetItemString(d: Ptr, k: *const c_char, v: Ptr) -> c_int;
 }
+#[cfg(not(py313))]
+pub use _Py_IsFinalizing as Py_IsFinalizing;
 
 /// `f(a)`
 ///

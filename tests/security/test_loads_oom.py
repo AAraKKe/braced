@@ -106,6 +106,84 @@ def build_hook(tmp_path):
     return needs.library(ROOT / "fuzz" / "alloc_failures.c", tmp_path)
 
 
+# Before 3.12 the garbage collector can start in the middle of a parse, also when the exception for a failed allocation
+# is made, if one is being handled and no spare MemoryError is left. The Python code that it calls can call `loads`.
+COLLECT = r"""
+import ctypes, gc, json, sys
+import braced
+lib = ctypes.PyDLL(HOOK)
+lib.oom_call.restype = ctypes.py_object
+lib.oom_call.argtypes = [ctypes.py_object, ctypes.py_object, ctypes.py_object, ctypes.c_long, ctypes.c_int]
+ONCE, COLLECT = 1, 2
+def text(name, n):      # strings, keys, ints, floats, objects of one shape and of others, long lists
+    return json.dumps([{name: i, "%s%d" % (name, i % 7): [1.5 * i, i * 1000, [i, 2.5], "%s value %d" % (name, i)],
+                        "\u00e9" * 3: {name: {"b": -i}}, "k": {name + "z" * 40: "a\n\u65e5" * i}} for i in range(n)]
+                      + [list(range(5000, 5600))]).encode()
+inner = [text("a", 5), text("b", 9), b'{"a":1,"x"', b'["a value 1",5001,' + b"1," * 700 + b"5002]"]
+inner_want = [json.loads(t) if t[-1:] in b"}]" else None for t in inner]
+starts = 0
+def callback(phase, info):
+    global starts
+    if phase != "start": return
+    starts += 1
+    for t, want in zip(inner, inner_want):
+        try: got = braced.loads(t)
+        except braced.JSONDecodeError: got = None
+        assert got == want
+gc.callbacks.append(callback)
+problems = []
+sys.unraisablehook = lambda u: problems.append(repr(u.exc_value))
+spare = []
+failed = 0
+def loads_without_memory(doc, k, lists=50):
+    gc.disable()
+    spare.extend([MemoryError() for _ in range(3)])
+    due = [[] for _ in range(lists)]
+    try: raise KeyError
+    except KeyError: return lib.oom_call(braced.loads, (doc,), {}, k, ONCE | COLLECT)
+spare.extend([MemoryError() for _ in range(20)])
+for doc in (text("a", 6), text("c", 12), b"[5001,5001,5002,123456789012,[1,2],{}]"):
+    want = json.loads(doc)
+    for threshold in (1, 30):
+        gc.set_threshold(threshold)
+        for k in range(100000):
+            if k % 3 == 0: braced.loads(text("other%d" % k, 20))       # so that the caches hold something else
+            result, exc, failures = loads_without_memory(doc, k)
+            assert result == want if exc is None else failures and type(exc) is MemoryError, repr(exc)
+            del exc
+            assert braced.loads(doc) == want
+            if not failures: break
+            failed += 1
+assert not problems, problems[:3]
+# An int that a nested call puts into the cache stays there, and is not leaked, when the call around it fails.
+fresh = 3000000001
+got = []
+def lookup(phase, info):
+    if phase == "start" and not got: got.append(braced.loads(b"[%d]" % fresh)[0])
+def forget():           # other ints in every slot of the cache
+    for i in range(400): braced.loads(b"[" + b",".join(b"%d" % (2000 + 100 * i + j) for j in range(100)) + b"]")
+nested = 0
+for k in range(100000):
+    gc.callbacks.clear()
+    forget()
+    gc.callbacks.append(lookup)
+    result, exc, failures = loads_without_memory(b"[%d,%d]" % (fresh, fresh), k, 200)  # more than CPython has to reuse
+    del result, exc
+    gc.callbacks.clear()
+    forget()
+    assert not got or sys.getrefcount(got[0]) == 2, (k, sys.getrefcount(got[0]))
+    nested += len(got)
+    got.clear()
+    if not failures: break
+assert nested > 1 or sys.version_info >= (3, 12), nested
+assert failed > 150 and (starts > failed or sys.version_info >= (3, 12)), (failed, starts)
+"""
+
+
+def test_collection_when_memory_runs_out(tmp_path):
+    run_child(COLLECT.replace("HOOK", repr(str(build_hook(tmp_path)))))
+
+
 FAST = r"""
 import ctypes, gc, json, sys
 import braced
@@ -201,14 +279,35 @@ lib.oom_call.restype = ctypes.py_object
 lib.oom_call.argtypes = [ctypes.py_object, ctypes.py_object, ctypes.py_object, ctypes.c_long, ctypes.c_int]
 loader = importlib.machinery.ExtensionFileLoader("braced._braced", FILE)
 spec = importlib.util.spec_from_file_location("braced._braced", FILE, loader=loader)
-def step(k, once):
+ONCE, COLLECT_THEN = 1, 4
+nested = []
+def import_again(phase, info):
+    if phase == "start" and not nested: nested.append(_imp.create_dynamic(spec))
+def with_collection(k):     # before 3.12 it starts when the exception is made, and imports the module as well
+    spare = [MemoryError() for _ in range(20)]
+    gc.collect()
+    gc.disable()
+    due = [[] for _ in range(1000)]
+    gc.callbacks.append(import_again)
+    try: raise KeyError
+    except KeyError: return lib.oom_call(_imp.create_dynamic, (spec,), {}, k, ONCE | COLLECT_THEN)
+    finally:
+        gc.callbacks.remove(import_again)
+        gc.enable()
+def step(k, how):
     settings = gc.isenabled(), gc.get_threshold(), len(gc.callbacks)
-    m, exc, failures = lib.oom_call(_imp.create_dynamic, (spec,), {}, k, once)
+    m, exc, failures = lib.oom_call(_imp.create_dynamic, (spec,), {}, k, how) if how < 2 else with_collection(k)
     assert exc is None or (failures and type(exc) is MemoryError), repr(exc)
     assert settings == (gc.isenabled(), gc.get_threshold(), len(gc.callbacks))
+    for module in nested:
+        assert module.loads(str([*range(1100)])) == [*range(1100)]
+        try: module.loads("[1")
+        except ValueError as e: assert type(e) is module.JSONDecodeError
+        else: raise AssertionError
     import braced                              # works now
     for _ in range(4): assert braced.loads('[{"a":1,"b":[2]}]') == [{"a": 1, "b": [2]}]
-    for module in (braced, m or braced):
+    for module in (braced, m or braced, *nested):
+        assert module.loads(str([*range(1100)])) == [*range(1100)]
         try: module.loads("[1")
         except braced.JSONDecodeError as e: assert isinstance(e, json.JSONDecodeError) and e.pos == 2
         else: raise AssertionError
@@ -227,7 +326,7 @@ def in_child(k, once):
     return os.WEXITSTATUS(status) if os.WIFEXITED(status) else -status
 if sys.argv[1:]: guarded_step(*map(int, sys.argv[1:]))
 injected = 0
-for once in (1, 0):
+for once in (1, 0, 2)[:3 if sys.version_info < (3, 12) else 2]:
     for k in range(0, 100000, STEP):
         status = in_child(k, once)
         if status == 100: break

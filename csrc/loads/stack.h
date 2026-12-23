@@ -23,5 +23,6 @@ extern void (*br_stack_free_at)(void *block);
 
 /* Frees the block that is kept. */
 void br_stack_release(void);
+void br_stack_forget(void); /* the same after the end of the interpreter */
 
 #endif
