@@ -3,7 +3,7 @@ unexpected, no C `dumps`, one version number, a description whose links work on 
 manylinux wheels on x86-64 and AArch64 nothing that glibc 2.17 lacks, and for Windows no libraries
 that a computer with Python may not have. On Linux the modules must keep code on pages of its own and
 protect all of RELRO with the largest pages of the processor; on macOS they must have no local symbols,
-and for Intel Macs functions and innermost loops must be aligned to 32 bytes.
+and for Intel Macs functions, and most innermost loops that the compiler aligns, must begin at a multiple of 32 bytes.
 The Rust module must have the tables through which a panic unwinds, as the panic becomes SystemError
 only then.
 
@@ -193,9 +193,9 @@ def alignment(macho):
         yield f"{off} of {len(starts)} functions do not begin at a multiple of 32: the option for functions had no effect on them"
     if len(starts) < 20:
         yield f"only {len(starts)} functions found, so the table of functions was not read correctly"
-    tool = shutil.which("objdump") or shutil.which("llvm-objdump")
+    tool = shutil.which("llvm-objdump") or shutil.which("objdump")          # not that of GNU, which writes another format
     if tool is None:
-        yield "no objdump, which comes with Xcode, so the alignment of loops was not checked"
+        yield "no objdump of LLVM, which comes with Xcode, so the alignment of loops was not checked"
         return
     with tempfile.TemporaryDirectory() as directory:
         name = os.path.join(directory, "module")
@@ -284,6 +284,8 @@ def problems(path):
                     yield f"{n}: needs {dll}"
             if not any(re.fullmatch(r"python3\d\d\.dll", dll, re.I) for dll in needs):
                 yield f"{n}: does not need Python, so its imports were not read correctly"
+        if n.endswith(".so") and data[:4] in (b"\xca\xfe\xba\xbe", b"\xca\xfe\xba\xbf"):
+            yield f"{n}: for several architectures, which setup.py does not build, so it was not checked"
         if n.endswith(".so") and data[:8] == b"\xcf\xfa\xed\xfe\x07\0\0\1":         # 64-bit Mach-O for x86-64
             for problem in alignment(data):
                 yield f"{n}: {problem}"

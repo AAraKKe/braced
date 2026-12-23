@@ -388,7 +388,18 @@ def test_alignment_is_checked_in_wheels_for_intel_macs(tmp_path, cpu, checked):
         z.writestr("braced-1.dist-info/METADATA", "Name: braced\nVersion: 1\n")
         z.writestr("braced/_braced.cpython-315-darwin.so", bytes(module))
     said = " ".join(check_wheel.problems(str(path)))
+    assert "several architectures" not in said
     assert ("40 of 40 functions do not begin at a multiple of 32" in said) is checked
+
+
+@pytest.mark.parametrize("magic", [b"\xca\xfe\xba\xbe", b"\xca\xfe\xba\xbf"])
+def test_a_module_for_several_architectures_is_refused(tmp_path, magic):
+    """What the checks look at is further back in such a file, so they would find nothing wrong."""
+    path = tmp_path / "braced-1-cp315-cp315-any.whl"
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr("braced-1.dist-info/METADATA", "Name: braced\nVersion: 1\n")
+        z.writestr("braced/_braced.cpython-315-darwin.so", magic + bytes(100))
+    assert any("_braced.cpython-315-darwin.so: for several architectures" in problem for problem in check_wheel.problems(str(path)))
 
 
 def test_links_of_the_description():

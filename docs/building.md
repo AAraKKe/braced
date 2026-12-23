@@ -267,7 +267,8 @@ not by this check. The tests check the same of the modules they use (`tests/test
 
 In a wheel for Intel Macs, `check_wheel.py` also checks that every function begins at a multiple of 32 bytes, and that of the
 innermost loops with padding in front of them at most a quarter begin 16 bytes past one. Without the option of the next section
-about half of them do, with it a few percent. For the loops it needs `objdump`, which comes with Xcode.
+about half of them do, with it a few percent. For the loops it needs the `objdump` of LLVM, which comes with Xcode; elsewhere
+`llvm-objdump` has to be installed.
 
 ### Compiler options
 
@@ -279,7 +280,7 @@ about half of them do, with it a few percent. For the loops it needs `objdump`, 
 | Semantics | `-std=c11 -fno-strict-aliasing` | panics unwind, and become a `SystemError` |
 | Visible names | only the init function (`-fvisibility=hidden`) | only the init function |
 | Debug information | none (`-g0`); on Linux no symbol table, on macOS no local symbols | none, stripped |
-| Alignment, on Intel Macs | functions and innermost loops at multiples of 32 bytes: `-falign-functions=32`, and for the linker, which makes the code, `-Wl,-mllvm,-x86-experimental-pref-innermost-loop-alignment=5` | the same: `-Cllvm-args=-align-all-functions=5` and `-Cllvm-args=-x86-experimental-pref-innermost-loop-alignment=5` |
+| Alignment, on Intel Macs | functions, and innermost loops that LLVM aligns, at multiples of 32 bytes: `-falign-functions=32`, and for the linker, which makes the code, `-Wl,-mllvm,-x86-experimental-pref-innermost-loop-alignment=5` | the same: `-Cllvm-args=-align-all-functions=5` and `-Cllvm-args=-x86-experimental-pref-innermost-loop-alignment=5` |
 | Linux linker | GNU ld with `-z relro -z now -z separate-code`, pages as below | the same options, from `rust/build.py`; on x86-64 with glibc rustc links with the lld that comes with Rust, and so does the small build on 64-bit Arm |
 
 **How the modules are laid out on Linux.** Code is on pages of its own (`-z separate-code`), so that no other bytes of a module
@@ -297,11 +298,11 @@ compressed wheel. On x86-64, lld fills the gap after the code with breakpoint in
 
 **Why code is aligned on Intel Macs.** Intel processors from Skylake to Cascade Lake, with the microcode for Intel's jump
 conditional code erratum, run a jump that crosses or ends at a 32-byte boundary from the slower decoders, and with it the rest
-of its 32 bytes. Most of the last Intel Macs have such processors. Compilers begin functions and loops at multiples of 16 bytes, so a
+of its 32 bytes. Most of the last Intel Macs have such processors. Compilers begin functions and loops at multiples of 16 bytes at most, so a
 change anywhere in a module can move the jumps of any other function onto those boundaries: such changes made `dumps` of
 `bools_nulls` and `ints_small` 8 to 19 % slower on an i7-8700B, with the same machine code for the loop. With the alignment,
 where the jumps of a function fall depends on that function's own code. A jump that this code puts on a boundary stays there.
-The short jumps outside of all functions, through which the modules call CPython, are not aligned.
+The short jumps outside of all functions, through which the modules call CPython and the C library, are not aligned.
 The jumps themselves are not padded, because LLVM does that only for ELF. Innermost loops are aligned as well, so that they stay
 in place when other code of their function changes, and a loop of up to 32 bytes lies in one block. LLVM does so only for loops
 that run often and are mostly entered by a jump. In the Rust module, the options are internal ones of LLVM, and so is the one
