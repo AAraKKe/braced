@@ -3,7 +3,8 @@ unexpected, no C `dumps`, one version number, a description whose links work on 
 manylinux wheels on x86-64 and AArch64 nothing that glibc 2.17 lacks, and for Windows no libraries
 that a computer with Python may not have. On Linux the modules must keep code on pages of its own and
 protect all of RELRO with the largest pages of the processor; on macOS they must have no local symbols,
-and for Intel Macs functions, and most innermost loops that the compiler aligns, must begin at a multiple of 32 bytes.
+and for Intel Macs the functions of the C module, and most of its innermost loops that the compiler aligns, must
+begin at a multiple of 32 bytes.
 The Rust module must have the tables through which a panic unwinds, as the panic becomes SystemError
 only then.
 
@@ -185,9 +186,9 @@ def function_starts(macho):
 
 
 def alignment(macho):
-    """What is wrong with the alignment of functions and innermost loops to 32 bytes in a module for Intel Macs. The
-    options are in setup.py, which gives the reason, and in rust/build.py. Two of them are internal options of LLVM, so a
-    newer compiler may ignore them."""
+    """What is wrong with the alignment of functions and innermost loops to 32 bytes in the C module for Intel Macs. The
+    options are in setup.py, which gives the reason. The one for loops is an internal option of LLVM, so a newer compiler
+    may ignore it."""
     starts = function_starts(macho)
     if off := sum(start % 32 != 0 for start in starts):
         yield f"{off} of {len(starts)} functions do not begin at a multiple of 32: the option for functions had no effect on them"
@@ -286,7 +287,7 @@ def problems(path):
                 yield f"{n}: does not need Python, so its imports were not read correctly"
         if n.endswith(".so") and data[:4] in (b"\xca\xfe\xba\xbe", b"\xca\xfe\xba\xbf"):
             yield f"{n}: for several architectures, which setup.py does not build, so it was not checked"
-        if n.endswith(".so") and data[:8] == b"\xcf\xfa\xed\xfe\x07\0\0\1":         # 64-bit Mach-O for x86-64
+        if "/_braced." in n and data[:8] == b"\xcf\xfa\xed\xfe\x07\0\0\1":         # 64-bit Mach-O for x86-64
             for problem in alignment(data):
                 yield f"{n}: {problem}"
         if "/_dumps_rs." in n:

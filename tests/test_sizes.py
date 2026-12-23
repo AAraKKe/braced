@@ -378,15 +378,16 @@ def test_verdict_on_loops(off, loops, want):
     assert want in said if want else not said
 
 
-@pytest.mark.parametrize("cpu, checked", [(0x01000007, True), (0x0100000C, False)])
-def test_alignment_is_checked_in_wheels_for_intel_macs(tmp_path, cpu, checked):
-    """The processor in the module decides, not the name of the wheel."""
+@pytest.mark.parametrize("name, cpu, checked", [
+    ("_braced", 0x01000007, True), ("_braced", 0x0100000C, False), ("_dumps_rs", 0x01000007, False)])
+def test_alignment_is_checked_in_wheels_for_intel_macs(tmp_path, name, cpu, checked):
+    """The processor in the module decides, not the name of the wheel, and only the C module is aligned."""
     module = bytearray(macho([32 * i + 16 for i in range(20, 60)]))
     module[4:8] = struct.pack("<I", cpu)
     path = tmp_path / "braced-1-cp315-cp315-any.whl"
     with zipfile.ZipFile(path, "w") as z:
         z.writestr("braced-1.dist-info/METADATA", "Name: braced\nVersion: 1\n")
-        z.writestr("braced/_braced.cpython-315-darwin.so", bytes(module))
+        z.writestr(f"braced/{name}.cpython-315-darwin.so", bytes(module))
     said = " ".join(check_wheel.problems(str(path)))
     assert "several architectures" not in said
     assert ("40 of 40 functions do not begin at a multiple of 32" in said) is checked

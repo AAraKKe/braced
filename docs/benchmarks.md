@@ -145,9 +145,9 @@ No bar covers:
 - the placement of code: an unrelated change can move a loop to another address and make it a few percent faster or
   slower, in every process of every job. On the i7-8700B of the Intel Macs it was up to 19 %, for the same machine code:
   in `dumps` of `ints_small`, two of the jumps that recognize an integer lie on 32-byte boundaries if the function
-  begins 16 bytes past a multiple of 32, and none if it begins at one. There, functions therefore begin at multiples of
-  32 bytes ([compiler options](building.md#compiler-options)), so that where the jumps of a function fall depends on its
-  own code only;
+  begins 16 bytes past a multiple of 32, and none if it begins at one. There, the functions of `loads` therefore begin at
+  multiples of 32 bytes ([compiler options](building.md#compiler-options)), so that where the jumps of a function fall
+  depends on its own code only. Those of `dumps` do not;
 - other documents.
 
 ### Many comparisons

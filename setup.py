@@ -140,13 +140,13 @@ if c_dumps:
 else:
     macros.append(("BRACED_NO_DUMPS", "1"))
 
-# On Intel Macs, functions and innermost loops start at a multiple of 32 bytes. Intel processors from Skylake to Cascade
-# Lake, with the microcode for Intel's jump conditional code erratum, do not keep a jump that crosses or ends at a 32-byte
-# boundary in the cache of decoded instructions, so a loop with such a jump runs slower. With the alignment, where the
-# jumps of a function fall depends on its own code only, not on the code in front of it. Padding the jumps themselves
-# would remove the effect, but LLVM does that for ELF only. With link-time optimisation the linker makes the code, so the
-# option for loops goes there; functions keep the alignment that the compiler gave them. tools/check_wheel.py checks the
-# result. rust/build.py does the same.
+# On Intel Macs, functions and innermost loops of the C module start at a multiple of 32 bytes. Intel processors from
+# Skylake to Cascade Lake, with the microcode for Intel's jump conditional code erratum, do not keep a jump that crosses
+# or ends at a 32-byte boundary in the cache of decoded instructions, so a loop with such a jump runs slower. With the
+# alignment, where the jumps of a function fall depends on its own code only, not on the code in front of it. Padding the
+# jumps themselves would remove the effect, but LLVM does that for ELF only. With link-time optimisation the linker makes
+# the code, so the option for loops goes there; functions keep the alignment that the compiler gave them.
+# tools/check_wheel.py checks the result. The Rust module is not aligned: docs/building.md says why.
 INTEL_MAC = sys.platform == "darwin" and (
     env.get("ARCHFLAGS", "").replace("-arch", "").split() or [platform.machine()]) == ["x86_64"]
 
