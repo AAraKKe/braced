@@ -161,7 +161,7 @@ is uploaded to PyPI, which accepts files only from this repository.
 **Locked packages.** CI installs the Python packages for the build, the tests and the changelog from `tools/ci/requirements-*.txt`, with exact versions and
 checksums. If you change a group in `pyproject.toml`, run `make locks` (it needs [`uv`](https://docs.astral.sh/uv/)) and commit the result; CI fails
 otherwise. Tools that are not used for a release have a fixed version but no checksum: `actionlint` and `zizmor`, and `cibuildwheel` in
-`compare`.
+`compare`. What NumPy itself needs to be compiled, for the tests on 32-bit Linux, has neither.
 
 ## What a change must come with
 

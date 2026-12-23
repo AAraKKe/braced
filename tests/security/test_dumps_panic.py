@@ -232,15 +232,15 @@ def limit(mode, k):
     """How the process ends at this failure point, if it is the limit that docs/security.md describes: the
     first allocation of a thread's first panic is that of the module's thread-local storage on systems that
     allocate it when it is first used. "glibc": it does so with malloc, which was seen with glibc 2.28 on
-    x86-64 and is expected of later versions. "glibc, perhaps": it may, or not: on 64-bit Arm glibc placed the storage at load, and
-    glibc 2.17 on x86-64 did not take it from malloc."""
+    x86-64, and with 2.36 on i686, and is expected of later versions. "glibc, perhaps": it may, or not: on
+    64-bit Arm glibc placed the storage at load, and glibc 2.17 on x86-64 did not take it from malloc."""
     if k or mode == "later":
         return None
     if sys.platform == "darwin":
         return "dyld"
     if GLIBC:
         new = tuple(map(int, LIBC_VERSION.split(".")[:2])) >= (2, 28)
-        return "glibc" if platform.machine() == "x86_64" and new else "glibc, perhaps"
+        return "glibc" if new and (platform.machine() != "aarch64" or sys.maxsize < 2**32) else "glibc, perhaps"
     return None
 
 

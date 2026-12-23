@@ -77,7 +77,8 @@ public at that point except the tag and the attestations.
 
 **If it fails:**
 
-- For a reason that has nothing to do with the code, such as the network: "Re-run failed jobs". Do not start the workflow by hand on the
+- For a reason that has nothing to do with the code, such as the network, or `manylinux-armv7l` on a machine that is too slow because it
+  has to emulate 32-bit Arm: "Re-run failed jobs". Do not start the workflow by hand on the
   tag; it refuses that. If the job `draft` stopped halfway, delete the
   incomplete draft first. The job `pypi` leaves out what an earlier attempt has uploaded.
   Never choose "Re-run all jobs" once `pypi` has started: that builds the files again, and new ones may differ from those that are on PyPI already.

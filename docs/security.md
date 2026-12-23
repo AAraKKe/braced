@@ -199,7 +199,8 @@ The sections above are about the code. Someone who can change what is built or d
 - A pull request is tested with a token that can only read, without secrets, and without a cache that a later run would use. Nothing that
   it builds is used for a release.
 - Released files are built by one [workflow](../.github/workflows/release.yml), from a signed tag on a commit of `main` that passed `ci`. Actions are
-  pinned to commits, and the Python packages for the build to checksums.
+  pinned to commits, the Python packages for the build to checksums, and the images of containers to digests. One of these images is QEMU's, from
+  the project [`tonistiigi/binfmt`](https://github.com/tonistiigi/binfmt): the armv7l wheels are built with it when GitHub's machine cannot run 32-bit Arm code.
 - The jobs that can sign files or create a release run no code of this repository.
 - Each file has a signed statement about the commit and the workflow it comes from. The upload to PyPI checks it for every file, and so can everyone else.
 
@@ -256,6 +257,7 @@ What is **not** guaranteed:
     can fail when memory runs out was not tested.
   - Linux with glibc on 64-bit Arm made no such allocation during a panic when tested: it placed the storage when the module
     was loaded. Where it cannot place it then, the outcome of x86-64 applies.
+  - Linux with glibc on i686 behaves like x86-64; this was seen with glibc 2.36.
   - Linux with musl allocates it when the module is loaded and when a thread starts. Every failure during a panic ended
     as an exception. There the unwinder that is linked into the module also allocates two tables of a few kilobytes on
     the first panic, and when that fails it searches without them; a later toolchain could change that.

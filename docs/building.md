@@ -336,7 +336,7 @@ To build a module again from the same source, use the same of each of these:
 | | Where it is stated |
 |---|---|
 | Rust | pinned for the released wheels in `pyproject.toml`; in the Linux images, [`install_rust.sh`](../tools/ci/install_rust.sh) checks rustup's installer against a SHA-256 sum |
-| cibuildwheel | pinned to a commit in [`wheels.yml`](../.github/workflows/wheels.yml); its version determines the Linux images and the Python releases. The manylinux2014 images of the test on glibc 2.17 are pinned separately, in [`test_old_glibc.py`](../tools/ci/test_old_glibc.py) |
+| cibuildwheel | pinned to a commit in [`wheels.yml`](../.github/workflows/wheels.yml); its version determines the Linux images and the Python releases. The manylinux2014 images of the test on glibc 2.17 are pinned separately, in [`test_old_glibc.py`](../tools/ci/test_old_glibc.py), and QEMU for armv7l in [`arm32.sh`](../tools/ci/arm32.sh) |
 | C compiler | not pinned by braced: the one in the Linux image, or on GitHub's macOS and Windows machines |
 | Crates of Rust's standard library, for the small build | by the lock file in the source of that version of Rust, with checksums |
 | Python | by cibuildwheel for the wheels. Its headers decide about [fast objects](#cpython-releases) |

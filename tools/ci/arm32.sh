@@ -4,7 +4,7 @@
 # With QEMU everything is several times slower, and EMULATED=true is set for the next steps of the job.
 set -eu
 [ "$(uname -m)" = aarch64 ] || exit 0
-lscpu | grep "Model name"
+lscpu | grep "Model name" || true
 if setarch linux32 true 2> /dev/null; then
     echo "runs 32-bit programs itself"
 else

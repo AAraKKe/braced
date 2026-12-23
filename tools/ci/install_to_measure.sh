@@ -7,6 +7,7 @@ lock=tools/ci/requirements-test.txt
 if [ -n "${CONTAINER:-}" ]; then
     sed -n '/^orjson==/,/[^\\]$/p' "$lock" > orjson.txt
     sh tools/ci/python.sh -m pip install --only-binary :all: --require-hashes -r orjson.txt
+    rm orjson.txt
 else
     python -m pip install --build-constraint tools/ci/requirements-build.txt --require-hashes -r "$lock"
 fi

@@ -14,9 +14,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 pub type Ptr = *mut Object;
 
-/// The smallest count of an immortal object in any version. It stays what it is, so that nobody else may
-/// change it either.
-const IMMORTAL: isize = if size_of::<usize>() == 8 { u32::MAX as isize } else { (1 << 30) - 1 };
+/// The smallest count that an immortal object can have in any version, see `ORDINARY` in object.rs. It stays
+/// what it is, so that nobody else may change it either.
+const IMMORTAL: isize = if size_of::<usize>() == 8 { 1 << 31 } else { (1 << 30) - 1 };
 /// There are none before 3.12.
 const STATIC: isize = if cfg!(py312) { IMMORTAL } else { 1 << 20 };
 const fn ty(name: &'static CStr, flags: c_ulong, meta: *mut Type) -> Type {
@@ -80,7 +80,7 @@ static mut FieldMemberDef: MemberDef = MemberDef {
     flags: 0,
 };
 static mut FieldMember: MemberDescr = MemberDescr {
-    ob: Object { refcnt: IMMORTAL, ty: &raw mut PyMemberDescr_Type },
+    ob: Object { refcnt: STATIC, ty: &raw mut PyMemberDescr_Type },
     ty: &raw mut FieldType,
     names: [null(); 2],
     member: &raw const FieldMemberDef,

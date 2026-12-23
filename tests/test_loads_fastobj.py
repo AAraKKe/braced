@@ -184,6 +184,7 @@ def test_running_version():
         assert at(v) == at(v, **trust) == ((), reasons("unsupported version"))
 
 
+@pytest.mark.skipif(not supported(), reason="no fast objects on this version")
 @pytest.mark.skipif(V[:3] < (3, 14, 5) or V[:2] != (3, 14), reason="about 3.14.5 and later")
 def test_running_on_the_incremental_collector():
     """Built for 3.14.5+, running on 3.14.0 to 3.14.4, where the collector is another one."""
