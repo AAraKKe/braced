@@ -232,17 +232,20 @@ def limit(mode, k):
     """How the process ends at this failure point, if it is the limit that docs/security.md describes: the
     first allocation of a thread's first panic is that of the module's thread-local storage on systems that
     allocate it when it is first used. "glibc": it does so with malloc, which was seen with glibc 2.28 on
-    x86-64 and i686, and with 2.31 on 32-bit Arm, and is expected of later versions. "glibc, perhaps": it may, or not: on
-    64-bit Arm glibc placed the storage at load, and glibc 2.17 on x86-64 did not take it from malloc."""
+    x86-64 and i686, and with 2.31 on 32-bit Arm. It is expected of later versions, and on 32-bit Arm from
+    2.28 on. "glibc, perhaps": it may, or not: on 64-bit Arm glibc placed the storage at load, and glibc 2.17
+    on x86-64 did not take it from malloc."""
     if k or mode == "later":
         return None
     if sys.platform == "darwin":
         return "dyld"
     if GLIBC:
         new = tuple(map(int, LIBC_VERSION.split(".")[:2])) >= (2, 28)
-        # A 64-bit kernel may give its own name to a 32-bit process.
-        seen = platform.machine() in ("x86_64", "i686", "i386") or "arm" in platform.machine() or sys.maxsize < 2**32
-        return "glibc" if new and seen else "glibc, perhaps"
+        # A 64-bit kernel may give its own name to a 32-bit process, and setarch a 32-bit name to a 64-bit one.
+        machine, small = platform.machine(), sys.maxsize < 2**32
+        x86 = machine in ("x86_64", "i386", "i486", "i586", "i686")
+        arm32 = small and (machine == "aarch64" or machine.startswith("arm"))
+        return "glibc" if new and (x86 or arm32) else "glibc, perhaps"
     return None
 
 
