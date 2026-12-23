@@ -17,7 +17,7 @@
 </p>
 
 > [!WARNING]
-> **Status:** `braced` 0.0.1 is an early version. Its interface follows `orjson`, with the differences listed in [docs/compatibility.md](docs/compatibility.md), and may still change. It is not yet recommended for production. The [documentation](docs/) describes the design, how it is tested, and its limits.
+> **Status:** `braced` is an early version. Its interface follows `orjson`, with the differences listed in [docs/compatibility.md](docs/compatibility.md), and may still change. It is not yet recommended for production. The [documentation](docs/) describes the design, how it is tested, and its limits.
 
 <p align="center">
   <picture>

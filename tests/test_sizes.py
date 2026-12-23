@@ -1,8 +1,10 @@
-"""The layout of the compiled modules, and tools/sections.py, tools/size_report.py and the checks of
-tools/check_wheel.py that look at it."""
+"""The layout of the compiled modules, tools/sections.py, tools/size_report.py and the checks of
+tools/check_wheel.py that look at it, and the description of the package."""
 
+import os
 import re
 import struct
+import subprocess
 import sys
 import zipfile
 
@@ -298,3 +300,54 @@ def test_budget_covers_what_ci_builds():
     pythons = {b.split("-")[0] for b in pyproject["tool"]["cibuildwheel"]["build"].split()}
     for machine in machines:
         assert set(budget["limits"].get(machine, {})) >= pythons, machine
+
+
+def test_links_of_the_description():
+    """PyPI shows the README without the files next to it, so setup.py makes its links absolute."""
+    env = {**os.environ, "BRACED_NO_RUST": "1", "BRACED_C_DUMPS": "1", "PYTHONUTF8": "1"}   # needs no toolchain
+    p = subprocess.run([sys.executable, "setup.py", "--quiet", "--long-description"], cwd=needs.ROOT, env=env, capture_output=True, encoding="utf-8", check=True)
+    meta = "\nDescription-Content-Type: text/markdown\n\n"
+    assert list(check_wheel.relative_links(meta + p.stdout)) == []
+    readme = (needs.ROOT / "README.md").read_text(encoding="utf-8")
+    assert p.stdout.count("](") == readme.count("](") and p.stdout.count('src="') == readme.count('src="')
+    # What the check finds, with the README as it is: images and links, each of which leads to something.
+    found = [text.rpartition(" ")[2] for text in check_wheel.relative_links(meta + readme)]
+    assert {"assets/wordmark.svg", "docs/", "LICENSE"} <= set(found)
+    tag = f"/AAraKKe/braced/{{}}v{braced.__version__}/"
+    for path in found:
+        if (needs.ROOT / "docs").is_dir():                  # not in the source distribution
+            assert (needs.ROOT / path).exists(), path
+        host, kind = ("raw.githubusercontent.com", "") if path.endswith(".svg") else ("github.com", "tree/" if path.endswith("/") else "blob/")
+        assert f"https://{host}{tag.format(kind)}{path}" in p.stdout, path
+
+
+def test_how_the_links_are_made_absolute(tmp_path, monkeypatch):
+    """The function of setup.py, without the rest of that file, which would build the package."""
+    source = (needs.ROOT / "setup.py").read_text(encoding="utf-8")
+    names = {"re": re}
+    exec(source[source.index("def description():"):source.index("\nsetup(")], names)
+    (tmp_path / "pyproject.toml").write_text('[project]\nversion = "1.2.3"\n', encoding="utf-8")
+    code = "`x[0](y)` \n```python\nhandlers[kind](value)\n```\n"
+    (tmp_path / "README.md").write_text(code + "[a](docs/a.md#b) [![b](c.png)](./d/) ![e](/f.svg) [g](#h) [i](https://example.org/)" + code, encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    page, raw = "https://github.com/AAraKKe/braced", "https://raw.githubusercontent.com/AAraKKe/braced/v1.2.3"
+    assert names["description"]() == (f"{code}[a]({page}/blob/v1.2.3/docs/a.md#b) [![b]({raw}/c.png)]({page}/tree/v1.2.3/d/) ![e]({raw}/f.svg) "
+                                      f"[g](#h) [i](https://example.org/){code}")
+
+
+@pytest.mark.parametrize("text, problems", [
+    ("[a](https://example.org/a) [b](#b) `x[0](y)`\n\n```python\nhandlers[kind](value)\n```\n", 0),
+    ("[a](docs/a.md)", 1),
+    ("![a](a.png)", 1),
+    ("[a]\n\n[a]: docs/a.md", 1),
+    ("[a]\n\n[a]: https://example.org/a", 0),
+    ("<img src='a.svg'>", 1),
+    ("<img src=a.svg>", 1),
+    ('<source srcset="https://example.org/a.svg, b.svg 2x">', 1),
+])
+def test_links_that_do_not_work_on_pypi(text, problems):
+    assert len(list(check_wheel.relative_links(f"Name: a\nDescription-Content-Type: text/markdown\n\n## A\n\n{text}"))) == problems
+
+
+def test_a_missing_description_is_found():
+    assert list(check_wheel.relative_links("Name: braced\n\n")) == ["no description in Markdown"]

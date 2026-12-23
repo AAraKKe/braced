@@ -6,5 +6,5 @@ prune rust/target
 graft tests
 graft fuzz
 graft tools
-include Makefile SECURITY.md CONTRIBUTING.md CHANGELOG.md bench/*.py
+include Makefile README.md SECURITY.md CONTRIBUTING.md CHANGELOG.md bench/*.py
 global-exclude __pycache__/* *.py[cod] *.so *.o .DS_Store

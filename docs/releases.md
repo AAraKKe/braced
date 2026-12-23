@@ -49,7 +49,8 @@ Each [GitHub Release](https://github.com/AAraKKe/braced/releases) belongs to a s
 - `SHA256SUMS`, with the checksums of these files.
 
 The workflow [`release.yml`](../.github/workflows/release.yml) builds them from the tagged commit on machines of GitHub, and tests every
-wheel on its platform with the tests of braced and of orjson, and checks its contents and size as `ci.yml` does. PyPI gets the same files, not a second build.
+wheel on its platform with the tests of braced and of orjson, and checks its contents and size as `ci.yml` does. PyPI gets the same files, not a second build, and
+the release on GitHub becomes public when they are there.
 
 ## Verifying a download
 
