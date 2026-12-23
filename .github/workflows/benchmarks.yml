@@ -1,5 +1,5 @@
 # Compares the wheels of this run with orjson from PyPI, on every platform that has a wheel.
-# Called by ci.yml. Both libraries are measured in the same job, so their ratio is meaningful;
+# Called by packages.yml. Both libraries are measured in the same job, so their ratio is meaningful;
 # times of different jobs are not comparable. With several jobs for each machine, the error bars
 # include what changes from one run to the next, such as the processor that GitHub assigns.
 name: benchmarks
@@ -14,7 +14,7 @@ on:
       jobs:
         description: How many jobs for each machine and Python. Results are published from 3
         type: number
-        default: 1
+        default: 3
 
 permissions:
   contents: read

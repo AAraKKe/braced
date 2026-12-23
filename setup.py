@@ -19,6 +19,7 @@ import glob
 import importlib.util
 import os
 import platform
+import re
 import sys
 import sysconfig
 
@@ -183,4 +184,26 @@ modules = [
 if rust:
     modules.append(RustExtension(PACKAGE + "._dumps_rs"))
 
-setup(ext_modules=modules, cmdclass={"build_ext": BuildExt})
+
+def description():
+    """README.md for PyPI, which has no files that a relative link could lead to: images and links go to
+    the tag of this version on GitHub, so that they stay as they were when it was released."""
+    with open("pyproject.toml", encoding="utf-8") as f:
+        version = re.search(r'^version = "(.+)"$', f.read(), re.M)[1]
+    with open("README.md", encoding="utf-8") as f:
+        text = f.read()
+
+    def absolute(match):
+        before, path = match.groups()
+        if path is None:                                    # code
+            return match[0]
+        if "src" in before or before.startswith("!"):
+            return f"{before}https://raw.githubusercontent.com/AAraKKe/braced/v{version}/{path}"
+        return f"{before}https://github.com/AAraKKe/braced/{'tree' if path.endswith('/') else 'blob'}/v{version}/{path}"
+    # tools/check_wheel.py refuses the forms of links that this does not know.
+    code = r"^```.*?^```|`[^`\n]+`"
+    return re.sub(code + r'|(!\[[^\]]*\]\(|\]\(|\b(?:src|srcset|href)=")(?![a-z]+:|#)(?:\.?/)?([^)"\s]+)', absolute, text, flags=re.M | re.S)
+
+
+setup(ext_modules=modules, cmdclass={"build_ext": BuildExt},
+      long_description=description(), long_description_content_type="text/markdown")

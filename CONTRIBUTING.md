@@ -131,14 +131,14 @@ The tests in [`tests/security`](tests/security) have helpers for that.
 
 | Workflow | When | What |
 |---|---|---|
-| [`ci`](.github/workflows/ci.yml) | pull requests, pushes to `main`, by hand | all tests, sanitizers, Miri, short fuzzing, wheels for every platform and their sizes; not for pull requests: speed |
+| [`ci`](.github/workflows/ci.yml) | pull requests, pushes to `main`, by hand | all tests, sanitizers, Miri, short fuzzing; for pull requests that change how wheels are built, also the wheels for every platform and their sizes |
 | [`changelog`](.github/workflows/changelog.yml) | pull requests, also when a label changes | [the entry in `changelog.d/`](#changelog-entries) |
 | [`compare`](.github/workflows/compare.yml) | pull requests that change the code, by hand | [speed before and after the change](docs/benchmarks.md) |
+| [`packages`](.github/workflows/packages.yml) | every week, by hand | the wheels for every platform with their tests, their sizes, and [their speed](docs/benchmarks.md) |
 | [`fuzz`](.github/workflows/fuzz.yml) | every week, by hand | long fuzzing |
 | [`linux-32bit`](.github/workflows/linux-32bit.yml) | every week, by hand | tests, sanitizers, short fuzzing and Miri on 32-bit Linux; `ci` has only the tests on i686 with one Python |
 | [`audit`](.github/workflows/audit.yml) | every week, by hand | the workflow files, against lists of known problems |
-| [`release`](.github/workflows/release.yml) | tags `v*`, by hand as a dry run | [a release](.github/RELEASING.md) as a draft |
-| [`publish-pypi`](.github/workflows/publish-pypi.yml) | by hand, by the maintainer | upload of a release to PyPI |
+| [`release`](.github/workflows/release.yml) | tags `v*`, by hand as a dry run | [a release](.github/RELEASING.md) on PyPI and GitHub, after the maintainer's approval |
 
 **Pull requests.** A pull request from a fork runs the complete `ci`, with a token that can only read and without secrets. The
 job `ok` sums it up and has to pass. So does the short workflow `changelog`. For your first pull request, the maintainer has to start it. Nothing a pull request builds is
@@ -152,8 +152,11 @@ within it. To test another branch before you open a pull request, choose **Run w
 gh workflow run ci.yml --repo YOU/braced --ref YOUR-BRANCH -f platforms=linux      # or none, linux-macos, linux-32bit, windows, all
 ```
 
-The weekly workflows stay off in a fork unless you enable each one. `release` ignores tags there, and `publish-pypi` can do nothing without
-the environment and the project on PyPI that only this repository has.
+`platforms` says for which systems the run also builds and tests wheels. Use it for a change that may behave differently on musl or on an
+Intel Mac: no other job of `ci` runs there.
+
+The weekly workflows stay off in a fork unless you enable each one. `release` ignores tags there, so nothing
+is uploaded to PyPI, which accepts files only from this repository.
 
 **Locked packages.** CI installs the Python packages for the build, the tests and the changelog from `tools/ci/requirements-*.txt`, with exact versions and
 checksums. If you change a group in `pyproject.toml`, run `make locks` (it needs [`uv`](https://docs.astral.sh/uv/)) and commit the result; CI fails

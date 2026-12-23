@@ -194,12 +194,12 @@ For useful numbers, close other programs, connect a laptop to power, and do not 
 
 ### Published results
 
-In CI, the wheels of the same run are installed and measured with Python 3.10 and 3.15 on each Linux (glibc), macOS and Windows
-platform that has a wheel, except that Windows on Arm starts at 3.11. All libraries are always measured in the same job. A run started by hand has three jobs for
-each of them and can be published:
+Every week, the workflow [`packages`](../.github/workflows/packages.yml) builds all wheels, installs them and measures them with Python 3.10 and 3.15 on each Linux (glibc), macOS and Windows
+platform that has a wheel, except that Windows on Arm starts at 3.11. All libraries are always measured in the same job. A run has three jobs for
+each of them, so its results can be published. To start one by hand:
 
 ```sh
-gh workflow run ci.yml
+gh workflow run packages.yml
 gh run download RUN -D build/results
 python bench/publish.py build/results      # writes the tables and charts in this page and the README
 ```

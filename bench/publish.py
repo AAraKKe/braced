@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Put the results of a CI run into README.md, docs/benchmarks.md and assets/charts/.
 
-    gh workflow run ci.yml        # started by hand: several jobs for each machine
+    gh workflow run packages.yml        # or take the run of this week: several jobs for each machine
     gh run download RUN -D build/results
     python bench/publish.py build/results
 
@@ -80,7 +80,7 @@ def check(machines, sizes):
         if m.failures or m.problems:
             sys.exit(f"{m.name}: {m.failures or m.problems}")
         if len(m.runs) < JOBS:
-            sys.exit(f"{m.name}: {len(m.runs)} jobs, not {JOBS}. Start ci.yml by hand: see the top of this file")
+            sys.exit(f"{m.name}: {len(m.runs)} jobs, not {JOBS}. Start packages.yml with more: see the top of this file")
         for op in OPS:
             measured = {doc for o, doc in documents(m.ratios) if o == op}
             expected = DOCUMENTS if op != "numpy" else 0 if m.name.startswith(NO_NUMPY) else NUMPY

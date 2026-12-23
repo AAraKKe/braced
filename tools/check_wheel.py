@@ -1,5 +1,5 @@
 """Check that wheels contain what is meant to ship: two extension modules, the licenses, and nothing
-unexpected, no C `dumps`, one version number, no path of the machine that built them, for the
+unexpected, no C `dumps`, one version number, a description whose links work on PyPI, no path of the machine that built them, for the
 manylinux wheels on x86-64 and AArch64 nothing that glibc 2.17 lacks, and for Windows no libraries
 that a computer with Python may not have. On Linux the modules must keep code on pages of its own and
 protect all of RELRO with the largest pages of the processor; on macOS they must have no local symbols.
@@ -159,6 +159,18 @@ def unwinding(module):
     yield "not ELF, 64-bit Mach-O or PE, so its unwind tables were not found"
 
 
+def relative_links(meta):
+    """Links in the description of the package that lead nowhere on PyPI, which has only the text."""
+    if "\nDescription-Content-Type: text/markdown" not in meta or "\n# " not in meta and "\n## " not in meta:
+        yield "no description in Markdown"
+    text = re.sub(r"^```.*?^```|`[^`\n]+`", "", meta.split("\n\n", 1)[-1], flags=re.M | re.S)     # without code
+    for link in re.findall(r'(?:\]\(|\b(?:src|srcset|href)="|^ {0,3}\[[^\]]+\]: *)(?! |https://|#)([^)"\s]*)', text, re.M):
+        yield f"the description has the relative link {link}"
+    # Forms that setup.py does not make absolute.
+    for link in re.findall(r'<[^>]*\b((?:src|srcset|href)\s*=(?!")[^>]*|srcset="[^",]*,[^"]*)', text):
+        yield f"the description has a link in a form that setup.py does not know: {link}"
+
+
 def problems(path):
     with zipfile.ZipFile(path) as z:
         files = {n: z.read(n) for n in z.namelist() if not n.endswith("/")}
@@ -168,6 +180,7 @@ def problems(path):
     version = re.search(r"^Version: (.+)$", meta, re.M)[1]
     expected = [r"__init__\.pyi?", r"py\.typed", r"_braced\.[^/]+\.(so|pyd)", r"_dumps_rs\.[^/]+\.(so|pyd)"]
     inside = [n for n in files if ".dist-info/" not in n]
+    yield from relative_links(meta)
     for pattern in expected:
         if not any(re.fullmatch(f"{name}/{pattern}", n) for n in inside):
             yield f"no {pattern}"

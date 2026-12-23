@@ -1,7 +1,9 @@
 """Version, changelog and files of a release. .github/RELEASING.md describes the whole process.
 
     python tools/release.py check [--tag vX.Y.Z]     do the version, the changelog, its entries and the tag agree?
-    python tools/release.py prepare [X.Y.Z]          for a release: sets the version, writes its section of the changelog
+    python tools/release.py prepare [X.Y.Z]          opens the pull request of a release: version and changelog
+    python tools/release.py prepare --local [X.Y.Z]  the same changes to the files, and nothing else
+    python tools/release.py tag                      signs and pushes the tag of the release, which starts release.yml
     python tools/release.py notes                    the release notes, from the changelog
     python tools/release.py bundle ARTIFACTS OUT     collect the files of a release, with checksums
 
@@ -10,8 +12,9 @@ section of CHANGELOG.md from these files, with towncrier, and removes them. The 
 decide the version. pyproject.toml has the version of the last release until then. The commit with the
 new version is the release.
 
-CI runs `check` on every change, and .github/workflows/release.yml uses the rest except `prepare`. Only
-`prepare` needs more than the standard library: python -m pip install --group changelog
+CI runs `check` on every change, and .github/workflows/release.yml uses `notes` and `bundle`. The maintainer
+runs `prepare` and `tag`, which need git and gh. Only `prepare` needs more than the standard library:
+python -m pip install --group changelog
 """
 import argparse
 import datetime
@@ -19,13 +22,15 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 ROOT = Path(__file__).resolve().parent.parent
-URL = "https://github.com/AAraKKe/braced"
+REPOSITORY = "AAraKKe/braced"
+URL = f"https://github.com/{REPOSITORY}"
 NUMBER = r"(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)"
 VERSION_LINE = re.compile(r'^version = "(.+)"$', re.M)
 
@@ -192,6 +197,98 @@ def replace(files):
         raise
 
 
+def run(*command):
+    """The output of a command in the repository. If it fails, so does this script, with its message."""
+    p = subprocess.run(command, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8")
+    if p.returncode:
+        raise SystemExit(f"{' '.join(command[:3])} ... failed:\n{p.stdout}{p.stderr}".rstrip())
+    return p.stdout.strip()
+
+
+def fetch():
+    """Brings origin/main and the tags up to date, if origin is the repository that releases."""
+    origin = run("git", "remote", "get-url", "--push", "origin")
+    if not re.search(rf"[/:]{REPOSITORY}(\.git)?/?$", origin):
+        raise SystemExit(f"the remote origin is {origin}, but releases are made in {URL}")
+    run("git", "fetch", "--quiet", "--tags", "origin", "main")
+
+
+def ready_for_pull_request(entries, version):
+    """Refuses to publish what must not be public yet, and to mix the release with other changes."""
+    secret = [path.name for path, kind in entries.items() if kind == "security" and path.name.startswith("+")]
+    if secret:
+        raise SystemExit(f"{', '.join(secret)}: a security fix without the number of a pull request may not be public yet. "
+                         "Use `prepare --local`, and see \"A security release\" in .github/RELEASING.md")
+    fetch()
+    if run("git", "status", "--porcelain"):
+        raise SystemExit("there are changes that are not committed")
+    if run("git", "rev-parse", "HEAD") != run("git", "rev-parse", "origin/main"):
+        raise SystemExit("this is not the newest commit of main: git switch main && git pull")
+    branch = f"release-{version}"
+    if run("git", "branch", "--list", branch) or run("git", "ls-remote", "--heads", "origin", f"refs/heads/{branch}"):
+        raise SystemExit(f"there is a branch {branch} already, here or in {URL}. Go on with it, or delete it")
+
+
+def open_pull_request(version, why):
+    """Commits the prepared files to a branch, and opens the pull request. Returns its address."""
+    branch, title = f"release-{version}", f"Release {version}"
+    body = f"{why}.\n\nThe new section of `CHANGELOG.md` becomes the release notes. After the merge: `python tools/release.py tag`."
+    steps = [
+        ["git", "switch", "--quiet", "--create", branch],
+        ["git", "add", "--all", "pyproject.toml", "CHANGELOG.md", "changelog.d"],
+        ["git", "commit", "--quiet", "--message", title],
+        ["git", "push", "--quiet", "--set-upstream", "origin", branch],
+        ["gh", "pr", "create", "--repo", REPOSITORY, "--base", "main", "--head", branch, "--title", title, "--body", body],
+    ]
+    for done, step in enumerate(steps):
+        try:
+            out = run(*step)
+        except SystemExit as error:
+            left = "\n".join(shlex.join(s) for s in steps[done:])
+            raise SystemExit(f"{error}\n\nThe files are prepared. When the cause is gone, go on with these commands:\n\n{left}") from None
+    return out
+
+
+def commit_of_release():
+    """The commit on main that set the version. Not simply the newest one: what was merged after it is not in
+    its section of the changelog."""
+    def version(commit):
+        return read_version(run("git", "show", f"{commit}:pyproject.toml"))
+    # The search also finds a commit that changes such a line of another table.
+    for line in run("git", "log", "--first-parent", "--format=%H %P", "-G^version = ", "origin/main", "--", "pyproject.toml").splitlines():
+        commit, *parents = line.split()
+        if not parents or version(commit) != version(parents[0]):
+            return commit
+    raise SystemExit("no commit on main has set a version")
+
+
+def tag(yes):
+    """Signs and pushes the tag for the commit on main that set the version, if ci passed for it."""
+    fetch()
+    commit = commit_of_release()
+    texts = [run("git", "show", f"{commit}:{name}") for name in ("pyproject.toml", "CHANGELOG.md")]
+    name = "v" + read_version(texts[0])
+    if run("git", "ls-remote", "--tags", "origin", f"refs/tags/{name}"):
+        raise SystemExit(f"{name} exists already. For a new release, start with `python tools/release.py prepare`")
+    entries = [PurePosixPath(p) for p in run("git", "ls-tree", "-r", "--name-only", commit, "changelog.d/").splitlines() if not PurePosixPath(p).name.startswith(".")]
+    check(*texts, entries, name)
+    runs = json.loads(run("gh", "api", "--method", "GET", f"repos/{REPOSITORY}/actions/workflows/ci.yml/runs",
+                          "-f", "branch=main", "-f", "event=push", "-f", f"head_sha={commit}"))["workflow_runs"]
+    if not any(r["conclusion"] == "success" for r in runs):
+        states = ", ".join(f"{r['conclusion'] or r['status']}, {r['html_url']}" for r in runs) or "there is no run"
+        raise SystemExit(f"ci has not passed for {commit[:7]} on main: {states}")
+    before = [v for v in released(split(texts[1])[1]) if "v" + v != name]
+    print(run("git", "log", "--oneline", "--no-decorate", f"v{before[0]}..{commit}" if before else commit))
+    if not yes and input(f"\nRelease these commits as {name}? The tag can never be moved or deleted. [y/N] ").strip().lower() != "y":
+        raise SystemExit("nothing was tagged")
+    # A tag may be left from an attempt whose push failed. It is made again, as it may be one without a signature.
+    if run("git", "tag", "--list", name) and run("git", "rev-parse", f"{name}^{{commit}}") != commit:
+        raise SystemExit(f"there is a tag {name} for another commit, only in this clone. Look at it, and delete it: git tag -d {name}")
+    run("git", "tag", "--force", "--sign", name, "--message", f"braced {name[1:]}", commit)
+    run("git", "push", "--quiet", "origin", f"refs/tags/{name}")
+    print(f"Pushed {name}. When the files are built, approve the upload to PyPI: {URL}/actions/workflows/release.yml")
+
+
 def notes(pyproject, changelog):
     """The section of the version as Markdown that works outside the repository."""
     blob = f"{URL}/blob/v{check(pyproject, changelog)}"
@@ -245,7 +342,10 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = ap.add_subparsers(dest="command", required=True)
     commands.add_parser("check").add_argument("--tag")
-    commands.add_parser("prepare").add_argument("version", nargs="?")
+    p = commands.add_parser("prepare")
+    p.add_argument("version", nargs="?")
+    p.add_argument("--local", action="store_true", help="only change the files")
+    commands.add_parser("tag").add_argument("--yes", action="store_true", help="do not ask")
     commands.add_parser("notes")
     b = commands.add_parser("bundle")
     b.add_argument("artifacts", type=Path)
@@ -260,9 +360,15 @@ def main():
     elif args.command == "prepare":
         entries = read_entries(ROOT / "changelog.d")
         version, why = choose(check(*texts, entries), entries, args.version)
+        if not args.local:
+            ready_for_pull_request(entries, version)
         new = prepare(*texts, version, render(ROOT, version, datetime.date.today()))
         replace({**dict(zip(paths, new)), **dict.fromkeys(entries)})
         print(f"Prepared {version} ({why}).")
+        if not args.local:
+            print(open_pull_request(version, why))
+    elif args.command == "tag":
+        tag(args.yes)
     elif args.command == "notes":
         print(notes(*texts), end="")
     else:

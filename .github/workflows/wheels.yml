@@ -1,5 +1,5 @@
-# Builds and tests one wheel per Python version and platform, and the sdist. Called by ci.yml and
-# release.yml. What is built and how it is tested is configured in [tool.cibuildwheel], pyproject.toml.
+# Builds and tests one wheel per Python version and platform, and the sdist. Called by ci.yml,
+# packages.yml and release.yml. What is built and how it is tested is configured in [tool.cibuildwheel], pyproject.toml.
 name: wheels
 
 on:
