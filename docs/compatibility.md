@@ -203,7 +203,7 @@ braced is an early version. This is what it is built for and tested on.
 | Python | CPython 3.10 to 3.15 with the GIL | free-threaded builds (rejected at build time), PyPy, GraalPy |
 | Interpreters | the main interpreter, also after the host has ended and restarted Python | subinterpreters: the import raises `ImportError` |
 | Wheels, 64-bit | Linux (glibc 2.17 and musl 1.2), macOS and Windows, each for x86-64 and 64-bit Arm | |
-| Wheels, 32-bit | Linux with glibc: i686 from 2.28, ARMv7 with hardware floating point (armv7l) from 2.31 | musl, Windows |
+| Wheels, 32-bit | Linux with glibc: i686 from 2.17, ARMv7 with hardware floating point (armv7l) from 2.31 | musl, Windows |
 | Processors | x86-64 with SSE4.2 and POPCNT (x86-64-v2), i686 with SSSE3 and SSE4.1; every 64-bit Arm; ARMv7 with VFPv3-D16 | older x86 ones: the import raises `ImportError` |
 
 Free-threaded builds and subinterpreters are excluded because caches and exception classes are shared by the

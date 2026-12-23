@@ -162,8 +162,8 @@ The compiler does not check the memory safety of `unsafe` Rust, so its amount an
 | `braced-core` | 3758 | 0 | 0 | forbidden by the compiler |
 | `braced-tables` | 654 | 0 | 0 | two `unsafe` attributes that place constant tables |
 | `braced-simd` | 731 | 68 | 181 | NEON and SSE instructions |
-| `braced-py` | 3859 | 155 | 566 | CPython: 81 in `object.rs`, 19 in `lib.rs`, 10 in `sys.rs`, 7 in `object/dict310.rs`, 7 in `stack.rs`; NumPy: 22 in `object/numpy.rs`; the allocator: 9 in `reserve.rs` |
-| Total | 9002 | 223 | 747 | |
+| `braced-py` | 3863 | 155 | 566 | CPython: 81 in `object.rs`, 19 in `lib.rs`, 10 in `sys.rs`, 7 in `object/dict310.rs`, 7 in `stack.rs`; NumPy: 22 in `object/numpy.rs`; the allocator: 9 in `reserve.rs` |
+| Total | 9006 | 223 | 747 | |
 
 There are also 39 `unsafe fn` and 8 `unsafe impl`. The numbers describe the current source; run the script for
 those of another version. The invariants that the blocks rely on are listed at the top of
@@ -257,7 +257,7 @@ What is **not** guaranteed:
     can fail when memory runs out was not tested.
   - Linux with glibc on 64-bit Arm made no such allocation during a panic when tested: it placed the storage when the module
     was loaded. Where it cannot place it then, the outcome of x86-64 applies.
-  - Linux with glibc on i686 behaves like x86-64; this was seen with glibc 2.36.
+  - Linux with glibc on i686 and on 32-bit Arm behaves like x86-64; this was seen with glibc 2.28 and 2.31.
   - Linux with musl allocates it when the module is loaded and when a thread starts. Every failure during a panic ended
     as an exception. There the unwinder that is linked into the module also allocates two tables of a few kilobytes on
     the first panic, and when that fails it searches without them; a later toolchain could change that.

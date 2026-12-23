@@ -26,7 +26,7 @@ IMAGES = {
 }
 # Locked test packages without a wheel for glibc 2.17, by CPython.
 ABSENT = {"cp310": {"pandas"}, **{f"cp31{n}": {"numpy", "pandas"} for n in range(1, 5)}, "cp315": {"numpy", "orjson", "pandas"}}
-ABSENT_I686 = {"pendulum", "psutil"}     # on any CPython; the lock leaves out NumPy and pandas there
+ABSENT_I686 = {"psutil"}     # on any CPython; the lock leaves out NumPy and pandas there
 ROOT = Path(__file__).resolve().parents[2]
 
 

@@ -232,7 +232,7 @@ def limit(mode, k):
     """How the process ends at this failure point, if it is the limit that docs/security.md describes: the
     first allocation of a thread's first panic is that of the module's thread-local storage on systems that
     allocate it when it is first used. "glibc": it does so with malloc, which was seen with glibc 2.28 on
-    x86-64, and with 2.36 on i686, and is expected of later versions. "glibc, perhaps": it may, or not: on
+    x86-64 and i686, and with 2.31 on 32-bit Arm, and is expected of later versions. "glibc, perhaps": it may, or not: on
     64-bit Arm glibc placed the storage at load, and glibc 2.17 on x86-64 did not take it from malloc."""
     if k or mode == "later":
         return None

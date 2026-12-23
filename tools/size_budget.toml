@@ -3,16 +3,16 @@
 #
 # Each limit is the size of the wheel when the limit was set, plus the margin below, rounded up to 1000 bytes. So a
 # change may add 4 KB to the download, and 24 KB to the installed size (on macOS a module grows by pages of 16 KiB),
-# before it fails; on Linux for 64-bit Arm, see platform_margin. A change that needs more raises the limits in the
+# before it fails; on Linux for Arm, see platform_margin. A change that needs more raises the limits in the
 # same pull request and adds a line to `raised` that says why. To set the limits from the wheels of a CI run, with
 # the artifacts `wheels-*` in wheels/:
 #
 #     python tools/size_report.py wheels/*.whl --new-budget tools/size_budget.toml
 margin = { compressed = 4000, installed = 24000 }
-# On Linux for 64-bit Arm each loaded segment of a module (code, read-only data) takes whole pages of 64 KiB, so a few
+# On Linux for Arm, 32-bit as well, each loaded segment of a module (code, read-only data) takes whole pages of 64 KiB, so a few
 # bytes more can add 64 KiB to the installed size. The margin there is one such page and about 24 KB. A change that
 # takes more than one segment over the end of a page can fail with less growth; it raises the limits like any other.
-platform_margin = { manylinux-aarch64 = { installed = 90000 }, musllinux-aarch64 = { installed = 90000 } }
+platform_margin = { manylinux-aarch64 = { installed = 90000 }, musllinux-aarch64 = { installed = 90000 }, manylinux-armv7l = { installed = 90000 } }
 
 raised = [
     "The first limits",
@@ -21,6 +21,7 @@ raised = [
     """The allocator of the Rust module, its reserve for panics and the panic hook, which keeps the place of a panic: \
     the compressed limits of Python 3.10, whose module had grown by reading the tables of dicts, and the installed \
     limits of Python 3.13 to 3.15 on macOS for Arm, where the module grew by two pages of 16 KiB""",
+    "The first limits for 32-bit Linux",
 ]
 
 [limits.macos-arm64]
@@ -46,6 +47,22 @@ cp312 = [190000, 584000]
 cp313 = [196000, 584000]
 cp314 = [196000, 584000]
 cp315 = [196000, 584000]
+
+[limits.manylinux-armv7l]
+cp310 = [237000, 777000]
+cp311 = [239000, 777000]
+cp312 = [240000, 778000]
+cp313 = [240000, 778000]
+cp314 = [239000, 778000]
+cp315 = [249000, 843000]
+
+[limits.manylinux-i686]
+cp310 = [227000, 470000]
+cp311 = [225000, 466000]
+cp312 = [224000, 458000]
+cp313 = [224000, 458000]
+cp314 = [224000, 458000]
+cp315 = [223000, 462000]
 
 [limits.manylinux-x86_64]
 cp310 = [199000, 399000]

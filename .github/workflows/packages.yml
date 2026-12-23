@@ -46,4 +46,4 @@ jobs:
     uses: ./.github/workflows/benchmarks.yml
     with:
       platforms: ${{ inputs.platforms || 'all' }}
-      jobs: ${{ inputs.jobs || 3 }}
+      jobs: ${{ fromJSON(inputs.jobs || '3') }} # a number from a start by hand arrives as text

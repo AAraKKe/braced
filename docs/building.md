@@ -78,6 +78,8 @@ What is slower or missing in comparison with 64-bit Linux:
 - Numbers need more instructions, because products of 64-bit integers are put together from 32-bit ones.
 - The speed on i686 is measured next to orjson's like that of other platforms. That on ARMv7 is not, because some of
   GitHub's Arm machines can only emulate it.
+- The wheels are larger than orjson's, by more than on other platforms: a download of about 220 KB against 130 KB on i686, and 235 KB
+  against 113 KB on ARMv7.
 - There are no wheels for musl. NumPy has no wheels for either processor; its arrays work with a NumPy built from source.
 - A document can have at most 2 GiB.
 
@@ -226,8 +228,7 @@ Released wheels are built with [cibuildwheel](https://cibuildwheel.pypa.io), con
 
 | Platform | Architectures |
 |---|---|
-| manylinux 2.17 (manylinux2014) | x86-64, AArch64 |
-| manylinux 2.28 | i686 |
+| manylinux 2.17 (manylinux2014) | x86-64, AArch64, i686 |
 | manylinux 2.31 | armv7l |
 | musllinux 1.2 | x86-64, AArch64 |
 | macOS | arm64, x86-64 |
@@ -237,9 +238,11 @@ The oldest macOS that a wheel works on is that of the Python it is for, and at l
 (Python 3.10 and 3.11), 10.13 (3.12 and 3.13) or 10.15 (3.14 and 3.15) on x86-64. The name of the file states it. For Windows there
 is no limit in the name; braced needs what Python and Rust need.
 
-The manylinux wheels for x86-64 and AArch64 are built in the manylinux_2_28 image, with its compilers, but use only functions
-that glibc 2.17 has. auditwheel therefore also gives them the tags `manylinux2014` and `manylinux_2_17`, and pip installs them
-on glibc 2.17 and newer.
+The manylinux wheels for x86-64, AArch64 and i686 are built in the manylinux_2_28 image, with its compilers, but use only functions
+that glibc 2.17 has. auditwheel therefore also gives them tags for older versions, `manylinux2014` and `manylinux_2_17` on 64-bit
+systems, and pip installs them on glibc 2.17 and newer. Those for i686 get `manylinux1` and `manylinux_2_5`, because the names of their
+functions allow it. They are tested on 2.17, the oldest version that Rust supports. The armv7l wheels are built in the manylinux_2_31
+image and use functions of glibc 2.30.
 
 There is one wheel for each Python version from 3.10 to 3.15. The stable ABI is not used, because both modules depend on
 structures that it does not cover. After the build,
@@ -247,7 +250,7 @@ structures that it does not cover. After the build,
 - [`tools/test_installed.py`](../tools/test_installed.py) runs the test suite and orjson's suite against the
   installed wheel,
 - [`tools/check_wheel.py`](../tools/check_wheel.py) checks its contents, and
-- for the manylinux wheels for x86-64 and AArch64, [`tools/ci/test_old_glibc.py`](../tools/ci/test_old_glibc.py) runs
+- for the manylinux wheels except armv7l, [`tools/ci/test_old_glibc.py`](../tools/ci/test_old_glibc.py) runs
   `test_installed.py` once more in the manylinux2014 image, on glibc 2.17.
 
 CI builds and tests them with the exact versions of `setuptools`, `pytest` and the other Python packages in
@@ -264,7 +267,7 @@ installed, and sorts the bytes of each module into kinds: code, constants, data,
 and padding, of which it lists the gaps between segments ([`tools/sections.py`](../tools/sections.py) reads ELF, Mach-O and PE
 files). CI runs it in the job `sizes`. It fails if a wheel is larger than its limit in
 [`tools/size_budget.toml`](../tools/size_budget.toml): the size when the limit was set, plus 4 KB compressed and 24 KB
-installed. On Linux for 64-bit Arm, where each loaded segment of a module takes whole pages of 64 KiB, the installed margin
+installed. On Linux for Arm, 32-bit as well, where each loaded segment of a module takes whole pages of 64 KiB, the installed margin
 is 90 KB, one page and about 24 KB; a change that takes more than one segment over the end of a page can fail with less
 growth. A change that needs more raises the limits in the same pull request and says why there.
 
@@ -290,7 +293,7 @@ alignment of segments that [the compiler options](#compiler-options) describe.
 
 `check_wheel.py` refuses any other file in the package, a missing one, a C module that contains the C `dumps` or another version
 number, a path of the build machine in a module, a Linux wheel without a manylinux or musllinux tag, a manylinux wheel for
-x86-64 or AArch64 without a tag for glibc 2.17 or older or with a module that needs a newer glibc, for Windows a library that
+x86-64, AArch64 or i686 without a tag for glibc 2.17 or older or with a module that needs a newer glibc, for Windows a library that
 does not come with Python or the system, and modules that are not linked as the next section describes. On Linux that is
 code on a page that also holds headers or sections that are not code, a segment that is writable and executable, RELRO that
 does not end on a page boundary, symbols that are bound lazily, relocations in the code, an executable stack or none marked as
