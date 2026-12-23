@@ -45,10 +45,16 @@ def build_variant(name, defines, **extra):
 
 
 def run_variant(lib, args, **env):
+    if args[:2] == ["-m", "pytest"]:
+        # Otherwise pytest keeps file descriptor 2, with the report of a sanitizer that ends the process.
+        args = [*args, "--capture=sys"]
     p = subprocess.run([sys.executable, *args], cwd=ROOT, capture_output=True, text=True, timeout=1800,
                        env=child_env(PYTHONPATH=lib, **env))
-    assert not needs.memory_fault(p.returncode), (p.returncode, p.stderr[-4000:])
-    assert p.returncode == 0, (p.stdout + p.stderr)[-4000:]
+    # A report begins with what matters, and a traceback ends with it.
+    err = p.stderr if len(p.stderr) <= 8000 else p.stderr[:4000] + "\n[...]\n" + p.stderr[-4000:]
+    detail = "exit %d\n%s\n%s" % (p.returncode, p.stdout[-4000:], err)     # pytest shortens a tuple
+    assert not needs.memory_fault(p.returncode), detail
+    assert p.returncode == 0, detail
     return p.stdout
 
 
