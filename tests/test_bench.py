@@ -207,7 +207,7 @@ def test_jobs_must_belong_together(change, message):
 
 
 DOCUMENTS = ("twitter", "github", "citm_catalog", "canada", *(f"made_up_{i}" for i in range(14)))
-ARRAYS = tuple(f"np_{i}" for i in range(24))
+ARRAYS = tuple(f"np_{i}" for i in range(26))
 
 
 MACHINES = ("macos-arm64", "macos-x86_64", "manylinux-aarch64", "manylinux-x86_64", "windows-arm64", "windows-x86_64")
@@ -236,7 +236,7 @@ def results(folder, machines=MACHINES, jobs=3, sizes=8, last=lambda r: r, **kw):
     ({"machines": [m for m in MACHINES if m != "macos-x86_64"]}, "macos-x86_64-cp310"),
     ({"machines": [m for m in MACHINES if m != "windows-arm64"]}, "windows-arm64-cp311"),
     ({"documents": DOCUMENTS[:-1]}, "17 documents"),
-    ({"arrays": ARRAYS[:-1]}, "23 documents"),
+    ({"arrays": ARRAYS[:-1]}, "25 documents"),
     ({"arrays": ()}, "0 documents for numpy"),
     ({"sizes": 7}, "musllinux-x86_64"),
     ({"last": lambda r: r.update(commit="other")}, "different commits"),
@@ -264,7 +264,7 @@ def test_publish(tmp_path, monkeypatch):
     assert "old" not in text and text.startswith("Text.\n") and text.endswith("More.\n")
     assert text.count("| macOS, Intel |") == text.count("| Windows, Arm |") == 3 and "missing" not in text
     assert text.count("–") == 2 * 6 * 3       # an error bar for each mean, machine and operation
-    assert "`made_up_13`" in page.read_text(encoding="utf-8") and "`np_23`" in page.read_text(encoding="utf-8")
+    assert "`made_up_13`" in page.read_text(encoding="utf-8") and "`np_25`" in page.read_text(encoding="utf-8")
     assert "with error bars" in (tmp_path / "root" / "assets" / "charts" / "speedup.svg").read_text(encoding="utf-8")
 
 
