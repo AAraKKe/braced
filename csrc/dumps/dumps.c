@@ -397,16 +397,18 @@ static BR_NOINLINE uint8_t *put_newline(ser *s, uint8_t *p, uint8_t first, int s
     return p;
 }
 
+static int stack_exhausted(void);
+
 /* Opens a non-empty container and takes a reference to it for the duration. Enforces the depth
  * limit and checks the C stack every 16 levels: a frame here is small, but `default` can nest
- * dumps() calls inside each other. Pair with leave(). */
+ * dumps() calls inside each other, and a sanitizer makes it several times larger. Pair with leave(). */
 BR_INLINE int enter(ser *s, PyObject *o)
 {
     if (BR_UNLIKELY(s->depth >= BR_DUMPS_MAX_DEPTH)) {
         fail("Recursion limit reached");
         return -1;
     }
-    if (BR_UNLIKELY((s->depth & 15) == 15) && Py_EnterRecursiveCall(" in braced.dumps")) {
+    if (BR_UNLIKELY((s->depth & 15) == 15) && (stack_exhausted() || Py_EnterRecursiveCall(" in braced.dumps"))) {
         return -1;
     }
     s->depth++;
@@ -790,8 +792,8 @@ static BR_NOINLINE uint8_t *write_fragment(ser *s, uint8_t *p, PyObject *o, uint
     return fail("braced.Fragment's content is not of type bytes or str");
 }
 
-/* Re-entrant `default` callbacks are bounded by what is left of this thread's stack. Before 3.14
- * Py_EnterRecursiveCall() counts calls, whatever the size of the stack; since then it looks at the
+/* Nesting and re-entrant `default` callbacks are bounded by what is left of this thread's stack. Before
+ * 3.14 Py_EnterRecursiveCall() counts calls, whatever the size of the stack; since then it looks at the
  * stack pointer but leaves less room than one nested dumps() can need (~60 KiB). */
 #define BR_STACK_RESERVE_MIN ((size_t)128 << 10)
 #define BR_STACK_RESERVE_MAX ((size_t)1 << 20)
