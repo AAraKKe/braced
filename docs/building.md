@@ -301,11 +301,14 @@ conditional code erratum, run a jump that crosses or ends at a 32-byte boundary 
 of its 32 bytes. Most of the last Intel Macs have such processors. Compilers begin functions and loops at multiples of 16 bytes at
 most, so a change anywhere in a module can move the jumps of any other function onto those boundaries. With the alignment, where
 the jumps of a function fall depends on that function's own code. A jump that this code puts on a boundary stays there. The short
-jumps outside of all functions, through which the module calls CPython and the C library, are not aligned. On an i7-8700B with
-Python 3.15, in six jobs, the alignment made `loads` of `ints_small` 1.20 (1.14–1.27) and of `str_nonascii` 1.10 (1.03–1.22) times
-as fast, and the mean of all documents 1.019 (1.001–1.037). `str_escapes` had 0.96 (0.88–1.04): no measurable difference, but below 1
-in each job. There, the code of the function that decodes escapes puts jumps of its inner loop on boundaries, at the new
-position but not at the old one.
+jumps outside of all functions, through which the module calls CPython and the C library, are not aligned.
+
+On an i7-8700B with Python 3.15, in six jobs, compared with the same source built without the options, `loads` of `ints_small`
+was 1.20 (1.14–1.27) and of `str_nonascii` 1.10 (1.03–1.22) times as fast. The mean of all documents was 1.019 (1.001–1.037), that of
+the four real ones 1.00 (0.95–1.04). `str_escapes` had 0.96 (0.88–1.04) and `floats` 0.97 (0.92–1.05). These bars contain 1, but both
+documents were below 1 in each of the six jobs, so they are probably 3 to 4 % slower. For `str_escapes` the reason is probably that the
+function that decodes escapes has jumps of its inner loop on boundaries if it begins at a multiple of 32, and not if it begins 16 bytes
+past one. For `floats` it is not known.
 
 The jumps themselves are not padded, because LLVM does that only for ELF. Innermost loops are aligned as well, so that they stay
 in place when other code of their function changes, and a loop of up to 32 bytes lies in one block. LLVM does so only for loops
@@ -313,14 +316,14 @@ that run often and are mostly entered by a jump. The option for loops is an inte
 options that are read when the code is made, and `-falign-loops` has no effect there. So `check_wheel.py` checks the result. The
 option needs LLVM 12 or newer, so Xcode 13; an older linker stops with an error.
 
-The Rust module is not aligned, so `dumps` can still change when its code moves: such changes made `bools_nulls` and `ints_small`
-8 to 19 % slower on that processor, with the same machine code for the loop. With both alignments, some documents became faster and
-others slower: `np_u8` 1.19 (1.11–1.26) and `np_i64_small` 1.15 (1.09–1.20) times as fast, but `ints_small` 0.93 (0.84–0.99) and
-`str_escapes` 0.92 (0.88–0.99). The mean was 1.02 (1.01–1.05) for NumPy arrays and 1.00 (0.98–1.01) for the other documents. The
-cause of the two losses is not established.
+The Rust module is not aligned, so `dumps` can still change when its code moves: such a change made `ints_small` 0.81 (0.78–0.85)
+times as fast on that processor with Python 3.10, in three jobs, with the same machine code for the function. The same options for the
+Rust module, in three jobs with Python 3.15, make some documents faster and others slower: `np_u8` 1.19 (1.11–1.26) and
+`np_i64_small` 1.15 (1.09–1.20), but `ints_small` 0.93 (0.84–0.99) and `str_escapes` 0.92 (0.88–0.99). The mean is 1.02 (1.01–1.05) for
+NumPy arrays and 1.00 (0.98–1.01) for the other documents. The cause of the two losses is not established.
 
-On other systems neither module is aligned: there no processor with the erratum is among those measured, and on AMD EPYC and newer
-Xeon processors the alignment of loops made some documents 1 to 5 % faster and others 1 to 3 % slower.
+On other systems neither module is aligned. No processor with the erratum is among those measured there, and on AMD EPYC and newer
+Xeon processors the alignment of loops made some documents a little faster and others a little slower.
 
 To the C options, setuptools adds those that Python itself was compiled with, and `CFLAGS`. On Windows `setup.py` replaces them: the
 options there have the form that clang-cl takes. `_braced` checks for SSE4.2 and POPCNT at import, before the Rust module is loaded, and raises `ImportError`

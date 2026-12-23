@@ -375,7 +375,7 @@ def test_alignment_needs_a_disassembler(monkeypatch):
     """Without one the check fails instead of passing over the loops."""
     monkeypatch.setattr(check_wheel.shutil, "which", lambda name: None)
     said = " ".join(check_wheel.alignment(macho([32 * i for i in range(20, 60)])))
-    assert "so the alignment of loops was not checked" in said
+    assert "no objdump of LLVM" in said
 
 
 @pytest.mark.parametrize("off, loops, want", [
