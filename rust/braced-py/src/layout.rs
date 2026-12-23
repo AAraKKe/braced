@@ -317,7 +317,13 @@ pub struct Slot {
 /// counts up, on 3.11 the levels left, which it counts down. Only read; see `Gil::enter_recursive`.
 #[repr(C)]
 pub struct ThreadState {
-    pub before: [*const c_void; 4],
+    pub before: [*const c_void; 3],
+    /// `frame`
+    #[cfg(not(py311))]
+    pub frame: *const c_void,
+    /// `_initialized` and `_static`, which take as much room as a pointer only on 64-bit systems
+    #[cfg(py311)]
+    pub flags: [c_int; 2],
     pub recursion: c_int,
 }
 

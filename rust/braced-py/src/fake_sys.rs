@@ -976,7 +976,14 @@ unsafe fn datetime_capi() -> Ptr {
 thread_local! {
     // at depth 0 with the limit 1000
     static THREAD: UnsafeCell<ThreadState> =
-        const { UnsafeCell::new(ThreadState { before: [null(); 4], recursion: if cfg!(py311) { 1000 } else { 0 } }) };
+        const { UnsafeCell::new(ThreadState {
+            before: [null(); 3],
+            #[cfg(not(py311))]
+            frame: null(),
+            #[cfg(py311)]
+            flags: [0; 2],
+            recursion: if cfg!(py311) { 1000 } else { 0 },
+        }) };
     /// `sys.getrecursionlimit()`
     pub static RECURSION_LIMIT: Cell<c_int> = const { Cell::new(1000) };
     /// Called when `Py_EnterRecursiveCall` fails, as if making the exception had started the garbage collector.
