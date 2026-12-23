@@ -131,9 +131,10 @@ The tests in [`tests/security`](tests/security) have helpers for that.
 
 | Workflow | When | What |
 |---|---|---|
-| [`ci`](.github/workflows/ci.yml) | pull requests, pushes to `main`, by hand | all tests, sanitizers, Miri, short fuzzing, wheels for every platform and their sizes; not for pull requests: speed |
+| [`ci`](.github/workflows/ci.yml) | pull requests, pushes to `main`, by hand | all tests, sanitizers, Miri, short fuzzing; for pull requests that change how wheels are built, also the wheels for every platform and their sizes |
 | [`changelog`](.github/workflows/changelog.yml) | pull requests, also when a label changes | [the entry in `changelog.d/`](#changelog-entries) |
 | [`compare`](.github/workflows/compare.yml) | pull requests that change the code, by hand | [speed before and after the change](docs/benchmarks.md) |
+| [`packages`](.github/workflows/packages.yml) | every week, by hand | the wheels for every platform with their tests, their sizes, and [their speed](docs/benchmarks.md) |
 | [`fuzz`](.github/workflows/fuzz.yml) | every week, by hand | long fuzzing |
 | [`audit`](.github/workflows/audit.yml) | every week, by hand | the workflow files, against lists of known problems |
 | [`release`](.github/workflows/release.yml) | tags `v*`, by hand as a dry run | [a release](.github/RELEASING.md) as a draft |
@@ -150,6 +151,9 @@ within it. To test another branch before you open a pull request, choose **Run w
 ```sh
 gh workflow run ci.yml --repo YOU/braced --ref YOUR-BRANCH -f platforms=linux      # or none, linux-macos, windows, all
 ```
+
+`platforms` says for which systems the run also builds and tests wheels. Use it for a change that may behave differently on musl or on an
+Intel Mac: no other job of `ci` runs there.
 
 The weekly workflows stay off in a fork unless you enable each one. `release` ignores tags there, and `publish-pypi` can do nothing without
 the environment and the project on PyPI that only this repository has.

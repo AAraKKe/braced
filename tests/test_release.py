@@ -298,6 +298,52 @@ def test_release_yml_checks_the_wheels_as_ci_yml_does():
     assert re.search(r"^  bundle:\n    needs: \[build, sizes\]$", release, re.M)
 
 
+def plan_of_ci_yml():
+    """The step of ci.yml that decides for which platforms it builds wheels."""
+    return workflow("ci.yml").split("        id: wheels\n", 1)[1].split("run: |\n", 1)[1].split("\n\n", 1)[0]
+
+
+def test_ci_yml_looks_at_files_that_exist():
+    """A file that is renamed must not silently stop to count."""
+    files = re.search(r"files=\((.*?)\n +\)", plan_of_ci_yml(), re.S)[1]
+    paths = [p.strip("'") for p in re.sub(r"#.*", "", files).split()]
+    assert len(paths) > 10
+    for path in paths:
+        assert list(needs.ROOT.glob(path)), path
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the step runs on Linux")
+@pytest.mark.parametrize("event, asked, changed, platforms", [
+    ("pull_request", "none", "src/a.py", "none"),
+    ("pull_request", "none", "pyproject.toml", "all"),                          # as every release does
+    ("pull_request", "none", "rust/braced-py/Cargo.toml", "all"),
+    ("pull_request", "none", "tools/ci/matrix.py", "all"),
+    ("push", "none", "pyproject.toml", "none"),
+    ("workflow_dispatch", "none", "pyproject.toml", "none"),
+    ("workflow_dispatch", "linux", "src/a.py", "linux"),
+])
+def test_ci_yml_builds_wheels_when_it_matters(tmp_path, event, asked, changed, platforms):
+    for program in ("bash", "git"):
+        if not shutil.which(program):
+            needs.missing(program)
+    env = {"PATH": os.environ["PATH"], "HOME": str(tmp_path), "GIT_CONFIG_NOSYSTEM": "1", "EVENT": event, "PLATFORMS": asked,
+           "GITHUB_OUTPUT": str(tmp_path / "output"),
+           **{f"GIT_{who}_{what}": "a@example.org" for who in ("AUTHOR", "COMMITTER") for what in ("NAME", "EMAIL")}}
+    folder = tmp_path / "repository"
+    file = folder / changed
+    file.parent.mkdir(parents=True)
+
+    def git(*args):
+        subprocess.run(["git", *args], cwd=folder, env=env, check=True, capture_output=True)
+    git("init", "-q")
+    for text in ("before", "after"):
+        file.write_text(text, encoding="utf-8")
+        git("add", "-A")
+        git("commit", "-q", "-m", text)
+    subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", plan_of_ci_yml()], cwd=folder, env=env, check=True, capture_output=True)
+    assert (tmp_path / "output").read_text(encoding="utf-8") == f"platforms={platforms}\n"
+
+
 def test_publish_pypi_yml_takes_the_same_tags():
     text = workflow("publish-pypi.yml")
     number = re.search(r"^ +number='(.+?)'", text, re.M)[1]
