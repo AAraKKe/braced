@@ -213,10 +213,11 @@ A dry run from a branch does everything except the checks of the tag and the ste
 - **NEON and SSE code under Miri.**
 - **macOS beyond the wheels.** The slow tests, the Rust unit tests, Miri, the sanitizers and the fuzzing harness do not run on
   macOS in CI. They can be run there by hand, as [CONTRIBUTING.md](../CONTRIBUTING.md#sanitizer-build) describes.
-- **The default build on Arm Linux and macOS.** The tests run on the wheels there. Slow tests run on x86-64 only, and the
+- **The default build on Arm Linux and macOS.** The tests run on the wheels there. The only tests on a default build on Arm Linux
+  are those with a module built by Rust 1.89, in the table above. Slow tests run on x86-64 only, and the
   Rust unit tests with the headers of Python 3.14 only.
 - **`loads` under sanitizers or Valgrind on Windows.** The build refuses sanitizers there.
-- **musl beyond the wheels.**
+- **musl beyond the wheels.** Only the tests run there, on 64-bit Arm with Python 3.14 and a module built by Rust 1.89.
 - **Sanitizers, Valgrind, Miri, fuzzing and slow tests on Python versions other than 3.14.** The other versions have the normal
   tests, and Miri runs a few with the layouts of 3.10. `BRACED_MIRI_MINOR` selects another version for Miri by hand.
 - **Other systems and processors.** The portable code that they would use is tested on the processors above: for `loads` by a

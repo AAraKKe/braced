@@ -10,8 +10,9 @@ cp -a /src /work
 cd /work
 /opt/python/cp314-cp314/bin/python -m venv /venv
 /venv/bin/python -m pip install -q --build-constraint tools/ci/requirements-build.txt --require-hashes -r tools/ci/requirements-test.txt
-make build PY=/venv/bin/python
-grep -q 'release: 1\.89\.0' build/release/rust/*/.rustc_info.json
+# Not in build/, which may have files of another build if this is run by hand.
+make build PY=/venv/bin/python BUILD=/build
+grep -q 'release: 1\.89\.0' /build/release/rust/*/.rustc_info.json
 # The Rust dumps is the one in use, as the tests of it skip otherwise.
 PYTHONPATH="$PWD/src" /venv/bin/python -c "import braced; assert braced.dumps.__module__ == 'braced._dumps_rs', braced.dumps.__module__"
 /venv/bin/python tools/fetch_test_data.py
