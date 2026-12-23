@@ -213,7 +213,7 @@ def loop_problems(off, loops):
     """What the two numbers from padded_loops say."""
     if loops < 20:
         yield f"only {loops} innermost loops found, so the disassembly was not read correctly"
-    elif off * 4 > loops:                                           # about half without the option, a few percent with it
+    elif off * 4 > loops:                                           # about half without the option, almost none with it
         yield (f"{off} of {loops} innermost loops begin 16 bytes past a multiple of 32: the option "
                "-x86-experimental-pref-innermost-loop-alignment had no effect")
 

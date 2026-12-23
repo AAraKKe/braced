@@ -267,7 +267,7 @@ not by this check. The tests check the same of the modules they use (`tests/test
 
 In a wheel for Intel Macs, `check_wheel.py` also checks that every function of the C module begins at a multiple of 32 bytes, and that of its
 innermost loops with padding in front of them at most a quarter begin 16 bytes past one. Without the option of the next section
-about half of them do, with it a few percent. For the loops it needs the `objdump` of LLVM, which comes with Xcode; elsewhere
+about half of them do, with it almost none. For the loops it needs the `objdump` of LLVM, which comes with Xcode; elsewhere
 `llvm-objdump` has to be installed.
 
 ### Compiler options
@@ -280,7 +280,7 @@ about half of them do, with it a few percent. For the loops it needs the `objdum
 | Semantics | `-std=c11 -fno-strict-aliasing` | panics unwind, and become a `SystemError` |
 | Visible names | only the init function (`-fvisibility=hidden`) | only the init function |
 | Debug information | none (`-g0`); on Linux no symbol table, on macOS no local symbols | none, stripped |
-| Alignment, on Intel Macs | functions, and innermost loops that LLVM aligns, at multiples of 32 bytes: `-falign-functions=32`, and for the linker, which makes the code, `-Wl,-mllvm,-x86-experimental-pref-innermost-loop-alignment=5` | not aligned |
+| Alignment, on Intel Macs | functions, and innermost loops that LLVM aligns, at multiples of 32 bytes: `-falign-functions=32`, and for the linker, which makes the code, `-Wl,-mllvm,-x86-experimental-pref-innermost-loop-alignment=5` | the default of rustc |
 | Linux linker | GNU ld with `-z relro -z now -z separate-code`, pages as below | the same options, from `rust/build.py`; on x86-64 with glibc rustc links with the lld that comes with Rust, and so does the small build on 64-bit Arm |
 
 **How the modules are laid out on Linux.** Code is on pages of its own (`-z separate-code`), so that no other bytes of a module
@@ -298,21 +298,24 @@ compressed wheel. On x86-64, lld fills the gap after the code with breakpoint in
 
 **Why the C module is aligned on Intel Macs.** Intel processors from Skylake to Cascade Lake, with the microcode for Intel's jump
 conditional code erratum, run a jump that crosses or ends at a 32-byte boundary from the slower decoders, and with it the rest
-of its 32 bytes. Most of the last Intel Macs have such processors. Compilers begin functions and loops at multiples of 16 bytes at most, so a
-change anywhere in a module can move the jumps of any other function onto those boundaries: such changes made `dumps` of
-`bools_nulls` and `ints_small` 8 to 19 % slower on an i7-8700B, with the same machine code for the loop. With the alignment,
-where the jumps of a function fall depends on that function's own code. A jump that this code puts on a boundary stays there.
-The short jumps outside of all functions, through which the modules call CPython and the C library, are not aligned.
+of its 32 bytes. Most of the last Intel Macs have such processors. Compilers begin functions and loops at multiples of 16 bytes at
+most, so a change anywhere in a module can move the jumps of any other function onto those boundaries. With the alignment, where
+the jumps of a function fall depends on that function's own code. A jump that this code puts on a boundary stays there. The short
+jumps outside of all functions, through which the module calls CPython and the C library, are not aligned. On an i7-8700B with
+Python 3.15, the alignment made `loads` of `ints_small` 1.21 (1.17–1.27) and of `str_nonascii` 1.11 (1.04–1.22) times as fast,
+and no document measurably slower.
+
 The jumps themselves are not padded, because LLVM does that only for ELF. Innermost loops are aligned as well, so that they stay
 in place when other code of their function changes, and a loop of up to 32 bytes lies in one block. LLVM does so only for loops
 that run often and are mostly entered by a jump. The option for loops is an internal one of LLVM: Apple's linker takes only
 options that are read when the code is made, and `-falign-loops` has no effect there. So `check_wheel.py` checks the result. The
 option needs LLVM 12 or newer, so Xcode 13; an older linker stops with an error.
 
-The Rust module is not aligned, so `dumps` can still change when its code moves. With the same options, NumPy arrays of `uint8` and
-of small `int64` numbers became 15 to 19 % faster on the i7-8700B, but lists of small integers and strings with escapes 7 to 8 %
-slower, and the mean over the documents without NumPy did not change measurably. For the integers the reason is the padding in
-front of a loop, which moves the later code of the same function; for the strings it is not known.
+The Rust module is not aligned, so `dumps` can still change when its code moves: such changes made `bools_nulls` and `ints_small`
+8 to 19 % slower on that processor, with the same machine code for the loop. With both alignments, some documents became faster and
+others slower: `np_u8` 1.19 (1.11–1.26) and `np_i64_small` 1.15 (1.09–1.20) times as fast, but `ints_small` 0.93 (0.84–0.99) and
+`str_escapes` 0.92 (0.88–0.99). The mean was 1.02 (1.01–1.05) for NumPy arrays and 1.00 (0.98–1.01) for the other documents. The
+cause of the two losses is not established.
 
 On other systems neither module is aligned: there no processor with the erratum is among those measured, and on AMD EPYC and newer
 Xeon processors the alignment of loops made some documents 1 to 5 % faster and others 1 to 3 % slower.

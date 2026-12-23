@@ -371,6 +371,13 @@ def test_alignment_of_functions_is_checked():
     assert "only 19 functions found" in said
 
 
+def test_alignment_needs_a_disassembler(monkeypatch):
+    """Without one the check fails instead of passing over the loops."""
+    monkeypatch.setattr(check_wheel.shutil, "which", lambda name: None)
+    said = " ".join(check_wheel.alignment(macho([32 * i for i in range(20, 60)])))
+    assert "so the alignment of loops was not checked" in said
+
+
 @pytest.mark.parametrize("off, loops, want", [
     (0, 19, "only 19"), (0, 20, None), (5, 20, None), (6, 20, "6 of 20"), (25, 100, None), (26, 100, "had no effect")])
 def test_verdict_on_loops(off, loops, want):
