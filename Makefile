@@ -69,11 +69,12 @@ asan:
 	BRACED_SANITIZE=1 BRACED_C_DUMPS=1 BRACED_NO_RUST=1 $(PYASAN) setup.py -q build_ext --build-lib $(ASAN) --build-temp $(BUILD)/asan/tmp
 	cp $(PKG) $(ASAN)/braced/
 
-# A report goes to stderr and ends the process with an error.
+# A report goes to stderr and ends the process with an error. full_address_space is for 32-bit programs
+# under QEMU: AddressSanitizer takes the last GiB for the kernel's there, and fails when the program gets memory in it.
 test-asan: asan data
 	@$(PYASAN) -c 'import sys, sysconfig; sys.exit("make test-asan needs a Python that is not a framework build, see CONTRIBUTING.md" if sysconfig.get_config_var("PYTHONFRAMEWORK") else 0)'
 	libs="$$($(PRELOAD_LIBS))"; test -n "$$libs" || { echo "no sanitizer libraries found" >&2; exit 1; }; \
-	ASAN_OPTIONS=detect_leaks=0:abort_on_error=0:allocator_may_return_null=1:detect_stack_use_after_return=0 \
+	ASAN_OPTIONS=detect_leaks=0:abort_on_error=0:allocator_may_return_null=1:detect_stack_use_after_return=0:full_address_space=1 \
 	PYTHONMALLOC=malloc PYTHONPATH="$(abspath $(ASAN))" BRACED_DUMPS=c BRACED_UNTESTED_OBJECTS=1 \
 	$(PRELOAD)="$$libs" $(PYASAN) $(PYTEST) -p no:cacheprovider tests
 
