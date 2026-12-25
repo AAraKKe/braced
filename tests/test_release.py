@@ -700,6 +700,17 @@ def test_ci_yml_does_not_cancel_the_run_of_a_release(github):
     assert " --title Release 0.1.1 " in git.asked.read_text(encoding="utf-8")
 
 
+@pytest.mark.parametrize("name", ["audit.yml", "fuzz.yml", "packages.yml"])
+def test_forks_run_the_weekly_workflows_only_by_hand(name):
+    """The first job has the condition, and all others wait for one that has it."""
+    guard = "    if: github.event_name != 'schedule' || !github.event.repository.fork\n"
+    text = workflow(name)
+    jobs = re.split(r"^  (?=\w+:\n)", text.split("\njobs:\n", 1)[1], flags=re.M)[1:]
+    first = jobs[0].split(":", 1)[0]
+    assert "  schedule:\n" in text and guard in jobs[0]
+    assert all(guard in job or f"    needs: {first}\n" in job for job in jobs)
+
+
 @pytest.mark.parametrize("address, accepted", [
     ("https://github.com/AAraKKe/braced", True),
     ("https://github.com/AAraKKe/braced.git", True),

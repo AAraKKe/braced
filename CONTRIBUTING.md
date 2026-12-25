@@ -154,7 +154,7 @@ gh workflow run ci.yml --repo YOU/braced --ref YOUR-BRANCH -f platforms=linux   
 `platforms` says for which systems the run also builds and tests wheels. Use it for a change that may behave differently on musl or on an
 Intel Mac: no other job of `ci` runs there.
 
-The weekly workflows stay off in a fork unless you enable each one. `release` ignores tags there, so nothing
+The weekly workflows run in a fork only when you start them by hand. `release` ignores tags there, so nothing
 is uploaded to PyPI, which accepts files only from this repository.
 
 **Locked packages.** CI installs the Python packages for the build, the tests and the changelog from `tools/ci/requirements-*.txt`, with exact versions and
