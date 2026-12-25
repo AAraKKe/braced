@@ -328,7 +328,7 @@ Files without any: [`braced-core/array.rs`](../rust/braced-core/src/array.rs), [
 
 | Where | What | Relies on |
 | --- | --- | --- |
-| `drop in stopping` | block | Only reads a variable; needs no GIL. |
+| `drop in stopping` | block | Only read variables, the second one that of this thread; need no GIL. |
 | `drop in stopping` | block | Pointer and length come from a string. |
 | `stopping!` (the macro, 1 use) | block | The same conditions as those of this function. |
 | `call` | block | The variable arguments are objects, then null. |
@@ -349,7 +349,7 @@ Files without any: [`braced-core/array.rs`](../rust/braced-core/src/array.rs), [
 | `has_attr` | `fn` | Attached thread, valid objects. |
 | `take_raised` | `fn` | Attached thread. |
 | `set_raised` | `fn` | Attached thread; `e` is an exception instance, and the caller gives away a reference to it. |
-| `(module)` | `extern` | Declares 81 functions and objects of CPython; `build.rs` has the C compiler compare them with `Python.h` |
+| `(module)` | `extern` | Declares 82 functions and objects of CPython; `build.rs` has the C compiler compare them with `Python.h` |
 | `drop in stopping` | `extern` | Declares `pause`, `usleep`, `write` |
 | `stopping!` | `extern` | Declares `$name` |
 | `(module)` | `extern` | Declares `PyObject_CallFunctionObjArgs`, `PyObject_CallMethodObjArgs` |
