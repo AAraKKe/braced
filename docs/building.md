@@ -295,7 +295,7 @@ compressed wheel. On x86-64, lld fills the gap after the code with breakpoint in
 with Skylake, which does not keep every jump in its cache of decoded instructions: with the microcode for
 [Intel's jump conditional code erratum](https://www.intel.com/content/dam/support/us/en/documents/processors/mitigations-jump-conditional-code-erratum.pdf),
 one that crosses or ends at a multiple of 32 bytes is decoded again each time, and in our measurements the 64 bytes around it as well.
-A change anywhere in the module could therefore move a loop and make a document 10 to 20 % faster or slower. With
+A change anywhere in the module could therefore move a loop, and with it the time of a document by about 20 %. With
 `-align-all-functions=6`, an option of LLVM, only the code of a function itself decides where its jumps are. LLVM can also move
 the jumps away from these places, but not in the file format of macOS. On Linux, where the measured processors do not have this
 erratum, the option made nothing faster. `check_wheel.py` checks that it had an effect.
