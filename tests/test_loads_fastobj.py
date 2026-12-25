@@ -15,6 +15,7 @@ import shutil
 import subprocess
 import sys
 import sysconfig
+import types
 from pathlib import Path
 
 import pytest
@@ -140,6 +141,24 @@ STATE = ("import json, sys, braced; j = braced._braced; print(json.dumps([j.fast
 def state(lib, code=STATE, **env):
     on, off = json.loads(run_variant(lib, ["-c", code], **{"BRACED_SAFE_OBJECTS": "0", "BRACED_UNTESTED_OBJECTS": "0", **env}))
     return tuple(on), off
+
+
+def test_wheel_check():
+    """What `tools/test_installed.py --wheel` expects, which does not depend on the tests that somebody selects."""
+    sys.path.insert(0, str(TESTS.parent / "tools"))
+    try: from test_installed import lacking
+    finally: del sys.path[0]
+    core = lambda *names: types.SimpleNamespace(fast_objects=names)
+    dumps = lambda dicts, attributes: types.SimpleNamespace(fast_dicts=dicts, fast_attributes=attributes)
+    assert lacking((3, 10), core("list"), dumps(True, False)) == lacking((3, 11), core("list", "dict"), dumps(True, False)) == []
+    for version in ((3, 12), (3, 13), (3, 14), (3, 15), (3, 16)):
+        assert lacking(version, core("list", "dict", "gc"), dumps(True, version > (3, 12))) == []
+        assert lacking(version, core("list", "dict"), dumps(True, True)) == ["gc"]
+        assert "fast_dicts" in lacking(version, core("list", "dict", "gc"), dumps(False, True))
+    assert lacking((3, 10), core("list"), dumps(False, False)) == ["fast_dicts"]
+    assert lacking((3, 13), core("list", "dict", "gc"), dumps(True, False)) == ["fast_attributes"]
+    if ACTIVE == supported() and "gc" not in OFF and braced.dumps.__module__ == "braced._dumps_rs":
+        assert lacking(V[:2], braced._braced, braced._dumps_rs) == []
 
 
 def test_kill_switch():
