@@ -7,7 +7,8 @@
  *       fixed-size loads as long as the bytes consumed plus the load width stay within
  *       BR_MARGIN; anything of unbounded length (strings, whitespace, digits) checks
  *       lim on every step.
- *   J3  The input bytes are immutable and alive for the whole parse (see loads.c).
+ *   J3  The input bytes are immutable and alive for the whole parse: br_loads has a
+ *       reference to the object, or a copy of a buffer that can change.
  *
  * How J2 is met near the end of the input without reading past it: the first time
  * fewer than BR_MARGIN bytes remain, those bytes (only those, < BR_MARGIN) are copied

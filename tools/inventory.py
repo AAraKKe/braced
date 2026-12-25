@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parent.parent
 DOCUMENT = ROOT / "docs" / "inventory.md"
 CRATES = ("braced-core", "braced-tables", "braced-simd", "braced-py")
 TEST_FILES = ("fake_sys.rs", "fake_dict310.rs", "tests.rs")
-MACROS = {"neon.rs": "neon", "sse.rs": "sse"}       # each has one block, and a macro of this name around it
+MACROS = {"neon.rs": "neon", "sse.rs": "sse", "sys.rs": "stopping"}      # each has a macro of this name with one block
 
 # Methods of `Gil`, and functions that get one by `&mut`, that use `unsafe` without `settle` in front of it.
 NO_SETTLE = {
@@ -27,8 +27,8 @@ NO_SETTLE = {
     "enter_recursive": "`settle` only before 3.12, where the failure can start the garbage collector, and only if the counter does not show that the call cannot fail; later it runs no Python code",
     "leave_recursive": "changes a counter",
     "Once::set": "writes to a place of its own; nothing is dropped",
-    "Block::finish": "cuts the output to its size when the objects have been written; borrows none of them",
     "self_check": "runs at import, when nothing is owed; frees its objects through `Gil`",
+    "register": "`Gil::at_exit`, the only call, does",
     "set_known": "runs at import; only takes back memory of its own",
     "Types::matches": "only reads the fields of the object that it made; all calls go through methods of `Gil`",
 }
@@ -62,6 +62,7 @@ PRIVATE_NAME = r"\b(?:_Py\w+|DK_\w+|DICT_KEYS_\w+|SHARED_KEYS_\w+|get_insertion_
 PRIVATE_C = {
     "_PyDict_NewPresized": ("exported function", "3.10 to 3.15", "a dict with room for its items"),
     "_PyDict_SetItem_Take2": ("exported function", "3.14, 3.15", "`PyDict_SetItem` that takes over both references"),
+    "_Py_IsFinalizing": ("exported function", "3.10 to 3.12", "`Py_IsFinalizing`, which is public since 3.13"),
     "_PyGCHead_NEXT": ("inline function or macro", "as the feature `gc`", "the lists of the garbage collector"),
     "_PyGCHead_PREV": ("inline function or macro", "as the feature `gc`", "the same"),
     "_PyGCHead_SET_NEXT": ("inline function or macro", "as the feature `gc`", "the same"),
@@ -77,6 +78,7 @@ PRIVATE_RUST = {
     "_Py_TrueStruct": ("exported object", "all", "`True`; `Py_True` is a macro for its address"),
     "_Py_FalseStruct": ("exported object", "all", "`False`; `Py_False` is a macro for its address"),
     "_PyObject_LookupAttr": ("exported function", "3.10 to 3.12", "an attribute that may be missing; later versions have `PyObject_GetOptionalAttr`"),
+    "_Py_IsFinalizing": ("exported function", "3.10 to 3.12", "`Py_IsFinalizing`, which is public since 3.13"),
     "_PyDict_Next": ("exported function", "3.10", "the test at import: `PyDict_Next` that also returns the hash"),
     "_PyDict_SizeOf": ("exported function", "3.10", "the test at import: the size of a dict with its table"),
     "_PyDict_NewPresized": ("exported function", "3.10", "the test at import: a table of a certain size with few entries"),
@@ -194,7 +196,7 @@ def unsafe_code(path):
     starts = [0] + [m.end() for m in re.finditer("\n", text)]
     out = {"block": [], "fn": [], "impl": [], "extern": [], "attribute": []}
     last = 0
-    for m in re.finditer(r"\bunsafe\b\s*(\{|\(|impl\b|extern\s+(?:\"C\"|\"system\"|\s)*\s*(fn\s+\w+|fn\b|\{)|fn\s+\w+|fn\b)?", code):
+    for m in re.finditer(r"\bunsafe\b\s*(\{|\(|impl\b|extern\s+(?:\"C\"|\"system\"|\s)*\s*(fn\s+\w+|fn\b|\{)|fn\s+\$?\w+|fn\b)?", code):
         what, at = m[1] or "", m.start()
         line = bisect.bisect_right(starts, at)
         where = f"{path.relative_to(ROOT)}:{line}"
@@ -212,7 +214,7 @@ def unsafe_code(path):
         elif what == "(":
             out["attribute"].append(text[at:closing(code, m.end() - 1)])
             last = at       # its comment is not that of the next block
-        elif re.search(r"\bfn\s+\w+$", what):
+        elif re.search(r"\bfn\s+\$?\w+$", what):
             name = re.search(r"\w+$", what)[0]
             # the documentation is right in front of the function and its attributes
             before = text[:starts[line - 1]].rstrip().split("\n")
@@ -229,7 +231,7 @@ def unsafe_code(path):
             out["fn"].append((full, comment(doc, 0, len(doc), "Safety")))
         elif what.endswith("{"):
             body = code[m.end():closing(code, m.end() - 1)]
-            out["extern"].append((place(all_scopes, at), re.findall(r"\bfn (\w+)|\bstatic (?:mut )?(\w+)", body)))
+            out["extern"].append((place(all_scopes, at), re.findall(r"\bfn (\$?\w+)|\bstatic (?:mut )?(\w+)", body)))
         elif "fn" not in what or not re.match(r"\s*\(", code[m.end():]):
             raise Problem(f"{where}: an `unsafe` that tools/inventory.py does not know")
         # else: the type of a function pointer
@@ -305,7 +307,8 @@ def rust_section():
             if where.endswith("!") and where != MACROS.get(path.name, "") + "!":
                 raise Problem(f"{path.relative_to(ROOT)}: the uses of the macro {where} are not counted")
             if where.endswith("!"):
-                where = f"{where}` (the macro, {count_uses(read(path), where[:-1])} uses)"
+                uses = count_uses(read(path), where[:-1])
+                where = f"{where}` (the macro, {uses} use{'s' * (uses != 1)})"
             else:
                 where += "`"
             items.append([f"`{where}", "block", cell(said)])
@@ -313,7 +316,7 @@ def rust_section():
         items += [[f"`{name}`", "`fn`", cell(said or "Not stated: only CPython calls it")] for name, said in u["fn"]]
         items += [[f"`{what}`", "attribute", ATTRIBUTES[what[7:].split(" ")[0].rstrip(")")]] for what in u["attribute"]]
         for where, names in u["extern"]:
-            if path.name == "sys.rs":
+            if path.name == "sys.rs" and ("", "PyUnicode_Type") in names:
                 said = f"Declares {len(names)} functions and objects of CPython; `build.rs` has the C compiler compare them with `Python.h`"
             else:
                 said = "Declares " + (", ".join(f"`{a or b}`" for a, b in names) or "nothing, and links a library")

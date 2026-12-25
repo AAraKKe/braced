@@ -539,21 +539,25 @@ impl<'q> Ref<'q, host::Str> {
         }
     }
 
+    /// For a string made by the old wchar_t API and not looked at since. Out of line, because `text` is
+    /// a part of the loops.
+    #[cfg(not(py312))]
+    #[cold]
+    #[inline(never)]
+    fn make_ready(self) -> Option<()> {
+        // SAFETY: R1. This only fills in the fields that `text` reads, or raises an exception of a
+        // built-in type. No other is set while something is written.
+        unsafe { attempt(|| (PyUnicode_GetLength(self.0.as_ptr()) >= 0).then_some(()))? }
+        assert!(self.header().0 & STATE_READY != 0);
+        Some(())
+    }
+
     /// Any string, by its storage kind. `None`: out of memory.
     #[inline(always)]
     pub fn text(self) -> Option<Text<'q>> {
         #[cfg(not(py312))]
         if self.header().0 & STATE_READY == 0 {
-            // A string made by the old wchar_t API and not looked at since.
-            // SAFETY: R1. This only fills in the fields that are read below; it runs no Python
-            // code, and neither does giving up the exception.
-            unsafe {
-                if PyUnicode_GetLength(self.0.as_ptr()) < 0 {
-                    PyErr_Clear();
-                    return None;
-                }
-            }
-            assert!(self.header().0 & STATE_READY != 0);
+            self.make_ready()?;
         }
         let p = self.cast::<Unicode>();
         let (state, len) = self.header();
@@ -1176,8 +1180,9 @@ impl Gil {
         }
     }
 
-    /// Has `f` called when the interpreter ends, after the last Python code (but for finalisers of
-    /// objects in cycles). If that is not possible, `f` is called now and an exception set.
+    /// Has `f` called when the interpreter ends, after the last Python code (but for finalisers of objects in cycles),
+    /// or when Python code takes the capsule that does it out of the dict of the interpreter, or puts something in its
+    /// place. `false`: an exception is set. `f` can have been called.
     ///
     /// # Safety
     /// `f` can be called with the thread attached and any pointer.
@@ -1189,12 +1194,10 @@ impl Gil {
             let dict = PyInterpreterState_GetDict(PyInterpreterState_Get());
             if dict.is_null() {
                 PyErr_NoMemory();
-                f(null_mut());
                 return false;
             }
             let capsule = PyCapsule_New(dict.cast(), null(), Some(f));
             if capsule.is_null() {
-                f(null_mut());
                 return false;
             }
             let r = PyDict_SetItemString(dict, key.as_ptr(), capsule);
@@ -1310,8 +1313,39 @@ impl Gil {
     }
 }
 
+/// `f()`, without the exception if it fails, for calls that are made while objects are borrowed: no
+/// Python code runs.
+///
+/// Before 3.12 making an exception can start the garbage collector, and with it finalizers and
+/// `gc.callbacks`. So the collector is off during the call. Nobody can see that, as nothing else runs
+/// in the meantime; a collection that is due starts when the next container is made. Since 3.12
+/// collections only start in the interpreter loop.
+///
+/// # Safety
+/// The thread is attached. There is no current exception. `f` does not panic, and all it does is to
+/// call a function of CPython that can neither release the GIL nor run Python code, except through the
+/// garbage collector, and that sets an exception of a built-in type if the result is `None`.
+#[inline(always)]
+unsafe fn attempt<R>(f: impl FnOnce() -> Option<R>) -> Option<R> {
+    // SAFETY: attached.
+    #[cfg(not(py312))]
+    let on = unsafe { PyGC_Disable() } != 0;
+    let r = f();
+    if r.is_none() {
+        // SAFETY: attached. The exception refers at most to the one that is being handled, which has
+        // other references, so that nothing else is freed.
+        unsafe { PyErr_Clear() }
+    }
+    #[cfg(not(py312))]
+    if on {
+        // SAFETY: attached. Starts no collection.
+        unsafe { PyGC_Enable() };
+    }
+    r
+}
+
 /// Output memory: `bytes` objects that nobody else has seen yet. Needs the attached thread like
-/// [`Gil`], but making and freeing them runs no Python code.
+/// [`Gil`], but making and freeing them runs no Python code, also if it fails, see [`attempt`].
 pub struct BytesMemory(PhantomData<*mut ()>);
 
 impl Gil {
@@ -1325,14 +1359,12 @@ impl Memory for BytesMemory {
     fn alloc(&mut self, n: usize) -> Option<Block> {
         // SAFETY: the thread is attached, as this type is not `Send` and lives no longer than the
         // call from Python. A null pointer asks for arbitrary contents; a size that does not fit
-        // is an error.
+        // is an error. All of its errors are of built-in types. The core asks for memory only while it writes,
+        // when no exception is set: one that is raised ends the writing.
         unsafe {
-            let o = PyBytes_FromStringAndSize(core::ptr::null(), isize::try_from(n).ok()?);
-            let Some(object) = NonNull::new(o) else {
-                PyErr_Clear();
-                return None;
-            };
-            let data = NonNull::new(PyBytes_AsString(o).cast())?;
+            let size = isize::try_from(n).ok()?;
+            let object = attempt(|| NonNull::new(PyBytes_FromStringAndSize(core::ptr::null(), size)))?;
+            let data = NonNull::new(PyBytes_AsString(object.as_ptr()).cast())?;
             Some(Block { object, data, len: n })
         }
     }
@@ -1346,9 +1378,11 @@ pub struct Block {
 }
 
 impl Block {
-    /// The first `n` bytes as a `bytes` object. `None`: a Python exception is set.
-    pub fn finish(self, _gil: &mut Gil, n: usize) -> Option<Owned<Any>> {
+    /// The first `n` bytes as a `bytes` object. `None`: a Python exception is set, and making it can
+    /// have run Python code before 3.12.
+    pub fn finish(self, gil: &mut Gil, n: usize) -> Option<Owned<Any>> {
         assert!(n <= self.len);
+        gil.settle();
         let mut o = ManuallyDrop::new(self).object.as_ptr();
         // SAFETY: the invariant is what `_PyBytes_Resize` asks for. It replaces the object, and on
         // failure leaves null in its place.

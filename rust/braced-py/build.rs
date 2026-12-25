@@ -200,7 +200,7 @@ const OLDEST: u32 = 10;
 const NEWEST: u32 = 15;
 
 fn main() {
-    println!("cargo::rustc-check-cfg=cfg(dict_entries, shared_entries)");
+    println!("cargo::rustc-check-cfg=cfg(dict_entries, shared_entries, stop_threads)");
     println!("cargo::rerun-if-env-changed=BRACED_PYTHON_INCLUDE");
     println!("cargo::rerun-if-env-changed=BRACED_PYTHON_LIBS");
     println!("cargo::rerun-if-env-changed=BRACED_MIRI_MINOR");
@@ -237,6 +237,10 @@ fn main() {
     let minor = header.lines().find_map(|l| l.strip_prefix("#define PY_MINOR_VERSION"));
     let minor = minor.and_then(|v| v.trim().parse().ok()).expect("PY_MINOR_VERSION");
     set_version(minor);
+    let is = |what: &str, value: &str| env::var(format!("CARGO_CFG_TARGET_{what}")).as_deref() == Ok(value);
+    if is("OS", "linux") && is("ENV", "gnu") && minor < 14 {
+        println!("cargo::rustc-cfg=stop_threads"); // see src/sys.rs
+    }
     let windows = env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc");
     let libs = env::var("BRACED_PYTHON_LIBS");
     if windows {
@@ -358,7 +362,7 @@ fn set_version(minor: u32) {
 /// under `#[cfg(py3xx)]` or `#[cfg(not(py3xx))]` is checked for those versions only.
 fn declarations() -> String {
     let rust = fs::read_to_string("src/sys.rs").unwrap();
-    let block = rust.split_once("unsafe extern \"C\" {").expect("extern block").1.split_once("\n}").unwrap().0;
+    let block = rust.split_once("unsafe extern \"C\" {").expect("extern block").1.split_once("\n    }").unwrap().0;
     // In a function, because on Windows the address of an imported object is not a constant.
     let mut c = String::from("void check(void) {\n");
     let mut guard = None;
@@ -416,6 +420,7 @@ fn c_type(rust: &str) -> &'static str {
         "*mut c_char" => "char *",
         "*mut c_void" => "void *",
         "PyCapsule_Destructor" => "PyCapsule_Destructor",
+        "ExitFunction" => "void (*)(void)",
         "*mut Interpreter" => "PyInterpreterState *",
         "*mut ThreadState" => "PyThreadState *",
         "*mut ModuleDef" => "PyModuleDef *",

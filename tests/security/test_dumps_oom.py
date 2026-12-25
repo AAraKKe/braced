@@ -184,7 +184,8 @@ print("steps", steps)
 # In a new process for each step, as the module is set up once. It is loaded before, because the loader
 # of the system may end the process if there is no memory.
 IMPORT = """
-import _imp, importlib.util, os, types
+import _imp, gc, importlib.util, os, types
+ONCE, COLLECT_THEN = 1, 4
 package = importlib.util.find_spec("braced")
 sys.modules["braced"] = braced = types.ModuleType("braced")     # whose own code would import the module
 braced.__path__ = package.submodule_search_locations
@@ -192,7 +193,19 @@ import braced._braced
 spec = importlib.util.find_spec("braced._dumps_rs")
 ctypes.CDLL(spec.origin)
 steps = 0
-for once in (0, 1):
+nested = []
+def import_again(phase, info):
+    if phase == "start" and not nested: nested.append(_imp.create_dynamic(spec))
+def with_collection(k):     # before 3.12 it starts when the exception is made, and imports the module as well
+    spare = [MemoryError() for _ in range(20)]
+    gc.collect()
+    gc.disable()
+    due = [[] for _ in range(1000)]
+    gc.callbacks.append(import_again)
+    try: raise KeyError
+    except KeyError: return lib.oom_call(_imp.create_dynamic, (spec,), {}, k, ONCE | COLLECT_THEN)
+    finally: gc.callbacks.remove(import_again)
+for how in (0, ONCE, ONCE | COLLECT_THEN)[:3 if sys.version_info < (3, 12) else 2]:
     for k in range(2000):
         pid = os.fork()
         if pid == 0:
@@ -200,7 +213,8 @@ for once in (0, 1):
             try:
                 error = braced._braced.JSONEncodeError
                 before = sys.getrefcount(error)
-                result, exc, failures = lib.oom_call(_imp.create_dynamic, (spec,), {}, k, once)
+                result, exc, failures = lib.oom_call(_imp.create_dynamic, (spec,), {}, k, how) if how <= ONCE else with_collection(k)
+                assert all(m.dumps([1]) == b"[1]" for m in nested)
                 assert type(exc) is MemoryError if result is None else result.dumps([1]) == b"[1]", repr(exc)
                 del exc
                 if result is None: result = _imp.create_dynamic(spec)
@@ -210,16 +224,195 @@ for once in (0, 1):
             except BaseException as e: print(repr(e), flush=True)
             finally: os._exit(status)
         status = os.waitpid(pid, 0)[1]
-        assert status in (0, 100 << 8), (k, once, status)
+        assert status in (0, 100 << 8), (k, how, status)
         if status: break
         steps += 1
     else: raise AssertionError("never ran out of failure points")
 assert steps > 60, steps     # fewer mean that it had been set up already
+# The other import in the middle of one that succeeds. A thread that uses its module already must not notice the rest.
+import enum, threading
+class E(enum.Enum): A = "a"
+started, go = threading.Event(), threading.Event()
+def default(o):
+    started.set()
+    assert go.wait(60)
+    return [E.A, {"b": braced._braced.Fragment(b"[]"), "c": E.A}]
+def use():
+    try: written.append(nested[0].dumps([object()], default))
+    except BaseException as e: written.append(e)
+def import_and_use(phase, info):
+    if phase == "start" and not nested:
+        import_again(phase, info)
+        gc.callbacks.remove(import_and_use)
+        user.start()
+        assert started.wait(60)
+written = []
+user = threading.Thread(target=use)
+used = 0
+gc.set_threshold(40)
+for wait in range(42):
+    pid = os.fork()
+    if pid == 0:
+        status = 99
+        try:
+            gc.collect()
+            gc.disable()
+            due = [[] for _ in range(wait)]
+            gc.callbacks.append(import_and_use)
+            gc.enable()
+            module = _imp.create_dynamic(spec)
+            gc.disable()
+            go.set()
+            if nested: user.join()
+            assert written == [b'[["a",{"b":[],"c":"a"}]]'][:len(nested)], written
+            assert all(m.dumps([1]) == b"[1]" for m in [module, *nested])
+            status = 0 if nested else 100
+        except BaseException as e: print(repr(e), flush=True)
+        finally: os._exit(status)
+    status = os.waitpid(pid, 0)[1]
+    assert status in (0, 100 << 8), (wait, status)
+    used += status == 0
+assert used > 3 or sys.version_info >= (3, 12), used
 """
 
+# Before 3.12 an exception that is made for a failed allocation can start the garbage collector, which calls Python
+# code. That must not happen while `dumps` holds references that it has not taken. The collector does start if an
+# exception is being handled, no spare MemoryError is left, and enough containers have been made since the last time.
+COLLECT = """
+ONCE, COLLECT = 1, 2
+lib.oom_least.restype, lib.oom_least.argtypes = None, [ctypes.c_size_t]
+spare = []
+events = []
+problems = []
+def counts(objects): return [sys.getrefcount(o) for o in objects]
+def dumps_without_memory(root, k, how, action, option=0, held=(), collect=True):
+    """ + '''"""The collector calls action() when it starts during the call."""''' + """
+    def callback(phase, info):
+        if phase == "start" and not events:
+            events.append(phase)
+            # A reference that dumps has given back but not taken yet would be missing here.
+            if any(now < was for now, was in zip(counts(held), before)): problems.append("reference missing")
+            action()
+    gc.disable()
+    events.clear()
+    spare.extend([MemoryError() for _ in range(20)])
+    due = [[] for _ in range(2000)]
+    ours = [root, root[0], root[0][0], other, other[0], other[0][0]]
+    held = [*ours, *held]       # the caller may drop some of these
+    before = counts(held)
+    gc.callbacks.append(callback)
+    try:
+        raise KeyError
+    except KeyError:
+        try: return lib.oom_call(dumps, (root, None, option), {}, k, how | (COLLECT if collect else 0))
+        finally:
+            assert gc.isenabled() == collect        # as before the call
+            gc.callbacks.remove(callback)
+            gc.enable()
+            assert counts(ours) == before[:len(ours)]
+            assert not problems, problems
+def rows(): return [["".join(["x"] * 50), i, 1.5, {"".join(["k", str(i)]): "".join(["v", str(i)])}] for i in range(3000)]
+other = [[["".join(["y", str(i)])]] for i in range(200)]
+other_want = dumps(other)
+junk = []
+def empty(part):
+    part.clear()
+    junk[:] = [bytes([255]) * 70 for _ in range(20000)]      # where the items have been
+def nested(part):
+    assert dumps(other) == other_want
+"""
+# The collector runs Python code, which needs some memory, and CPython itself needs it for the exception. So either
+# one allocation fails, or all large ones.
+BORROWED = COLLECT + """
+failed = 0
+for action in (empty, nested):
+    for how, least in ((ONCE, 0), (ONCE, 10000), (0, 10000)):
+        lib.oom_least(least)
+        for k in range(100):
+            part = rows()
+            root = [[part, "after"]]
+            want = dumps(root)
+            result, exc, failures = dumps_without_memory(root, k, how, lambda: action(part))
+            if exc is None: assert result == want, (k, how, len(result), len(want))
+            else: assert failures and type(exc) is MemoryError, repr(exc)
+            del exc
+            if not failures: break
+            failed += 1
+        else: raise AssertionError("never ran out of failure points")
+        assert dumps(other) == other_want
+assert failed >= 8, failed
+lib.oom_least(10000)
+for how in (ONCE, 0):       # the collector was off and stays off
+    root = [[rows(), "after"]]
+    result, exc, failures = dumps_without_memory(root, 0, how, lambda: None, collect=False)
+    assert failures and not events and (result == dumps(root) if exc is None else type(exc) is MemoryError)
+"""
+# The last allocation of a call cuts the result to its size. If it fails, everything has to be in order for Python code.
+CUT = COLLECT + """
+lib.oom_least(4000)
+ran = 0
+for option in (OPT_SORT_KEYS, 0):
+    for k in range(100):
+        keys = ["".join(["k", str(99 - i)]) for i in range(100)]
+        values = [["".join(["v", str(i)])] for i in range(100)]
+        d = dict(zip(keys, values))
+        root = [[d, "x" * 100000]]
+        more = [root, root, root, root[0], root[0], root[0], d, d, d]
+        want = dumps(root, None, option)
+        def action():
+            keys.clear(); values.clear()
+            junk[:] = [[bytes([255]) * 40] for _ in range(300)]
+            nested(None)
+        result, exc, failures = dumps_without_memory(root, k, ONCE, action, option, keys + values)
+        if exc is None: assert result == want
+        else: assert failures and type(exc) is MemoryError, repr(exc)
+        ran += exc is not None and len(events)
+        del exc
+        assert dumps(root, None, option) == want
+        if not failures: break
+    else: raise AssertionError("never ran out of failure points")
+assert ran >= 2 or sys.version_info >= (3, 12), ran
+"""
+# A str from the old API of CPython gets its final form when it is written. That can fail for lack of memory, or, where
+# wchar_t has 32 bits, because of a character that does not exist.
+LEGACY = COLLECT + """
+def old(*chars):
+    api = ctypes.pythonapi
+    api.PyUnicode_FromUnicode.restype, api.PyUnicode_FromUnicode.argtypes = ctypes.py_object, [ctypes.c_void_p, ctypes.c_ssize_t]
+    api.PyUnicode_AsUnicode.restype, api.PyUnicode_AsUnicode.argtypes = ctypes.c_void_p, [ctypes.py_object]
+    s = api.PyUnicode_FromUnicode(None, len(chars))
+    size = ctypes.sizeof(ctypes.c_wchar)
+    data = b"".join(c.to_bytes(size, sys.byteorder) for c in chars)
+    ctypes.memmove(api.PyUnicode_AsUnicode(s), data, len(data))
+    return s
+def attempt(chars, k, action, collect=True):
+    part = rows()[:20] + [["".join(["a", "b"]), old(*chars), "c"]]
+    return dumps_without_memory([[part, "after"]], k, ONCE, lambda: action(part), collect=collect)
+for action in (empty, nested):
+    failed = 0
+    while True:
+        result, exc, failures = attempt((97, 0xe9, 98), failed, action)
+        if not failures: break
+        assert type(exc) is MemoryError, (result, repr(exc))
+        failed += 1
+    assert failed and "\xe9" in result.decode()
+    if ctypes.sizeof(ctypes.c_wchar) == 4:
+        result, exc, failures = attempt((97, 0x110000, 98), 10**6, action)
+        assert result is None and not failures
+result, exc, failures = attempt((97, 0xe9, 98), 0, empty, collect=False)
+assert type(exc) is MemoryError and failures and not events
+assert dumps(other) == other_want
+"""
 
 def test_allocation_failures(tmp_path):
     run(BODY % needs.library(os.path.join(ROOT, "fuzz", "alloc_failures.c"), tmp_path))
+
+
+@pytest.mark.parametrize("body", (BORROWED, CUT, pytest.param(LEGACY, marks=pytest.mark.skipif(
+    sys.version_info >= (3, 12), reason="no such strings since 3.12"))), ids=("output", "cut", "legacy strings"))
+def test_collection_when_memory_runs_out(body, tmp_path):
+    library = needs.library(os.path.join(ROOT, "fuzz", "alloc_failures.c"), tmp_path)
+    run(BODY.partition("class Y")[0] % library + body)
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="malloc cannot be replaced from outside")
@@ -231,4 +424,6 @@ def test_malloc_failures(name, tmp_path):
     setup = BODY.partition("class Y")[0]
     body = {"calls": BODY, "first": setup + FIRST, "threads": setup + MORE, "import": setup + IMPORT}[name]
     prelude = "import sys\n" if name == "import" else PRELUDE
-    run(body % library, prelude=prelude, PYTHONMALLOC="malloc", **needs.preload(library))
+    # Freed memory is overwritten, on macOS and with glibc.
+    run(body % library, prelude=prelude, PYTHONMALLOC="malloc", MallocScribble="1", MALLOC_PERTURB_="85",
+        **needs.preload(library))

@@ -1,7 +1,7 @@
 //! Run with `rust/test.sh miri`.
 use crate::layout::FLAG_VERSION;
 use crate::sys::*;
-use crate::{PyInit__dumps_rs, create, py_dumps};
+use crate::{KNOWN, PyInit__dumps_rs, Running, create, py_dumps, release};
 use core::ptr::null_mut;
 use braced_core::{FIRST, SCALE, flag};
 use std::cell::Cell;
@@ -1022,6 +1022,52 @@ fn cache_utf8() {
     }
 }
 
+/// Python code can do this, also during a call. Then the objects stay, and the next interpreter gets its own.
+#[test]
+fn exit_capsule_taken_out() {
+    let _s = Session::new();
+    unsafe {
+        let o = list(&[str("a"), other(), str("b")]);
+        for at_the_end in [false, true] {
+            let default = function(move |_| {
+                take_out_exit_capsule(at_the_end);
+                int(1)
+            });
+            assert_eq!(dumps(o, Some(default), 0).unwrap(), r#"["a",1,"b"]"#);
+            Py_DecRef(default);
+            let old = KNOWN.load(Ordering::Relaxed);
+            end_interpreter();
+            assert!(!old.is_null() && KNOWN.load(Ordering::Relaxed).is_null());
+            release(old); // for the count of objects
+            import();
+        }
+        Py_DecRef(o);
+    }
+}
+
+/// C code can call `dumps` when CPython clears the dict, and a thread that CPython stops never leaves it.
+#[test]
+fn ended_during_a_call() {
+    let _s = Session::new();
+    unsafe {
+        let o = list(&[str("a"), other(), str("b")]);
+        let default = function(|_| {
+            clear_interpreter_dict();
+            int(1)
+        });
+        assert_eq!(dumps(o, Some(default), 0).unwrap(), r#"["a",1,"b"]"#);
+        let old = KNOWN.load(Ordering::Relaxed);
+        core::mem::forget(Running::new());
+        end_interpreter();
+        release(old);
+        import();
+        end_interpreter(); // frees the new ones, or `Session` would count them
+        import();
+        Py_DecRef(default);
+        Py_DecRef(o);
+    }
+}
+
 /// As often as the host likes.
 #[test]
 fn end_and_start_again() {
@@ -1030,6 +1076,8 @@ fn end_and_start_again() {
         let o = list(&[str("é"), enum_member(|| int(5))]);
         for _ in 0..3 {
             assert_eq!(dumps(o, None, 0).unwrap(), r#"["é",5]"#);
+            clear_interpreter_dict();
+            assert!(dumps(o, None, 0).is_err());
             end_interpreter();
             let e = dumps(o, None, 0).unwrap_err();
             assert_eq!(e, "braced.dumps called after the end of the interpreter");
@@ -1066,6 +1114,71 @@ fn cache_utf8_frees() {
                 assert!(r.is_ok() && r == want, "{r:?}");
                 Py_DecRef(root);
             }
+        }
+    }
+}
+
+/// `dumps` of a list whose first item is `[part, "after"]`, while memory for output is limited to `left` more objects, and
+/// no memory for the next, or for all. When the garbage collector starts, it calls `dumps` and empties `part`. Returns
+/// also how often it did.
+unsafe fn dumps_without_memory(part: Ptr, collector: bool, left: usize, once: bool) -> (Result<String, String>, usize) {
+    unsafe {
+        let root = list(&[list(&[part, str("after")])]);
+        let ran = Rc::new(Cell::new(0));
+        let seen = ran.clone();
+        ON_NO_MEMORY.set(Some(Rc::new(move || {
+            seen.set(seen.get() + 1);
+            let other = list(&[list(&[list(&[int(1)])])]);
+            assert_eq!(dumps(other, None, 0).unwrap(), "[[[1]]]");
+            Py_DecRef(other);
+            list_clear(part);
+        })));
+        COLLECTOR.set(collector);
+        BYTES_LEFT.set(Some((left, once)));
+        let r = dumps(root, None, 0);
+        BYTES_LEFT.set(None);
+        ON_NO_MEMORY.set(None);
+        assert_eq!(COLLECTOR.replace(true), collector, "left as it was");
+        Py_DecRef(root);
+        (r, ran.get())
+    }
+}
+
+/// Before 3.12 making the exception of a failed allocation can start the garbage collector, and with it finalizers that
+/// free objects or call `dumps`. While objects are borrowed it has to be off.
+#[test]
+fn no_memory_while_objects_are_borrowed() {
+    let _s = Session::new();
+    unsafe {
+        let make = || {
+            let rows: Vec<_> = (0..40).map(|i| list(&[str(&format!("{i:0$}", FIRST / 32)), int(i)])).collect();
+            list(&rows)
+        };
+        let part = make();
+        let want = format!("[[{},\"after\"]]", dumps(part, None, 0).unwrap());
+        Py_DecRef(part);
+        for collector in [true, false] {
+            // The first attempt to get a larger block fails, and the one for a smaller block does not.
+            assert_eq!(dumps_without_memory(make(), collector, 0, true), (Ok(want.clone()), 0));
+            assert_eq!(dumps_without_memory(make(), collector, 0, false), (Err("MemoryError".into()), 0));
+            // No memory to cut the result to its size, when nothing is borrowed any more.
+            let ran = (collector && cfg!(not(py312))) as usize;
+            assert_eq!(dumps_without_memory(make(), collector, 1, true), (Err("MemoryError".into()), ran));
+        }
+    }
+}
+
+/// The same for the characters of a string from the old `wchar_t` API, which are made when it is written.
+#[cfg(not(py312))]
+#[test]
+fn no_memory_for_a_legacy_string() {
+    let _s = Session::new();
+    unsafe {
+        for collector in [true, false] {
+            let old = str_of("old", &raw mut StrSub);
+            (*old.cast::<crate::layout::Ascii>()).state &= !crate::layout::STATE_READY;
+            let part = list(&[list(&[int(1), old, int(2)]), str("last")]);
+            assert_eq!(dumps_without_memory(part, collector, 0, false), (Err("MemoryError".into()), 0));
         }
     }
 }

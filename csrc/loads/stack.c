@@ -57,10 +57,15 @@ __attribute__((noinline)) void br_stack_free(void *at)
     PyMem_Free(at);
 }
 
+void br_stack_forget(void)
+{
+    spare = latest = (block){NULL, 0};
+}
+
 void br_stack_release(void)
 {
     PyMem_Free(spare.at);
-    spare = (block){NULL, 0};
+    br_stack_forget();
 }
 
 #ifdef _WIN32

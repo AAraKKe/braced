@@ -74,7 +74,7 @@ pub fn entries<'q>(dict: Ref<'q, host::Dict>, known: &Lookups) -> Option<host::E
 /// An object that the test has made.
 struct Made(Ptr);
 impl Made {
-    /// From a function that runs no Python code. Null: no memory, and the exception is set.
+    /// From a function that runs no Python code of its own accord. Null: no memory, and the exception is set.
     fn new(p: Ptr) -> Result<Self, Stop> {
         if p.is_null() { Err(Stop::Error) } else { Ok(Made(p)) }
     }
@@ -88,7 +88,8 @@ impl Made {
 enum Stop {
     /// Something differs, or a call failed that can run Python code. Dicts are read with `PyDict_Next`.
     Differs,
-    /// A function that runs no Python code failed, which only happens without memory. The exception is set.
+    /// A function that runs no Python code of its own accord failed, which only happens without memory. The exception is
+    /// set.
     Error,
 }
 use Stop::{Differs, Error};

@@ -35,6 +35,13 @@ int br_cache_init(void)
     return 0;
 }
 
+void br_cache_forget(void)
+{
+    memset(br_keys, 0, sizeof(br_keys));
+    memset(br_vals, 0, sizeof(br_vals));
+    br_seed = 0;
+}
+
 void br_cache_release(void)
 {
     for (size_t i = 0; i <= BR_KEY_SLOTS; i++) {
@@ -43,9 +50,7 @@ void br_cache_release(void)
     for (size_t i = 0; i < BR_VAL_SLOTS; i++) {
         Py_XDECREF(br_vals[i].str);
     }
-    memset(br_keys, 0, sizeof(br_keys));
-    memset(br_vals, 0, sizeof(br_vals));
-    br_seed = 0;
+    br_cache_forget();
 }
 
 BR_NOINLINE PyObject *br_key_insert(br_key_entry *e, const uint8_t *s, size_t n, PyObject *str)
