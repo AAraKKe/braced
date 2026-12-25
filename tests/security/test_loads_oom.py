@@ -123,7 +123,7 @@ def text(name, n):      # strings, keys, ints, floats, objects of one shape and 
 inner = [text("a", 5), text("b", 9), b'{"a":1,"x"', b'["a value 1",5001,' + b"1," * 700 + b"5002]"]
 inner_want = [json.loads(t) if t[-1:] in b"}]" else None for t in inner]
 starts = 0
-early = False           # a collection was due before the planned failure, which can then hit the callback itself
+early = False           # the planned failure was still to come when the last collection began: it can hit the callback
 def callback(phase, info):
     global starts, early
     if phase != "start": return
@@ -136,11 +136,18 @@ def callback(phase, info):
         assert got == want
 gc.callbacks.append(callback)
 problems = []
-sys.unraisablehook = lambda u: early and u.exc_type is MemoryError or problems.append(repr(u.exc_value))
+hit = 0                 # how often that happened
+def report(u):
+    global hit
+    if early and u.exc_type is MemoryError: hit += 1
+    else: problems.append(repr(u.exc_value))
+sys.unraisablehook = report
 spare = []
 failed = 0
 def loads_without_memory(doc, k, lists=40):     # with many more a collection is often due before the failure
+    global early
     gc.disable()
+    early = True        # until the first callback runs, only CPython's preparations for it can fail
     spare.extend([MemoryError() for _ in range(3)])
     due = [[] for _ in range(lists)]
     try: raise KeyError
@@ -152,8 +159,10 @@ for doc in (text("a", 6), text("c", 12), b"[5001,5001,5002,123456789012,[1,2],{}
         gc.set_threshold(threshold)
         for k in range(100000):
             if k % 3 == 0: braced.loads(text("other%d" % k, 20))       # so that the caches hold something else
+            hit = 0
             result, exc, failures = loads_without_memory(doc, k)
             assert result == want if exc is None else failures and type(exc) is MemoryError, repr(exc)
+            assert not hit or hit == failures and exc is None, (k, hit, failures, repr(exc))    # there is only one failure
             del exc
             assert braced.loads(doc) == want
             if not failures: break
