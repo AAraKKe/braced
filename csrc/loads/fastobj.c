@@ -189,7 +189,10 @@ int br_dict_fill(PyObject *o, const br_template *t, PyObject *const *v)
 {
     PyDictObject *d = (PyDictObject *)o;
     const size_t n = t->n;
-    BR_CHECK(d->ma_used == 0 && d->ma_values == NULL);
+#if PY_VERSION_HEX >= 0x030C0000
+    BR_CHECK(d->ma_used == 0); /* before, a collection may have run code that put something in */
+#endif
+    BR_CHECK(d->ma_values == NULL); /* only the dict of an instance gets these */
 #if SPLIT_MAX > 0
     if (BR_LIKELY(n <= SPLIT_MAX)) {
         static const uint8_t order[32] = {
@@ -234,7 +237,9 @@ int br_dict_fill(PyObject *o, const br_template *t, PyObject *const *v)
         e[i].me_value = v[i];
     }
 #if PY_VERSION_HEX < 0x030C0000
-    d->ma_keys->dk_refcnt--; /* the shared table of empty dicts; immortal since 3.12 */
+    /* The shared table of empty dicts, which is immortal since 3.12; or a table that others made for
+     * this dict, which this never frees, as br_list_fill in the header says. */
+    d->ma_keys->dk_refcnt--;
 #endif
     d->ma_keys = k;
     d->ma_used = (Py_ssize_t)n;
