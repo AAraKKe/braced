@@ -76,8 +76,8 @@ What is slower or missing in comparison with 64-bit Linux:
   [fast objects](architecture.md#fast-objects) rely on 64-bit layouts.
 - On ARMv7 both directions use portable code instead of vector instructions.
 - Numbers need more instructions, because products of 64-bit integers are put together from 32-bit ones.
-- The speed on i686 is measured next to orjson's like that of other platforms. That on ARMv7 is not, because some of
-  GitHub's Arm machines can only emulate it.
+- The speed on i686 is measured next to orjson's like that of other platforms. `dumps` is slower than orjson there for
+  deeply nested containers. The speed on ARMv7 is not measured, because some of GitHub's Arm machines can only emulate it.
 - The wheels are larger than orjson's, by more than on other platforms: a download of about 220 KB against 130 KB on i686, and 235 KB
   against 113 KB on ARMv7.
 - There are no wheels for musl. NumPy has no wheels for either processor; its arrays work with a NumPy built from source.
