@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parent.parent
 PYTHON = "cp315"        # the one in the README
 OLDEST = {"windows-arm64": "cp311"}      # elsewhere cp310; as in tools/ci/matrix.py
 DOCUMENTS = 18
-NUMPY = 24              # the cases of numpy_cases.py
+NUMPY = 26              # the cases of numpy_cases.py
 JOBS = 3                # for each machine, or the error bars do not show how much runs differ
 MACHINES = {"macos-arm64": "macOS, Apple Silicon", "manylinux-aarch64": "Linux, Arm",
             "manylinux-x86_64": "Linux, x86-64", "macos-x86_64": "macOS, Intel",

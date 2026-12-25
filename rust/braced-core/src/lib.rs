@@ -29,7 +29,7 @@ use braced_tables::Aligned;
 pub mod testing {
     pub use crate::decimals::decimal;
     pub use crate::float::{MAX_FLOAT, forms, put_f32, put_f64, put_float};
-    pub use crate::int::{MAX_INT, put_i64, put_u64, put_u64_large};
+    pub use crate::int::{MAX_INT, put_i64, put_i64_short, put_u64, put_u64_large, put_u64_short};
     pub use crate::out::{Fail, Free, Memory, Out, Output, Step};
     pub use crate::string::utf8 as w_str;
     use crate::out::token;
