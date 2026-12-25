@@ -4,7 +4,7 @@ manylinux wheels on x86-64 and AArch64 nothing that glibc 2.17 lacks, and for Wi
 that a computer with Python may not have. On Linux the modules must keep code on pages of its own and
 protect all of RELRO with the largest pages of the processor; on macOS they must have no local symbols.
 The Rust module must have the tables through which a panic unwinds, as the panic becomes SystemError
-only then.
+only then, and its functions begin at multiples of 64 bytes in the wheels for Intel Macs.
 
     python tools/check_wheel.py dist/*.whl
 """
@@ -122,6 +122,39 @@ def local_symbols(macho):
     return 0
 
 
+def function_starts(macho):
+    """Where the functions of a 64-bit Mach-O file begin, relative to the start of the file in memory."""
+    count, = struct.unpack_from("<I", macho, 16)
+    at, starts = 32, []
+    for _ in range(count):
+        command, size, offset, length = struct.unpack_from("<4I", macho, at)
+        if command == 0x26:                                         # LC_FUNCTION_STARTS: differences, in ULEB128
+            address = value = shift = 0
+            for byte in macho[offset:offset + length]:
+                value |= (byte & 0x7F) << shift
+                shift += 7
+                if byte < 0x80:
+                    if value == 0:                                  # the end, then padding
+                        break
+                    address += value
+                    starts.append(address)
+                    value = shift = 0
+        at += size
+    return starts
+
+
+def alignment(module):
+    """Whether the functions of the Rust module for Intel Macs begin at multiples of 64, for the reason in
+    rust/build.py. The option for that is an internal one of LLVM, so a newer version may ignore it."""
+    if module[:8] != b"\xcf\xfa\xed\xfe\x07\0\0\x01":                    # 64-bit Mach-O for x86-64
+        return
+    starts = function_starts(module)
+    if len(starts) < 100:
+        yield f"only {len(starts)} functions found, so the table of functions was not read correctly"
+    if off := sum(start % 64 != 0 for start in starts):
+        yield f"{off} of {len(starts)} functions do not begin at a multiple of 64"
+
+
 def unwinding(module):
     """What is missing in a module for a panic to unwind through its frames, which needs a table that
     describes them: .eh_frame, found through PT_GNU_EH_FRAME, on Linux, or .ARM.exidx and PT_ARM_EXIDX on
@@ -207,7 +240,7 @@ def problems(path):
             if not any(re.fullmatch(r"python3\d\d\.dll", dll, re.I) for dll in needs):
                 yield f"{n}: does not need Python, so its imports were not read correctly"
         if "/_dumps_rs." in n:
-            for problem in unwinding(data):
+            for problem in (*unwinding(data), *alignment(data)):
                 yield f"{n}: {problem}"
         if "/_braced." in n:
             if b"dumps(obj, /, default=None" in data:

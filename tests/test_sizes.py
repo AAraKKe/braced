@@ -185,6 +185,37 @@ def test_unwinding_rules(eh_frame, problems):
     assert len(found) == len(problems) and all(p in f for p, f in zip(problems, found)), found
 
 
+def macho_with_functions(starts, processor=7):
+    """A 64-bit Mach-O file with nothing but the table of where its functions begin."""
+    table = bytearray()
+    for last, start in zip([0, *starts], starts):
+        value = start - last
+        while value > 0x7F:
+            table.append(value & 0x7F | 0x80)
+            value >>= 7
+        table.append(value)
+    table += bytes(8 - len(table) % 8)
+    header = struct.pack("<8I", 0xFEEDFACF, 0x01000000 | processor, 3, 6, 1, 16, 0, 0)
+    return header + struct.pack("<4I", 0x26, 16, 48, len(table)) + bytes(table)
+
+
+@pytest.mark.parametrize("starts, problem", [
+    (range(0x1000, 0x9000, 64), None),
+    ([*range(0x1000, 0x9000, 64), 0x9020], "1 of 513 functions do not begin"),
+    (range(0x1010, 0x9010, 64), "512 of 512 functions do not begin"),
+    (range(0x1000, 0x1100, 64), "only 4 functions found"),
+    ([], "only 0 functions found"),
+])
+def test_alignment_rules(starts, problem):
+    module = macho_with_functions(starts)
+    assert check_wheel.function_starts(module) == list(starts)
+    found = list(check_wheel.alignment(module))
+    assert found == [] if problem is None else len(found) == 1 and problem in found[0], found
+    # Only the modules for Intel Macs are made that way.
+    assert list(check_wheel.alignment(macho_with_functions(starts, processor=12))) == []
+    assert list(check_wheel.alignment(elf(GOOD, RELRO))) == []
+
+
 def test_unwinding_of_this_build():
     """The Rust module has the tables through which its panics unwind, and check_wheel.py finds them."""
     module = getattr(braced, "_dumps_rs", None)

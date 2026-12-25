@@ -272,6 +272,7 @@ not by this check. The tests check the same of the modules they use (`tests/test
 | Defined in | [`setup.py`](../setup.py) | [`rust/Cargo.toml`](../rust/Cargo.toml), [`rust/build.py`](../rust/build.py), `setup.py`; for the small build also [`rust/small.toml`](../rust/small.toml) |
 | Optimization | `-O3 -flto` | `opt-level = 3`, link-time optimization over all crates, one codegen unit |
 | Processor | the baseline of the platform, on x86-64 at least SSE2 | on x86-64 `-Ctarget-cpu=x86-64-v2`, otherwise the baseline |
+| Start of functions | where the compiler puts them | for Intel Macs at multiples of 64 bytes, see below; otherwise where the compiler puts them |
 | Semantics | `-std=c11 -fno-strict-aliasing` | panics unwind, and become a `SystemError` |
 | Visible names | only the init function (`-fvisibility=hidden`) | only the init function |
 | Debug information | none (`-g0`); on Linux no symbol table, on macOS no local symbols | none, stripped |
@@ -289,6 +290,15 @@ Alpine for x86-64 it cannot read the startup files and `libgcc_eh.a`, whose debu
 there. The C module stays with GNU ld, because lld cannot read the objects of GCC's link-time optimization. On 64-bit Arm this
 padding is 110 to 130 KB of the C module and 30 to 70 KB of the Rust module, all zeros, which take almost no space in the
 compressed wheel. On x86-64, lld fills the gap after the code with breakpoint instructions instead.
+
+**Why functions begin at multiples of 64 on Intel Macs.** Many Intel Macs have a processor of the family that began
+with Skylake, which does not keep every jump in its cache of decoded instructions: with the microcode for
+[Intel's jump conditional code erratum](https://www.intel.com/content/dam/support/us/en/documents/processors/mitigations-jump-conditional-code-erratum.pdf),
+one that crosses or ends at a multiple of 32 bytes is decoded again each time, and in our measurements the 64 bytes around it as well.
+A change anywhere in the module could therefore move a loop and make a document 10 to 20 % faster or slower. With
+`-align-all-functions=6`, an option of LLVM, only the code of a function itself decides where its jumps are. LLVM can also move
+the jumps away from these places, but not in the file format of macOS. On Linux, where the measured processors do not have this
+erratum, the option made nothing faster. `check_wheel.py` checks that it had an effect.
 
 To the C options, setuptools adds those that Python itself was compiled with, and `CFLAGS`. On Windows `setup.py` replaces them: the
 options there have the form that clang-cl takes. `_braced` checks for SSE4.2 and POPCNT at import, before the Rust module is loaded, and raises `ImportError`
