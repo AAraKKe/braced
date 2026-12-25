@@ -565,6 +565,10 @@ impl Host for PyHost {
         list.borrow(&self.gil).items()
     }
     #[inline(always)]
+    fn items<'q>(&'q self, r: Ref<'q, List>) -> &'q [Option<Ref<'q, Any>>] {
+        r.items()
+    }
+    #[inline(always)]
     fn list_item<'q>(&'q self, list: &'q Owned<List>, i: usize) -> Option<Ref<'q, Any>> {
         list.borrow(&self.gil).get(i)
     }
@@ -610,6 +614,14 @@ impl Host for PyHost {
     #[inline(always)]
     fn as_float(&self, r: Ref<'_, Any>) -> Option<f64> {
         r.as_float()
+    }
+    #[inline(always)]
+    fn as_list<'q>(&'q self, r: Ref<'q, Any>) -> Option<Ref<'q, List>> {
+        r.as_list()
+    }
+    #[inline(always)]
+    fn as_i64(&self, r: Ref<'_, Any>) -> Option<i64> {
+        r.as_i64()
     }
     fn bytes<'q>(&'q self, r: Ref<'q, Any>) -> Option<&'q [u8]> {
         r.as_bytes()
