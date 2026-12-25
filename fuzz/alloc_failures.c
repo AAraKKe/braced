@@ -25,6 +25,11 @@ static int single;
 static int enable; /* the garbage collector when an allocation fails */
 static long failures;
 static size_t failed_size; /* of the first request that failed */
+static long late; /* requests after the failure, with an exception set */
+#ifndef FAIL_MALLOC
+static int strict;
+static PyObject *kept[100]; /* 3.10 and later keep up to 80 dicts that were freed */
+#endif
 static size_t least; /* smaller requests are not counted and do not fail */
 
 static int fail_now(size_t n)
@@ -40,6 +45,14 @@ static int fail_now(size_t n)
     if (failures++ == 0) failed_size = n;
     if (enable) PyGC_Enable();
     if (single) countdown = -1;
+#ifndef FAIL_MALLOC
+    if (strict == 1) {
+        const int on = PyGC_Disable();
+        for (int i = 0; i < 100; i++) kept[i] = PyDict_New();
+        if (on) PyGC_Enable();
+        strict = 2;
+    }
+#endif
 #ifdef FAIL_MALLOC
     errno = ENOMEM;
 #endif
@@ -83,19 +96,27 @@ Py_EXPORTED_SYMBOL void *aligned_alloc(size_t align, size_t n)
 }
 #endif
 #else
+static void requested(const PyMemAllocatorEx *a)
+{
+    /* The first domain is also used without the GIL. */
+    if (strict == 2 && a != &orig[0] && PyErr_Occurred() != NULL) late++;
+}
 static void *h_malloc(void *ctx, size_t n)
 {
     PyMemAllocatorEx *a = ctx;
+    requested(a);
     return fail_now(n) ? NULL : a->malloc(a->ctx, n);
 }
 static void *h_calloc(void *ctx, size_t k, size_t n)
 {
     PyMemAllocatorEx *a = ctx;
+    requested(a);
     return fail_now(k * n) ? NULL : a->calloc(a->ctx, k, n);
 }
 static void *h_realloc(void *ctx, void *p, size_t n)
 {
     PyMemAllocatorEx *a = ctx;
+    requested(a);
     return fail_now(n) ? NULL : a->realloc(a->ctx, p, n);
 }
 static void h_free(void *ctx, void *p)
@@ -108,8 +129,11 @@ static void h_free(void *ctx, void *p)
 /* Call f(*args, **kwargs) with the k-th allocation failing. `how` is a sum of ONCE, or else all from there on
  * fail, and one of these, for a collection that has become due while the garbage collector was off: COLLECT turns it
  * on right before the call, and COLLECT_THEN when the allocation fails, so that nothing starts it before.
+ * STRICT, together with ONCE: oom_late() returns afterwards how many requests came while the exception was set. With one
+ * set nothing may be called that can set another. A dict is noticed, too, because the freed ones that CPython has kept
+ * for the next are taken away when the allocation fails.
  * Returns (result or None, exception or None, number of failures). */
-enum { ONCE = 1, COLLECT = 2, COLLECT_THEN = 4 };
+enum { ONCE = 1, COLLECT = 2, COLLECT_THEN = 4, STRICT = 8 };
 Py_EXPORTED_SYMBOL PyObject *oom_call(PyObject *f, PyObject *args, PyObject *kwargs, long k, int how)
 {
 #ifdef FAIL_MALLOC
@@ -121,7 +145,10 @@ Py_EXPORTED_SYMBOL PyObject *oom_call(PyObject *f, PyObject *args, PyObject *kwa
         PyMem_SetAllocator(domains[i], &h);
     }
 #endif
-    failures = 0;
+    failures = late = 0;
+#ifndef FAIL_MALLOC
+    strict = (how & STRICT) != 0;
+#endif
     failed_size = 0;
     single = (how & ONCE) != 0;
     if (how & COLLECT) PyGC_Enable();
@@ -131,6 +158,8 @@ Py_EXPORTED_SYMBOL PyObject *oom_call(PyObject *f, PyObject *args, PyObject *kwa
     countdown = -1;
     enable = 0;
 #ifndef FAIL_MALLOC
+    strict = 0;
+    for (int i = 0; i < 100; i++) Py_CLEAR(kept[i]);
     for (int i = 0; i < 3; i++) {
         PyMem_SetAllocator(domains[i], &orig[i]);
     }
@@ -159,4 +188,10 @@ Py_EXPORTED_SYMBOL void oom_least(size_t n)
 Py_EXPORTED_SYMBOL size_t oom_failed_size(void)
 {
     return failed_size;
+}
+
+/* See STRICT. */
+Py_EXPORTED_SYMBOL long oom_late(void)
+{
+    return late;
 }

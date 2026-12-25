@@ -271,6 +271,50 @@ print("injected", injected, "imports with a feature off", partial)
 assert injected > 4 * 20        # every allocation; few if the self-tests do not run
 """
 
+# With an exception set, nothing may be called that allocates: it could fail, too, or run code.
+LATE = r"""
+import _imp, ctypes, importlib.machinery, importlib.util, os, sys, types
+lib = ctypes.PyDLL(HOOK)
+lib.oom_call.restype = ctypes.py_object
+lib.oom_call.argtypes = [ctypes.py_object, ctypes.py_object, ctypes.py_object, ctypes.c_long, ctypes.c_int]
+lib.oom_late.restype = ctypes.c_long
+ONCE, STRICT = 1, 8
+def reported(info): global ignored; ignored = True      # by CPython itself, which allocates to do so
+sys.unraisablehook = reported
+def step(spec, k):
+    global ignored
+    ignored = False
+    m, exc, failures = lib.oom_call(_imp.create_dynamic, (spec,), {}, k, ONCE | STRICT)
+    assert exc is None or failures and type(exc) is MemoryError, repr(exc)
+    if lib.oom_late() and not ignored: late.append(k)
+    return failures
+braced = sys.modules["braced"] = types.ModuleType("braced")     # whose own code would import _dumps_rs
+braced.__path__ = [os.path.dirname(FILES["_braced"])]
+import braced._braced                   # and with it json, for which CPython also raises other exceptions
+for name, file in FILES.items():
+    loader = importlib.machinery.ExtensionFileLoader("braced." + name, file)
+    spec = importlib.util.spec_from_file_location("braced." + name, file, loader=loader)
+    late, steps = [], 0
+    if name == "_dumps_rs":         # which tests CPython's dicts in the first import only
+        while True:
+            pid = os.fork()
+            if pid == 0:
+                r = 1
+                try: r = 100 if not step(spec, steps) else 2 if late else 0
+                finally: os._exit(r)
+            r = os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
+            if r == 100: break
+            assert r in (0, 2), (steps, r)
+            if r == 2: late.append(steps)
+            steps += 1
+    else:
+        while step(spec, steps): steps += 1
+    # Py_BuildValue makes the rest of its objects after a failure. It is used in the test of the garbage collector, by that
+    # itself, and to make a class.
+    assert steps > 20 and len(late) <= (3 if name == "_braced" and sys.version_info >= (3, 12) else 0), (name, steps, late)
+    print(name, steps, late)
+"""
+
 # The first import in a process also creates the exception classes: one process per step.
 FIRST = r"""
 import _imp, ctypes, gc, importlib.machinery, importlib.util, json, os, subprocess, sys, traceback
@@ -335,6 +379,13 @@ for once in (1, 0, 2)[:3 if sys.version_info < (3, 12) else 2]:
 print("injected", injected, "in first imports")
 assert injected * STEP > 2 * 50
 """
+
+
+def test_no_calls_after_an_allocation_failure_during_import(tmp_path):
+    files = {"_braced": braced._braced.__file__}
+    if braced.dumps.__module__ == "braced._dumps_rs" and hasattr(os, "fork"):
+        files = {"_dumps_rs": braced._dumps_rs.__file__, **files}
+    print(run_child(LATE.replace("HOOK", repr(str(build_hook(tmp_path)))).replace("FILES", repr(files))))
 
 
 def test_allocation_failures_during_import(tmp_path):

@@ -84,13 +84,13 @@ static int test_list(void)
     big = PySequence_Concat(a, ref);
     ok = big != NULL && PyList_GET_SIZE(big) == 14 && PyList_SetSlice(a, 0, 7, NULL) == 0;
 done:
+    PyErr_Clear(); /* first: releasing an object can run code */
     for (int i = 0; i < 9; i++) {
         Py_XDECREF(v[i]);
     }
     Py_XDECREF(a);
     Py_XDECREF(ref);
     Py_XDECREF(big);
-    PyErr_Clear();
     return ok;
 }
 #endif
@@ -251,9 +251,10 @@ int br_dict_fill(PyObject *o, const br_template *t, PyObject *const *v)
 static int dict_as_expected(PyObject *o, PyObject *const *k, PyObject *const *v, Py_ssize_t n)
 {
     const PyDictObject *d = (const PyDictObject *)o;
-    PyObject *e1 = PyDict_New(), *e2 = PyDict_New(), *size = NULL;
+    PyObject *e1 = NULL, *e2 = NULL, *size = NULL;
     int ok = 0;
-    if (e1 == NULL || e2 == NULL || PyDict_Type.tp_basicsize != (Py_ssize_t)sizeof(PyDictObject)) {
+    if ((e1 = PyDict_New()) == NULL || (e2 = PyDict_New()) == NULL ||
+        PyDict_Type.tp_basicsize != (Py_ssize_t)sizeof(PyDictObject)) {
         goto done;
     }
     /* All empty dicts share one key table; that tells ma_keys from the other fields. */
@@ -283,6 +284,7 @@ static int dict_as_expected(PyObject *o, PyObject *const *k, PyObject *const *v,
     }
     ok = 1;
 done:
+    PyErr_Clear(); /* first: releasing an object can run code */
     Py_XDECREF(e1);
     Py_XDECREF(e2);
     Py_XDECREF(size);
@@ -323,6 +325,7 @@ static int split_as_expected(void)
     const uint8_t *order = (const uint8_t *)&b->values[b->capacity];
     ok = order[0] == 0 && order[1] == 1 && order[2] == 2;
 done:
+    PyErr_Clear(); /* first: releasing an object can run code */
     Py_XDECREF(copy);
     Py_XDECREF(d);
     Py_XDECREF(obj);
@@ -330,7 +333,6 @@ done:
     for (int i = 0; i < N; i++) {
         Py_XDECREF(v[i]);
     }
-    PyErr_Clear();
     return ok;
 }
 #endif
@@ -341,15 +343,14 @@ static int test_dict_n(int n, int build)
 {
     int ok = 0;
     PyObject *k[BR_TMPL_MAX] = {NULL}, *v[BR_TMPL_MAX] = {NULL};
-    PyObject *ref = PyDict_New(), *d = PyDict_New(), *copy = NULL;
+    PyObject *ref = NULL, *d = NULL, *copy = NULL;
     br_template t = {NULL, 0, 0};
-    if (ref == NULL || d == NULL) {
+    if ((ref = PyDict_New()) == NULL || (d = PyDict_New()) == NULL) {
         goto done;
     }
     for (int i = 0; i < n; i++) {
-        k[i] = PyUnicode_FromFormat("probe %d", i * 7);
-        v[i] = PyLong_FromLong(100000 + i);
-        if (k[i] == NULL || v[i] == NULL || PyDict_SetItem(ref, k[i], v[i]) < 0) {
+        if ((k[i] = PyUnicode_FromFormat("probe %d", i * 7)) == NULL ||
+            (v[i] = PyLong_FromLong(100000 + i)) == NULL || PyDict_SetItem(ref, k[i], v[i]) < 0) {
             goto done;
         }
     }
@@ -404,6 +405,7 @@ static int test_dict_n(int n, int build)
     }
     ok = 1;
 done:
+    PyErr_Clear(); /* first: releasing an object can run code */
     Py_XDECREF(d);
     Py_XDECREF(copy);
     Py_XDECREF(ref);
@@ -415,7 +417,6 @@ done:
         Py_XDECREF(k[i]);
         Py_XDECREF(v[i]);
     }
-    PyErr_Clear();
     return ok;
 }
 
@@ -507,6 +508,18 @@ static PyObject *note_collecting(PyObject *self, PyObject *args)
     Py_RETURN_NONE;
 }
 
+/* Call f, with a tuple of arguments or NULL for none. Leaves no exception, so that others can be called next. */
+static int succeeds(PyObject *f, PyObject *args)
+{
+    PyObject *r = args != NULL ? PyObject_Call(f, args, NULL) : PyObject_CallNoArgs(f);
+    if (r == NULL) {
+        PyErr_Clear();
+        return 0;
+    }
+    Py_DECREF(r);
+    return 1;
+}
+
 /* Every field that br_gc_begin, br_gc_end and splice use, against what the gc module says,
  * with a change of each value made by the gc module. Reads only. */
 static int gc_as_expected(PyObject *gc)
@@ -515,16 +528,15 @@ static int gc_as_expected(PyObject *gc)
     struct _gc_runtime_state *const g = &PyInterpreterState_Get()->gc;
     int ok = 0, t0, t1, t2, c0, c1, c2;
     /* Everything needed to restore the settings is there before the first change. */
-    PyObject *set = PyObject_GetAttrString(gc, "set_threshold");
-    PyObject *enable = PyObject_GetAttrString(gc, "enable");
-    PyObject *disable = PyObject_GetAttrString(gc, "disable");
-    PyObject *on = PyObject_CallMethod(gc, "isenabled", NULL);
-    PyObject *old = PyObject_CallMethod(gc, "get_threshold", NULL);
-    PyObject *new = Py_BuildValue("iii", 50021, 50023, 50027);
-    PyObject *get = PyObject_GetAttrString(gc, "get_count"), *count = NULL;
-    PyObject *big[3] = {NULL}, *func = NULL, *callbacks = NULL, *r = NULL;
-    if (set == NULL || enable == NULL || disable == NULL || on == NULL || old == NULL ||
-        new == NULL || get == NULL || !PyArg_ParseTuple(old, "iii", &t0, &t1, &t2)) {
+    PyObject *set = NULL, *enable = NULL, *disable = NULL, *on = NULL, *old = NULL, *new = NULL, *get = NULL;
+    PyObject *count = NULL, *big[3] = {NULL}, *func = NULL, *callbacks = NULL, *r = NULL;
+    if ((set = PyObject_GetAttrString(gc, "set_threshold")) == NULL ||
+        (enable = PyObject_GetAttrString(gc, "enable")) == NULL ||
+        (disable = PyObject_GetAttrString(gc, "disable")) == NULL ||
+        (on = PyObject_CallMethod(gc, "isenabled", NULL)) == NULL ||
+        (old = PyObject_CallMethod(gc, "get_threshold", NULL)) == NULL ||
+        (new = Py_BuildValue("iii", 50021, 50023, 50027)) == NULL ||
+        (get = PyObject_GetAttrString(gc, "get_count")) == NULL || !PyArg_ParseTuple(old, "iii", &t0, &t1, &t2)) {
         goto done;
     }
 
@@ -534,25 +546,16 @@ static int gc_as_expected(PyObject *gc)
     ok = _PyGCHead_PREV(young) == m && _PyGCHead_NEXT(m) == young;
     PyObject_GC_UnTrack(marker);
 
+    /* Each call is made even if one before failed, because the last ones restore the settings. */
     ok = ok && g->generations[0].threshold == t0 && g->generations[1].threshold == t1;
-    r = PyObject_Call(set, new, NULL);
-    ok = ok && r != NULL && g->generations[0].threshold == 50021 && g->generations[1].threshold == 50023;
-    Py_XDECREF(r);
-    r = PyObject_Call(set, old, NULL);
-    ok = ok && r != NULL && g->generations[0].threshold == t0 && g->generations[1].threshold == t1;
-    Py_CLEAR(r);
+    ok = succeeds(set, new) && ok && g->generations[0].threshold == 50021 && g->generations[1].threshold == 50023;
+    ok = succeeds(set, old) && ok && g->generations[0].threshold == t0 && g->generations[1].threshold == t1;
 
     ok = ok && g->enabled == (on == Py_True);
-    r = PyObject_CallNoArgs(disable);
-    ok = ok && r != NULL && g->enabled == 0;
-    Py_XDECREF(r);
-    r = PyObject_CallNoArgs(enable);
-    ok = ok && r != NULL && g->enabled == 1;
-    Py_CLEAR(r);
+    ok = succeeds(disable, NULL) && ok && g->enabled == 0;
+    ok = succeeds(enable, NULL) && ok && g->enabled == 1;
     if (on != Py_True) {
-        r = PyObject_CallNoArgs(disable);
-        ok = ok && r != NULL && g->enabled == 0;
-        Py_CLEAR(r);
+        ok = succeeds(disable, NULL) && ok && g->enabled == 0;
     }
     if (!ok) {
         goto done;
@@ -582,7 +585,9 @@ static int gc_as_expected(PyObject *gc)
         PyList_Append(callbacks, func) < 0) {
         goto done;
     }
-    r = PyObject_CallMethod(gc, "collect", "i", 0);
+    if ((r = PyObject_CallMethod(gc, "collect", "i", 0)) == NULL) {
+        PyErr_Clear();
+    }
     for (Py_ssize_t i = PyList_Size(callbacks); i-- > 0;) {
         if (PyList_GetItem(callbacks, i) == func) {
             /* Fails only if the list cannot shrink for lack of memory. The function then
@@ -595,6 +600,7 @@ static int gc_as_expected(PyObject *gc)
     }
     ok = r != NULL && noted == 1 && g->collecting == 0;
 done:
+    PyErr_Clear(); /* first: releasing an object can run code */
     Py_XDECREF(set);
     Py_XDECREF(enable);
     Py_XDECREF(disable);
@@ -609,7 +615,6 @@ done:
     Py_XDECREF(func);
     Py_XDECREF(callbacks);
     Py_XDECREF(r);
-    PyErr_Clear();
     return ok;
 }
 
@@ -647,10 +652,10 @@ static int test_gc(void)
         }
     }
 done:
+    PyErr_Clear(); /* first: releasing an object can run code */
     Py_XDECREF(gc);
     Py_XDECREF(a);
     Py_XDECREF(objects);
-    PyErr_Clear();
     return ok;
 }
 #endif
@@ -803,8 +808,8 @@ int br_fastobj_init(PyObject **on, PyObject **off)
     br_fast_gc = f[2].why == NULL;
 #endif
 
-    PyObject *names = PyList_New(0), *reasons = PyDict_New();
-    int r = names == NULL || reasons == NULL ? -1 : 0;
+    PyObject *names = PyList_New(0), *reasons = names == NULL ? NULL : PyDict_New();
+    int r = reasons == NULL ? -1 : 0;
     for (int i = 0; r == 0 && i < N; i++) {
         PyObject *s = PyUnicode_FromString(f[i].why == NULL ? f[i].name : f[i].why);
         r = s == NULL             ? -1
@@ -814,8 +819,8 @@ int br_fastobj_init(PyObject **on, PyObject **off)
     }
     if (r == 0) {
         *on = PyList_AsTuple(names);
-        *off = PyDictProxy_New(reasons);
-        r = *on == NULL || *off == NULL ? -1 : 0;
+        *off = *on == NULL ? NULL : PyDictProxy_New(reasons);
+        r = *off == NULL ? -1 : 0;
     }
     Py_XDECREF(names);
     Py_XDECREF(reasons);

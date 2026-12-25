@@ -325,14 +325,16 @@ pub unsafe fn call_method(o: Ptr, name: Ptr, a: Ptr) -> Ptr {
 pub unsafe fn new_class(name: &core::ffi::CStr) -> Ptr {
     // SAFETY: the variable arguments are objects, then null.
     unsafe {
-        let args = [PyUnicode_InternFromString(name.as_ptr()), PyTuple_New(0), PyDict_New()];
-        let class = match args {
-            [a, b, c] if !a.is_null() && !b.is_null() && !c.is_null() => {
-                stopping(|| PyObject_CallFunctionObjArgs((&raw mut PyType_Type).cast(), a, b, c, null_mut::<Object>()))
-            }
-            _ => null_mut(),
+        // One after the other: with the exception of one that failed, the next must not be called.
+        let name = PyUnicode_InternFromString(name.as_ptr());
+        let bases = if name.is_null() { null_mut() } else { PyTuple_New(0) };
+        let dict = if bases.is_null() { null_mut() } else { PyDict_New() };
+        let class = if dict.is_null() {
+            null_mut()
+        } else {
+            stopping(|| PyObject_CallFunctionObjArgs((&raw mut PyType_Type).cast(), name, bases, dict, null_mut::<Object>()))
         };
-        args.into_iter().filter(|o| !o.is_null()).for_each(|o| Py_DecRef(o));
+        [dict, bases, name].into_iter().filter(|o| !o.is_null()).for_each(|o| Py_DecRef(o));
         class
     }
 }
