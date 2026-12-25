@@ -52,8 +52,8 @@ mark, lone surrogate escapes and empty input are errors. The exception has `msg`
 | `datetime.datetime`, `date`, `time` | RFC 3339 string; a `time` must not have a time zone |
 | `uuid.UUID` | string |
 | `enum.Enum` members | their value |
-| subclasses of `str`, `int`, `list`, `dict` | like the base type |
-| `Fragment` | its contents, unchanged and unchecked |
+| subclasses of `str`, `int`, `list`, `dict` | like the base type; as keys of dicts, subclasses of `str` need `OPT_NON_STR_KEYS` |
+| `Fragment` | its contents, unchanged and not checked as JSON; they must be `bytes` or `str`, and a `str` must not contain lone surrogates |
 | NumPy arrays and scalars, with `OPT_SERIALIZE_NUMPY` | see [NumPy](#numpy) |
 
 Everything else goes to `default`, or raises `JSONEncodeError` without one. That includes named tuples and
@@ -84,7 +84,9 @@ The UTC offset of a `datetime` is asked for in one of three ways. The first that
 
 `dumps` turns every exception of a `default` function, a property or a time zone into a `JSONEncodeError` with the original as
 its `__cause__`. That includes `KeyboardInterrupt` and `SystemExit`, so a program that is interrupted during such a call sees a
-`JSONEncodeError`. A `SystemError` would be a bug in braced: see [security.md](security.md).
+`JSONEncodeError`. The exception to that is `MemoryError`: wherever memory runs out during a call, also in a property or a time
+zone, `dumps` raises it as it is, and the process goes on. Only one that comes from a `default` function is the cause of a
+`JSONEncodeError` like any other. A `SystemError` would be a bug in braced: see [security.md](security.md).
 
 ### Options
 
@@ -188,24 +190,25 @@ Code should not depend on how another library handles these cases. braced does t
 - If a dict changes its size while it is serialized, `dumps` raises `RuntimeError`. If a list gets shorter, the
   output ends there; elements added to it during the call are not written.
 - An exception in `utcoffset()`, in a property or in an enum's `value` becomes a `JSONEncodeError` with the
-  original exception as its cause.
+  original exception as its cause. `MemoryError` is raised as it is, except when it comes from `default`.
 
 ## Platforms
 
-braced is a proof of concept. This is what it is built for and tested on.
+braced is an early version. This is what it is built for and tested on.
 
 | | Works | Does not work |
 |---|---|---|
 | Python | CPython 3.10 to 3.15 with the GIL | free-threaded builds (rejected at build time), PyPy, GraalPy |
 | Interpreters | the main interpreter, also after the host has ended and restarted Python | subinterpreters: the import raises `ImportError` |
-| Wheels | Linux (glibc 2.28 and musl 1.2), macOS and Windows, each for x86-64 and 64-bit Arm | |
+| Wheels | Linux (glibc 2.17 and musl 1.2), macOS and Windows, each for x86-64 and 64-bit Arm | |
 | Word size | 64-bit | 32-bit |
 
 Free-threaded builds and subinterpreters are excluded because caches and exception classes are shared by the
 whole process and protected by the GIL.
 
-CPython patch releases that braced does not list as tested work, with a slower `loads`; see
-[fast objects](architecture.md#fast-objects).
+CPython patch releases that braced does not list as tested work, more slowly: unless both the release that braced was
+built with and the one it runs on are listed, `loads` builds lists and dicts, and `dumps` reads the entries of dicts, through
+CPython's public functions. See [fast objects](architecture.md#fast-objects) and [building.md](building.md#cpython-releases).
 
 ## How compatibility is checked
 
@@ -226,17 +229,14 @@ wheel.
 The script leaves out three tests that compare a name with the string `orjson`: `test_dumps_module_str` and
 `test_loads_module_str` in `test_api.py`, and `test_fragment_repr` in `test_fragment.py`.
 
-**22 tests are skipped** by conditions in the suite itself (14 on Python 3.15), when all packages of the dependency group
-`test` are installed (NumPy has none for Python 3.10 on Windows for Arm):
+**12 tests are skipped** by conditions in the suite itself (4 on Python 3.15), when all packages of the dependency group
+`test` are installed (NumPy and pandas have none for Python 3.10 on Windows for Arm):
 
 | Reason | Tests |
 |---|---|
 | `frozendict` needs Python 3.15 | 8 |
-| pendulum is not installed | 7 |
 | the suite turns the test off (`test_numpy.py`) | 1 |
-| pandas is not installed | 2 |
 | only for a library without `memoryview` or `bytearray` support | 2 |
-| Faker is not installed | 1 |
 | needs `ORJSON_RUNNER_MEMORY_GIB` to be set | 1 |
 
 ### braced's own tests

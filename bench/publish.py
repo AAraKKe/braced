@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Put the results of a CI run into README.md, docs/benchmarks.md and assets/charts/.
 
-    gh workflow run ci.yml        # started by hand: several jobs for each machine
+    gh workflow run packages.yml        # or take the run of this week: several jobs for each machine
     gh run download RUN -D build/results
     python bench/publish.py build/results
 
@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parent.parent
 PYTHON = "cp315"        # the one in the README
 OLDEST = {"windows-arm64": "cp311"}      # elsewhere cp310; as in tools/ci/matrix.py
 DOCUMENTS = 18
-NUMPY = 24              # the cases of numpy_cases.py
+NUMPY = 26              # the cases of numpy_cases.py
 JOBS = 3                # for each machine, or the error bars do not show how much runs differ
 MACHINES = {"macos-arm64": "macOS, Apple Silicon", "manylinux-aarch64": "Linux, Arm",
             "manylinux-x86_64": "Linux, x86-64", "macos-x86_64": "macOS, Intel",
@@ -78,7 +78,7 @@ def check(machines, sizes):
         if m.failures or m.problems:
             sys.exit(f"{m.name}: {m.failures or m.problems}")
         if len(m.runs) < JOBS:
-            sys.exit(f"{m.name}: {len(m.runs)} jobs, not {JOBS}. Start ci.yml by hand: see the top of this file")
+            sys.exit(f"{m.name}: {len(m.runs)} jobs, not {JOBS}. Start packages.yml with more: see the top of this file")
         for op in OPS:
             measured = {doc for o, doc in documents(m.ratios) if o == op}
             expected = NUMPY if op == "numpy" else DOCUMENTS

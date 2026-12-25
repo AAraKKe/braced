@@ -8,7 +8,7 @@ use core::ffi::{CStr, c_char, c_int, c_ulong, c_void};
 use core::mem::{MaybeUninit, offset_of};
 use core::ptr::{null, null_mut};
 use std::alloc::{Layout, alloc, dealloc};
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, RefCell, UnsafeCell};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -44,7 +44,6 @@ types! {
     PyFloat_Type(c"float", 0, &raw mut TypeType);
     PyList_Type(c"list", FLAG_LIST, &raw mut TypeType);
     PyTuple_Type(c"tuple", 0, &raw mut TypeType);
-    PyDict_Type(c"dict", FLAG_DICT, &raw mut TypeType);
     PyBytes_Type(c"bytes", 0, &raw mut TypeType);
     NoneType(c"NoneType", 0, &raw mut TypeType);
     ExceptionType(c"Exception", 0, &raw mut TypeType);
@@ -67,6 +66,7 @@ types! {
     ListSub(c"L", FLAG_LIST, &raw mut TypeType);
     DictSub(c"M", FLAG_DICT, &raw mut TypeType);
 }
+pub static mut PyDict_Type: Type = sized(c"dict", size_of::<DictObject>(), FLAG_DICT, &raw mut TypeType);
 /// `dataclasses.Field`
 pub static mut FieldType: Type = Type { version: u32::MAX, ..ty(c"Field", FLAG_VERSION, &raw mut TypeType) };
 static mut FieldMemberDef: MemberDef = MemberDef {
@@ -117,7 +117,9 @@ pub static mut Utc: Object = Object { refcnt: IMMORTAL, ty: &raw mut NoneType };
 pub static mut PyExc_RuntimeError: Ptr = null_mut();
 pub static mut PyExc_RecursionError: Ptr = null_mut();
 pub static mut PyExc_SystemError: Ptr = null_mut();
+pub static mut PyExc_TypeError: Ptr = null_mut();
 pub static mut PyExc_ImportError: Ptr = null_mut();
+pub static mut PyExc_MemoryError: Ptr = null_mut();
 
 thread_local! {
     static ERROR: Cell<Ptr> = const { Cell::new(null_mut()) };
@@ -125,6 +127,8 @@ thread_local! {
     pub static ON_CACHE: RefCell<Option<Rc<dyn Fn() -> bool>>> = const { RefCell::new(None) };
     /// `_braced.fast_objects`
     pub static FAST: RefCell<Vec<&'static str>> = RefCell::new(vec!["list", "dict", "gc"]);
+    /// `_braced.layouts_allowed`
+    pub static LAYOUTS_ALLOWED: Cell<bool> = const { Cell::new(true) };
     /// Called when a data type has its attribute `str` read.
     pub static ON_DTYPE: RefCell<Option<Rc<dyn Fn()>>> = const { RefCell::new(None) };
     static ALIVE: RefCell<isize> = const { RefCell::new(0) };
@@ -188,12 +192,24 @@ struct FullDict {
     /// What `PyDict_Next` sees, with nulls where an entry was deleted. The key table has the same.
     entries: Vec<(Ptr, Ptr)>,
 }
+/// The tables of 3.10 and the functions with which `object/dict310.rs` tests them.
+#[cfg(not(py311))]
+#[path = "fake_dict310.rs"]
+mod dict310;
+#[cfg(not(py311))]
+pub use dict310::*;
 /// Number of bytes of the hash table, which nobody reads. In CPython it depends on the number of entries, too.
+#[cfg(py311)]
 fn index_bytes(entries: usize) -> usize {
     8 << (entries % 3)
 }
+#[cfg(py311)]
 fn table_layout(entries: usize) -> Layout {
     Layout::from_size_align(size_of::<DictKeys>() + index_bytes(entries) + 16 * entries, 8).unwrap()
+}
+#[cfg(py311)]
+unsafe fn free_table(keys: *const DictKeys) {
+    unsafe { dealloc(keys.cast_mut().cast(), table_layout((*keys).entries as usize)) }
 }
 /// While this is set, all dicts that can share their keys do.
 pub static SHARE_KEYS: AtomicBool = AtomicBool::new(false);
@@ -217,6 +233,10 @@ fn values_layout(capacity: usize) -> Layout {
     Layout::from_size_align(size_of::<DictValues>() + 9 * capacity - 8, 8).unwrap()
 }
 unsafe fn separate_values(entries: &[(Ptr, Ptr)]) -> *const DictValues {
+    #[cfg(not(py311))]
+    if entries.is_empty() {
+        return empty_values();
+    }
     if !is_split(entries) {
         return null();
     }
@@ -239,6 +259,10 @@ unsafe fn separate_values(entries: &[(Ptr, Ptr)]) -> *const DictValues {
 }
 unsafe fn free_values(v: *const DictValues) {
     unsafe {
+        #[cfg(not(py311))]
+        if v == empty_values() {
+            return;
+        }
         if !v.is_null() {
             dealloc(v.cast_mut().cast(), values_layout((*v).capacity as usize));
         }
@@ -246,6 +270,7 @@ unsafe fn free_values(v: *const DictValues) {
 }
 /// A table for `entries`, as long as it says and not a byte longer. In dicts of two entries and more, one has
 /// been deleted.
+#[cfg(py311)]
 unsafe fn dict_table(entries: &[(Ptr, Ptr)]) -> (*const DictKeys, Vec<(Ptr, Ptr)>) {
     let mut all = entries.to_vec();
     if is_split(entries) {
@@ -609,7 +634,7 @@ pub unsafe fn dict_set(o: Ptr, entries: &[(Ptr, Ptr)]) {
         let old = core::mem::replace(&mut (*d).entries, all);
         (*d).head.used = entries.len() as isize;
         free_values(core::mem::replace(&mut (*d).head.values, separate_values(entries)));
-        dealloc(old_keys.cast_mut().cast(), table_layout(old.len()));
+        free_table(old_keys);
         for (k, v) in old.into_iter().filter(|e| !e.0.is_null()) {
             Py_DecRef(k);
             Py_DecRef(v);
@@ -717,7 +742,7 @@ pub unsafe fn Py_DecRef(o: Ptr) {
             head + 8 * n
         } else if flags == FLAG_DICT {
             dict_set(o, &[]);
-            dealloc((*o.cast::<DictObject>()).keys.cast_mut().cast(), table_layout(0));
+            free_table((*o.cast::<DictObject>()).keys);
             core::ptr::drop_in_place(&raw mut (*o.cast::<FullDict>()).entries);
             size_of::<FullDict>()
         } else if t == &raw mut PyBytes_Type {
@@ -852,7 +877,7 @@ unsafe fn optional_attr(o: Ptr, name: Ptr, v: *mut Ptr) -> c_int {
         !(*v).is_null() as c_int
     }
 }
-pub unsafe fn PyObject_HasAttr(o: Ptr, name: Ptr) -> c_int {
+pub unsafe fn has_attr(o: Ptr, name: Ptr) -> c_int {
     unsafe { attr(o, &text(name)).is_some() as c_int }
 }
 pub unsafe fn call_method(o: Ptr, name: Ptr, a: Ptr) -> Ptr {
@@ -861,6 +886,10 @@ pub unsafe fn call_method(o: Ptr, name: Ptr, a: Ptr) -> Ptr {
             (true, "dtype") => return own((*o.cast::<ArrayObject>()).descr.cast()),
             (true, "__array_struct__") => return array_struct(o),
             _ => {}
+        }
+        #[cfg(not(py311))]
+        if (*o).ty == &raw mut PyDict_Type {
+            return dict_method(o, &text(name));
         }
         if (*o).ty == &raw mut DtypeType && text(name) == "str" {
             let r = str(&(*o.cast::<FullDescr>()).text);
@@ -904,6 +933,7 @@ pub unsafe fn PyImport_ImportModule(name: *const c_char) -> Ptr {
                     ("JSONEncodeError", encode_error),
                     ("Fragment", object(&raw mut FragmentType)),
                     ("fast_objects", Rc::new(|_| tuple(&FAST.with_borrow(|f| f.iter().map(|s| str(s)).collect::<Vec<_>>())))),
+                    ("layouts_allowed", Rc::new(|_| if LAYOUTS_ALLOWED.get() { &raw mut _Py_TrueStruct } else { &raw mut _Py_FalseStruct })),
                     ("__dict__", Rc::new(|_| dict(&[(str("a"), str("b")), (str("c"), int(1))]))),
                     ("__spec__", Rc::new(|_| instance(&raw mut OtherType, &[("__dict__", Rc::new(|_| attributes()))]))),
                 ],
@@ -917,14 +947,14 @@ pub unsafe fn PyImport_ImportModule(name: *const c_char) -> Ptr {
 pub unsafe fn PyImport_GetModule(name: Ptr) -> Ptr {
     unsafe {
         match &*text(name) {
-            "_datetime" => other(),
+            "_datetime" => instance(&raw mut OtherType, &[("datetime_CAPI", method(|_| datetime_capi()))]),
             "uuid" => instance(&raw mut OtherType, &[("UUID", object(&raw mut UuidType))]),
             "enum" => instance(&raw mut OtherType, &[("EnumMeta", object(&raw mut EnumMeta))]),
             _ => null_mut(),
         }
     }
 }
-pub unsafe fn PyCapsule_Import(_: *const c_char, _: c_int) -> *mut c_void {
+unsafe fn datetime_capi() -> Ptr {
     struct Api(#[allow(dead_code)] DateTimeApi);
     // SAFETY: never written.
     unsafe impl Sync for Api {}
@@ -936,15 +966,104 @@ pub unsafe fn PyCapsule_Import(_: *const c_char, _: c_int) -> *mut c_void {
         tzinfo: null_mut(),
         utc: &raw mut Utc,
     });
-    (&raw const API).cast_mut().cast()
+    unsafe { instance(&raw mut OtherType, &[("pointer", method(|_| (&raw const API).cast_mut().cast()))]) }
 }
 
+thread_local! {
+    // at depth 0 with the limit 1000
+    static THREAD: UnsafeCell<ThreadState> =
+        const { UnsafeCell::new(ThreadState { before: [null(); 4], recursion: if cfg!(py311) { 1000 } else { 0 } }) };
+    /// `sys.getrecursionlimit()`
+    pub static RECURSION_LIMIT: Cell<c_int> = const { Cell::new(1000) };
+    /// Called when `Py_EnterRecursiveCall` fails, as if making the exception had started the garbage collector.
+    pub static ON_RECURSION_ERROR: RefCell<Option<Rc<dyn Fn()>>> = const { RefCell::new(None) };
+    /// Called at the start of every `Py_EnterRecursiveCall`, with the depth before it.
+    pub static ON_RECURSION_CALL: RefCell<Option<Rc<dyn Fn(c_int)>>> = const { RefCell::new(None) };
+}
+/// Sets the depth of Python code in the thread, from which `Py_EnterRecursiveCall` counts.
+pub fn set_recursion_depth(depth: c_int) {
+    // As CPython: 3.10 counts the depth, 3.11 what is left of the limit.
+    let v = if cfg!(py311) { RECURSION_LIMIT.get() - depth } else { depth };
+    THREAD.with(|t| unsafe { (*t.get()).recursion = v });
+}
+/// `sys.setrecursionlimit`, which keeps the depth.
+pub fn set_recursion_limit(limit: c_int) {
+    let depth = recursion_depth();
+    RECURSION_LIMIT.set(limit);
+    set_recursion_depth(depth);
+}
+pub fn recursion_depth() -> c_int {
+    let v = THREAD.with(|t| unsafe { (*t.get()).recursion });
+    if cfg!(py311) { RECURSION_LIMIT.get() - v } else { v }
+}
+#[cfg(not(py312))]
+pub unsafe fn PyThreadState_Get() -> *mut ThreadState {
+    THREAD.with(UnsafeCell::get)
+}
+#[cfg(not(py312))]
+pub unsafe fn Py_GetRecursionLimit() -> c_int {
+    RECURSION_LIMIT.get()
+}
+/// As in CPython 3.10 and 3.11; since 3.12 nothing happens here that could run Python code.
 pub unsafe fn Py_EnterRecursiveCall(_: *const c_char) -> c_int {
+    if let Some(f) = ON_RECURSION_CALL.with_borrow(Option::clone) {
+        f(recursion_depth())
+    }
+    let depth = recursion_depth() + 1;
+    if depth > RECURSION_LIMIT.get() && cfg!(not(py312)) {
+        if let Some(f) = ON_RECURSION_ERROR.with_borrow(Option::clone) {
+            f()
+        }
+        raise("maximum recursion depth exceeded in braced.dumps");
+        return -1;
+    }
+    set_recursion_depth(depth);
     0
 }
-pub unsafe fn Py_LeaveRecursiveCall() {}
+pub unsafe fn Py_LeaveRecursiveCall() {
+    set_recursion_depth(recursion_depth() - 1);
+}
+
+thread_local! {
+    /// How many more objects `PyBytes_FromStringAndSize` can make without contents, if limited, and whether it can
+    /// make others after the next failure.
+    pub static BYTES_LEFT: Cell<Option<(usize, bool)>> = const { Cell::new(None) };
+    /// Called when an allocation fails and the garbage collector is on, as if making the exception had started it.
+    pub static ON_NO_MEMORY: RefCell<Option<Rc<dyn Fn()>>> = const { RefCell::new(None) };
+    /// `gc.isenabled()`
+    pub static COLLECTOR: Cell<bool> = const { Cell::new(true) };
+}
+#[cfg(not(py312))]
+pub unsafe fn PyGC_Disable() -> c_int {
+    assert!(ERROR.get().is_null(), "an exception is set, which `attempt` would clear");
+    COLLECTOR.replace(false) as c_int
+}
+#[cfg(not(py312))]
+pub unsafe fn PyGC_Enable() -> c_int {
+    COLLECTOR.replace(true) as c_int
+}
+/// As in CPython 3.10 and 3.11; since 3.12 making an exception runs no Python code.
+fn no_memory() {
+    if cfg!(not(py312)) && COLLECTOR.get() {
+        if let Some(f) = ON_NO_MEMORY.with_borrow(Option::clone) {
+            f()
+        }
+    }
+    raise("MemoryError");
+}
 
 pub unsafe fn PyBytes_FromStringAndSize(p: *const c_char, n: isize) -> Ptr {
+    if p.is_null() {
+        match BYTES_LEFT.get() {
+            Some((0, once)) => {
+                BYTES_LEFT.set(if once { None } else { Some((0, false)) });
+                no_memory();
+                return null_mut();
+            }
+            Some((n, once)) => BYTES_LEFT.set(Some((n - 1, once))),
+            None => {}
+        }
+    }
     unsafe {
         let o = new(offset_of!(BytesObject, data) + n as usize + 1, &raw mut PyBytes_Type);
         (&raw mut (*o.cast::<Var>()).size).write(n);
@@ -958,6 +1077,11 @@ pub unsafe fn _PyBytes_Resize(o: *mut Ptr, n: isize) -> c_int {
     unsafe {
         assert_eq!((**o).refcnt, 1);
         let new = PyBytes_FromStringAndSize(null(), n);
+        if new.is_null() {
+            Py_DecRef(*o);
+            *o = new;
+            return -1;
+        }
         let keep = n.min((*(*o).cast::<Var>()).size) as usize;
         PyBytes_AsString(new).cast::<core::mem::MaybeUninit<u8>>().copy_from(PyBytes_AsString(*o).cast(), keep);
         Py_DecRef(*o);
@@ -979,7 +1103,13 @@ pub unsafe fn PyUnicode_InternFromString(p: *const c_char) -> Ptr {
 }
 #[cfg(not(py312))]
 pub unsafe fn PyUnicode_GetLength(o: Ptr) -> isize {
-    unsafe { (*o.cast::<Ascii>()).length }
+    unsafe {
+        if (*o.cast::<Ascii>()).state & STATE_READY == 0 {
+            no_memory(); // for the characters of a string made by the old API
+            return -1;
+        }
+        (*o.cast::<Ascii>()).length
+    }
 }
 pub unsafe fn PyLong_FromLongLong(v: i64) -> Ptr {
     unsafe { int(v as i128) }
@@ -987,6 +1117,13 @@ pub unsafe fn PyLong_FromLongLong(v: i64) -> Ptr {
 
 pub unsafe fn PyErr_NoMemory() -> Ptr {
     raise("MemoryError")
+}
+pub unsafe fn PyErr_Occurred() -> Ptr {
+    ERROR.get()
+}
+/// Asked about `MemoryError` only.
+pub unsafe fn PyErr_ExceptionMatches(_: Ptr) -> c_int {
+    unsafe { ((*ERROR.get().cast::<Exception>()).text == "MemoryError") as c_int }
 }
 pub unsafe fn PyErr_Clear() {
     let e = ERROR.take();
@@ -1021,6 +1158,10 @@ pub enum Interpreter {}
 pub unsafe fn PyInterpreterState_Get() -> *mut Interpreter {
     if SUBINTERPRETER.get() { core::ptr::dangling_mut::<u8>().cast() } else { null_mut() }
 }
+static FINALIZING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub unsafe fn Py_IsFinalizing() -> c_int {
+    FINALIZING.load(std::sync::atomic::Ordering::Acquire) as c_int
+}
 pub unsafe fn PyInterpreterState_Main() -> *mut Interpreter {
     null_mut()
 }
@@ -1042,8 +1183,34 @@ pub unsafe fn PyDict_SetItemString(_: Ptr, _: *const c_char, v: Ptr) -> c_int {
     assert!(old.is_null(), "registered twice");
     0
 }
+static AT_EXIT: std::sync::Mutex<Option<extern "C" fn()>> = std::sync::Mutex::new(None);
+pub unsafe fn Py_AtExit(f: Option<extern "C" fn()>) -> c_int {
+    assert!(AT_EXIT.lock().unwrap().is_none(), "registered twice");
+    *AT_EXIT.lock().unwrap() = f;
+    0
+}
+/// The part in which finalizers can still call `dumps`.
+pub unsafe fn clear_interpreter_dict() {
+    FINALIZING.store(true, std::sync::atomic::Ordering::Release);
+    unsafe { free_exit_capsule() }
+    FINALIZING.store(false, std::sync::atomic::Ordering::Release);
+}
 pub unsafe fn end_interpreter() {
-    unsafe { Py_DecRef(INTERPRETER_DICT.swap(null_mut(), std::sync::atomic::Ordering::AcqRel)) }
+    unsafe { clear_interpreter_dict() }
+    let f = AT_EXIT.lock().unwrap().take();
+    f.unwrap()();
+}
+/// What Python code can do that has found the dict, also `at_the_end` of the interpreter.
+pub unsafe fn take_out_exit_capsule(at_the_end: bool) {
+    FINALIZING.store(at_the_end, std::sync::atomic::Ordering::Release);
+    unsafe { free_exit_capsule() }
+    FINALIZING.store(false, std::sync::atomic::Ordering::Release);
+}
+unsafe fn free_exit_capsule() {
+    let capsule = INTERPRETER_DICT.swap(null_mut(), std::sync::atomic::Ordering::AcqRel);
+    if !capsule.is_null() {
+        unsafe { Py_DecRef(capsule) }
+    }
 }
 unsafe fn own(o: Ptr) -> Ptr {
     unsafe { Py_IncRef(o) };

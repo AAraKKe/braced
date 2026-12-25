@@ -1,5 +1,5 @@
-//! Safe, typed access to Python objects. All reads of object memory are in this file and in
-//! `object/numpy.rs`.
+//! Safe, typed access to Python objects. All reads of object memory are in this file, in
+//! `object/numpy.rs` and in `object/dict310.rs`.
 //!
 //! [`Gil`] is the proof that foreign code can only run when we say so. A [`Ref<'q, K>`](Ref)
 //! exists only within a shared borrow of it; whatever can run Python code takes it by `&mut`.
@@ -23,6 +23,8 @@
 //!
 //! From R1: list items, dict entries and string buffers reached from a `Ref<'q, _>` stay put and
 //! alive for `'q`, because only Python code could change or free them.
+#[cfg(all(dict_entries, not(py311)))]
+mod dict310;
 pub mod numpy;
 
 use crate::host::PyHost;
@@ -30,6 +32,7 @@ use crate::layout::*;
 use crate::sys::*;
 use core::cell::{Cell, UnsafeCell};
 use core::ffi::{CStr, c_ulong};
+use core::fmt;
 use core::marker::PhantomData;
 use core::mem::ManuallyDrop;
 use core::num::NonZeroU32;
@@ -169,6 +172,11 @@ impl<'q, K> Ref<'q, K> {
     #[inline(always)]
     fn cast<T>(self) -> *const T {
         self.0.as_ptr().cast_const().cast()
+    }
+    /// For tests that change the object.
+    #[cfg(all(test, not(py311)))]
+    pub fn address(self) -> Ptr {
+        self.0.as_ptr()
     }
     /// Not `unsafe`, but private: the caller has checked the type.
     #[inline(always)]
@@ -412,12 +420,24 @@ impl<'q> Ref<'q, Any> {
         }
     }
 
-    #[cold]
-    pub fn type_name(self) -> String {
+    pub fn type_name(self) -> TypeName<'q> {
         // SAFETY: R1, R3; `tp_name` is a NUL-terminated string that lives as long as the type,
         // which the object keeps alive.
-        let name = unsafe { CStr::from_ptr((*self.ty()).name) };
-        name.to_string_lossy().into_owned()
+        TypeName(unsafe { CStr::from_ptr((*self.ty()).name) })
+    }
+}
+
+/// The name of a type, to be written into a message.
+pub struct TypeName<'q>(&'q CStr);
+impl fmt::Display for TypeName<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        for part in self.0.to_bytes().utf8_chunks() {
+            f.write_str(part.valid())?;
+            if !part.invalid().is_empty() {
+                f.write_str("\u{fffd}")?;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -507,23 +527,32 @@ impl<'q> Ref<'q, host::Str> {
         }
     }
 
-    /// Any string, by its storage kind.
+    /// For a string made by the old wchar_t API and not looked at since. Out of line, because `text` is
+    /// a part of the loops.
+    #[cfg(not(py312))]
+    #[cold]
+    #[inline(never)]
+    fn make_ready(self) -> Option<()> {
+        // SAFETY: R1. This only fills in the fields that `text` reads, or raises an exception of a
+        // built-in type. No other is set while something is written.
+        unsafe { attempt(|| (PyUnicode_GetLength(self.0.as_ptr()) >= 0).then_some(()))? }
+        assert!(self.header().0 & STATE_READY != 0);
+        Some(())
+    }
+
+    /// Any string, by its storage kind. `None`: out of memory.
     #[inline(always)]
-    pub fn text(self) -> Text<'q> {
+    pub fn text(self) -> Option<Text<'q>> {
         #[cfg(not(py312))]
         if self.header().0 & STATE_READY == 0 {
-            // A string made by the old wchar_t API and not looked at since.
-            // SAFETY: R1. This only fills in the fields that are read below; it runs no Python
-            // code. It can fail for lack of memory, see the assertion.
-            unsafe { PyUnicode_GetLength(self.0.as_ptr()) };
-            assert!(self.header().0 & STATE_READY != 0, "out of memory");
+            self.make_ready()?;
         }
         let p = self.cast::<Unicode>();
         let (state, len) = self.header();
         let compact = state & STATE_COMPACT != 0;
         if compact && state & STATE_ASCII != 0 {
             // SAFETY: R1, R3: a compact ASCII string has `length` immutable bytes after the header.
-            return Text::Utf8(unsafe { slice::from_raw_parts(self.cast::<AsciiHeader>().add(1).cast(), len) });
+            return Some(Text::Utf8(unsafe { slice::from_raw_parts(self.cast::<AsciiHeader>().add(1).cast(), len) }));
         }
         // SAFETY: R1, R3: `utf8`, when set, points to `utf8_length` bytes that the string owns;
         // once set it is never replaced or freed before the string. The characters, `length` units
@@ -531,17 +560,17 @@ impl<'q> Ref<'q, host::Str> {
         // string is compact, otherwise at `data`.
         unsafe {
             if !(*p).utf8.is_null() {
-                return Text::Utf8(slice::from_raw_parts((*p).utf8, (*p).utf8_length as usize));
+                return Some(Text::Utf8(slice::from_raw_parts((*p).utf8, (*p).utf8_length as usize)));
             }
             let data = if compact { p.add(1).cast() } else { (*self.cast::<Legacy>()).data };
             assert!(!data.is_null());
-            match state >> STATE_KIND_SHIFT & STATE_KIND_MASK {
+            Some(match state >> STATE_KIND_SHIFT & STATE_KIND_MASK {
                 1 if state & STATE_ASCII != 0 => Text::Utf8(slice::from_raw_parts(data, len)),
                 1 => Text::Ucs1(slice::from_raw_parts(data, len)),
                 2 => Text::Ucs2(slice::from_raw_parts(data.cast(), len)),
                 4 => Text::Ucs4(slice::from_raw_parts(data.cast(), len)),
                 _ => unreachable!(),
-            }
+            })
         }
     }
 }
@@ -617,7 +646,17 @@ impl<'q> Ref<'q, host::Dict> {
         unsafe { (*self.cast::<DictObject>()).used as usize }
     }
     /// The entries as they are stored, so `None` where one was deleted. The positions are those of
-    /// [`Self::next`]. Only for the usual kind of dict: with keys of its own that are exactly `str`.
+    /// [`Self::next`]. Only for dicts with a table of their own.
+    #[cfg(not(py311))]
+    #[inline(always)]
+    pub fn entries(self, layout: &DictLayout) -> Option<host::Entries<'q, PyHost>> {
+        #[cfg(dict_entries)]
+        return dict310::entries(self, &layout.lookups);
+        #[cfg(not(dict_entries))]
+        match layout.never {}
+    }
+    /// The same since 3.11, only for the usual kind of dict: with keys of its own that are exactly `str`.
+    #[cfg(py311)]
     #[inline(always)]
     pub fn entries(self, _: &DictLayout) -> Option<host::Entries<'q, PyHost>> {
         let d = self.cast::<DictObject>();
@@ -634,6 +673,12 @@ impl<'q> Ref<'q, host::Dict> {
         }
     }
     /// The same for a dict that shares its keys with others and has only the values for itself.
+    #[cfg(not(py311))]
+    #[inline(always)]
+    pub fn shared(self, _: &DictLayout) -> Option<host::Shared<'q, PyHost>> {
+        None
+    }
+    #[cfg(py311)]
     #[inline(always)]
     pub fn shared(self, layout: &DictLayout) -> Option<host::Shared<'q, PyHost>> {
         if !SHARED_ENTRIES || !layout.shared {
@@ -661,6 +706,7 @@ impl<'q> Ref<'q, host::Dict> {
     }
     /// # Safety
     /// `keys` is the table of a dict that stays as it is for `'q`, with keys that are exactly `str`.
+    #[cfg(py311)]
     #[inline(always)]
     unsafe fn table(keys: *const DictKeys) -> host::Entries<'q, PyHost> {
         // SAFETY: see `entries`.
@@ -683,13 +729,38 @@ impl<'q> Ref<'q, host::Dict> {
     }
 }
 
+/// The same on 3.10, see `dict310`.
+#[cfg(not(py311))]
+pub struct DictLayout {
+    #[cfg(dict_entries)]
+    lookups: dict310::Lookups,
+    #[cfg(not(dict_entries))]
+    never: core::convert::Infallible,
+}
+
+#[cfg(not(py311))]
+impl DictLayout {
+    /// For a release on which this is tested. `None`: there was no memory, and the exception is set.
+    pub fn check(_gil: &mut Gil) -> Option<Option<Self>> {
+        #[cfg(dict_entries)]
+        return dict310::check(_gil).map(|found| found.map(|lookups| DictLayout { lookups }));
+        #[cfg(not(dict_entries))]
+        Some(None)
+    }
+    pub fn reads_shared(&self) -> bool {
+        false
+    }
+}
+
 /// Proof that key tables have the layout [`DictKeys`] in the CPython that this runs on. Unlike those of the
 /// other structs, it is private to CPython, so it has to be known for the release and not only for the headers.
+#[cfg(py311)]
 pub struct DictLayout {
     /// That of [`DictValues`], too.
     shared: bool,
 }
 
+#[cfg(py311)]
 impl DictLayout {
     /// `fast` is `_braced.fast_objects`: `_braced` builds dicts with the same layout, so it knows on which releases
     /// that was tested, what the environment says, and whether its test at import has passed. Then "dict" is in
@@ -708,8 +779,8 @@ impl DictLayout {
         let dict = dict.as_dict()?;
         let mut pos = DictPos::default();
         let mut found = 0;
-        for (i, &entry) in dict.entries(&layout)?.iter().enumerate() {
-            let [Some(k), Some(v)] = entry else { continue };
+        for (i, entry) in dict.entries(&layout)?.iter().enumerate() {
+            let [Some(k), Some(v)] = entry.item else { continue };
             let (k2, v2) = dict.next(&mut pos)?;
             if k.0 != k2.0 || v.0 != v2.0 || pos.0 != i as isize + 1 {
                 return None;
@@ -731,7 +802,8 @@ impl DictLayout {
         let Some(host::Shared { keys, values, order }) = dict.shared(self) else { return false };
         let mut pos = DictPos::default();
         let same = order.iter().enumerate().all(|(n, &i)| {
-            let (Some(&[Some(k), _]), Some(&Some(v))) = (keys.get(i as usize), values.get(i as usize)) else { return false };
+            let (Some(entry), Some(&Some(v))) = (keys.get(i as usize), values.get(i as usize)) else { return false };
+            let Some(k) = entry.item[0] else { return false };
             dict.next(&mut pos).is_some_and(|(k2, v2)| k.0 == k2.0 && v.0 == v2.0 && pos.0 == n as isize + 1)
         });
         same && !order.is_empty() && order.len() == dict.len() && dict.next(&mut pos).is_none()
@@ -863,6 +935,10 @@ impl<'a> Args<'a> {
     pub fn positional(&self) -> usize {
         self.positional
     }
+    /// Arguments, positional and by keyword.
+    pub fn len(&self) -> usize {
+        self.values.len()
+    }
     #[inline(always)]
     pub fn get<'q>(&'q self, _gil: &'q Gil, i: usize) -> Option<Ref<'q, Any>> {
         // SAFETY: R1: nothing has happened to the arguments yet that could free them. The caller
@@ -889,10 +965,11 @@ impl<'a> Args<'a> {
 impl Gil {
     /// # Safety
     /// The thread is attached, and until it returns to Python no Python code runs except through
-    /// the result. `owed` outlives the result; it may be shared with other `Gil`s of this thread.
+    /// the result. `owed` outlives the result; it may be shared with other `Gil`s, of other threads, too.
     #[inline(always)]
     pub unsafe fn assume(owed: &Owed) -> Self {
-        // Sharing is fine because whatever leads to another `Gil` empties the list first.
+        // Sharing is fine because whatever leads to another `Gil`, or lets another thread run, empties
+        // the list first.
         Gil { owed: NonNull::from(owed), owing: Cell::new(0) }
     }
 
@@ -989,42 +1066,45 @@ impl Gil {
     }
 
     /// Where the instances of `ty` have the attribute `name`. `None` if it is anything but a name in `__slots__` of
-    /// `ty` itself. Never leaves an exception.
-    pub fn member(&mut self, ty: Owned<Any>, name: &Owned<Any>) -> Option<Member> {
-        let descr = self.get_attr(&ty, name);
-        if descr.is_none() {
-            self.clear_error();
-        }
-        let found = descr.as_ref().and_then(|d| ty.borrow(self).member(d.borrow(self)));
-        if let Some(d) = descr {
-            self.discard(d);
-        }
-        match found {
+    /// `ty` itself.
+    pub fn member(&mut self, ty: Owned<Any>, name: &Owned<Any>) -> Result<Option<Member>, NoMemory> {
+        let Some(descr) = self.get_attr(&ty, name) else {
+            let failed = self.forgive();
+            self.discard(ty);
+            return failed.map(|()| None);
+        };
+        let found = ty.borrow(self).member(descr.borrow(self));
+        self.discard(descr);
+        Ok(match found {
             Some((version, offset)) => Some(Member { ty, version, offset }),
             None => {
                 self.discard(ty);
                 None
             }
-        }
+        })
     }
 
-    /// Never leaves an exception.
-    pub fn has_attr(&mut self, o: &Owned<Any>, name: &Owned<Any>) -> bool {
+    /// An exception other than `MemoryError` means no.
+    pub fn has_attr(&mut self, o: &Owned<Any>, name: &Owned<Any>) -> Result<bool, NoMemory> {
         let at = self.settle();
         // SAFETY: as above.
-        unsafe { PyObject_HasAttr(o.ptr(&at), name.ptr(&at)) == 1 }
+        let r = unsafe { has_attr(o.ptr(&at), name.ptr(&at)) };
+        if r < 0 {
+            self.forgive()?;
+        }
+        Ok(r == 1)
     }
 
-    /// Whether the dict has this key. Never leaves an exception.
-    pub fn contains(&mut self, dict: &Owned<host::Dict>, key: &Owned<Any>) -> bool {
+    /// Whether the dict has this key. An exception other than `MemoryError` means no.
+    pub fn contains(&mut self, dict: &Owned<host::Dict>, key: &Owned<Any>) -> Result<bool, NoMemory> {
         let at = self.settle();
         // SAFETY: as above. This may call `__eq__` of keys in the dict, which is why the dict has
         // to be owned.
         let r = unsafe { PyDict_Contains(dict.ptr(&at), key.ptr(&at)) };
         if r < 0 {
-            self.clear_error();
+            self.forgive()?;
         }
-        r == 1
+        Ok(r == 1)
     }
 
     pub fn import(&mut self, name: &CStr) -> Option<Owned<Any>> {
@@ -1033,23 +1113,25 @@ impl Gil {
         unsafe { Owned::new(PyImport_ImportModule(name.as_ptr())) }
     }
 
-    /// The module if it has been imported already. Never leaves an exception.
-    pub fn imported(&mut self, name: &Owned<Any>) -> Option<Owned<Any>> {
+    /// The module if it has been imported already.
+    pub fn imported(&mut self, name: &Owned<Any>) -> Result<Option<Owned<Any>>, NoMemory> {
         let at = self.settle();
         // SAFETY: R2.
         let m = unsafe { Owned::new(PyImport_GetModule(name.ptr(&at))) };
         if m.is_none() {
-            self.clear_error();
+            self.forgive()?;
         }
-        m
+        Ok(m)
     }
 
-    pub fn datetime_types(&mut self) -> Option<DateTimeTypes> {
-        self.settle();
-        // SAFETY: attached. The capsule holds a `PyDateTime_CAPI` that lives forever, whose first
-        // members are references to these objects (R3).
+    /// From the capsule that `datetime` has for C code. `PyCapsule_Import` would get it, too, but makes
+    /// an `ImportError` of whatever goes wrong. `None`: a Python exception is set.
+    pub fn datetime_types(&mut self, capsule: &Owned<Any>) -> Option<DateTimeTypes> {
+        let at = self.settle();
+        // SAFETY: R2. The name says that a capsule holds a `PyDateTime_CAPI`, whose first members are
+        // references to these objects (R3). The capsule is alive until they have been copied.
         unsafe {
-            let api = PyCapsule_Import(c"datetime.datetime_CAPI".as_ptr(), 0).cast::<DateTimeApi>();
+            let api = PyCapsule_GetPointer(capsule.ptr(&at), c"datetime.datetime_CAPI".as_ptr()).cast::<DateTimeApi>();
             let own = |p| Ref::<Any>::new(p).map(Ref::to_owned);
             let DateTimeApi { date, datetime, time, delta, utc, .. } = *api.as_ref()?;
             Some(DateTimeTypes {
@@ -1086,8 +1168,9 @@ impl Gil {
         }
     }
 
-    /// Has `f` called when the interpreter ends, after the last Python code (but for finalisers of
-    /// objects in cycles). If that is not possible, `f` is called now and an exception set.
+    /// Has `f` called when the interpreter ends, after the last Python code (but for finalisers of objects in cycles),
+    /// or when Python code takes the capsule that does it out of the dict of the interpreter, or puts something in its
+    /// place. `false`: an exception is set. `f` can have been called.
     ///
     /// # Safety
     /// `f` can be called with the thread attached and any pointer.
@@ -1099,12 +1182,10 @@ impl Gil {
             let dict = PyInterpreterState_GetDict(PyInterpreterState_Get());
             if dict.is_null() {
                 PyErr_NoMemory();
-                f(null_mut());
                 return false;
             }
             let capsule = PyCapsule_New(dict.cast(), null(), Some(f));
             if capsule.is_null() {
-                f(null_mut());
                 return false;
             }
             let r = PyDict_SetItemString(dict, key.as_ptr(), capsule);
@@ -1120,9 +1201,10 @@ impl Gil {
     }
 
     /// Runs Python code only before 3.12, where making the exception for a failure can start the
-    /// garbage collector. Since then that has to wait for the interpreter loop.
-    pub fn enter_recursive(&mut self) -> bool {
-        if cfg!(not(py312)) {
+    /// garbage collector. Since then that has to wait for the interpreter loop. Before 3.12 the owed
+    /// references are therefore taken first, unless `counter` shows that this call cannot fail.
+    pub fn enter_recursive(&mut self, counter: Option<&RecursionCounter>) -> bool {
+        if cfg!(not(py312)) && !counter.is_some_and(RecursionCounter::far_from_limit) {
             self.settle();
         }
         // SAFETY: attached; the string is NUL-terminated.
@@ -1148,6 +1230,20 @@ impl Gil {
         self.settle();
         // SAFETY: attached.
         unsafe { PyErr_Clear() }
+    }
+
+    /// Whether there is a current exception and it is a `MemoryError`.
+    pub fn no_memory(&self) -> bool {
+        // SAFETY: attached. Neither runs Python code.
+        unsafe { !PyErr_Occurred().is_null() && PyErr_ExceptionMatches(PyExc_MemoryError) != 0 }
+    }
+
+    /// Clears the current exception, if any, after which it counts as an answer. A `MemoryError` is
+    /// none and becomes the result.
+    pub fn forgive(&mut self) -> Result<(), NoMemory> {
+        let no_memory = self.no_memory();
+        self.clear_error();
+        if no_memory { Err(NoMemory) } else { Ok(()) }
     }
 
     /// Takes the current exception, if any, so that cleaning up can run Python code.
@@ -1179,6 +1275,7 @@ impl Gil {
                 Exc::Recursion => PyExc_RecursionError,
                 Exc::System => PyExc_SystemError,
                 Exc::Import => PyExc_ImportError,
+                Exc::Type => PyExc_TypeError,
             };
             let text = PyUnicode_FromStringAndSize(msg.as_ptr().cast(), msg.len() as isize);
             if !text.is_null() {
@@ -1204,8 +1301,39 @@ impl Gil {
     }
 }
 
+/// `f()`, without the exception if it fails, for calls that are made while objects are borrowed: no
+/// Python code runs.
+///
+/// Before 3.12 making an exception can start the garbage collector, and with it finalizers and
+/// `gc.callbacks`. So the collector is off during the call. Nobody can see that, as nothing else runs
+/// in the meantime; a collection that is due starts when the next container is made. Since 3.12
+/// collections only start in the interpreter loop.
+///
+/// # Safety
+/// The thread is attached. There is no current exception. `f` does not panic, and all it does is to
+/// call a function of CPython that can neither release the GIL nor run Python code, except through the
+/// garbage collector, and that sets an exception of a built-in type if the result is `None`.
+#[inline(always)]
+unsafe fn attempt<R>(f: impl FnOnce() -> Option<R>) -> Option<R> {
+    // SAFETY: attached.
+    #[cfg(not(py312))]
+    let on = unsafe { PyGC_Disable() } != 0;
+    let r = f();
+    if r.is_none() {
+        // SAFETY: attached. The exception refers at most to the one that is being handled, which has
+        // other references, so that nothing else is freed.
+        unsafe { PyErr_Clear() }
+    }
+    #[cfg(not(py312))]
+    if on {
+        // SAFETY: attached. Starts no collection.
+        unsafe { PyGC_Enable() };
+    }
+    r
+}
+
 /// Output memory: `bytes` objects that nobody else has seen yet. Needs the attached thread like
-/// [`Gil`], but making and freeing them runs no Python code.
+/// [`Gil`], but making and freeing them runs no Python code, also if it fails, see [`attempt`].
 pub struct BytesMemory(PhantomData<*mut ()>);
 
 impl Gil {
@@ -1219,14 +1347,12 @@ impl Memory for BytesMemory {
     fn alloc(&mut self, n: usize) -> Option<Block> {
         // SAFETY: the thread is attached, as this type is not `Send` and lives no longer than the
         // call from Python. A null pointer asks for arbitrary contents; a size that does not fit
-        // turns negative or is too large, which is an error.
+        // turns negative or is too large, which is an error. All of its errors are of built-in types.
+        // The core asks for memory only while it writes, when no exception is set: one that is raised
+        // ends the writing.
         unsafe {
-            let o = PyBytes_FromStringAndSize(core::ptr::null(), n as isize);
-            let Some(object) = NonNull::new(o) else {
-                PyErr_Clear();
-                return None;
-            };
-            let data = NonNull::new(PyBytes_AsString(o).cast())?;
+            let object = attempt(|| NonNull::new(PyBytes_FromStringAndSize(core::ptr::null(), n as isize)))?;
+            let data = NonNull::new(PyBytes_AsString(object.as_ptr()).cast())?;
             Some(Block { object, data, len: n })
         }
     }
@@ -1240,9 +1366,11 @@ pub struct Block {
 }
 
 impl Block {
-    /// The first `n` bytes as a `bytes` object. `None`: a Python exception is set.
-    pub fn finish(self, _gil: &mut Gil, n: usize) -> Option<Owned<Any>> {
+    /// The first `n` bytes as a `bytes` object. `None`: a Python exception is set, and making it can
+    /// have run Python code before 3.12.
+    pub fn finish(self, gil: &mut Gil, n: usize) -> Option<Owned<Any>> {
         assert!(n <= self.len);
+        gil.settle();
         let mut o = ManuallyDrop::new(self).object.as_ptr();
         // SAFETY: the invariant is what `_PyBytes_Resize` asks for. It replaces the object, and on
         // failure leaves null in its place.
@@ -1275,18 +1403,114 @@ impl DerefMut for Block {
     }
 }
 
+/// Memory ran out. No exception is set.
+#[derive(Debug)]
+pub struct NoMemory;
+
 pub enum Exc<'a> {
     Encode(&'a Owned<Any>),
     Runtime,
     Recursion,
     System,
     Import,
+    Type,
 }
 
 /// Transfers the reference to C; null for `None`. For handles from a C function, whose reference
 /// is never owed.
 pub fn into_raw(o: Option<Owned<Any>>) -> Ptr {
     o.map_or(null_mut(), |o| o.0.as_ptr())
+}
+
+/// Levels between the point at which `Py_EnterRecursiveCall` can fail and the point at which the owed references are
+/// taken anyway. This is for a mistake in reading the comparisons in [`RecursionCounter::far_from_limit`]: a count
+/// taken before instead of after the change, or `>` read as `>=`. It does not make up for a path to the function that
+/// raises that is missing there; that is why the counter is only used on the releases that were read.
+#[cfg(not(py312))]
+const RECURSION_MARGIN: i64 = 64;
+
+/// Proof that [`ThreadState::recursion`] is the counter of `Py_EnterRecursiveCall` in the CPython this runs on.
+pub struct RecursionCounter(());
+
+impl RecursionCounter {
+    /// Whether "list" is in `fast`, which is `_braced.fast_objects`: then this is a release on which the public structs
+    /// were tested, or `BRACED_UNTESTED_OBJECTS` is set, and `BRACED_SAFE_OBJECTS` is not, as for the other layouts.
+    /// Listing a release as tested includes reading the functions named in [`Self::far_from_limit`] again.
+    pub fn tested(fast: Ref<Any>) -> bool {
+        let Value::Tuple(names) = fast.value() else { return false };
+        (0..).map_while(|i| names.get(i)).any(|s| matches!(s.value(), Value::Ascii(s) if s.bytes() == b"list"))
+    }
+    /// Made at import, before 3.12 only, on a release that is [`tested`](Self::tested): a call of
+    /// `Py_EnterRecursiveCall` has to move the counter by one level and `Py_LeaveRecursiveCall` back. Without the
+    /// proof the owed references are taken before every call. A Python exception is never left.
+    pub fn check(gil: &mut Gil) -> Option<Self> {
+        Self::compare(gil)
+    }
+    #[cfg(py312)]
+    fn compare(_: &mut Gil) -> Option<Self> {
+        None
+    }
+    #[cfg(not(py312))]
+    fn compare(gil: &mut Gil) -> Option<Self> {
+        gil.settle();
+        // SAFETY: attached, so there is a thread state, which stays the same and alive while this thread is in braced.
+        // The layout of its start is checked by build.rs against the headers of this version. Nothing in between
+        // runs Python code, except a failing `Py_EnterRecursiveCall`, before which nothing is owed.
+        unsafe {
+            let thread = PyThreadState_Get();
+            let count = || (&raw const (*thread).recursion).read();
+            let before = count();
+            if Py_EnterRecursiveCall(c" in braced".as_ptr()) != 0 {
+                PyErr_Clear();
+                return None;
+            }
+            let during = count();
+            Py_LeaveRecursiveCall();
+            let step = if cfg!(py311) { -1 } else { 1 };
+            let fits = cfg!(py311) || before < Py_GetRecursionLimit();
+            (fits && during == before.wrapping_add(step) && count() == before).then_some(RecursionCounter(()))
+        }
+    }
+
+    /// Whether `Py_EnterRecursiveCall`, called right after this with nothing in between, cannot run Python code.
+    #[cfg(py312)]
+    fn far_from_limit(&self) -> bool {
+        true
+    }
+    /// Whether `Py_EnterRecursiveCall`, called right after this with nothing in between, cannot run Python code.
+    ///
+    /// Read in CPython 3.10.11 to 3.10.22 and 3.11.9 to 3.11.18, in which `Python/ceval.c`,
+    /// `Include/internal/pycore_ceval.h`, `Include/cpython/pystate.h` and `Include/pythonrun.h` are the same within
+    /// each version:
+    /// * The exported `Py_EnterRecursiveCall` is `_Py_MakeRecCheck(tstate) && _Py_CheckRecursiveCall(tstate, where)`
+    ///   with the thread state of the calling thread, the one `PyThreadState_Get` returns. It does nothing else: no
+    ///   tracing, no trashcan, no frame.
+    /// * `_Py_MakeRecCheck` is `++tstate->recursion_depth > tstate->interp->ceval.recursion_limit` on 3.10 and
+    ///   `tstate->recursion_remaining-- <= 0` on 3.11. With `USE_STACKCHECK` it also calls `_Py_CheckRecursiveCall`
+    ///   every 64 calls, for `PyOS_CheckStack`; `pythonrun.h` defines that only for 32-bit Windows built with MSVC
+    ///   (`WIN32` and `_MSC_VER` without `MS_WIN64` or `_M_ARM`), and braced is not built for that (`POINTER` in
+    ///   `layout.rs` is 8). A CPython built with `USE_STACKCHECK` defined by hand is not covered.
+    /// * Only `_Py_CheckRecursiveCall` can make an exception (a `RecursionError`, or a `MemoryError` from the stack
+    ///   check) or end the process (overflowing again while one is handled, `recursion_headroom`). Making an exception
+    ///   can start the garbage collector, whose callbacks and the finalizers it calls are Python code. If it is not
+    ///   called, no Python code runs.
+    /// * So it is not called if on 3.10 `recursion_depth + 1 <= Py_GetRecursionLimit()`, which returns
+    ///   `interp->ceval.recursion_limit`, and on 3.11 if `recursion_remaining > 0`. On 3.11 `Py_SetRecursionLimit`
+    ///   updates `recursion_remaining` of every thread.
+    ///
+    /// Both are read here, right before the call, because Python code can change the limit whenever it runs.
+    #[cfg(not(py312))]
+    fn far_from_limit(&self) -> bool {
+        // SAFETY: as in `compare`; `self` proves the layout. Neither function runs Python code.
+        unsafe {
+            let count = i64::from((&raw const (*PyThreadState_Get()).recursion).read());
+            if cfg!(py311) {
+                count > RECURSION_MARGIN
+            } else {
+                count + 1 + RECURSION_MARGIN <= i64::from(Py_GetRecursionLimit())
+            }
+        }
+    }
 }
 
 /// Checks what `layout.rs` assumes about bit fields, and the reference counts, on objects created
@@ -1310,10 +1534,11 @@ pub fn self_check(gil: &mut Gil) -> Result<(), &'static str> {
         let ok = match o.borrow(gil).value() {
             Value::Ascii(s) => kind == 0 && s.bytes() == text.as_bytes(),
             Value::Str(s) => match s.text() {
-                Text::Ucs1(s) => kind == 1 && matches!(*s, [a, b'x'] if a as u32 == first),
-                Text::Ucs2(s) => kind == 2 && matches!(*s, [a, 0x78] if a as u32 == first),
-                Text::Ucs4(s) => kind == 4 && *s == [first, 0x78],
-                Text::Utf8(s) => kind != 0 && s == text.as_bytes(), // static single characters
+                Some(Text::Ucs1(s)) => kind == 1 && matches!(*s, [a, b'x'] if a as u32 == first),
+                Some(Text::Ucs2(s)) => kind == 2 && matches!(*s, [a, 0x78] if a as u32 == first),
+                Some(Text::Ucs4(s)) => kind == 4 && *s == [first, 0x78],
+                Some(Text::Utf8(s)) => kind != 0 && s == text.as_bytes(), // static single characters
+                None => false,
             },
             _ => false,
         };

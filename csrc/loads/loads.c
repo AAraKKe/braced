@@ -2,6 +2,7 @@
 #include "number.h"
 #include "parser.h"
 #include "shape.h"
+#include "stack.h"
 
 /* Mostly the texts of yyjson (MIT, see THIRD-PARTY-NOTICES.md), which programs written for orjson
  * may look for. */
@@ -40,13 +41,15 @@ static const char *const messages[] = {
 /* Raise JSONDecodeError(msg, doc, pos). doc == NULL means "". Returns NULL. */
 static BR_COLD PyObject *raise_decode(const char *msg, PyObject *doc, Py_ssize_t pos)
 {
+    PyObject *class = Py_NewRef(br_JSONDecodeError); /* the call runs Python code */
     PyObject *exc = doc == NULL
-        ? PyObject_CallFunction(br_JSONDecodeError, "ssn", msg, "", pos)
-        : PyObject_CallFunction(br_JSONDecodeError, "sOn", msg, doc, pos);
+        ? PyObject_CallFunction(class, "ssn", msg, "", pos)
+        : PyObject_CallFunction(class, "sOn", msg, doc, pos);
     if (exc != NULL) {
-        PyErr_SetObject(br_JSONDecodeError, exc);
+        PyErr_SetObject(class, exc);
         Py_DECREF(exc);
     }
+    Py_DECREF(class);
     return NULL;
 }
 
@@ -76,18 +79,23 @@ static BR_COLD PyObject *raise_decode_from_pending(const char *msg)
     return NULL;
 }
 
+static int live = 0;    /* between br_loads_init and the end of the interpreter: the static caches exist and stay */
+static int running = 0; /* parses in progress: before 3.12 one can start a collection and with it another */
+
 /* Build the error for a failed parse of buf. src is the input if it was a str. */
 static BR_COLD PyObject *raise_parse_error(const uint8_t *buf, size_t len, PyObject *src,
                                            br_err err, size_t pos)
 {
-    /* Like orjson, invalid UTF-8 anywhere takes precedence over any syntax error. */
-    PyObject *doc = src != NULL ? Py_NewRef(src)
-                                : PyUnicode_DecodeUTF8((const char *)buf, (Py_ssize_t)len, NULL);
-    if (doc == NULL) {
-        if (!PyErr_ExceptionMatches(PyExc_UnicodeDecodeError)) {
-            return NULL;
-        }
-        PyErr_Clear();
+    /* Like orjson, invalid UTF-8 anywhere takes precedence over any syntax error. It is what "ignore" leaves out,
+     * which works at any time, also while the interpreter ends, and makes no exception that nobody sees. */
+    PyObject *doc = src != NULL ? Py_NewRef(src) : PyUnicode_DecodeUTF8((const char *)buf, (Py_ssize_t)len, "ignore");
+    Py_ssize_t valid;
+    if (doc == NULL || PyUnicode_AsUTF8AndSize(doc, &valid) == NULL) {
+        Py_XDECREF(doc);
+        return NULL;
+    }
+    if (valid != (Py_ssize_t)len) {
+        Py_DECREF(doc);
         return raise_decode(messages[BR_E_UTF8], NULL, 0);
     }
     const char *msg = messages[err];
@@ -108,57 +116,83 @@ static BR_COLD PyObject *raise_parse_error(const uint8_t *buf, size_t len, PyObj
  * collector to be worth its constant cost. */
 #define GC_MIN_LEN 2048
 
-/* Set between br_loads_init and the end of the interpreter: the static caches exist. */
-static int live = 0;
-
 static int start(void)
 {
     return br_number_init() < 0 || br_cache_init() < 0 ? -1 : 0;
 }
 
-/* Let go of every object held in a static variable and reset them all. */
-static void release(void)
+/* Let go of everything held in static variables and reset them all, or have the last parse in progress do it. */
+void br_loads_release(void)
 {
     live = 0;
+    if (running != 0) {
+        return;
+    }
+    br_stack_release();
     br_shape_release();
     br_cache_release();
     br_number_release();
     br_fastobj_release();
 }
 
+void br_loads_forget(void)
+{
+    br_stack_forget();
+    br_shape_forget();
+    br_cache_forget();
+    br_number_forget();
+    br_fastobj_forget();
+    live = 0;
+    running = 0; /* one can have been left in the middle, by a thread that CPython has stopped */
+}
+
 /* A finalizer that runs after the caches were released calls loads(): they are set up for
- * this one document, so that nothing outlives the interpreter. Before 3.12 the parse can
- * start a collection and with it another finalizer. */
+ * this one document, so that nothing outlives the interpreter. */
 static BR_COLD PyObject *parse_late(const uint8_t *buf, size_t len, br_err *err, size_t *pos)
 {
-    static int depth = 0;
-    depth++;
-    PyObject *result = start() < 0 ? NULL : br_parse(buf, len, -1, err, pos);
-    if (--depth == 0) {
-        release();
-    }
-    return result;
+    return start() < 0 ? NULL : br_parse(buf, len, -1, err, pos);
 }
 
 static PyObject *parse(const uint8_t *buf, size_t len, br_err *err, size_t *pos)
 {
+    PyObject *result;
+    running++;
+    if (BR_LIKELY(live)) {
+        const int gc = br_fast_gc && len >= GC_MIN_LEN;
+        const int credit = br_shape_enter();
+        if (gc) {
+            br_gc_begin();
+        }
+        result = br_parse(buf, len, credit, err, pos);
+        if (gc) {
+            br_gc_end(result != NULL);
+        }
+        br_shape_leave();
+    }
+    else {
+        result = parse_late(buf, len, err, pos);
+    }
+    running--;
     if (BR_UNLIKELY(!live)) {
-        return parse_late(buf, len, err, pos);
+        br_loads_release();
     }
-    const int gc = br_fast_gc && len >= GC_MIN_LEN;
-    const int credit = br_shape_enter();
-    if (gc) {
-        br_gc_begin();
-    }
-    PyObject *result = br_parse(buf, len, credit, err, pos);
-    if (gc) {
-        br_gc_end(result != NULL);
-    }
-    br_shape_leave();
     return result;
 }
 
-PyObject *br_loads(PyObject *module, PyObject *obj)
+/* A str while the interpreter ends: without an exception of CPython for a lone surrogate. */
+static BR_COLD PyObject *loads_late(PyObject *str)
+{
+    PyObject *bytes = PyUnicode_AsEncodedString(str, "utf-8", "surrogatepass");
+    if (bytes == NULL) {
+        return NULL;
+    }
+    PyObject *result = br_loads(NULL, bytes); /* in which a surrogate is an error */
+    Py_DECREF(bytes);
+    return result;
+}
+
+/* The caller has a reference to obj, see br_loads. */
+BR_INLINE PyObject *loads(PyObject *obj)
 {
     const uint8_t *buf;
     Py_ssize_t len;
@@ -171,6 +205,9 @@ PyObject *br_loads(PyObject *module, PyObject *obj)
         len = PyBytes_GET_SIZE(obj);
     }
     else if (PyUnicode_CheckExact(obj)) {
+        if (!PyUnicode_IS_COMPACT_ASCII(obj) && BR_UNLIKELY(Py_IsFinalizing())) {
+            return loads_late(obj);
+        }
         buf = (const uint8_t *)PyUnicode_AsUTF8AndSize(obj, &len);
         if (buf == NULL) {
             if (PyErr_ExceptionMatches(PyExc_UnicodeEncodeError)) {
@@ -226,13 +263,25 @@ PyObject *br_loads(PyObject *module, PyObject *obj)
     return result;
 }
 
+PyObject *br_loads(PyObject *module, PyObject *obj)
+{
+    /* The reference of the caller is not enough. It can be a borrowed one, and Python code can drop
+     * the last other one during the call: `__buffer__`, since 3.12, or before 3.12 what a collection calls, which the
+     * parse can start. */
+    Py_INCREF(obj);
+    PyObject *result = loads(obj);
+    Py_DECREF(obj);
+    return result;
+}
+
 int br_loads_init(PyObject *module)
 {
-    /* First, so that whatever is created below is released even if this fails. */
-    if (br_at_interpreter_exit("braced.loads", release) < 0 || start() < 0) {
+    /* Whatever is created is released at the end even if this fails, see module.c. */
+    if (start() < 0) {
         return -1;
     }
-    live = 1;
+    /* An import can still be in progress when the end has come: then every call sets the caches up for itself. */
+    live = !Py_IsFinalizing();
     /* Which parts of fastobj.h are active, and why the others are not. */
     PyObject *on = NULL, *off = NULL;
     int r = br_fastobj_init(&on, &off);
@@ -241,6 +290,16 @@ int br_loads_init(PyObject *module)
     }
     if (r == 0) {
         r = PyModule_AddObjectRef(module, "fast_objects_off", off);
+    }
+    if (r == 0) {
+        r = PyModule_AddIntConstant(module, "built_with", PY_VERSION_HEX);
+    }
+    if (r == 0) {
+        const int tested = br_built_with_tested_release();
+        r = PyModule_AddObjectRef(module, "built_with_tested_release", tested < 0 ? Py_None : tested ? Py_True : Py_False);
+    }
+    if (r == 0) {
+        r = PyModule_AddObjectRef(module, "layouts_allowed", br_layouts_allowed() ? Py_True : Py_False);
     }
     Py_XDECREF(on);
     Py_XDECREF(off);

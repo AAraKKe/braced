@@ -1,11 +1,15 @@
-//! `braced._dumps_rs`: the Python module, i.e. the two functions that CPython calls.
+//! `braced._dumps_rs`: the Python module, i.e. the functions that CPython calls.
 #![deny(unsafe_op_in_unsafe_fn)]
+// A build that does not read the tables of dicts does not need the functions that test them.
+#![cfg_attr(not(dict_entries), allow(dead_code))]
 
 mod dumps;
 mod host;
 #[allow(dead_code)]
 mod layout;
 mod object;
+mod hook;
+mod reserve;
 mod stack;
 #[cfg(not(test))]
 mod sys;
@@ -23,65 +27,146 @@ use core::cell::UnsafeCell;
 use core::ptr::null_mut;
 use host::{Known, PyHost};
 use layout::{METH_FASTCALL_KEYWORDS, MOD_CREATE, MOD_INTERPRETERS, MethodDef, ModuleDef, Object, Slot};
-use dumps::Local;
-use object::{Args, Exc, Gil, Owed, into_raw};
+use object::{Args, Exc, Gil, Owed, Owned, into_raw};
+use braced_core::host::Any;
+use braced_core::boxed;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use core::ffi::{CStr, c_void};
-use std::sync::atomic::{AtomicPtr, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicUsize, Ordering};
 use sys::Ptr;
 
-/// Set from the first import until the interpreter ends. Not changed or freed in between, and no
-/// call of `dumps` is running when the interpreter ends.
+/// Set from the first import that succeeds until the interpreter ends, and not changed in between. What it points to is
+/// freed only if no call of `dumps` is running, see [`release_known`], and otherwise never.
 static KNOWN: AtomicPtr<Known> = AtomicPtr::new(null_mut());
 
-unsafe extern "C" fn py_dumps(_: Ptr, args: *const Ptr, nargs: isize, kwnames: Ptr) -> Ptr {
-    // A panic means that a bounds check or an assertion caught a bug in this crate. References
-    // held at that point are leaked, which is safe.
-    let r = catch_unwind(AssertUnwindSafe(|| {
-        Local::with(|local| {
-            // SAFETY: see `KNOWN`.
-            let known = unsafe { KNOWN.load(Ordering::Acquire).as_ref() };
-            // SAFETY: registered below as METH_FASTCALL | METH_KEYWORDS, so CPython calls this with
-            // the thread attached and a matching set of arguments.
-            let (gil, args) = unsafe { (Gil::assume(&local.owed), Args::new(args, nargs, kwnames)) };
-            let Some(known) = known else {
-                let mut gil = gil;
-                gil.raise(Exc::Runtime, "braced.dumps called after the end of the interpreter", None);
-                return None;
-            };
-            let mut host = PyHost::new(gil, known);
-            dumps::dumps(&mut host, local, &args, known)
-        })
-    }));
-    into_raw(r.unwrap_or_else(|_| {
-        // SAFETY: still attached, and the panic ended every use of the first `Gil`.
-        unsafe { internal_error() };
-        None
-    }))
+/// Whether [`forget`] will be called.
+static REGISTERED: AtomicBool = AtomicBool::new(false);
+
+/// How many calls are running.
+static RUNNING: AtomicUsize = AtomicUsize::new(0);
+
+/// One of [`RUNNING`]. Changed under the GIL only.
+struct Running;
+impl Running {
+    #[inline(always)]
+    fn new() -> Self {
+        RUNNING.store(RUNNING.load(Ordering::Relaxed).wrapping_add(1), Ordering::Relaxed);
+        Self
+    }
+}
+impl Drop for Running {
+    #[inline(always)]
+    fn drop(&mut self) {
+        RUNNING.store(RUNNING.load(Ordering::Relaxed).wrapping_sub(1), Ordering::Relaxed);
+    }
 }
 
+/// `braced.dumps`.
+///
+/// # Safety
+/// To be called by CPython as [`METHODS`] says: the thread is attached, and the arguments are those of a function with
+/// `METH_FASTCALL | METH_KEYWORDS`. If this happens during another call of it, from Python code that `dumps` runs, the
+/// `Gil` of that call waits, as [`Gil::assume`] asks for.
+unsafe extern "C" fn py_dumps(_: Ptr, args: *const Ptr, nargs: isize, kwnames: Ptr) -> Ptr {
+    // SAFETY: registered below as METH_FASTCALL | METH_KEYWORDS.
+    unsafe { guarded(args, nargs, kwnames, dumps::dumps) }
+}
+
+/// `_panic_for_tests()` panics where `dumps` would, in the same wrapper, which turns the panic into
+/// `SystemError`: with a fixed message, or with an argument through a bounds check of `core`, whose message
+/// has arguments. It holds no reference when it panics, only the output buffer, as `dumps` does. It is there
+/// to show that a panic unwinds in the module that is shipped, however it was linked
+/// (`tests/security/test_dumps_panic.py`).
+unsafe extern "C" fn py_panic_for_tests(_: Ptr, args: *const Ptr, nargs: isize, kwnames: Ptr) -> Ptr {
+    // SAFETY: registered below as METH_FASTCALL | METH_KEYWORDS.
+    unsafe {
+        guarded(args, nargs, kwnames, |host, args, known| {
+            if args.len() != args.positional() || args.positional() > 1 {
+                host.gil().raise(Exc::Type, "_panic_for_tests() takes at most one positional argument", None);
+                return None;
+            }
+            dumps::panic_for_tests(known, args.positional() == 1)
+        })
+    }
+}
+
+/// Runs `call` for a function of this module. A panic in it means that a bounds check or an assertion
+/// caught a bug in this crate, and becomes `SystemError`. References held at that point are leaked,
+/// which is safe.
+///
+/// # Safety
+/// The arguments of a function registered as METH_FASTCALL | METH_KEYWORDS, which CPython calls.
+#[inline(always)]
+unsafe fn guarded(
+    args: *const Ptr,
+    nargs: isize,
+    kwnames: Ptr,
+    call: impl FnOnce(&mut PyHost, &Args, &'static Known) -> Option<Owned<Any>>,
+) -> Ptr {
+    let r = catching(|| {
+        let _running = Running::new();
+        // SAFETY: see `KNOWN`.
+        let Some(known) = (unsafe { KNOWN.load(Ordering::Acquire).as_ref() }) else {
+            // SAFETY: CPython calls this with the thread attached.
+            unsafe { raise(Exc::Runtime, "braced.dumps called after the end of the interpreter") };
+            return None;
+        };
+        // SAFETY: given, so CPython calls this with the thread attached and a matching set of arguments.
+        let (gil, args) = unsafe { (Gil::assume(&known.local.owed), Args::new(args, nargs, kwnames)) };
+        let mut host = PyHost::new(gil, known);
+        call(&mut host, &args, known)
+    }, || {
+        // SAFETY: still attached, and the panic ended every use of the first `Gil`.
+        unsafe { internal_error("braced.dumps: internal error") };
+        None
+    });
+    into_raw(r)
+}
+
+/// Raises `SystemError` for a panic: `what`, and where it happened if that is known.
+///
 /// # Safety
 /// The thread is attached and has no `Gil`.
 #[cold]
 #[inline(never)]
-unsafe fn internal_error() {
+unsafe fn internal_error(what: &str) {
+    let message = hook::Message::new(what, hook::caught());
+    // SAFETY: given.
+    unsafe { raise(Exc::System, message.as_str()) };
+}
+
+/// The current exception, if there is one, becomes the cause.
+///
+/// # Safety
+/// The thread is attached and has no `Gil`.
+#[cold]
+#[inline(never)]
+unsafe fn raise(exc: Exc, text: &str) {
     let owed = Owed::new();
     // SAFETY: given.
     let mut gil = unsafe { Gil::assume(&owed) };
     let cause = gil.take_error();
-    gil.raise(Exc::System, "braced.dumps: internal error", cause);
+    gil.raise(exc, text, cause);
 }
 
 struct Static<T>(UnsafeCell<T>);
 // SAFETY: handed to CPython, which accesses them under the GIL.
 unsafe impl<T> Sync for Static<T> {}
 
-static METHODS: Static<[MethodDef; 2]> = Static(UnsafeCell::new([
+static METHODS: Static<[MethodDef; 3]> = Static(UnsafeCell::new([
     MethodDef {
         name: c"dumps".as_ptr(),
         func: Some(py_dumps),
         flags: METH_FASTCALL_KEYWORDS,
         doc: c"dumps(obj, /, default=None, option=None)\n--\n\nReturn obj as JSON, encoded as UTF-8 bytes.".as_ptr(),
+    },
+    MethodDef {
+        name: c"_panic_for_tests".as_ptr(),
+        func: Some(py_panic_for_tests),
+        flags: METH_FASTCALL_KEYWORDS,
+        doc: c"_panic_for_tests(*args)\n--\n\nPanic in Rust, which raises SystemError: with a fixed message, \
+               or through a bounds check if one argument is given. For the tests only."
+            .as_ptr(),
     },
     MethodDef { name: core::ptr::null(), func: None, flags: 0, doc: core::ptr::null() },
 ]));
@@ -117,6 +202,35 @@ static MODULE: Static<ModuleDef> = Static(UnsafeCell::new(ModuleDef {
 /// # Safety
 /// To be called by CPython's import system.
 unsafe extern "C" fn create(_spec: Ptr, _def: *mut ModuleDef) -> Ptr {
+    // Before anything that could panic.
+    std::panic::set_hook(Box::new(hook::hook));
+    catching(
+        // SAFETY: CPython calls `create` with the thread attached, which is what `create_module` needs.
+        || unsafe { create_module() },
+        || {
+            // SAFETY: attached, and the panic ended every use of the `Gil` of `create_module`.
+            unsafe { internal_error("braced._dumps_rs: internal error during import") };
+            null_mut()
+        },
+    )
+}
+
+/// Runs `f`, and `on_panic` if it panics. Every function that CPython calls goes through this, so
+/// that no panic reaches CPython, apart from `PyInit__dumps_rs` and the installation of the hook in
+/// `create`, which cannot panic. `on_panic` calls [`hook::caught`], which forgets where the panic was.
+/// The payload is freed first, so that the blocks of the reserve that it holds are free while the
+/// exception is raised.
+#[inline(always)]
+fn catching<R>(f: impl FnOnce() -> R, on_panic: impl FnOnce() -> R) -> R {
+    catch_unwind(AssertUnwindSafe(f)).unwrap_or_else(|payload| {
+        drop(payload);
+        on_panic()
+    })
+}
+
+/// # Safety
+/// As `create`.
+unsafe fn create_module() -> Ptr {
     let owed = Owed::new();
     // SAFETY: CPython calls this with the thread attached.
     let mut gil = unsafe { Gil::assume(&owed) };
@@ -125,11 +239,22 @@ unsafe extern "C" fn create(_spec: Ptr, _def: *mut ModuleDef) -> Ptr {
         return null_mut();
     }
     if let Err(what) = object::self_check(&mut gil) {
+        if gil.no_memory() {
+            return null_mut();
+        }
         let cause = gil.take_error();
-        let text = ["braced._dumps_rs was built for a different Python (", what, ")"].concat();
-        gil.raise(Exc::Import, &text, cause);
+        match host::format(format_args!("braced._dumps_rs was built for a different Python ({what})")) {
+            Ok(text) => gil.raise(Exc::Import, &text, cause),
+            Err(_) => {
+                if let Some(cause) = cause {
+                    gil.discard(cause);
+                }
+                gil.raise_no_memory();
+            }
+        }
         return null_mut();
     }
+    stack::init();
     if !set_known(&mut gil) {
         return null_mut();
     }
@@ -159,14 +284,41 @@ fn set_known(gil: &mut Gil) -> bool {
     if !KNOWN.load(Ordering::Acquire).is_null() {
         return true;
     }
+    if !REGISTERED.load(Ordering::Relaxed) {
+        // SAFETY: attached. `forget` can be called when no thread will go on in this module.
+        if unsafe { sys::Py_AtExit(Some(forget)) } < 0 {
+            gil.raise(Exc::Import, "braced cannot be imported: no room for another function of Py_AtExit", None);
+            return false;
+        }
+        REGISTERED.store(true, Ordering::Relaxed);
+    }
     let Some(known) = Known::new(gil) else { return false };
-    let known = Box::into_raw(Box::new(known));
-    if KNOWN.compare_exchange(null_mut(), known, Ordering::AcqRel, Ordering::Acquire).is_err() {
-        // looking things up let another thread import this, too, and it may be in use already
-        // SAFETY: from `Box::into_raw`, and not shared.
-        unsafe { Box::from_raw(known) }.release(gil);
+    let mut known = Some(known);
+    let Some(place) = boxed::<_, 1>(core::iter::from_fn(|| known.take())) else {
+        if let Some(known) = known {
+            known.release(gil);
+        }
+        gil.raise_no_memory();
+        return false;
+    };
+    let known = Box::into_raw(place).cast::<Known>(); // an array of one is laid out like its element
+    // Looking things up can have let another thread import this, too, and before 3.12 code that the garbage collector
+    // called, which `register` can start as well. That module may be in use already, so its objects stay.
+    let registered = register(gil);
+    if registered && KNOWN.compare_exchange(null_mut(), known, Ordering::AcqRel, Ordering::Acquire).is_ok() {
         return true;
     }
+    let error = gil.take_error();
+    // SAFETY: from `Box::into_raw`, and not shared.
+    unsafe { Box::from_raw(known) }.release(gil);
+    if let Some(e) = error {
+        gil.raise_again(e);
+    }
+    registered
+}
+
+/// Has [`release_known`] called at the end of the interpreter. `false`: a Python exception is set.
+fn register(gil: &mut Gil) -> bool {
     // Unique, because a process can have loaded several copies of this library.
     let mut key = *b"braced._dumps_rs ................\0";
     let address = &raw const KNOWN as usize;
@@ -178,15 +330,41 @@ fn set_known(gil: &mut Gil) -> bool {
     unsafe { gil.at_exit(CStr::from_bytes_until_nul(&key).unwrap_or_default(), release_known) }
 }
 
+/// Frees what `KNOWN` points to if this is the end of the interpreter and no call is running, and otherwise does nothing.
+/// CPython calls it when it clears the dict with the capsule, but `gc.get_objects()` can find that dict, always since 3.13,
+/// before if an object in it is known to the collector. So Python code can take the capsule out at any time, also a
+/// finalizer during a call.
+///
 /// # Safety
-/// The thread is attached, and the interpreter about to end or the import failing.
+/// The thread is attached.
 unsafe extern "C" fn release_known(_: Ptr) {
-    let known = KNOWN.swap(null_mut(), Ordering::AcqRel);
+    // SAFETY: attached, as this function requires.
+    if unsafe { sys::Py_IsFinalizing() } == 0 || RUNNING.load(Ordering::Relaxed) != 0 {
+        return;
+    }
+    // A panic here leaves the objects in memory, which is safe.
+    // SAFETY: attached, as this function requires. No call is running that could use it; the swap leaves no other copy
+    // of the pointer.
+    catching(|| unsafe { release(KNOWN.swap(null_mut(), Ordering::AcqRel)) }, || drop(hook::caught()))
+}
+
+/// Called by CPython when the interpreter is gone, with all objects, and nothing can prevent that. If `KNOWN` still
+/// refers to some, that is a leak, but the next interpreter does not use them. A call can have been left in the middle,
+/// by a thread that CPython has stopped.
+extern "C" fn forget() {
+    KNOWN.store(null_mut(), Ordering::Release);
+    RUNNING.store(0, Ordering::Relaxed);
+    REGISTERED.store(false, Ordering::Relaxed);
+}
+
+/// # Safety
+/// As `release_known`; `known` is null or came from `KNOWN`, which no longer has it.
+unsafe fn release(known: *mut Known) {
     if known.is_null() {
         return;
     }
     let owed = Owed::new();
-    // SAFETY: given.
+    // SAFETY: attached, as this function requires.
     let mut gil = unsafe { Gil::assume(&owed) };
     // SAFETY: from `Box::into_raw`, and nobody uses it or will, see `KNOWN`.
     unsafe { Box::from_raw(known) }.release(&mut gil);

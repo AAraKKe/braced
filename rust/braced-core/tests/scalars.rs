@@ -1,5 +1,5 @@
 //! Numbers and strings against the standard library.
-use braced_core::Storage;
+use braced_core::{Storage, scratch};
 use braced_core::testing::*;
 
 const N: u64 = if cfg!(miri) { 9 } else { 2_000_000 };
@@ -18,16 +18,26 @@ impl Rng {
 fn ints() {
     let mut r = Rng(1);
     let mut check = |v: u64| {
+        for put in [put_u64, put_u64_short] {
+            let mut t = [0xaa; MAX_INT];
+            let n = put(&mut t, 0, v);
+            assert_eq!(&t[..n], v.to_string().as_bytes());
+        }
         let mut t = [0xaa; MAX_INT];
-        let n = put_u64(&mut t, 0, v);
-        assert_eq!(&t[..n], v.to_string().as_bytes());
         let n = put_u64_large(&mut t, 0, v);
         assert_eq!(&t[..n], v.to_string().as_bytes());
-        let n = put_i64(&mut t, 0, v as i64);
-        assert_eq!(&t[..n], (v as i64).to_string().as_bytes());
+        assert_eq!(t[n.max(16)..], [0xaa; MAX_INT][n.max(16)..], "{v}: bytes behind the text");
+        for v in [v as i64, (v as i64).wrapping_neg()] {
+            let n = put_i64(&mut t, 0, v);
+            assert_eq!(&t[..n], v.to_string().as_bytes());
+            let n = put_i64_short(&mut t, b',', v);
+            assert_eq!(&t[..n], format!(",{v}").as_bytes());
+        }
     };
     (0..N.min(100_000)).for_each(&mut check);
     (1..1100).for_each(|v: u64| check(v.wrapping_neg()));
+    // everything that can stand in front of 16 digits
+    (1..=1844).for_each(|top| check(top * 10u64.pow(16) + 1234));
     for p in 0..20 {
         (0..4).for_each(|d| check(10u64.pow(p).wrapping_add(d).wrapping_sub(2)));
     }
@@ -247,7 +257,7 @@ fn strings() {
                 (0..n).map(|_| alphabet[(r.next() % dirty) as usize]).collect()
             })
             .collect();
-        let mut st = Storage::new(None, Heap, 0);
+        let mut st = Storage::new(scratch().unwrap(), Heap, 0);
         let (mut out, mut free) = st.start();
         for s in &strs {
             free = w_str(&mut out, free, s.as_bytes(), b',').ok().unwrap();

@@ -130,7 +130,7 @@ static void keys_release(PyDictKeysObject *k)
     }
 }
 
-void br_template_make(br_template *t, PyObject *o, Py_ssize_t n)
+void br_template_make(br_template *t, PyObject *o, PyObject *const *names, Py_ssize_t n)
 {
     PyDictObject *d = (PyDictObject *)o;
     PyDictKeysObject *k = d->ma_keys;
@@ -138,8 +138,13 @@ void br_template_make(br_template *t, PyObject *o, Py_ssize_t n)
     BR_CHECK(t->keys == NULL);
     if (n < 1 || n > BR_TMPL_MAX || d->ma_values != NULL || d->ma_used != n ||
         k->dk_kind != DICT_KEYS_UNICODE || k->dk_nentries != n ||
-        k->dk_usable + n != entries) {
-        return; /* not the table CPython makes for n inserted str keys */
+        k->dk_usable + n != entries || (k->dk_log2_size > 3 && entries / 2 >= n)) {
+        return; /* not the table CPython makes for n inserted str keys, which is the smallest with room for them */
+    }
+    for (Py_ssize_t i = 0; i < n; i++) {
+        if (DK_UNICODE_ENTRIES(k)[i].me_key != names[i]) {
+            return;
+        }
     }
     const size_t size = sizeof(PyDictKeysObject) + ((size_t)1 << k->dk_log2_index_bytes) +
                         (size_t)entries * sizeof(PyDictUnicodeEntry);
@@ -350,7 +355,7 @@ static int test_dict_n(int n, int build)
         ok = 1;
         goto done;
     }
-    br_template_make(&t, ref, n);
+    br_template_make(&t, ref, k, n);
     if (t.keys == NULL || br_dict_fill(d, &t, v) < 0) {
         goto done;
     }
@@ -717,7 +722,33 @@ static const char *refused(void)
 }
 #endif
 
+int br_built_with_tested_release(void)
+{
+#if BR_FAST_LIST || BR_FAST_DICT || BR_FAST_GC
+    return is_final(PY_VERSION_HEX) && tested(PY_VERSION_HEX);
+#else
+    return -1;
+#endif
+}
+
+int br_layouts_allowed(void)
+{
+#if BR_FAST_LIST || BR_FAST_DICT || BR_FAST_GC
+    return refused() == NULL && PySys_GetObject("gettotalrefcount") == NULL;
+#else
+    return 0;
+#endif
+}
+
 void br_fastobj_release(void)
+{
+#if BR_FAST_GC
+    Py_XDECREF(marker);
+#endif
+    br_fastobj_forget();
+}
+
+void br_fastobj_forget(void)
 {
 #if BR_FAST_LIST
     br_fast_list = 0;
@@ -728,7 +759,7 @@ void br_fastobj_release(void)
 #if BR_FAST_GC
     br_fast_gc = 0;
     bracketed = 0;
-    Py_CLEAR(marker);
+    marker = NULL;
 #endif
 }
 

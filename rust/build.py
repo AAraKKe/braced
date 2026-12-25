@@ -10,6 +10,7 @@ comes with Rust. The code of braced is the same in both.
 """
 import os
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -70,10 +71,28 @@ def clang_cl(env=os.environ):
                      "Visual Studio Installer, the component \"C++ Clang tools for Windows\"")
 
 
+def linux_link(triple=""):
+    """Linker options for both modules on Linux: code on pages of its own, and RELRO ending on a page boundary,
+    for the largest pages of the processor (docs/building.md, "How the modules are laid out on Linux").
+    tools/check_wheel.py checks the result. Other processors keep the page size of their linker. The processor
+    is that of `triple`, or of this machine."""
+    machine = (triple.split("-")[0] if triple else platform.machine()).lower()
+    page = {"aarch64": 65536, "aarch64_be": 65536, "arm64": 65536, "x86_64": 4096, "amd64": 4096}.get(machine)
+    if page is None and re.fullmatch(r"i[3-6]86", machine):
+        page = 4096
+    if page is None and re.fullmatch(r"arm\w*|thumb\w*", machine):     # can run under a kernel for 64-bit Arm
+        page = 65536
+    pages = [f"-Wl,-z,max-page-size={page},-z,common-page-size={page}"] if page else []
+    return ["-Wl,-z,relro,-z,now,-z,separate-code", *pages]
+
+
 def build(dest, env=os.environ):
     """Returns the path of the module in `dest`."""
     env = toolchain_env(env)
     env["BRACED_PYTHON_INCLUDE"] = sysconfig.get_config_var("INCLUDEPY")
+    if sys.platform.startswith("linux"):
+        env["BRACED_LINK_ARGS"] = "\n".join([*env.get("BRACED_LINK_ARGS", "").splitlines(),
+                                             *linux_link(env.get("TRIPLE") or "")])
     suffix = sysconfig.get_config_var("EXT_SUFFIX")
     profile = env.get("PROFILE") or "release"
     triple = env.get("TRIPLE") or ""
@@ -82,9 +101,16 @@ def build(dest, env=os.environ):
         env["CC"] = clang_cl(env)
         env["BRACED_PYTHON_LIBS"] = os.path.join(sys.base_exec_prefix, "libs")
     flags = env.get("RUSTFLAGS", "").split()
-    # SSE4.2 and older, which every x86-64 CPU since 2009 has. csrc/common/module.c checks it at import.
+    # SSE4.2, POPCNT and older extensions (the level x86-64-v2). csrc/common/module.c checks them at import.
     if (triple or target(env)).startswith("x86_64-"):
         flags.append("-Ctarget-cpu=x86-64-v2")
+    # Cargo names the files of the crates relative to rust/; SystemError names them relative to the repository.
+    crates = ("braced-core", "braced-py", "braced-simd", "braced-tables")
+    flags += [f"--remap-path-prefix={crate}=rust/{crate}" for crate in crates]
+    # Files of the standard library, without the path of this machine's toolchain.
+    sysroot = ask_rustc(env, "--print", "sysroot").strip()
+    if " " not in sysroot:
+        flags.append(f"--remap-path-prefix={sysroot}=/rust")
     # One target directory per ABI, or cargo would rebuild braced-py for every switch. The wheels set
     # BRACED_RUST_TARGET instead: they build each ABI once, and then share the standard library.
     tag = suffix.strip(".").rsplit(".", 1)[0]
@@ -97,9 +123,9 @@ def build(dest, env=os.environ):
                              "Install it with: rustup component add rust-src, or use STD=prebuilt.")
         triple = triple or target(env)
         env["RUSTC_BOOTSTRAP"] = "1"
-        # No source positions and no derived Debug output in panic messages, and unwind tables that are
-        # right at calls only, where panics come from.
-        flags += ["-Zlocation-detail=none", "-Zfmt-debug=none", "-Zuse-sync-unwind=yes"]
+        # File and line of a panic but not its column, which SystemError reports; no derived Debug output
+        # in panic messages; and unwind tables that are right at calls only, where panics come from.
+        flags += ["-Zlocation-detail=file,line", "-Zfmt-debug=none", "-Zuse-sync-unwind=yes"]
         args = ["--config", str(ROOT / "rust" / "small.toml"), "--target", triple, *args]
     elif triple and "--target" not in args:
         args += ["--target", triple]

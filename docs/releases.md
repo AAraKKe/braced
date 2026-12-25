@@ -1,0 +1,87 @@
+# Releases
+
+What a version number promises, what a release contains, and how to check that a file comes from this repository. How a
+release is made is in [`.github/RELEASING.md`](../.github/RELEASING.md).
+
+## Versions
+
+braced follows [Semantic Versioning](https://semver.org). The public interface is:
+
+- the names in `braced.__all__`, their signatures and the type stubs; the options and their integer values; the
+  exceptions and their base classes;
+- the bytes that `dumps` returns for an object and a set of options;
+- which documents `loads` accepts, and the values it returns;
+- the differences from orjson listed in [compatibility.md](compatibility.md), and the version of orjson named there;
+- the supported versions of CPython, platforms and processors.
+
+Not part of it: the text of error messages, the modules `braced._braced` and `braced._dumps_rs`, the variables that begin with
+`BRACED_`, how the package is built, and speed, size and memory use.
+
+| Change | Kind | From 1.0 on | Before 1.0 |
+|---|---|---|---|
+| removes or changes something in the list above | `removed`, `changed` | major | minor |
+| adds something, for example an option or a platform | `added` | minor | minor |
+| ends support for a version of CPython that has reached its end of life | `eol` | minor | minor |
+| corrects a result that contradicts the documentation, or improves something that is not in the list above | `fixed` | patch | patch |
+| fixes a security problem | `security` | patch | patch |
+
+The kind is that of the entry in `changelog.d/` which [comes with the change](../CONTRIBUTING.md#changelog-entries). The entries since
+the last release decide the next version: it is the highest that one of them asks for. The maintainer may choose a higher one.
+
+Compatibility with orjson does not change these rules. If a newer orjson behaves differently, braced takes that over in a
+version that permits the change.
+
+**Security fixes** are patch releases of the newest version, unless changes that need a higher one are already waiting for the next
+release. A fix may change behaviour, if the old behaviour is the problem;
+the changelog then says so under "Security". [SECURITY.md](../SECURITY.md) says which versions get fixes.
+
+[CHANGELOG.md](../CHANGELOG.md) lists the changes of each release. Those that are not released yet are the files in `changelog.d/`, if
+there are any. A version number is used once: a bad release is followed by a new version, never
+replaced.
+
+## Contents of a release
+
+Each [GitHub Release](https://github.com/AAraKKe/braced/releases) belongs to a signed tag `vX.Y.Z` and has
+
+- a wheel for each supported version of CPython on each platform: Linux with glibc and with musl, macOS, and Windows, all on x86-64 and
+  64-bit Arm, see [building.md](building.md#wheels-and-source-distribution),
+- the source distribution,
+- `SHA256SUMS`, with the checksums of these files.
+
+The workflow [`release.yml`](../.github/workflows/release.yml) builds them from the tagged commit on machines of GitHub, and tests every
+wheel on its platform with the tests of braced and of orjson, and checks its contents and size as `ci.yml` does. PyPI gets the same files, not a second build, and
+the release on GitHub becomes public when they are there.
+
+## Verifying a download
+
+For every file there is a signed statement, an
+[attestation](https://docs.github.com/en/actions/concepts/security/artifact-attestations), about the workflow, the commit and the tag
+it was built from. To check one, with the [GitHub CLI](https://cli.github.com):
+
+```sh
+gh attestation verify braced-X.Y.Z-cp314-cp314-manylinux_2_28_x86_64.whl --repo AAraKKe/braced \
+    --signer-workflow AAraKKe/braced/.github/workflows/release.yml --source-ref refs/tags/vX.Y.Z
+```
+
+`--source-ref` is important: test runs of the workflow can make attestations as well, but only for a branch. One for a tag
+`vX.Y.Z` comes from the run that the tag started, after it had checked the tag, its signature and the tests of the commit.
+
+The attestation proves where a file was built, not that the code is free of errors. A checksum alone only shows that a
+download is complete, because whoever can replace a file can replace `SHA256SUMS`, too.
+
+## How reproducible the build is
+
+Fixed for a given commit: the version of Rust, the checksum of its installer on Linux, the version of
+[cibuildwheel](https://cibuildwheel.pypa.io) with the digests of its Linux images, and the Python packages used in the build and the tests,
+with their checksums ([`tools/ci/`](../tools/ci)). That includes what pip needs to build a package that has no wheel for a
+platform: pip refuses a build dependency that is not in the list or has another checksum. That is pip 26.3, the version that
+cibuildwheel sets; it is not certain that later versions do the same. Some tools that cibuildwheel itself
+installs, such as `virtualenv` and `delocate`, have a fixed version but no checksum. The dates of the files in a wheel are that of the
+commit. No cache is used, so nothing from another run can get into a release.
+
+Not fixed: the machines that GitHub provides, and with them the compiler and SDK on macOS and Windows.
+
+In practice, two runs of the workflow for the same commit in December 2026 gave byte for byte the same wheels on Linux and on
+macOS for Intel. The source distribution had the same contents, but not the same checksum, because the archive
+contains the time at which it was made. Nothing in the release process depends on this: what is published are the files that were
+built, tested and attested once.

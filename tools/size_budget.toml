@@ -1,0 +1,92 @@
+# The largest size of each wheel in bytes: [compressed, installed]. tools/size_report.py fails for a wheel that
+# is larger, or that has no limit here; CI runs it in the job `sizes`, on the wheels of every pull request.
+#
+# Each limit is the size of the wheel when the limit was set, plus the margin below, rounded up to 1000 bytes. So a
+# change may add 4 KB to the download, and 24 KB to the installed size (on macOS a module grows by pages of 16 KiB),
+# before it fails; on Linux for 64-bit Arm, see platform_margin. A change that needs more raises the limits in the
+# same pull request and adds a line to `raised` that says why. To set the limits from the wheels of a CI run, with
+# the artifacts `wheels-*` in wheels/:
+#
+#     python tools/size_report.py wheels/*.whl --new-budget tools/size_budget.toml
+margin = { compressed = 4000, installed = 24000 }
+# On Linux for 64-bit Arm each loaded segment of a module (code, read-only data) takes whole pages of 64 KiB, so a few
+# bytes more can add 64 KiB to the installed size. The margin there is one such page and about 24 KB. A change that
+# takes more than one segment over the end of a page can fail with less growth; it raises the limits like any other.
+platform_margin = { manylinux-aarch64 = { installed = 90000 }, musllinux-aarch64 = { installed = 90000 } }
+
+raised = [
+    "The first limits",
+    """Set again from the wheels of the merge with main at 8b9ac22, whose pull requests had changed the modules; \
+    the installed limits on Linux for 64-bit Arm rose by the larger margin there, not by growth""",
+    """The allocator of the Rust module, its reserve for panics and the panic hook, which keeps the place of a panic: \
+    the compressed limits of Python 3.10, whose module had grown by reading the tables of dicts, and the installed \
+    limits of Python 3.13 to 3.15 on macOS for Arm, where the module grew by two pages of 16 KiB""",
+    """The fixes for memory safety and for the end of Python with daemon threads: all compressed limits, set from the \
+    wheels of main before them plus their growth, and the installed limits of Python 3.10 on Linux with glibc, of 3.11 \
+    there on x86-64 and of 3.11 on macOS for Arm, for more pages. Windows and Intel Macs were set from an estimate of \
+    the growth""",
+]
+
+[limits.macos-arm64]
+cp310 = [189000, 428000]
+cp311 = [189000, 464000]
+cp312 = [191000, 446000]
+cp313 = [197000, 479000]
+cp314 = [197000, 479000]
+cp315 = [197000, 479000]
+
+[limits.macos-x86_64]
+cp310 = [203000, 396000]
+cp311 = [204000, 405000]
+cp312 = [206000, 409000]
+cp313 = [211000, 422000]
+cp314 = [211000, 426000]
+cp315 = [211000, 426000]
+
+[limits.manylinux-aarch64]
+cp310 = [193000, 653000]
+cp311 = [194000, 584000]
+cp312 = [196000, 584000]
+cp313 = [202000, 584000]
+cp314 = [201000, 584000]
+cp315 = [201000, 584000]
+
+[limits.manylinux-x86_64]
+cp310 = [203000, 427000]
+cp311 = [204000, 431000]
+cp312 = [206000, 420000]
+cp313 = [211000, 432000]
+cp314 = [209000, 432000]
+cp315 = [210000, 436000]
+
+[limits.musllinux-aarch64]
+cp310 = [209000, 648000]
+cp311 = [211000, 648000]
+cp312 = [213000, 648000]
+cp313 = [218000, 648000]
+cp314 = [218000, 648000]
+cp315 = [219000, 648000]
+
+[limits.musllinux-x86_64]
+cp310 = [218000, 441000]
+cp311 = [220000, 453000]
+cp312 = [222000, 457000]
+cp313 = [227000, 470000]
+cp314 = [227000, 470000]
+cp315 = [228000, 474000]
+
+[limits.windows-arm64]
+cp310 = [190000, 360000]
+cp311 = [190000, 368000]
+cp312 = [192000, 371000]
+cp313 = [198000, 382000]
+cp314 = [197000, 382000]
+cp315 = [197000, 383000]
+
+[limits.windows-x86_64]
+cp310 = [198000, 384000]
+cp311 = [199000, 393000]
+cp312 = [201000, 397000]
+cp313 = [205000, 409000]
+cp314 = [205000, 409000]
+cp315 = [205000, 409000]

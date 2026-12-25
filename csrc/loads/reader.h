@@ -7,7 +7,8 @@
  *       fixed-size loads as long as the bytes consumed plus the load width stay within
  *       BR_MARGIN; anything of unbounded length (strings, whitespace, digits) checks
  *       lim on every step.
- *   J3  The input bytes are immutable and alive for the whole parse (see loads.c).
+ *   J3  The input bytes are immutable and alive for the whole parse: br_loads has a
+ *       reference to the object, or a copy of a buffer that can change.
  *
  * How J2 is met near the end of the input without reading past it: the first time
  * fewer than BR_MARGIN bytes remain, those bytes (only those, < BR_MARGIN) are copied
@@ -173,6 +174,7 @@ typedef struct {
     br_err err;
     int int_credit;        /* see br_int_get; <= 0: do not use the int cache */
     int row_credit;        /* <= 0: no longer look for rows of small ints, see small_ints in parser.c */
+    int constant_credit;   /* the same for rows of true, false and null */
     uint8_t *scratch;      /* unescape buffer, >= remaining input + 16 bytes */
     size_t scratch_cap;
     uint8_t *scratch_heap; /* the same when heap allocated, else NULL */

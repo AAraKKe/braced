@@ -313,11 +313,7 @@ impl<'b, H: Host> Sink<'b, H> {
                 put_i64(t, 1, v)
             }),
             Value::Const(i) => token!(out, free, 9, |t| put_const(t, pre, i)),
-            Value::Float(v) if IN != LIST => token!(out, free, 1 + MAX_FLOAT, |t| {
-                let [p, t @ ..] = t;
-                *p = pre;
-                1 + float(t, v)
-            }),
+            Value::Float(v) if IN != LIST => token!(out, free, 1 + MAX_FLOAT, |t| float(t, pre, v)),
             Value::Float(v) => token!(out, free, 1 + MAX_FLOAT, |t| put_float(t, pre, v)),
             Value::Empty(text) => {
                 if self.depth >= MAX_DEPTH {
@@ -355,13 +351,15 @@ impl<'b, H: Host> Sink<'b, H> {
         }))
     }
 
+    /// A NumPy scalar. On x86-64 through the one copy of the writer: with [`put_float`] in here, these scalars became
+    /// slower on x86-64 processors, and elsewhere it saves a call.
     #[inline(never)]
     pub fn float(&mut self, free: Free<'b>, v: f64, pre: u8) -> Step<'b> {
-        Ok(token!(self.out, free, 1 + MAX_FLOAT, |t| {
-            let [p, t @ ..] = t;
-            *p = pre;
-            1 + float(t, v)
-        }))
+        if cfg!(target_arch = "x86_64") {
+            Ok(token!(self.out, free, 1 + MAX_FLOAT, |t| float(t, pre, v)))
+        } else {
+            Ok(token!(self.out, free, 1 + MAX_FLOAT, |t| put_float(t, pre, v)))
+        }
     }
 
     #[inline(never)]
@@ -380,10 +378,15 @@ impl<'b, H: Host> Sink<'b, H> {
             Scalar::Big(v) => self.number(free, Number::Big(v), pre),
             Scalar::Float(v) => self.float(free, v, pre),
             Scalar::Float32(v) => self.float32(free, v, pre),
-            Scalar::Moment(v, unit, multiple) => match Ticks::new(unit, multiple) {
-                Some(ticks) => self.moment(free, &self.moments(ticks, multiple), v, pre),
-                None => self.fail(Error::Unit(unit)),
-            },
+            Scalar::Moment(v, unit, multiple) => self.scalar_moment(free, v, unit, multiple, pre),
+        }
+    }
+    /// A function of its own, because the conversion made the one for all NumPy scalars slower for the other types.
+    #[inline(never)]
+    fn scalar_moment(&mut self, free: Free<'b>, v: i64, unit: time::Unit, multiple: i32, pre: u8) -> Step<'b> {
+        match Ticks::new(unit, multiple) {
+            Some(ticks) => self.moment(free, &self.moments(ticks, multiple), v, pre),
+            None => self.fail(Error::Unit(unit)),
         }
     }
 
@@ -400,7 +403,7 @@ impl<'b, H: Host> Sink<'b, H> {
 
     #[inline(never)]
     fn text<'q>(&mut self, host: &'q &mut H, free: Free<'b>, s: H::Ref<'q, host::Str>, pre: u8) -> Step<'b> {
-        let free = match host.text(s) {
+        let free = match host.text(s).ok_or(Fail)? {
             Text::Utf8(s) => return self.utf8(free, s, pre),
             Text::Ucs1(s) => self.transcode(free, s, pre),
             Text::Ucs2(s) => self.transcode(free, s, pre),
@@ -450,8 +453,7 @@ impl<'b, H: Host> Sink<'b, H> {
 
     /// Writes `pre`, then `text` as it is.
     #[inline(never)]
-    fn raw(&mut self, free: Free<'b>, text: Option<Text>, pre: u8) -> Step<'b> {
-        let Some(text) = text else { return self.fail(Error::FragmentType) };
+    fn raw(&mut self, free: Free<'b>, text: Text, pre: u8) -> Step<'b> {
         let free = self.byte(free, pre)?;
         if let Text::Utf8(s) = text {
             return string::raw_bytes(&mut self.out, free, s);
@@ -523,9 +525,9 @@ impl<'b, H: Host> State<'b, '_, H> {
                 let r = if self.sink.flags & (flag::SORT_KEYS | flag::NON_STR_KEYS) != 0 {
                     self.dict_by_entries(free, &h, pre)
                 } else if FAST && self.host.dict_shared(&h).is_some() {
-                    self.dict::<FAST, SHARED>(free, &h, pre)
+                    self.dict::<FAST, SHARED, false>(free, &h, pre)
                 } else {
-                    self.dict::<FAST, ANY_DICT>(free, &h, pre)
+                    self.dict::<FAST, ANY_DICT, false>(free, &h, pre)
                 };
                 self.host.release(h);
                 r
@@ -576,7 +578,7 @@ impl<'b, H: Host> State<'b, '_, H> {
     fn store_utf8(&mut self, ok: bool) {
         for s in core::mem::take(&mut self.sink.uncached) {
             // the same string can be in a document many times
-            if ok && !matches!(self.host.text(self.host.borrow(&s)), Text::Utf8(_)) {
+            if ok && !matches!(self.host.text(self.host.borrow(&s)), Some(Text::Utf8(_))) {
                 self.host.cache_utf8(&s);
             }
             self.release(s);
@@ -718,6 +720,19 @@ impl<'b, H: Host> State<'b, '_, H> {
         }
     }
 
+    /// The item of a list that has no other, if [`State::dict`] can write it with the list.
+    #[inline(always)]
+    fn only_dict(&self, list: &H::Held<host::List>) -> Option<H::Held<host::Dict>> {
+        let &[Some(item)] = self.host.list_items(list) else { return None };
+        if self.sink.flags & (flag::SORT_KEYS | flag::NON_STR_KEYS) != 0 {
+            return None;
+        }
+        match self.host.container(item)? {
+            Value::Dict(r) => Some(self.host.hold(r)),
+            _ => None,
+        }
+    }
+
     #[inline(always)]
     fn starts_with_container(&self, list: &H::Held<host::List>) -> bool {
         match self.host.list_items(list) {
@@ -762,8 +777,21 @@ impl<'b, H: Host> State<'b, '_, H> {
     /// [`State::fast_list`] for lists of lists and dicts. In deeply nested documents and in those with many small lists,
     /// much of the time is spent between the items. Without the code for other items, the compiler has fewer registers
     /// to save and fewer constants to prepare, and the test for a list comes first.
+    ///
+    /// A list with one item goes to [`State::list_of_one`]. Both are jumped to from here, so that neither the loop nor
+    /// the functions that call this are compiled in another way for it.
+    ///
+    /// The one call goes to a function chosen before it. With a call in each branch, the compiler arranged the loop in
+    /// another way, and on Windows x86-64, where the fifth argument is passed on the stack, it made one of the two a real
+    /// call: a frame more for each level of nesting.
     #[inline(never)]
-    fn list_of_containers(&mut self, mut free: Free<'b>, list: &H::Held<host::List>, pre: u8) -> Step<'b> {
+    fn list_of_containers(&mut self, free: Free<'b>, list: &H::Held<host::List>, pre: u8) -> Step<'b> {
+        let next = if self.host.list_len(list) == 1 { Self::list_of_one } else { Self::containers };
+        next(self, free, list, pre)
+    }
+
+    #[inline(never)]
+    fn containers(&mut self, mut free: Free<'b>, list: &H::Held<host::List>, pre: u8) -> Step<'b> {
         let n = self.host.list_len(list);
         self.enter()?;
         free = self.sink.byte(free, pre)?;
@@ -800,6 +828,21 @@ impl<'b, H: Host> State<'b, '_, H> {
             };
             (c, i) = (b',', i + 1);
         }
+    }
+
+    /// A list with one item, which is a container. A dict alone is written with the list around it, see
+    /// [`State::dict`]. Out of line, so that the loops that test for it are compiled as without it.
+    #[inline(never)]
+    fn list_of_one(&mut self, free: Free<'b>, list: &H::Held<host::List>, pre: u8) -> Step<'b> {
+        let Some(only) = self.only_dict(list) else { return self.fast_list::<false>(free, list, pre) };
+        // Attributes of an object have a faster loop, which exists only for a dict alone.
+        let r = if self.host.dict_shared(&only).is_some() {
+            self.fast_list::<false>(free, list, pre)
+        } else {
+            self.dict::<true, ANY_DICT, true>(free, &only, pre)
+        };
+        self.host.release(only);
+        r
     }
 
     /// The same for everything but the fast case.
@@ -839,17 +882,32 @@ impl<'b, H: Host> State<'b, '_, H> {
     ///
     /// The dict is only ever asked for "the entry after this position", so foreign code may do
     /// what it likes to it. As in Python's own iteration, a change of size is an error.
+    ///
+    /// `IN_LIST`, only with `FAST`: writes a list with this dict as its only item. Processors predict where nested calls
+    /// return to only up to some depth, and here two levels take one call. What follows the dict is one bracket,
+    /// whatever has happened to the list in the meantime. This is a separate instance because the speed of the loop
+    /// depends on what else is in the function.
     #[inline(never)]
-    fn dict<const FAST: bool, const WHICH: u8>(
+    fn dict<const FAST: bool, const WHICH: u8, const IN_LIST: bool>(
         &mut self,
         mut free: Free<'b>,
         dict: &H::Held<host::Dict>,
-        pre: u8,
+        mut pre: u8,
     ) -> Step<'b> {
+        const { assert!(FAST || !IN_LIST) };
+        if IN_LIST {
+            self.enter()?;
+            free = self.sink.byte(free, pre)?;
+            pre = b'[';
+        }
         let n = self.host.dict_len(dict);
         self.enter()?;
         if n == 0 {
             self.leave();
+            if IN_LIST {
+                free = self.sink.empty(free, pre, *b"{}")?;
+                return self.end_list(free);
+            }
             return self.sink.empty(free, pre, *b"{}");
         }
         free = self.sink.byte(free, pre)?;
@@ -862,7 +920,7 @@ impl<'b, H: Host> State<'b, '_, H> {
             (pre, colon) = (c, b':');
             let Some((key, value)) = next_entry(self.host, dict, &entries, &mut pos) else { break };
             let key = self.host.value(key);
-            if WHICH == CLASS && is_private(self.host, &key) {
+            if WHICH == CLASS && is_private(self.host, &key)? {
                 continue;
             }
             if !FAST {
@@ -887,10 +945,21 @@ impl<'b, H: Host> State<'b, '_, H> {
             c = b',';
         }
         self.leave();
+        // The instances without `IN_LIST` are compiled as if it did not exist.
+        if IN_LIST {
+            free = if c == b',' { self.sink.byte(free, b'}')? } else { self.sink.close(free, c, b'}')? };
+            return self.end_list(free);
+        }
         if FAST && c == b',' {
             return self.sink.byte(free, b'}');
         }
         self.sink.close(free, c, b'}')
+    }
+
+    #[inline(always)]
+    fn end_list(&mut self, free: Free<'b>) -> Step<'b> {
+        self.leave();
+        self.sink.byte(free, b']')
     }
 
     /* Dicts that are not written in their own order or with their own keys. All entries are copied
@@ -1065,7 +1134,7 @@ impl<'b, H: Host> State<'b, '_, H> {
         for i in first..self.entries.len() {
             let Some(Some(Entry { key, .. })) = self.entries.get(i) else { break };
             if let Key::Str(s) = key {
-                let text = self.host.text(self.host.borrow(s));
+                let text = self.host.text(self.host.borrow(s)).ok_or(Fail)?;
                 if !matches!(text, Text::Utf8(_)) {
                     let at = self.texts.len();
                     if !string::append(&mut self.texts, text)? {
@@ -1124,7 +1193,7 @@ impl<'b, H: Host> State<'b, '_, H> {
         match self.entries.get(entry) {
             Some(Some(Entry { key: Key::Text(at, len), .. })) => self.texts.get(*at..at + len).unwrap_or(&[]),
             Some(Some(Entry { key: Key::Str(s), .. })) => match self.host.text(self.host.borrow(s)) {
-                Text::Utf8(s) => s,
+                Some(Text::Utf8(s)) => s,
                 _ => &[],
             },
             _ => &[],
@@ -1186,7 +1255,7 @@ impl<'b, H: Host> State<'b, '_, H> {
             Kind::Fragment => {
                 let contents = self.host.fragment(obj);
                 let contents = self.sink.check(contents)?;
-                let r = self.sink.raw(free, self.host.raw(self.host.borrow(&contents)), pre);
+                let r = self.fragment(free, &contents, pre);
                 if self.sink.flags & flag::CACHE_UTF8 != 0
                     && r.is_ok()
                     && let Some(s) = self.host.as_str(self.host.borrow(&contents))
@@ -1275,6 +1344,16 @@ impl<'b, H: Host> State<'b, '_, H> {
         Ok(s)
     }
 
+    fn fragment(&mut self, free: Free<'b>, contents: &H::Held<Any>, pre: u8) -> Step<'b> {
+        let contents = self.host.borrow(contents);
+        let text = match (self.host.bytes(contents), self.host.as_str(contents)) {
+            (Some(s), _) => Text::Utf8(s),
+            (None, Some(s)) => self.host.text(s).ok_or(Fail)?,
+            (None, None) => return self.sink.fail(Error::FragmentType),
+        };
+        self.sink.raw(free, text, pre)
+    }
+
     #[inline(never)]
     fn unknown(&mut self, free: Free<'b>, obj: &H::Held<Any>, pre: u8) -> Step<'b> {
         if self.default_calls == MAX_CHAIN {
@@ -1300,9 +1379,9 @@ impl<'b, H: Host> State<'b, '_, H> {
         match self.sink.check(fields)? {
             Fields::Instance(dict) => {
                 let r = if self.sink.flags & SLOW == 0 {
-                    self.dict::<true, CLASS>(free, &dict, pre)
+                    self.dict::<true, CLASS, false>(free, &dict, pre)
                 } else {
-                    self.dict::<false, CLASS>(free, &dict, pre)
+                    self.dict::<false, CLASS, false>(free, &dict, pre)
                 };
                 self.release(dict);
                 r
@@ -1355,7 +1434,7 @@ impl<'b, H: Host> State<'b, '_, H> {
         field: &H::Held<Any>,
         c: u8,
     ) -> Result<(Free<'b>, u8), Fail> {
-        if first_unit(self.host.text(self.host.borrow(name))) == Some(b'_' as u32) {
+        if first_unit(self.host.text(self.host.borrow(name)).ok_or(Fail)?) == Some(b'_' as u32) {
             return Ok((free, c));
         }
         let value = self.host.field_value(obj, name, field);
@@ -1389,11 +1468,11 @@ fn next_entry<'q, H: Host>(
     if let (_, Some(host::Shared { keys, values, order })) = entries {
         let i = *order.get(pos.0 as usize)? as usize;
         pos.0 += 1;
-        return Some((keys.get(i)?[0]?, (*values.get(i)?)?));
+        return Some((H::entry(keys.get(i)?)[0]?, (*values.get(i)?)?));
     }
     let Some(entries) = entries.0 else { return host.dict_next(dict, pos) };
     loop {
-        let &[key, value] = entries.get(pos.0 as usize)?;
+        let [key, value] = H::entry(entries.get(pos.0 as usize)?);
         pos.0 += 1;
         if let (Some(key), Some(value)) = (key, value) {
             return Some((key, value));
@@ -1411,12 +1490,12 @@ fn first_unit(s: Text) -> Option<u32> {
 }
 
 #[inline(always)]
-fn is_private<'q, H: Host>(host: &'q H, name: &Value<'q, H>) -> bool {
-    match name {
+fn is_private<'q, H: Host>(host: &'q H, name: &Value<'q, H>) -> Result<bool, Fail> {
+    Ok(match name {
         Value::Ascii(s) => s.bytes().first() == Some(&b'_'),
-        Value::Str(s) => first_unit(host.text(*s)) == Some(b'_' as u32),
+        Value::Str(s) => first_unit(host.text(*s).ok_or(Fail)?) == Some(b'_' as u32),
         _ => false, // reported when it is written
-    }
+    })
 }
 
 /// Where an entry goes: 8 bytes of its key, after what all keys of the dict begin with, and its index.

@@ -13,7 +13,8 @@ that braced has its own code for a method that others described. "None stated" m
 
 | Subject | Where | Origin |
 |---|---|---|
-| Decimal digits to `float` | `br_eisel_lemire`, `br_eisel_lemire_small` in [`number.h`](../csrc/loads/number.h) | derived from [fast_float](https://github.com/fastfloat/fast_float) (MIT); the algorithm is by Michael Eisel and Daniel Lemire. Cases that it cannot decide go to CPython's `PyOS_string_to_double` |
+| Decimal digits to `float` | `br_eisel_lemire`, `br_eisel_lemire_small` in [`number.h`](../csrc/loads/number.h) | derived from [fast_float](https://github.com/fastfloat/fast_float) (MIT); the algorithm is by Michael Eisel and Daniel Lemire. That it needs no other method for undecided cases was proved by Noble Mushtak and Daniel Lemire, "Fast Number Parsing Without Fallback" |
+| `float` from more than 19 digits | `compare_to_midpoint` in [`number.c`](../csrc/loads/number.c) | own code: an exact comparison of two long integers |
 | Test for four digits at once | `br_four_digits` in `number.h` | derived from [simdjson](https://github.com/simdjson/simdjson) (MIT) |
 | Eight digits at once, in `loads` | `br_nondigits`, `br_parse8` in `number.h` | none stated |
 | `float` to shortest decimal digits | [`float.rs`](../rust/braced-core/src/float.rs) and the files in `float/` | derived from [zmij](https://github.com/dtolnay/zmij) 1.0.23 (MIT), which is based on Schubfach by Raffaello Giulietti |
@@ -73,7 +74,10 @@ repository has no copy of them.
 | python-dateutil | tests | Apache-2.0 or BSD-3-Clause |
 | psutil, NumPy | tests, NumPy also benchmarks | BSD-3-Clause; NumPy has parts under other permissive licences |
 | tzdata | tests | Apache-2.0 |
+| pendulum, Faker | orjson's test suite | MIT |
+| pandas | orjson's test suite | BSD-3-Clause |
 | orjson | tests and benchmarks, as an installed package and as the downloaded test suite | MPL-2.0 and (Apache-2.0 or MIT) |
 
 The test packages are the dependency group `test` in [`pyproject.toml`](../pyproject.toml). A build for Windows also needs Microsoft's
-SDK and C runtime libraries. CI also uses `build` for the source distribution, and Valgrind, Miri, actionlint and zizmor for checks.
+SDK and C runtime libraries. CI also uses `build` for the source distribution, `maturin` where it has to
+build orjson for the tests, and Valgrind, Miri, actionlint and zizmor for checks.

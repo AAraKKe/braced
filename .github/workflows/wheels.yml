@@ -1,5 +1,5 @@
-# Builds and tests one wheel per Python version and platform, and the sdist. Called by ci.yml and
-# publish.yml. What is built and how it is tested is configured in [tool.cibuildwheel], pyproject.toml.
+# Builds and tests one wheel per Python version and platform, and the sdist. Called by ci.yml,
+# packages.yml and release.yml. What is built and how it is tested is configured in [tool.cibuildwheel], pyproject.toml.
 name: wheels
 
 on:
@@ -12,6 +12,8 @@ on:
 
 permissions:
   contents: read
+
+cache-mode: none
 
 jobs:
   plan:
@@ -45,17 +47,25 @@ jobs:
           python-version: "3.14"
       - name: Fetch the test documents and orjson's test-suite
         run: python tools/fetch_test_data.py
+      - name: Date the files in the wheels by the commit, not by the clock
+        run: echo "SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)" >> "$GITHUB_ENV"
+        shell: bash
       - uses: pypa/cibuildwheel@c00fd09edf27d24e38c7ca523f71e198115bee93 # v4.4.0
         env:
-          # Narrows the list in pyproject.toml down to this job's C library.
-          CIBW_BUILD: ${{ matrix.build }}
+          # The other C library. The versions of Python are in pyproject.toml; CIBW_BUILD would replace
+          # that list, not narrow it.
+          CIBW_SKIP: ${{ matrix.skip }}
       - name: Check the contents
         run: python -c "import glob, subprocess, sys; sys.exit(subprocess.call([sys.executable, 'tools/check_wheel.py', *glob.glob('wheelhouse/*.whl')]))"
+      - name: Test on glibc 2.17
+        if: matrix.name == 'manylinux-x86_64' || matrix.name == 'manylinux-aarch64'
+        run: python tools/ci/test_old_glibc.py wheelhouse/*.whl
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: wheels-${{ matrix.name }}
           path: wheelhouse/*.whl
           if-no-files-found: error
+          overwrite: true # when the job is run again
 
   sdist:
     runs-on: ubuntu-24.04
@@ -67,10 +77,16 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.14"
+      - run: python -m pip install --require-hashes -r tools/ci/requirements-build.txt
+      - name: The lock has all that the group `build` asks for (if not, run `make locks`)
+        run: python -m pip install --no-index --group build
+      - name: Date the files in the wheel by the commit, not by the clock
+        run: echo "SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)" >> "$GITHUB_ENV"
       # Also builds a wheel from the sdist, which shows that nothing is missing in it.
-      - run: python -m pip install build && python -m build
+      - run: python -m build --no-isolation
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: sdist
           path: dist/*.tar.gz
           if-no-files-found: error
+          overwrite: true # when the job is run again

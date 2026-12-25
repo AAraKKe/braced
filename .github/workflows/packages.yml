@@ -1,0 +1,50 @@
+# The wheels for all platforms with their tests, their sizes, and their speed next to orjson's, every
+# week or started by hand. ci.yml builds wheels only for changes to how they are built, so this finds
+# what goes wrong on musl or on an Intel Mac only, and what a new compiler or runner image breaks.
+#
+# The results can be published, see docs/benchmarks.md. A release does not wait for this workflow:
+# release.yml builds and tests all wheels itself. In a fork, GitHub keeps the weekly run off until the
+# owner of the fork enables it.
+name: packages
+
+on:
+  schedule:
+    - cron: "17 5 * * 0"
+  workflow_dispatch:
+    inputs:
+      platforms:
+        description: Platforms to build wheels and run benchmarks on
+        type: choice
+        options: [all, linux-macos, linux, windows]
+        default: all
+      jobs:
+        description: Benchmark jobs for each machine and Python. Results are published from 3
+        type: number
+        default: 3
+
+permissions:
+  contents: read
+
+cache-mode: none
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  wheels:
+    uses: ./.github/workflows/wheels.yml
+    with:
+      platforms: ${{ inputs.platforms || 'all' }}
+
+  sizes:
+    needs: wheels
+    uses: ./.github/workflows/sizes.yml
+
+  benchmarks:
+    needs: wheels
+    uses: ./.github/workflows/benchmarks.yml
+    with:
+      platforms: ${{ inputs.platforms || 'all' }}
+      # started by hand, the number arrives as text, which a reusable workflow refuses
+      jobs: ${{ fromJSON(inputs.jobs || '3') }}

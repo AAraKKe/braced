@@ -7,6 +7,7 @@ import datetime
 import enum
 import itertools
 import json
+import math
 import os
 import random
 import subprocess
@@ -174,6 +175,9 @@ def test_non_str_keys():
     with pytest.raises(braced.JSONEncodeError, match="^Dict integer key must be within 64-bit range$"):
         dumps({1 << 64: 1}, option=opt)
     assert dumps({1 << 60: 1 << 50}, option=opt | braced.OPT_STRICT_INTEGER) == b'{"1152921504606846976":1125899906842624}'
+    floats = [0.0, -0.0, -1.5, 1e-7, -1e15, 123456789012345.6, -1.7976931348623157e308, -5e-324, -1.2345678901234567e-300]
+    text = ",".join('"%s":0' % dumps(v).decode() for v in floats)
+    assert dumps(dict.fromkeys(floats[1:], 0), option=opt) == ("{%s}" % text[len('"0.0":0,'):]).encode()
     # equal texts keep their order
     assert dumps({"1": "a", 1: "b", "0": "c"}, option=opt | braced.OPT_SORT_KEYS) == b'{"0":"c","1":"a","1":"b"}'
 
@@ -238,6 +242,54 @@ def test_lists_that_begin_with_containers_at_the_depth_limit():
             else:
                 with pytest.raises(braced.JSONEncodeError, match="Recursion limit reached"):
                     dumps(doc)
+
+
+class Attributes:
+    def __init__(self, value):
+        self.a, self.n = 1, value
+
+
+def test_lists_of_one_container():
+    """With a dict, they are written along with it. They count as a level of their own."""
+    items = [{}, {"b": 1}, {"b": [{}]}, {"b": [{"c": [{"d": None}]}], "e": [{"f": 1}, 2]}, {"b": [{"c": 1}, {"d": 2}]}]
+    for option in (0, braced.OPT_NON_STR_KEYS, braced.OPT_SORT_KEYS, braced.OPT_INDENT_2):
+        style = {"indent": 2} if option == braced.OPT_INDENT_2 else {"separators": (",", ":")}
+        for doc in items:
+            for doc in ([doc], [[doc]], [[[doc]]], [[[1, doc]]], [[[None, True, False, doc]]], [[doc], [doc]],
+                        {"a": [doc]}, {"a": [doc], "z": 1}, {"a": [[[doc]]], "z": [doc]}):
+                assert dumps(doc, option=option) == json.dumps(doc, **style).encode()
+                # more of them next to each other than there can be levels
+                assert dumps([doc] * 300, option=option) == json.dumps([doc] * 300, **style).encode()
+                assert dumps([vars(Attributes(doc))], option=option) == json.dumps([{"a": 1, "n": doc}], **style).encode()
+    # options that need another way to write the dict
+    assert dumps([{"b": [{"z": 1, "y": 2}], "a": 3}], option=braced.OPT_SORT_KEYS) == b'[{"a":3,"b":[{"y":2,"z":1}]}]'
+    assert dumps([{1: [{None: 2}]}], option=braced.OPT_NON_STR_KEYS) == b'[{"1":[{"null":2}]}]'
+    for doc in ([{1: 2}], [{"a": [{1: 2}]}]):
+        with pytest.raises(braced.JSONEncodeError, match="Dict key must be str"):
+            dumps(doc)
+    for doc in ([{"a": 1 << 53}], [{"a": [{"b": 1 << 53}]}]):
+        assert dumps(doc) == json.dumps(doc, separators=(",", ":")).encode()
+        with pytest.raises(braced.JSONEncodeError, match="53-bit"):
+            dumps(doc, option=braced.OPT_STRICT_INTEGER)
+    for inner in ([], {}, 1, [1], {"b": 1}, [{"b": 1}], [{}]):
+        text = dumps(inner)
+        levels = max(itertools.accumulate((c in b"[{") - (c in b"]}") for c in text))
+        for depth in range(248 - levels, 260 - levels):
+            for pattern in ("[{", "{[", "[", "[[{", "[[[{", "{[[[["):
+                doc, want, containers = inner, text, [inner]
+                for i in range(depth):
+                    if pattern[i % len(pattern)] == "[":
+                        doc, want = [doc], b"[" + want + b"]"
+                    else:
+                        doc, want = {"a": doc, "n": 1}, b'{"a":' + want + b',"n":1}'
+                    containers.append(doc)
+                before = list(map(sys.getrefcount, containers))
+                if depth + levels <= 254:
+                    assert dumps(doc) == want
+                else:
+                    with pytest.raises(braced.JSONEncodeError, match="Recursion limit reached"):
+                        dumps(doc)
+                assert list(map(sys.getrefcount, containers)) == before
 
 
 def test_indent_at_any_depth():
@@ -383,6 +435,18 @@ def test_escapes_in_strings_larger_than_a_segment(extra):
         want = json.dumps(s, ensure_ascii=False).encode()
         for _ in range(2):
             assert dumps([s, s], option=braced.OPT_CACHE_UTF8) == b"[" + want + b"," + want + b"]"
+
+
+def test_floats_at_the_end_of_the_output_segment():
+    """As values in a dict, in a list and in a list of floats. Each takes up to 35 bytes while it is written."""
+    for v in (-1e15, -1.7976931348623157e308, 0.1, math.nan, math.inf, -math.inf):
+        number = dumps(v)
+        for free in range(80):
+            fill = "x" * (16 * 1024 - free)
+            start = fill.encode()
+            assert dumps({"a": fill, "b": v, "c": 1}) == b'{"a":"%s","b":%s,"c":1}' % (start, number)
+            assert dumps([fill, v, "c"]) == b'["%s",%s,"c"]' % (start, number)
+            assert dumps([fill, *[v] * 8]) == b'["%s",%s]' % (start, b",".join([number] * 8))
 
 
 def test_escapes_at_the_end_of_the_output_segment():
@@ -968,6 +1032,102 @@ def test_cache_utf8_with_surrogates():
     finally:
         codecs.register_error("strict", strict)
     assert not called
+
+
+def test_enums_of_every_base_type():
+    class F(enum.Flag):
+        R = 1
+        W = 2
+
+    class IF(enum.IntFlag):
+        R = 1
+        W = 2
+
+    class Fl(float, enum.Enum):
+        HALF = 0.5
+
+    class S(str, enum.Enum):
+        A = "a"
+
+    class V(enum.Enum):
+        DATE = datetime.date(2020, 1, 2)
+        ID = uuid.UUID(int=7)
+        PAIR = (1, "x")
+        NONE = None
+        OTHER = S.A
+
+    members = [F.R, F.R | F.W, IF.W, IF.R | IF.W, Fl.HALF, S.A, *V]
+    want = b'[1,3,2,3,0.5,"a","2020-01-02","00000000-0000-0000-0000-000000000007",[1,"x"],null,"a"]'
+    # Enums that derive from int, float or str are written as enums, whatever the passthrough options
+    for option in (0, braced.OPT_PASSTHROUGH_SUBCLASS):
+        assert dumps(members, option=option) == want
+    keys = {F.W: 1, IF.R | IF.W: 2, Fl.HALF: 3, S.A: 4, V.DATE: 5, V.ID: 6, V.NONE: 7, V.OTHER: 8}
+    opt = braced.OPT_NON_STR_KEYS
+    assert dumps(keys, option=opt) == (
+        b'{"2":1,"3":2,"0.5":3,"a":4,"2020-01-02":5,"00000000-0000-0000-0000-000000000007":6,"null":7,"a":8}')
+    assert dumps(keys, option=opt | braced.OPT_SORT_KEYS) == (
+        b'{"0.5":3,"00000000-0000-0000-0000-000000000007":6,"2":1,"2020-01-02":5,"3":2,"a":4,"a":8,"null":7}')
+    with pytest.raises(braced.JSONEncodeError, match="^Dict key must a type serializable with OPT_NON_STR_KEYS$"):
+        dumps({V.PAIR: 1}, option=opt)
+    if sys.version_info >= (3, 11):
+        class SE(enum.StrEnum):
+            K = "key"
+
+        assert dumps([SE.K, {"k": SE.K}]) == b'["key",{"k":"key"}]'
+        assert dumps({SE.K: SE.K}, option=opt) == b'{"key":"key"}'
+
+
+def test_subclasses_of_str_as_keys_need_the_option():
+    class S(str):
+        pass
+
+    class SM(str, enum.Enum):
+        A = "a"
+
+    for key, text in ((S("s"), b"s"), (SM.A, b"a")):
+        for option in (0, braced.OPT_PASSTHROUGH_SUBCLASS):
+            with pytest.raises(braced.JSONEncodeError, match="^Dict key must be str$"):
+                dumps({key: 1}, option=option)
+            # passthrough options do not apply to keys
+            assert dumps({key: 1}, option=option | braced.OPT_NON_STR_KEYS) == b'{"%s":1}' % text
+
+
+def test_time_with_a_time_zone_is_an_error():
+    t = datetime.time(1, tzinfo=UTC)
+    for obj, option in ((t, 0), ([t], braced.OPT_INDENT_2), ({t: 1}, braced.OPT_NON_STR_KEYS)):
+        with pytest.raises(braced.JSONEncodeError, match="^datetime.time must not have tzinfo set$"):
+            dumps(obj, option=option)
+    assert dumps(t, option=braced.OPT_PASSTHROUGH_DATETIME, default=str) == b'"01:00:00+00:00"'
+
+
+def test_options_without_effect():
+    @dataclasses.dataclass
+    class D:
+        a: int
+
+    assert braced.OPT_SERIALIZE_DATACLASS == braced.OPT_SERIALIZE_UUID == 0
+    obj = [D(1), uuid.UUID(int=1)]
+    want = b'[{"a":1},"00000000-0000-0000-0000-000000000001"]'
+    assert dumps(obj) == dumps(obj, option=braced.OPT_SERIALIZE_DATACLASS | braced.OPT_SERIALIZE_UUID) == want
+
+
+def test_fragment_contents():
+    Fragment = braced.Fragment
+    for contents in (bytearray(b"1"), memoryview(b"1"), 1, None, type("B", (bytes,), {})(b"1"),
+                     type("S", (str,), {})("1")):
+        with pytest.raises(braced.JSONEncodeError, match="^braced.Fragment's content is not of type bytes or str$"):
+            dumps(Fragment(contents))
+    with pytest.raises(braced.JSONEncodeError, match="^str is not valid UTF-8: surrogates not allowed$"):
+        dumps(Fragment("\ud800"))
+    # written as it is: neither checked, nor indented, nor sorted
+    assert dumps({"a": [Fragment(b'{"b" :  [1,\n2]}'), Fragment(""), Fragment("é")]}, option=braced.OPT_INDENT_2) == (
+        '{\n  "a": [\n    {"b" :  [1,\n2]},\n    ,\n    é\n  ]\n}'.encode())
+    assert dumps({"b": Fragment(b'{"z":1,"a":2}'), "a": 1}, option=braced.OPT_SORT_KEYS) == b'{"a":1,"b":{"z":1,"a":2}}'
+    every_passthrough = braced.OPT_PASSTHROUGH_SUBCLASS | braced.OPT_PASSTHROUGH_DATACLASS | braced.OPT_PASSTHROUGH_DATETIME
+    assert dumps(Fragment(b"[1]"), option=every_passthrough) == b"[1]"
+    assert dumps([object()], default=lambda o: Fragment(b"{}")) == b"[{}]"
+    with pytest.raises(braced.JSONEncodeError, match="^Dict key must a type serializable with OPT_NON_STR_KEYS$"):
+        dumps({Fragment(b"1"): 1}, option=braced.OPT_NON_STR_KEYS)
 
 
 @pytest.mark.skipif(sys.version_info < (3, 15), reason="frozendict is new in 3.15")

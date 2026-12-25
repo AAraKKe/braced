@@ -82,6 +82,8 @@ const CONSTANTS: &[(&str, &str)] = &[
     ("SLOT_VALUE", "offsetof(PyModuleDef_Slot, value)"),
     ("MOD_CREATE", "Py_mod_create"),
     ("MOD_INTERPRETERS", "MOD_INTERPRETERS_VALUE"),
+    ("THREAD_RECURSION", "THREAD_RECURSION_VALUE"),
+    ("THREAD_RECURSION_SIZE", "THREAD_RECURSION_SIZE_VALUE"),
 ];
 
 /// The same for what is in CPython's private headers; written to `layout_dict.rs`. These can change in any release,
@@ -106,6 +108,33 @@ const DICT_CONSTANTS: &[(&str, &str, usize)] = &[
     ),
 ];
 
+/// On 3.10 no installed header describes the tables. This is what the public ones say about the dict itself, and whether
+/// this is a release and a build for which `layout.rs` has the rest. `object/dict310.rs` tests that at import.
+const DICT_310_CONSTANTS: &[(&str, &str, usize)] = &[
+    ("RELEASE", "KNOWN_BUILD && PY_VERSION_HEX >> 16 == 0x030A && (PY_VERSION_HEX & 0xF0) == 0xF0", 1),
+    ("DICT", "sizeof(PyDictObject)", 48),
+    ("DICT_USED", "offsetof(PyDictObject, ma_used)", 16),
+    ("DICT_KEYS", "offsetof(PyDictObject, ma_keys)", 32),
+    ("DICT_VALUES", "offsetof(PyDictObject, ma_values)", 40),
+    (
+        "DICT_FIELD_SIZES",
+        "sizeof(((PyDictObject *)0)->ma_used) << 24 | sizeof(((PyDictObject *)0)->ma_version_tag) << 16 | \
+         sizeof(((PyDictObject *)0)->ma_keys) << 8 | sizeof(((PyDictObject *)0)->ma_values)",
+        0x0808_0808,
+    ),
+    ("HASH", "sizeof(Py_hash_t)", 8),
+];
+const DICT_310_PRELUDE: &str = r#"
+#include <stddef.h>
+#include <stdio.h>
+#include <Python.h>
+#if defined(Py_DEBUG) || defined(Py_REF_DEBUG) || defined(Py_TRACE_REFS) || defined(Py_LIMITED_API) || \
+    defined(PYPY_VERSION) || defined(GRAALVM_PYTHON)
+#define KNOWN_BUILD 0
+#else
+#define KNOWN_BUILD 1
+#endif
+"#;
 /// And the values of a dict that shares its keys.
 const VALUES_CONSTANTS: &[(&str, &str, usize)] = &[
     ("VALUES_CAPACITY", "offsetof(PyDictValues, capacity)", 0),
@@ -154,13 +183,23 @@ const PRELUDE: &str = r#"
 #define MOD_INTERPRETERS_VALUE 0
 #define LONG_TAG_BITS_VALUE 0
 #endif
+#if PY_VERSION_HEX >= 0x030B0000 && PY_VERSION_HEX < 0x030C0000
+#define THREAD_RECURSION_VALUE offsetof(PyThreadState, recursion_remaining)
+#define THREAD_RECURSION_SIZE_VALUE sizeof(((PyThreadState *)0)->recursion_remaining)
+#elif PY_VERSION_HEX < 0x030B0000
+#define THREAD_RECURSION_VALUE offsetof(PyThreadState, recursion_depth)
+#define THREAD_RECURSION_SIZE_VALUE sizeof(((PyThreadState *)0)->recursion_depth)
+#else
+#define THREAD_RECURSION_VALUE 0
+#define THREAD_RECURSION_SIZE_VALUE 0
+#endif
 "#;
 
 const OLDEST: u32 = 10;
 const NEWEST: u32 = 15;
 
 fn main() {
-    println!("cargo::rustc-check-cfg=cfg(dict_entries, shared_entries)");
+    println!("cargo::rustc-check-cfg=cfg(dict_entries, shared_entries, stop_threads)");
     println!("cargo::rerun-if-env-changed=BRACED_PYTHON_INCLUDE");
     println!("cargo::rerun-if-env-changed=BRACED_PYTHON_LIBS");
     println!("cargo::rerun-if-env-changed=BRACED_MIRI_MINOR");
@@ -182,6 +221,7 @@ fn main() {
     }
     if env::var_os("CARGO_CFG_MIRI").is_some() {
         // The tests run against fake_sys.rs, which uses layout.rs itself.
+        println!("cargo::rustc-cfg=dict_entries");
         return set_version(env::var("BRACED_MIRI_MINOR").map_or(14, |v| v.parse().expect("BRACED_MIRI_MINOR")));
     }
 
@@ -190,6 +230,10 @@ fn main() {
     let minor = header.lines().find_map(|l| l.strip_prefix("#define PY_MINOR_VERSION"));
     let minor = minor.and_then(|v| v.trim().parse().ok()).expect("PY_MINOR_VERSION");
     set_version(minor);
+    let is = |what: &str, value: &str| env::var(format!("CARGO_CFG_TARGET_{what}")).as_deref() == Ok(value);
+    if is("OS", "linux") && is("ENV", "gnu") && minor < 14 {
+        println!("cargo::rustc-cfg=stop_threads"); // see src/sys.rs
+    }
     let windows = env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc");
     let libs = env::var("BRACED_PYTHON_LIBS");
     if windows {
@@ -217,25 +261,25 @@ fn main() {
 
     let found = evaluate(&compile, PRELUDE, CONSTANTS.iter().copied(), out, "layout_c");
     assert!(found.is_some(), "src/layout.rs does not know this Python");
+    let as_expected = |prelude: &str, constants: &[(&str, &str, usize)], name| {
+        let found = evaluate(&compile, prelude, constants.iter().map(|c| (c.0, c.1)), out, name);
+        found.is_some_and(|v| v.iter().copied().eq(constants.iter().map(|c| c.2)))
+    };
     // Key tables have this form since 3.11.
-    if minor >= 11 {
-        let as_expected = |more: &str, constants: &[(&str, &str, usize)], name| {
-            let prelude = format!("{PRIVATE_PRELUDE}{more}");
-            let found = evaluate(&compile, &prelude, constants.iter().map(|c| (c.0, c.1)), out, name);
-            found.is_some_and(|v| v.iter().copied().eq(constants.iter().map(|c| c.2)))
-        };
-        let own = as_expected("", DICT_CONSTANTS, "layout_dict");
-        // Until 3.12 the order was in front of the values, and not described in a header.
-        let shared = own && minor >= 13 && as_expected(VALUES_PRELUDE, VALUES_CONSTANTS, "layout_values");
-        if own {
-            println!("cargo::rustc-cfg=dict_entries");
-        }
-        if shared {
-            println!("cargo::rustc-cfg=shared_entries");
-        }
-        if !own || !shared && minor >= 13 {
-            println!("cargo::warning=this Python stores dicts in another way: dumps reads them with PyDict_Next");
-        }
+    let own = match minor {
+        10 => as_expected(DICT_310_PRELUDE, DICT_310_CONSTANTS, "layout_dict"),
+        _ => as_expected(PRIVATE_PRELUDE, DICT_CONSTANTS, "layout_dict"),
+    };
+    // Until 3.12 the order was in front of the values, and not described in a header.
+    let shared = own && minor >= 13 && as_expected(&format!("{PRIVATE_PRELUDE}{VALUES_PRELUDE}"), VALUES_CONSTANTS, "layout_values");
+    if own {
+        println!("cargo::rustc-cfg=dict_entries");
+    }
+    if shared {
+        println!("cargo::rustc-cfg=shared_entries");
+    }
+    if !own || !shared && minor >= 13 {
+        println!("cargo::warning=this Python stores dicts in another way: dumps reads them with PyDict_Next");
     }
 
     fs::write(out.join("sys.c"), format!("{PRELUDE}\n{}", declarations())).unwrap();
@@ -295,7 +339,7 @@ fn set_version(minor: u32) {
 /// under `#[cfg(py3xx)]` or `#[cfg(not(py3xx))]` is checked for those versions only.
 fn declarations() -> String {
     let rust = fs::read_to_string("src/sys.rs").unwrap();
-    let block = rust.split_once("unsafe extern \"C\" {").expect("extern block").1.split_once("\n}").unwrap().0;
+    let block = rust.split_once("unsafe extern \"C\" {").expect("extern block").1.split_once("\n    }").unwrap().0;
     // In a function, because on Windows the address of an imported object is not a constant.
     let mut c = String::from("void check(void) {\n");
     let mut guard = None;
@@ -344,6 +388,7 @@ fn c_type(rust: &str) -> &'static str {
         "Ptr" => "PyObject *",
         "*mut Ptr" => "PyObject **",
         "*mut Type" => "PyTypeObject *",
+        "*mut DictObject" => "PyDictObject *",
         "isize" => "Py_ssize_t",
         "*mut isize" => "Py_ssize_t *",
         "c_int" => "int",
@@ -352,7 +397,9 @@ fn c_type(rust: &str) -> &'static str {
         "*mut c_char" => "char *",
         "*mut c_void" => "void *",
         "PyCapsule_Destructor" => "PyCapsule_Destructor",
+        "ExitFunction" => "void (*)(void)",
         "*mut Interpreter" => "PyInterpreterState *",
+        "*mut ThreadState" => "PyThreadState *",
         "*mut ModuleDef" => "PyModuleDef *",
         _ => panic!("sys.rs: no C type for {rust}"),
     }

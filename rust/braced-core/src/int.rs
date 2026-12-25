@@ -1,7 +1,8 @@
-//! Integer formatting. All functions write at `t[at..]` and return the position after the last
-//! digit; up to 24 bytes may be touched.
+//! Integer formatting. All functions write at `t[at..]`, or at the beginning of `t` if they have no `at`, and return the
+//! position after the last digit; up to 24 bytes may be touched, and the one in front of a number.
 use crate::Aligned;
 use crate::out::put;
+use crate::string::shift;
 use braced_simd::U8x16;
 use braced_tables::SMALL;
 
@@ -42,6 +43,22 @@ static DIGITS: Aligned<[u64; 32]> = Aligned({
     t
 });
 
+/// How many digits `v` has.
+#[inline(always)]
+fn digits64(v: u64) -> usize {
+    let n = (64 - (v | 1).leading_zeros() as usize) * 1233 >> 12; // or one more
+    n + (v >= POWERS[n & 31]) as usize
+}
+static POWERS: Aligned<[u64; 32]> = Aligned({
+    let mut t = [0; 32];
+    let mut n = 1;
+    while n < 20 {
+        t[n] = 10u64.pow(n as u32);
+        n += 1;
+    }
+    t
+});
+
 /// `v < 10^8`: 1 to 8 digits, no leading zeros, no branches.
 #[inline(always)]
 fn put1_8(t: &mut [u8], at: usize, v: u32) -> usize {
@@ -73,6 +90,20 @@ fn put3(t: &mut [u8], at: usize, v: u32) -> usize {
     // "7" moves up behind "00"
     put(t, at, ((u32::from_le_bytes(d) as u64) << (24 - digits) | 0x3030_3030 >> digits).to_le_bytes());
     at + 3
+}
+
+/// `v < 2000`: 1 to 4 digits, no leading zeros, no branches.
+#[inline(always)]
+fn put1_4(t: &mut [u8], at: usize, v: u32) -> usize {
+    let thousand = v / 1000 & 1;
+    let d = SMALL[v as usize % 1000];
+    let digits = (d[3] & 3) as u32;
+    // only behind the "1" of a thousand "7" moves up behind "00"
+    let zeros = (3 - digits) * thousand;
+    put(t, at, *b"1");
+    let text = (u32::from_le_bytes(d) as u64) << (8 * zeros) | 0x30_3030 >> (24 - 8 * zeros);
+    put(t, at + thousand as usize, text.to_le_bytes());
+    at + (thousand + zeros + digits) as usize
 }
 
 /// `v < 10^8`
@@ -115,18 +146,96 @@ pub fn put_i64(t: &mut [u8], at: usize, v: i64) -> usize {
     put_u64(t, at, abs)
 }
 
-/// `put_u64` for a loop in which most numbers have 17 digits or more.
+/// `put_u64` for a loop in which most numbers have up to 8 digits. On x86-64 there are too few registers for the
+/// constants of the longer ones as well: with them in the loop, it reads its own variables from the stack for each
+/// number, however short. On AArch64 the call would cost more than it saves.
 #[inline(always)]
-pub fn put_u64_large(t: &mut [u8], at: usize, v: u64) -> usize {
-    const E16: u64 = 10_000_000_000_000_000;
-    if v < E16 {
+pub fn put_u64_short(t: &mut [u8], at: usize, v: u64) -> usize {
+    if !cfg!(target_arch = "x86_64") {
         return put_u64(t, at, v);
     }
-    let at = put1_8(t, at, (v / E16) as u32);
-    let mut digits = [0; 16];
-    U8x16::digits16(v % E16).or(U8x16::splat(b'0')).store(&mut digits);
-    put(t, at, digits);
+    if v >= 100_000_000 {
+        return put_u64_apart(t, at, v);
+    }
+    let v = v as u32;
+    if let Some(at) = put1_3(t, at, v) {
+        return at;
+    }
+    if let Some(at) = put1_3(t, at, v / 1000) {
+        return put3(t, at, v % 1000);
+    }
+    // two table lookups more and not `put1_8`, which has five constants of 64 bits
+    let at = put1_3(t, at, v / 1_000_000).unwrap_or(at);
+    let at = put3(t, at, v / 1000);
+    put3(t, at, v % 1000)
+}
+/// `pre` and `v` at the beginning of `t`, for the same kind of loop. What it shares with `put_i64` is not a function that gets
+/// the rest as a closure: with that, numbers of 5 digits took 14 % longer on an Apple M5.
+#[inline(always)]
+pub fn put_i64_short(t: &mut [u8], pre: u8, v: i64) -> usize {
+    let (at, abs) = put_sign(t, pre, v);
+    if abs < 1000 {
+        return put1_3(t, at, abs as u32).unwrap_or(at);
+    }
+    // not `put_u64_short`: here its lookups are no quicker, and numbers of 5 digits take up to 5 % longer with them
+    if cfg!(target_arch = "x86_64") && abs >= 100_000_000 {
+        return put_u64_apart(t, at, abs);
+    }
+    put_u64(t, at, abs)
+}
+/// `pre` and, if `v` is negative, a minus sign. Returns the position after them and the absolute value.
+#[inline(always)]
+pub fn put_sign(t: &mut [u8], pre: u8, v: i64) -> (usize, u64) {
+    if cfg!(target_arch = "x86_64") {
+        // Four bytes, although the last two are always overwritten: if `pre` is known, a store of two is an instruction with a
+        // constant of 16 bits, and some Intel processors decode those slowly. Short numbers took up to a quarter less time
+        // without it on an Intel Mac.
+        put(t, 0, [pre, b'-', 0, 0]);
+    } else {
+        t[0] = pre;
+        t[1] = b'-';
+    }
+    (1 + (v < 0) as usize, v.unsigned_abs())
+}
+#[cold]
+#[inline(never)]
+fn put_u64_apart(t: &mut [u8], at: usize, v: u64) -> usize {
+    put_u64_large(t, at, v)
+}
+
+/// `put_u64` for a loop in which most numbers are longer than that.
+#[inline(always)]
+pub fn put_u64_large(t: &mut [u8], at: usize, v: u64) -> usize {
+    const E8: u64 = 100_000_000;
+    let zeros = U8x16::splat(b'0');
+    let mut text = [0; 16];
+    if v < E8 * E8 {
+        if v < 1_000_000 {
+            return put_head(t, at, v as u32);
+        }
+        // all 16 digits at once, and then without the zeros in front
+        let hi = v / E8;
+        let n = digits64(v);
+        U8x16::digits8x2(hi, v - hi * E8).or(zeros).lookup(shift(16 - n)).store(&mut text);
+        put16(t, at, text);
+        return at + n;
+    }
+    // twice by 10^8 and not by 10^16, which would be one more constant in a loop that has many
+    let hi = v / E8;
+    let top = hi / E8;
+    let at = put1_4(t, at, top as u32);
+    U8x16::digits8x2(hi - top * E8, v - hi * E8).or(zeros).store(&mut text);
+    put16(t, at, text);
     at + 16
+}
+/// `put` for these. If the compiler knows that `at` is small, it makes `at | 16` of the end of the slice in `put`, no longer
+/// sees that the length is 16, and calls memcpy for each number, as it did on x86-64.
+#[inline(always)]
+fn put16(t: &mut [u8], at: usize, v: [u8; 16]) {
+    match <&mut [u8; 16]>::try_from(&mut t[at..at + 16]) {
+        Ok(to) => *to = v,
+        Err(_) => unreachable!(),
+    }
 }
 
 /// The one copy of the above for where a call does not matter.

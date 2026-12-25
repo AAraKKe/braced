@@ -1,7 +1,7 @@
 //! Run with `rust/test.sh miri`.
 use crate::layout::FLAG_VERSION;
 use crate::sys::*;
-use crate::{PyInit__dumps_rs, create, py_dumps};
+use crate::{KNOWN, PyInit__dumps_rs, Running, create, py_dumps, release};
 use core::ptr::null_mut;
 use braced_core::{FIRST, SCALE, flag};
 use std::cell::Cell;
@@ -504,7 +504,110 @@ fn hostile_callbacks((share, share_new): (bool, bool)) {
     }
 }
 
+/// On 3.10, the test at import has to find every way in which tables may differ, without reading anything that is not
+/// there (Miri checks that), and to accept those of CPython.
+#[cfg(all(dict_entries, not(py311)))]
+#[test]
+fn dict_layout_of_310() {
+    use crate::object::{DictLayout, Gil, Owed};
+    use Change::*;
+    let _s = Session::new();
+    let owed = Owed::new();
+    unsafe {
+        let mut gil = Gil::assume(&owed);
+        // Whether the layout was found, or `None` if the test ended with `MemoryError`.
+        let mut check = |change, memory| {
+            CHANGE.set(change);
+            MEMORY.set(memory);
+            let alive_before = alive();
+            let size = PyDict_Type.basicsize;
+            PyDict_Type.basicsize += 8 * (change == LargerDict) as isize;
+            let r = DictLayout::check(&mut gil);
+            PyDict_Type.basicsize = size;
+            let error = take_error();
+            assert_eq!(alive(), alive_before, "leaked by the test of {change:?}");
+            assert_eq!(error.as_deref(), r.is_none().then_some("MemoryError"));
+            CHANGE.set(Nothing);
+            MEMORY.set(usize::MAX);
+            r.map(|found| found.is_some())
+        };
+        assert_eq!(check(Nothing, usize::MAX), Some(true));
+        for change in [
+            FieldMore, FieldLess, SizeAndCountSwapped, Log2Size, WideIndices, WideIndicesFrom32768, HashLast, ValueFirst,
+            NoHash, NoHashFrom(256), NoHashFrom(1024), NoHashFrom(65536), MoreRoom, OtherHash, OtherHashEverywhere, NoUsable, LargerDict,
+            DeletedKeepKey, Backwards, OneLookup, NoLookup, Shared, OwnEmpty, EmptyWithoutValues, InstancesAreNotSplit,
+            NoInstanceDict,
+        ] {
+            assert_eq!(check(change, usize::MAX), Some(false), "{change:?} was not found");
+        }
+        // No memory for one of the objects: `MemoryError`, unless a call that can run Python code failed, whose
+        // exception counts as a difference.
+        let step = if cfg!(miri) { 97 } else { 1 };
+        let short: Vec<_> = (0..).step_by(step).map(|n| check(Nothing, n)).take_while(|&r| r != Some(true)).collect();
+        assert!(short.len() * step > 200, "{}", short.len() * step);
+        // Under Miri only some of the points are tried.
+        assert!(short.contains(&None) && (cfg!(miri) || short.contains(&Some(false))), "{short:?}");
+    }
+}
+
+/// And later each table is looked at before it is used.
+#[cfg(all(dict_entries, not(py311)))]
+#[test]
+fn tables_of_310_that_make_no_sense() {
+    use crate::layout::{DictKeys, DictObject};
+    use crate::object::{DictLayout, Gil, Owed, Owned};
+    let _s = Session::new();
+    let owed = Owed::new();
+    unsafe {
+        let mut gil = Gil::assume(&owed);
+        let layout = DictLayout::check(&mut gil).unwrap().unwrap();
+        let d = Owned::new(dict(&[(str("a"), int(1)), (int(2), str("c")), (str("d"), none())])).unwrap();
+        let o = d.borrow(&gil).as_dict().unwrap();
+        assert_eq!(o.entries(&layout).unwrap().len(), 4);
+        let keys = (*d.borrow(&gil).address().cast::<DictObject>()).keys.cast_mut();
+        let good = keys.read();
+        let wrong = [
+            DictKeys { refcnt: 2, ..good },
+            DictKeys { refcnt: 0, ..good },
+            DictKeys { refcnt: -1, ..good },
+            DictKeys { size: 0, ..good },
+            DictKeys { size: -8, ..good },
+            DictKeys { size: isize::MIN, ..good },
+            DictKeys { size: 4, ..good },
+            DictKeys { size: 12, ..good },
+            DictKeys { size: 1 << 31, ..good },
+            DictKeys { lookup: core::ptr::null(), ..good },
+            DictKeys { lookup: (&raw const good).cast(), ..good },
+            DictKeys { usable: -1, ..good },
+            DictKeys { usable: good.usable + 1, ..good },
+            DictKeys { entries: -1, ..good },
+            DictKeys { entries: 2, ..good }, // fewer than there are items
+            DictKeys { entries: 6, ..good },
+        ];
+        for (i, w) in wrong.into_iter().enumerate() {
+            keys.write(w);
+            assert!(o.entries(&layout).is_none(), "{i}");
+        }
+        keys.write(good);
+        let head = d.borrow(&gil).address().cast::<DictObject>();
+        let used = (*head).used;
+        for wrong in [-1, isize::MIN, 5] {
+            (*head).used = wrong;
+            assert!(o.entries(&layout).is_none(), "{wrong}");
+        }
+        (*head).used = used;
+        let table = core::mem::replace(&mut (*head).keys, core::ptr::null());
+        assert!(o.entries(&layout).is_none());
+        (*head).keys = table;
+        keys.write(DictKeys { usable: 0, ..good }); // as after `popitem`
+        assert_eq!(o.entries(&layout).unwrap().len(), 4);
+        keys.write(good);
+        gil.discard(d);
+    }
+}
+
 /// Dicts are only read directly if `_braced` says so, and if that finds what the exported function does.
+#[cfg(py311)]
 #[test]
 fn dict_layout() {
     use crate::layout::{DICT_ENTRIES, DictObject, SHARED_ENTRIES};
@@ -784,6 +887,82 @@ fn owed_references() {
     }
 }
 
+/// Before 3.12 a failing `Py_EnterRecursiveCall` can run Python code, so every container that is open then holds a
+/// reference of `dumps`, whether the call fails at the limit or only near it, and at each 16-level boundary. Before
+/// each call the references are taken exactly when it is within the margin of 64 levels of the limit.
+#[test]
+fn recursion_limit_with_owed_references() {
+    if cfg!(py312) {
+        return;
+    }
+    let _s = Session::new();
+    unsafe {
+        let limit = 200;
+        set_recursion_limit(limit);
+        let ran = Rc::new(Cell::new(0));
+        let (taken, owed) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
+        for containers in [15, 16, 17, 31, 32, 33, 47, 48, 49] {
+            // levels left before the call fails: around the limit, and around the margin of 64
+            for left in [0, 1, 2, 3, 63, 64, 65, 66] {
+                let start = limit - left;
+                let mut open = Vec::new();
+                let mut o = list(&[int(1), str("gone")]);
+                open.push(o);
+                for i in 1..containers {
+                    let after = str(&format!("after {i}"));
+                    o = if i % 2 == 0 { dict(&[(str("k"), o), (str("l"), after)]) } else { list(&[o, after]) };
+                    open.push(o);
+                }
+                open.reverse(); // from the root
+                // the call that fails, if any, enters container 16 * calls - 1
+                let calls = containers / 16;
+                let fails = calls > left as usize;
+                let seen = ran.clone();
+                let chain = open.clone();
+                ON_RECURSION_ERROR.with_borrow_mut(|f| {
+                    *f = Some(Rc::new(move || {
+                        seen.set(seen.get() + 1);
+                        let failing = 16 * (left as usize + 1) - 1;
+                        for &c in &chain[1..failing] {
+                            assert_eq!((*c).refcnt, 2, "an open container without a reference of its own");
+                        }
+                        // from the outside in: each open one loses the reference that its parent had, and those
+                        // below them go away
+                        for &c in &chain[..failing] {
+                            if (*c).ty == &raw mut PyDict_Type { dict_set(c, &[]) } else { list_clear(c) }
+                        }
+                    }))
+                });
+                let (t, w, chain) = (taken.clone(), owed.clone(), open.clone());
+                ON_RECURSION_CALL.with_borrow_mut(|f| {
+                    *f = Some(Rc::new(move |depth| {
+                        // the call that enters container 16 * n - 1, inside container 16 * n - 2
+                        let n = (depth - start + 1) as usize;
+                        let near = limit - depth <= 64;
+                        assert_eq!((*chain[16 * n - 2]).refcnt, 1 + near as isize, "{containers} {left} {n}");
+                        let c = if near { &t } else { &w };
+                        c.set(c.get() + 1);
+                    }))
+                });
+                set_recursion_depth(start);
+                let before = ran.get();
+                match dumps(o, None, 0) {
+                    Ok(s) => assert!(!fails && s.contains("[1,\"gone\"]"), "{containers} {left} {s}"),
+                    Err(e) => assert!(fails && e.contains("maximum recursion depth exceeded"), "{containers} {left} {e}"),
+                }
+                assert_eq!(ran.get() - before, fails as i32, "{containers} {left}");
+                assert_eq!(recursion_depth(), start);
+                ON_RECURSION_ERROR.with_borrow_mut(|f| *f = None);
+                ON_RECURSION_CALL.with_borrow_mut(|f| *f = None);
+                Py_DecRef(open[0]);
+            }
+        }
+        assert!(taken.get() > 0 && owed.get() > 0);
+        set_recursion_depth(0);
+        set_recursion_limit(1000);
+    }
+}
+
 #[test]
 fn cache_utf8() {
     let _s = Session::new();
@@ -832,6 +1011,52 @@ fn cache_utf8() {
     }
 }
 
+/// Python code can do this, also during a call. Then the objects stay, and the next interpreter gets its own.
+#[test]
+fn exit_capsule_taken_out() {
+    let _s = Session::new();
+    unsafe {
+        let o = list(&[str("a"), other(), str("b")]);
+        for at_the_end in [false, true] {
+            let default = function(move |_| {
+                take_out_exit_capsule(at_the_end);
+                int(1)
+            });
+            assert_eq!(dumps(o, Some(default), 0).unwrap(), r#"["a",1,"b"]"#);
+            Py_DecRef(default);
+            let old = KNOWN.load(Ordering::Relaxed);
+            end_interpreter();
+            assert!(!old.is_null() && KNOWN.load(Ordering::Relaxed).is_null());
+            release(old); // for the count of objects
+            import();
+        }
+        Py_DecRef(o);
+    }
+}
+
+/// C code can call `dumps` when CPython clears the dict, and a thread that CPython stops never leaves it.
+#[test]
+fn ended_during_a_call() {
+    let _s = Session::new();
+    unsafe {
+        let o = list(&[str("a"), other(), str("b")]);
+        let default = function(|_| {
+            clear_interpreter_dict();
+            int(1)
+        });
+        assert_eq!(dumps(o, Some(default), 0).unwrap(), r#"["a",1,"b"]"#);
+        let old = KNOWN.load(Ordering::Relaxed);
+        core::mem::forget(Running::new());
+        end_interpreter();
+        release(old);
+        import();
+        end_interpreter(); // frees the new ones, or `Session` would count them
+        import();
+        Py_DecRef(default);
+        Py_DecRef(o);
+    }
+}
+
 /// As often as the host likes.
 #[test]
 fn end_and_start_again() {
@@ -840,6 +1065,8 @@ fn end_and_start_again() {
         let o = list(&[str("é"), enum_member(|| int(5))]);
         for _ in 0..3 {
             assert_eq!(dumps(o, None, 0).unwrap(), r#"["é",5]"#);
+            clear_interpreter_dict();
+            assert!(dumps(o, None, 0).is_err());
             end_interpreter();
             let e = dumps(o, None, 0).unwrap_err();
             assert_eq!(e, "braced.dumps called after the end of the interpreter");
@@ -876,6 +1103,71 @@ fn cache_utf8_frees() {
                 assert!(r.is_ok() && r == want, "{r:?}");
                 Py_DecRef(root);
             }
+        }
+    }
+}
+
+/// `dumps` of a list whose first item is `[part, "after"]`, while memory for output is limited to `left` more objects, and
+/// no memory for the next, or for all. When the garbage collector starts, it calls `dumps` and empties `part`. Returns
+/// also how often it did.
+unsafe fn dumps_without_memory(part: Ptr, collector: bool, left: usize, once: bool) -> (Result<String, String>, usize) {
+    unsafe {
+        let root = list(&[list(&[part, str("after")])]);
+        let ran = Rc::new(Cell::new(0));
+        let seen = ran.clone();
+        ON_NO_MEMORY.set(Some(Rc::new(move || {
+            seen.set(seen.get() + 1);
+            let other = list(&[list(&[list(&[int(1)])])]);
+            assert_eq!(dumps(other, None, 0).unwrap(), "[[[1]]]");
+            Py_DecRef(other);
+            list_clear(part);
+        })));
+        COLLECTOR.set(collector);
+        BYTES_LEFT.set(Some((left, once)));
+        let r = dumps(root, None, 0);
+        BYTES_LEFT.set(None);
+        ON_NO_MEMORY.set(None);
+        assert_eq!(COLLECTOR.replace(true), collector, "left as it was");
+        Py_DecRef(root);
+        (r, ran.get())
+    }
+}
+
+/// Before 3.12 making the exception of a failed allocation can start the garbage collector, and with it finalizers that
+/// free objects or call `dumps`. While objects are borrowed it has to be off.
+#[test]
+fn no_memory_while_objects_are_borrowed() {
+    let _s = Session::new();
+    unsafe {
+        let make = || {
+            let rows: Vec<_> = (0..40).map(|i| list(&[str(&format!("{i:0$}", FIRST / 32)), int(i)])).collect();
+            list(&rows)
+        };
+        let part = make();
+        let want = format!("[[{},\"after\"]]", dumps(part, None, 0).unwrap());
+        Py_DecRef(part);
+        for collector in [true, false] {
+            // The first attempt to get a larger block fails, and the one for a smaller block does not.
+            assert_eq!(dumps_without_memory(make(), collector, 0, true), (Ok(want.clone()), 0));
+            assert_eq!(dumps_without_memory(make(), collector, 0, false), (Err("MemoryError".into()), 0));
+            // No memory to cut the result to its size, when nothing is borrowed any more.
+            let ran = (collector && cfg!(not(py312))) as usize;
+            assert_eq!(dumps_without_memory(make(), collector, 1, true), (Err("MemoryError".into()), ran));
+        }
+    }
+}
+
+/// The same for the characters of a string from the old `wchar_t` API, which are made when it is written.
+#[cfg(not(py312))]
+#[test]
+fn no_memory_for_a_legacy_string() {
+    let _s = Session::new();
+    unsafe {
+        for collector in [true, false] {
+            let old = str_of("old", &raw mut StrSub);
+            (*old.cast::<crate::layout::Ascii>()).state &= !crate::layout::STATE_READY;
+            let part = list(&[list(&[int(1), old, int(2)]), str("last")]);
+            assert_eq!(dumps_without_memory(part, collector, 0, false), (Err("MemoryError".into()), 0));
         }
     }
 }

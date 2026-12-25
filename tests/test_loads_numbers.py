@@ -6,11 +6,14 @@ Quick by default; `BRACED_NUM_N=10000000 pytest tests/test_loads_numbers.py` goe
 import json
 import os
 import random
+import re
 import struct
 import sys
+from fractions import Fraction
 
 import pytest
 
+import modes
 import needs
 from test_loads_common import check_same, exact
 
@@ -61,7 +64,6 @@ def forms(r, d):
 
 def halfway(r, d):
     import math
-    from fractions import Fraction
     # keep the exact expansion short enough to be quick; subnormals are covered below
     d = math.ldexp(1 + r.getrandbits(52) / 2**52, r.randrange(-80, 80))
     h = (Fraction(d) + Fraction(math.nextafter(d, math.inf))) / 2
@@ -139,6 +141,119 @@ def test_digit_count_boundaries():
     check_batch([t.rstrip("0123456789") + "9" * 19 for t in texts if "e" not in t])
 
 
+def decimal(f, places=None):
+    """The digits of a positive Fraction whose denominator is a power of two, in full or cut off."""
+    k = f.denominator.bit_length() - 1
+    digits = str(f.numerator * 5**k)
+    return digits + "e-%d" % k if places is None else digits[:places] + "e%d" % (len(digits[places:]) - k)
+
+
+def midpoints(r, n):
+    """Of neighbouring doubles of all sizes: in full, cut off, and with something added far behind."""
+    out = []
+    for i in range(n):
+        bits = [0, 1, 2**52 - 1, 2**52, 2**52 + 1, 2047 * 2**52 - 2, r.getrandbits(r.randrange(1, 53)),
+                r.randrange(2046) << 52 | r.choice((0, 2**52 - 1)), r.randrange(2047 * 2**52 - 1)][i % 9]
+        a, b = (Fraction(struct.unpack("d", struct.pack("Q", v))[0]) for v in (bits, bits + 1))
+        digits, _, exp = decimal((a + b) / 2).partition("e")
+        zeros = r.choice((0, 1, 18, 100, 1000))
+        out += ["%se%s" % (digits, exp), "%s%se%d" % (digits, "0" * zeros, int(exp) - zeros),
+                "%s%s1e%d" % (digits, "0" * zeros, int(exp) - zeros - 1),
+                decimal((a + b) / 2, r.randrange(1, 800)), decimal((a + b) / 2, r.randrange(19, 24)),
+                "0.%se%d" % (digits, int(exp) + len(digits)),
+                "%d%se%d" % (int(digits) - 1, "9" * zeros, int(exp) - zeros)]
+    return out
+
+
+def test_midpoints():
+    """The digits after the 19th decide, up to the last of 768, or whatever comes after them."""
+    texts = midpoints(random.Random(SEED + 4), max(900, N // 100))
+    check_batch(texts)
+    r = random.Random(SEED + 5)
+    for t in r.sample(texts, 300):  # float() is not the judge of itself
+        got, want = Fraction(braced.loads(t)), Fraction(t)
+        bits = struct.unpack("Q", struct.pack("d", float(got)))[0]
+        for other in (bits - 1, bits + 1):
+            if 0 <= other < 2047 << 52:
+                near = abs(Fraction(struct.unpack("d", struct.pack("Q", other))[0]) - want)
+                assert abs(got - want) < near or abs(got - want) == near and bits % 2 == 0, t
+
+
+def least_and_greatest(a, m, n):
+    """The least value of a * x % m for 1 <= x <= n, and what the greatest one lacks to m. 0 for either if
+    there is an x for which m divides a * x."""
+    low, at_low, high, at_high = a % m, 1, m - a % m, 1
+    while low and high:
+        if low < high:
+            k = min(high // low, (n - at_high) // at_low)
+            high, at_high = high - k * low, at_high + k * at_low
+        else:
+            k = min(low // high, (n - at_low) // at_high)
+            low, at_low = low - k * high, at_low + k * at_high
+        if k == 0:
+            break
+    return low, high
+
+
+def test_no_product_is_undecided():
+    """Why br_eisel_lemire needs no other algorithm to fall back on.
+
+    It multiplies the digits, a normalized w of 64 bits, by a power of 5 that is rounded to 128 bits, so the
+    product is wrong by less than 2**64. The result depends on the side of a multiple of 2**137 that the
+    product is on. Outside of the powers below, no product is as close to one as 2**64. For those inside, see
+    section 8 of "Number Parsing at a Gigabyte per Second"."""
+    for a, m, n in [(a, m, n) for m in (2, 7, 60, 64, 97) for a in range(1, m) for n in (1, 2, 5, 40, 200)]:
+        values = [a * x % m for x in range(1, n + 1)]
+        low, high = least_and_greatest(a, m, n)
+        assert (low, high) == (min(values), m - max(values)) if min(values) else 0 in (low, high)
+    table = re.findall(r"\{0x(\w+)ULL, 0x(\w+)ULL\}, /\* (-?\d+) \*/", (needs.ROOT / "csrc/loads/pow5_table.h").read_text())
+    assert len(table) == 651
+    for high, low, q in table:
+        if not -27 <= int(q) <= 55:
+            assert min(least_and_greatest(int(high + low, 16), 2**137, 2**64 - 1)) >= 2**64, q
+
+
+@pytest.mark.skipif(not modes.KNOWN, reason="control register not known")
+def test_modes_of_the_processor():
+    """Other code in the process may have set it to round in another way, or to take subnormal numbers for 0."""
+    modes.run("""
+import random, struct
+import braced, modes
+from test_loads_numbers import HARD, forms, midpoints, rand_double
+r = random.Random(1)
+short = ["%d.%0*d" % (r.randrange(10 ** r.randrange(1, 8)), n, r.randrange(10**n)) for n in range(1, 8) for _ in range(2000)]
+small = ["%.*e" % (r.randrange(40), struct.unpack("d", struct.pack("Q", r.getrandbits(r.randrange(1, 54))))[0]) for _ in range(5000)]
+small = [t if "." in t or "e" in t else t + ".0" for t in small]
+large = [str(r.getrandbits(r.randrange(65, 1000))) for _ in range(2000)]
+texts = [*short, *small, *large, *HARD, *midpoints(r, 900), *(forms(r, rand_double(r)) for _ in range(20000))]
+texts = [t for t in texts if abs(float(t)) < float("inf")]
+doc = "[" + ",".join(texts) + "]"
+pack = lambda numbers: struct.pack("%dd" % len(numbers), *numbers)
+want = [float(t) for t in texts]
+keys = {v: None for v in want}
+assert pack(braced.loads(doc)) == pack(want)
+def outputs():
+    out = [braced.dumps(want), *map(braced.dumps, want[::50])]  # rows have a loop of their own
+    if braced.dumps.__module__ == "braced._dumps_rs":  # the one in C does not have keys like that
+        out.append(braced.dumps(keys, option=braced.OPT_NON_STR_KEYS))
+    return out
+text = outputs()
+too_large = "1.797693134862315808e308", "17976931348623158" + "1" * 292, "1e400"
+for name in modes.MODES:
+    with modes.mode(name):
+        got = braced.loads(doc)
+        one = [braced.loads(t) for t in texts[::50]]
+        out = outputs()
+        errors = 0
+        for t in too_large:
+            try: braced.loads(t)
+            except braced.JSONDecodeError: errors += 1
+    wrong = [(t, g, w) for t, g, w in zip(texts, got, want) if pack([g]) != pack([w])]
+    assert not wrong, (name, len(wrong), wrong[:3])
+    assert pack(one) == pack(want[::50]) and out == text and errors == 3, name
+""")
+
+
 def test_overflow_is_an_error():
     for t in ("1e309", "-1e309", "1.7976931348623159e308", "1" * 310, "-" + "9" * 400, "1e99999999999999999999",
               "179769313486231580793728971405303415079934132710037826936173778980444968292764750946649017977587207096330286416692887910946555547851940402630657488671505820681908902000708383676273854845817711531764475730270069855571366959622842914819860834936475292719074168444365510704342711559699508093042880177904174497792.0"):
@@ -214,6 +329,19 @@ def test_errors_in_rows_of_small_integers():
                         braced.loads("[" + item * n + end + pad + ("]]" if pad and end in ("5", "5 ") else ""))
                     errors.append((e.value.msg, e.value.pos - len(item) * n))
                 assert errors[0] == errors[1] and errors[2] == errors[3], (end, n)
+
+
+def test_other_text_in_place_of_a_space_in_a_row_of_small_integers():
+    for n in (2, 5, 40):
+        for c in "x1230,[ \x00\t\n\"-.":
+            text = "[" + "12, " * n + "34," + c + "56,78, 90]"
+            try:
+                want = json.loads(text)
+            except ValueError:
+                with pytest.raises(braced.JSONDecodeError):
+                    braced.loads(text)
+            else:
+                assert braced.loads(text) == want
 
 
 def test_references_to_small_integers():

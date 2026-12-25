@@ -284,6 +284,8 @@ pub trait Host {
     where
         Self: 'q;
     type Held<K>;
+    /// An entry of the table of a dict, see [`Host::dict_entries`].
+    type Entry<'q>;
     type Ascii<'q>: AsciiStr
     where
         Self: 'q;
@@ -300,7 +302,8 @@ pub trait Host {
     fn value<'q>(&'q self, r: Self::Ref<'q, Any>) -> Value<'q, Self>;
     /// The same if `r` is a list or a dict, and otherwise `None`. Finds out sooner than `value`.
     fn container<'q>(&'q self, r: Self::Ref<'q, Any>) -> Option<Value<'q, Self>>;
-    fn text<'q>(&'q self, r: Self::Ref<'q, Str>) -> Text<'q>;
+    /// `None`: there is no memory for the form in which the text can be read.
+    fn text<'q>(&'q self, r: Self::Ref<'q, Str>) -> Option<Text<'q>>;
     fn hold<'q, K>(&'q self, r: Self::Ref<'q, K>) -> Self::Held<K>;
     fn borrow<'q, K>(&'q self, h: &'q Self::Held<K>) -> Self::Ref<'q, K>;
     fn list_len(&self, list: &Self::Held<List>) -> usize;
@@ -323,6 +326,8 @@ pub trait Host {
     /// The entries as they are now, with `None` where one was deleted; like [`Host::list_items`]. The index
     /// after an entry is the [`DictPos`] after it. Not for every dict, but those without are read by [`Host::dict_next`].
     fn dict_entries<'q>(&'q self, dict: &'q Self::Held<Dict>) -> Option<Entries<'q, Self>>;
+    /// The key and the value of an entry.
+    fn entry<'q>(entry: &Self::Entry<'q>) -> [Option<Self::Ref<'q, Any>>; 2];
     /// The same for a dict that shares its keys with others, for which [`Host::dict_entries`] is `None`.
     fn dict_shared<'q>(&'q self, dict: &'q Self::Held<Dict>) -> Option<Shared<'q, Self>>;
 
@@ -330,12 +335,12 @@ pub trait Host {
     fn str_value<'q>(&'q self, r: Self::Ref<'q, Str>) -> Value<'q, Self>;
     /// The same object if it is a string (not a subclass).
     fn as_str<'q>(&'q self, r: Self::Ref<'q, Any>) -> Option<Self::Ref<'q, Str>>;
+    /// The contents of `bytes`. `None` for other objects.
+    fn bytes<'q>(&'q self, r: Self::Ref<'q, Any>) -> Option<&'q [u8]>;
     /// The number if [`Host::value`] is a `Const`.
     fn as_const(&self, r: Self::Ref<'_, Any>) -> Option<u32>;
     /// The number if [`Host::value`] is a `Float`.
     fn as_float(&self, r: Self::Ref<'_, Any>) -> Option<f64>;
-    /// The contents of `bytes`, or of a string (no subclasses).
-    fn raw<'q>(&'q self, r: Self::Ref<'q, Any>) -> Option<Text<'q>>;
     /// The value of a NumPy scalar. `None` for other objects, and for some scalars until `numpy` has
     /// seen one of their type.
     fn scalar<'q>(&'q self, r: Self::Ref<'q, Any>) -> Option<Scalar>;
@@ -384,10 +389,10 @@ pub trait Host {
 }
 
 /// Keys and values, see [`Host::dict_entries`].
-pub type Entries<'q, H> = &'q [[Option<<H as Host>::Ref<'q, Any>>; 2]];
+pub type Entries<'q, H> = &'q [<H as Host>::Entry<'q>];
 
 /// The entries of a dict whose keys belong to several dicts, such as the attributes of the instances of a class.
-/// The entry at position i has the key `keys[order[i]][0]` and the value `values[order[i]]`.
+/// The entry at position i has the key of `keys[order[i]]` and the value `values[order[i]]`.
 pub struct Shared<'q, H: Host + ?Sized + 'q> {
     pub keys: Entries<'q, H>,
     pub values: &'q [Option<H::Ref<'q, Any>>],

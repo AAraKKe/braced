@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  A JSON library for CPython 3.10 to 3.15 with the interface of <code>orjson</code>: <code>loads</code> in C, <code>dumps</code> in Rust, and no runtime dependencies.
+  A JSON library for CPython 3.10 to 3.15 with the interface of <code>orjson</code>: <code>loads</code> in C, <code>dumps</code> in Rust, no runtime dependencies.
 </p>
 
 <p align="center">
@@ -17,21 +17,25 @@
 </p>
 
 > [!WARNING]
-> `braced` is a proof of concept and is not ready for use; do not use it in production. It is not on PyPI, and the API and behaviour may still change.
+> **Status:** `braced` is an early prerelease and proof of concept, with no promises about stability or support. Its interface follows `orjson` ([differences](docs/compatibility.md)) and may change. It is not recommended for production. See the [documentation](docs/) for design, verification, and limits.
 
 ## Installation
 
-`braced` is not on PyPI. Install it from Git source:
+Install from PyPI (wheels for the [supported platforms](#supported-platforms); checksums and attestations are on GitHub, see [docs/releases.md](docs/releases.md)):
+
+```sh
+pip install braced
+```
+
+Building from Git needs CPython 3.10–3.15 headers, Clang or GCC (`clang-cl` with Visual Studio or Build Tools on Windows), and Rust 1.89+ (`cargo` runs offline; [docs/building.md](docs/building.md)):
 
 ```sh
 pip install git+https://github.com/AAraKKe/braced
 ```
 
-Building requires CPython 3.10 to 3.15 (64-bit, with the GIL) with its headers, a C compiler (Clang or GCC on Linux and macOS; `clang-cl` with Visual Studio or its Build Tools on Windows), and Rust 1.89 or newer (`cargo`). The Rust crates have no external dependencies, so `cargo` runs offline during a default build. See [docs/building.md](docs/building.md) for [Windows setup](docs/building.md#windows), build switches, and development builds.
-
 ## Usage
 
-`dumps` returns UTF-8 `bytes`. `loads` parses UTF-8 `bytes`, `bytearray`, `memoryview`, `str`, or other contiguous buffers.
+`dumps` returns UTF-8 `bytes`; `loads` parses UTF-8 `bytes`, `bytearray`, `memoryview`, `str`, or other contiguous buffers.
 
 ```python
 from datetime import datetime, timezone
@@ -50,35 +54,30 @@ data = braced.loads(raw)
 # {'at': '2026-12-13T12:00:00Z', 'id': 42, 'tags': ['json', 'python']}
 ```
 
-For code that uses the shared interface, `import braced as orjson` replaces `import orjson`. Libraries that import `orjson` by name continue to use `orjson`.
+`import braced as orjson` covers the shared API; libraries importing `orjson` by name still use `orjson`.
 
 ## Compatibility with `orjson`
 
-`braced` implements the Python interface of [`orjson`](https://github.com/ijl/orjson) 3.13.0 (`dumps`, `loads`, `Fragment`, `JSONEncodeError`, `JSONDecodeError`, and the `OPT_*` option flags) and ships type annotations (`py.typed`). It is tested against `orjson`'s own test suite, which passes aside from three tests that assert the name `orjson` and tests skipped by the suite's own conditions ([docs/compatibility.md#how-compatibility-is-checked](docs/compatibility.md#how-compatibility-is-checked)).
+`braced` implements [`orjson`](https://github.com/ijl/orjson) 3.13.0's interface (`dumps`, `loads`, `Fragment`, `JSONEncodeError`, `JSONDecodeError`, `OPT_*`, `py.typed`), including `datetime`, `UUID`, `Enum`, dataclasses, `frozendict` (3.15), and supported NumPy 1/2 arrays and scalars via `OPT_SERIALIZE_NUMPY` without importing NumPy. `orjson`'s test suite passes aside from three name checks and suite-skipped tests.
 
-`dumps` serialises `str`, `int` (−2⁶³ to 2⁶⁴−1, or 53-bit with `OPT_STRICT_INTEGER`), `float` (`NaN` and infinities as `null`), `bool`, `None`, `list`, `tuple`, `dict`, `frozendict` (Python 3.15), dataclass instances, `datetime`, `date`, `time`, `uuid.UUID`, `enum.Enum`, subclasses of `str`/`int`/`list`/`dict`, and `Fragment`. With `OPT_SERIALIZE_NUMPY`, it serialises supported NumPy 1 and 2 arrays and scalars without requiring or importing NumPy. Other types are passed to `default`, or raise `JSONEncodeError`.
+Key differences ([docs/compatibility.md](docs/compatibility.md)):
 
-Key differences from `orjson` 3.13.0:
-
-- **`OPT_CACHE_UTF8` and string memory:** By default, `dumps` does not store a UTF-8 copy inside non-ASCII `str` objects, so serialising strings does not increase their memory use. Pass `braced.OPT_CACHE_UTF8` (specific to `braced`) to opt in when serialising the same non-ASCII strings repeatedly.
-- **`JSONEncodeError`:** A distinct subclass of `TypeError`, rather than an alias for `TypeError`.
-- **NumPy (`OPT_SERIALIZE_NUMPY`):** `OPT_STRICT_INTEGER` also applies to NumPy integers (including inside arrays), array dimensions count towards the 254-level nesting limit, and empty-array output is limited to 64 MiB.
-- **`loads` inputs and `Fragment`:** `loads` also accepts subclasses of `bytes` and other contiguous buffer objects (such as `mmap`). `Fragment` exposes a read-only `contents` attribute.
-- **Names:** `repr()`, `__module__`, and `Fragment` error messages refer to `braced`.
-
-See [docs/compatibility.md](docs/compatibility.md) for the complete list of supported types, options, exceptions, and differences.
+- **`OPT_CACHE_UTF8`:** `braced`-only flag to cache UTF-8 inside non-ASCII `str` objects (off by default).
+- **`JSONEncodeError`:** Subclass of `TypeError`, not an alias.
+- **NumPy:** `OPT_STRICT_INTEGER` applies to NumPy integers; array dimensions count towards the 254-level limit; empty arrays cap at 64 MiB.
+- **`loads`, `Fragment`, names:** `loads` accepts `bytes` subclasses and contiguous buffers (`mmap`); `Fragment.contents` is read-only; names say `braced`.
 
 ## Supported platforms
 
-- **Python:** CPython 3.10 to 3.15 (64-bit, with the GIL), with no runtime dependencies (no external Python packages or Rust crates).
-- **Operating systems and architectures:** Built and tested in CI on Linux (`manylinux_2_28` glibc and `musllinux_1_2` musl), macOS, and Windows, each on x86-64 and 64-bit Arm (`arm64` / `aarch64`).
-- **x86-64 processors:** Requires SSE4.2 and POPCNT (`x86-64-v2`, 2009 or later); importing on an older processor raises `ImportError`.
-- **CPython patch releases:** Direct container construction in `loads` and direct dict reading in `dumps` activate only on listed, tested patch releases after an import-time self-test. Unlisted patch releases still work through CPython's public C API, with slower `loads` and dict reads ([docs/architecture.md#fast-objects](docs/architecture.md#fast-objects)).
-- **Not supported:** Free-threaded CPython (`t` builds, rejected at build time), subinterpreters (importing outside the main interpreter raises `ImportError`), 32-bit platforms, PyPy, and GraalPy.
+- **Python:** CPython 3.10–3.15 (64-bit, GIL), no runtime dependencies.
+- **Wheels:** Linux (`manylinux2014` / glibc 2.17, `musllinux_1_2` / musl 1.2), macOS, Windows — x86-64 and 64-bit Arm.
+- **x86-64:** Needs SSE4.2 and POPCNT (`x86-64-v2`), or import raises `ImportError`.
+- **CPython patch releases:** Fast list/dict construction in `loads` and direct dict reading in `dumps` activate only when both build and runtime releases are listed as tested and an import self-test passes (on 3.10, `dumps` checks dict tables at import). Otherwise `loads` uses CPython's exported functions and `dumps` uses `PyDict_Next`, which is slower ([docs/architecture.md](docs/architecture.md)).
+- **Not supported:** Free-threaded builds (`t`), subinterpreters (`ImportError`), 32-bit, PyPy, GraalPy.
 
 ## Benchmarks
 
-Benchmarks compare `braced` wheels against `orjson` 3.13.0 on GitHub's CI machines across 18 documents (4 real documents — `twitter`, `github`, `citm_catalog`, and `canada` — and 14 synthetic documents), reporting geometric means for `loads`, `dumps` (reusing the same objects), and `dumps`, new objects (freshly created objects serialised once).
+Wheels compared against `orjson` 3.13.0 on GitHub CI (geometric mean, 3 jobs × 12 processes, CPython 3.15). The chart and tables come from the last published CI run and may measure an earlier commit than `main`.
 
 <p align="center">
   <picture>
@@ -89,10 +88,8 @@ Benchmarks compare `braced` wheels against `orjson` 3.13.0 on GitHub's CI machin
 </p>
 
 <p align="center">
-  <sub>Speed of braced relative to orjson 3.13.0 on GitHub's CI machines (CPython 3.15, 18 test documents, geometric mean with error bars).</sub>
+  <sub>Speed relative to orjson 3.13.0 on GitHub CI (CPython 3.15, 18 documents, geometric mean with error bars).</sub>
 </p>
-
-Each value combines three CI jobs per machine (12 fresh processes per job). The error bar in brackets spans the 95% confidence intervals of all three jobs. GitHub may assign different processor models across jobs on the same platform; the Processor column lists every processor that ran. On CPython 3.15:
 
 <!-- bench:start -->
 All 18 documents:
@@ -116,78 +113,61 @@ The four real documents among them:
 ▲ faster, ▼ slower, = no measurable difference (the interval contains 1). In brackets: the error bar.
 <!-- bench:end -->
 
-See [docs/benchmarks.md](docs/benchmarks.md) for the measurement method, self-comparison controls, per-document ratios and error bars, CPython 3.10 results, and instructions for running `bench/bench.py` locally.
+Method, per-document results, error bars, older Python versions, and local `bench/bench.py` runs: [docs/benchmarks.md](docs/benchmarks.md).
 
 ### Wheel sizes
 
-Sizes below compare CPython 3.15 CI wheels (built with `BRACED_RUST_STD=private`; see [docs/building.md#small-build](docs/building.md#small-build)) against `orjson` 3.13.0 wheels from PyPI. Download is the compressed `.whl` size; Installed is the sum of the unpacked file sizes in the wheel (excluding `.pyc` files).
+CPython 3.15 CI wheels (`BRACED_RUST_STD=private`; [docs/building.md](docs/building.md)) vs `orjson` 3.13.0 on PyPI. Download = `.whl`; Installed = unpacked files without `.pyc` (Linux Arm adds 64 KiB segment padding on disk).
 
 <!-- sizes:start -->
 | Wheel | Download | orjson | Installed | orjson |
 | --- | --: | --: | --: | --: |
-| macOS, Apple Silicon | 132 KB | 124 KB | 289 KB | 351 KB |
-| Linux, Arm | 137 KB | 129 KB | 490 KB | 338 KB |
-| Linux, x86-64 | 141 KB | 130 KB | 274 KB | 337 KB |
-| macOS, Intel | 140 KB | 223 KB | 271 KB | 646 KB |
-| Alpine Linux, Arm | 153 KB | 135 KB | 357 KB | 363 KB |
-| Alpine Linux, x86-64 | 158 KB | 127 KB | 316 KB | 335 KB |
+| macOS, Apple Silicon | 193 KB | 124 KB | 456 KB | 351 KB |
+| Linux, Arm | 197 KB | 129 KB | 563 KB | 338 KB |
+| Linux, x86-64 | 205 KB | 130 KB | 423 KB | 337 KB |
+| macOS, Intel | 205 KB | 223 KB | 412 KB | 646 KB |
+| Windows, x86-64 | 199 KB | 121 KB | 396 KB | 323 KB |
+| Windows, Arm | 191 KB | 126 KB | 367 KB | 329 KB |
+| Alpine Linux, Arm | 214 KB | 135 KB | 561 KB | 363 KB |
+| Alpine Linux, x86-64 | 223 KB | 127 KB | 459 KB | 335 KB |
 <!-- sizes:end -->
 
 ## Where it is slower
 
-Compared with `orjson` 3.13.0 on CPython 3.15 across the four benchmarked CI machines (full per-document ratios, error bars, and CPython 3.10 results are in [docs/benchmarks.md](docs/benchmarks.md)):
-
-- **Repeated `dumps` of the same non-ASCII strings (`str_nonascii`):** `orjson` caches a UTF-8 copy inside each `str` it writes, making subsequent calls faster while retaining that memory for the string's lifetime. `braced` does not cache UTF-8 by default, so repeated calls are slower at **0.36 (0.32–0.44) to 0.49 (0.45–0.58)**, whereas first-time serialisation of newly created non-ASCII strings (`dumps`, new objects) is faster at **2.01 (1.85–2.17) to 2.66 (2.48–2.85)**. Pass `braced.OPT_CACHE_UTF8` to enable caching; the first call with that flag is slower because it creates the copies.
-- **Other measurably slower cases in the CPython 3.15 CI benchmarks:**
-  - `dumps` of `github` on macOS Intel (repeated and new objects)
-  - `dumps` of strings with many characters requiring escapes (`str_escapes`) on macOS Intel and Linux x86-64 (repeated and new objects)
-  - `dumps` of deeply nested containers (`deep_nesting`) on macOS Intel, Linux Arm, and Linux x86-64 (repeated and new objects)
-  - `dumps` of `true`, `false`, and `null` (`bools_nulls`) with new objects on macOS Intel
-  - `loads` of escaped strings (`str_escapes`), large integers (`ints_large`), and a single 20,000-key object (`wide_dict`) on Linux Arm
-- **Without fast objects:** On CPython patch releases not listed as tested, or when `BRACED_SAFE_OBJECTS=1` is set, `loads` builds containers through CPython's public C API and `dumps` reads dicts through `PyDict_Next`, which is slower.
-- **Unbenchmarked paths:** The benchmark suite does not cover `OPT_SORT_KEYS` (which copies entries and prepares sort keys even when a dict is already ordered), `OPT_INDENT_2`, `OPT_NON_STR_KEYS`, `default` callbacks, `UUID`, `Enum`, dataclasses, or `datetime`/`date`/`time` ([docs/benchmarks.md#where-braced-is-slower](docs/benchmarks.md#where-braced-is-slower)).
+- **Repeated non-ASCII `dumps`:** `orjson` caches UTF-8 inside each non-ASCII `str` it writes (keys included), trading memory for speed. `braced` does not by default (slower on repeated calls, faster on fresh strings); `braced.OPT_CACHE_UTF8` opts in (first call slower).
+- **Published CPython 3.15 run:** Against `orjson` 3.13.0 on the machines above, `orjson` is also measurably faster on several documents — notably `dumps` of `github` (a real document) on Intel Macs, escaped strings, deep nesting, and some `loads` cases on Linux Arm ([docs/benchmarks.md](docs/benchmarks.md)).
+- **Other cases:** Unlisted CPython releases or `BRACED_SAFE_OBJECTS=1`, and unbenchmarked paths (`OPT_SORT_KEYS`, `OPT_INDENT_2`, `OPT_NON_STR_KEYS`, `default`, `UUID`, `Enum`, dataclasses, `datetime`).
 
 ## Safety and verification
 
-`braced` splits parsing and serialisation into two extension modules: `loads`, `Fragment`, exceptions, and options in C (`braced._braced`), and `dumps` in Rust (`braced._dumps_rs`).
-
-- **Safe Rust core in `dumps`:** `braced-core` (traversal, formatting for strings, numbers, dates, and NumPy arrays, and the output buffer) compiles with `#![forbid(unsafe_code)]`. Every output token checks its own space before writing, excluding output-buffer overflow bugs such as `CVE-2026-111186` and the two issues in CERT/CC [VU#691395](https://kb.cert.org/vuls/id/691395) (`CVE-2026-120505`, `CVE-2026-120506`). Any operation that may run Python code takes `&mut self` on the `Host` trait, ending borrowed object references at compile time. `unsafe` Rust is confined to `braced-py` (CPython and NumPy bindings), `braced-simd` (16-byte vector operations), and two section attributes in `braced-tables`.
-- **Bounded reads, byte-checked caches, and buffer copies in `loads`:** `loads` reads under explicit margin rules (`csrc/loads/reader.h`). Cache hits compare both length and bytes rather than hash alone (excluding key confusion like `CVE-2026-111182`). Mutable and buffer-protocol inputs (`bytearray`, `memoryview`, and other buffers) are acquired through CPython's buffer protocol — rejecting released views (excluding use-after-free reads like `CVE-2026-111189`) — and copied before parsing.
-- **Guarded CPython internals:** Direct list and dict construction in `loads` and direct dict reading in `dumps` run only on listed, tested CPython patch releases and pass an import-time self-test. Setting `BRACED_SAFE_OBJECTS=1` disables both at run time.
-- **Limits:** `loads` is C code without compiler-enforced memory safety, `unsafe` Rust is reviewed and tested rather than formally verified, `Fragment` contents are copied unchecked, and this repository contains no independent audit report. See [docs/security.md#limits](docs/security.md#limits) for the full threat model and limits.
-
-To check these claims yourself:
-
-- **Inspect every `unsafe` block and CPython internal use:** [docs/inventory.md](docs/inventory.md) is generated from the source and checked with `python tools/inventory.py --check`.
-- **Run the test suites:** `make test` runs unit, differential, allocation-failure, hostile-input, and hostile-object tests (including callbacks that mutate containers during `dumps`); `make test-slow` runs long-running stress and memory tests; `PYTHONPATH=src python tools/run_orjson_suite.py -q` runs `orjson`'s test suite; `make test-rust` runs Rust crate tests including `compile_fail` lifetime checks.
-- **Sanitizers, Miri, Valgrind, and fuzzing:** `make test-asan` tests the C module under AddressSanitizer and UndefinedBehaviorSanitizer; `make test-rust ARGS=miri` checks `braced-py`'s `unsafe` code under Miri against a simulated CPython (using the portable path rather than SIMD); Linux CI runs Valgrind over both modules; and a four-suite fuzzing harness (`verify/run_all.py`: `dumps`, `hostile`, `loads`, `key_cache`) runs on Linux and Windows in CI on every pull request and push to `main`, and for 45 minutes per platform weekly.
-
-See [docs/security.md](docs/security.md) for the security design and [docs/verification.md](docs/verification.md) for what each check covers, where CI runs it, and what is not checked.
+- **Safe Rust core (`dumps`):** `braced-core` compiles with `#![forbid(unsafe_code)]`. Per-token space checks are designed to exclude the output-buffer overflows published for `orjson` 3.13.0 (`CVE-2026-111186`; `CVE-2026-120505` and `CVE-2026-120506` in CERT/CC [VU#691395](https://kb.cert.org/vuls/id/691395)). `Host` methods that may run Python code take `&mut self`, rejecting borrowed refs after calls at compile time; whether a `braced-py` method can run Python code is checked by review and tests. `unsafe` Rust is confined to `braced-py`, `braced-simd`, and two attributes in `braced-tables`.
+- **`loads` in C:** Reads follow explicit margin rules (`csrc/loads/reader.h`). Cache hits compare length and bytes (designed to exclude key confusion like `CVE-2026-111182` in `orjson`). Buffer inputs use CPython's buffer protocol — refusing released views (designed to exclude use-after-free reads like `CVE-2026-111189` in `orjson`) — and are copied before parsing.
+- **Internals and limits:** `BRACED_SAFE_OBJECTS=1` disables fast list/dict construction and direct dict reading, but `dumps` still reads `int`, `str`, `list`, `float`, and `datetime` layouts on every version (checked against headers at build time and partly at import, with no fallback). `loads` is C without compiler-enforced memory safety and retains caches plus up to 1 MiB of value stack until exit. `unsafe` Rust is reviewed and tested, not proven; `Fragment` contents are not checked as JSON; there is no independent audit ([docs/security.md](docs/security.md)).
+- **Verification:** [docs/inventory.md](docs/inventory.md) (`python tools/inventory.py --check`) lists every `unsafe` block and CPython internal use. Tests cover unit, differential, OOM, hostile inputs/objects, `orjson`'s suite, Rust `compile_fail` tests, Miri (portable path), ASan/UBSan on C code only (`loads` and test-only C `dumps`, not Rust), Linux Valgrind on both modules, and a four-suite fuzzer in CI on Linux and Windows plus a weekly 45-minute workflow (with sanitizers on Linux). See [docs/verification.md](docs/verification.md).
 
 ## Documentation
 
 | Document | Contents |
 |---|---|
-| [docs/compatibility.md](docs/compatibility.md) | Supported types, options, exceptions, and differences from `orjson` |
-| [docs/building.md](docs/building.md) | Building from source, Windows setup, build switches, and wheel layout |
-| [docs/benchmarks.md](docs/benchmarks.md) | Benchmark method, fixtures, error bars, and full results |
-| [docs/security.md](docs/security.md) | Threat model, safety rules, limits, and test coverage |
-| [docs/verification.md](docs/verification.md) | Verification tools, CI matrix, what each finds, and gaps |
-| [docs/inventory.md](docs/inventory.md) | Generated inventory of every `unsafe` block and CPython internal use |
-| [docs/architecture.md](docs/architecture.md) | Design of the C parser and Rust serialiser |
-| [docs/provenance.md](docs/provenance.md) | Origin of algorithms, build tools, and licences |
+| [docs/compatibility.md](docs/compatibility.md) | Types, options, exceptions, differences from `orjson` |
+| [docs/building.md](docs/building.md) | Source builds, Windows, switches, wheels |
+| [docs/benchmarks.md](docs/benchmarks.md) | Method, fixtures, error bars, full results |
+| [docs/security.md](docs/security.md) | Threat model, safety rules, limits |
+| [docs/verification.md](docs/verification.md) | Checks, CI matrix, gaps |
+| [docs/inventory.md](docs/inventory.md) | `unsafe` blocks and CPython internals |
+| [docs/architecture.md](docs/architecture.md) | C parser and Rust serialiser design |
+| [docs/releases.md](docs/releases.md) | Versioning, releases, verifying downloads |
+| [docs/provenance.md](docs/provenance.md) | Algorithms, build tools, licences |
 
 ## Contributing and security
 
-Bug reports, platform testing, and pull requests are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request and [docs/building.md](docs/building.md) to set up a local build.
-
-Do not report security issues (including crashes, hangs, wrong results, or out-of-bounds memory accesses) in public issues or pull requests. Report them privately as described in [SECURITY.md](SECURITY.md).
+Issues and pull requests are welcome ([CONTRIBUTING.md](CONTRIBUTING.md), [docs/building.md](docs/building.md)). Report security bugs (crashes, hangs, wrong results, out-of-bounds accesses) privately per [SECURITY.md](SECURITY.md).
 
 ## Licence and acknowledgements
 
-`braced` is released under the [MIT Licence](LICENSE). Third-party copyright notices and compiled component licences are listed in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md); algorithm origins are documented in [docs/provenance.md](docs/provenance.md).
+[MIT Licence](LICENSE). Third-party notices: [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md); origins: [docs/provenance.md](docs/provenance.md).
 
-- **[orjson](https://github.com/ijl/orjson)** for the API design and test suite.
-- **[zmij](https://github.com/dtolnay/zmij)** for the shortest round-trip float formatting algorithm derived into `dumps`.
-- **[fast_float](https://github.com/fastfloat/fast_float)** (Eisel-Lemire) and **[simdjson](https://github.com/simdjson/simdjson)** for decimal-to-float parsing and digit checking in `loads`.
-- **[yyjson](https://github.com/ibireme/yyjson)** for the `loads` error message texts.
+- **[orjson](https://github.com/ijl/orjson)** — API design and test suite.
+- **[zmij](https://github.com/dtolnay/zmij)** (David Tolnay's Rust port of Victor Zverovich's zmij, based on Schubfach) — shortest round-trip float formatting in `dumps`.
+- **[fast_float](https://github.com/fastfloat/fast_float)** (Eisel-Lemire) and **[simdjson](https://github.com/simdjson/simdjson)** — decimal-to-float parsing and digit checking in `loads`.
+- **[yyjson](https://github.com/ibireme/yyjson)** — most of the `loads` error message texts.

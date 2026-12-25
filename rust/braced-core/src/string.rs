@@ -41,7 +41,7 @@ static SHIFT: Aligned<[u8; 32]> = Aligned({
 });
 
 #[inline(always)]
-fn shift(k: usize) -> U8x16 {
+pub fn shift(k: usize) -> U8x16 {
     match SHIFT.get(k..).and_then(|s| s.first_chunk()) {
         Some(s) => U8x16::load(s),
         None => U8x16::splat(0xff),

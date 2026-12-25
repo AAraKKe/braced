@@ -12,12 +12,12 @@ import enum
 import json
 import math
 import os
-import platform
 import subprocess
 import sys
 
 import pytest
 
+import modes
 import needs
 
 import braced
@@ -105,6 +105,42 @@ def test_every_float16():
     back = np.array([np.nan if v is None else v for v in braced.loads(out)], "f2")
     finite = np.isfinite(a)
     assert (back[finite].view("u2") == a[finite].view("u2")).all()
+
+
+@pytest.mark.parametrize("dtype", FLOATS)
+def test_special_floats_at_every_place_of_a_row(dtype):
+    """Numbers that take another way than most, first, last and next to each other, with and without indentation."""
+    values = ["0", "-0", "nan", "inf", "-inf", "1", "-1.5", "1e-7", "0.1", "100", "65504", "-6e-8", "2.5"]
+    if dtype != "float16":
+        values += ["1e12", "-1e13", "3e38", "1e-45", "1e16", "123456.789"]
+    if dtype == "float64":
+        values += ["1e308", "-1.7976931348623157e308", "5e-324", "1e15", "1e-5", "0.30000000000000004"]
+    values = np.array(values, dtype)
+    # each number alone; that these are right is also the subject of `test_floats`
+    texts = []
+    for v in values:
+        texts.append(dumps(v))
+        assert texts[-1] == b"null" if not np.isfinite(v) else getattr(np, dtype)(texts[-1].decode()) == v
+    for columns in (1, 2, 3, 7, 8, 9, 17, 40):
+        for start in range(len(values)):
+            place = (np.arange(3 * columns) + start) % len(values)
+            rows = [[texts[i] for i in row] for row in place.reshape(3, columns)]
+            a = values[place].reshape(3, columns)
+            assert dumps(a) == b"[" + b",".join(b"[" + b",".join(row) + b"]" for row in rows) + b"]"
+            assert dumps(a, OPT_INDENT_2) == \
+                b"[\n" + b",\n".join(b"  [\n    " + b",\n    ".join(row) + b"\n  ]" for row in rows) + b"\n]"
+
+
+@pytest.mark.parametrize("dtype", FLOATS)
+def test_floats_at_the_end_of_the_output_segment(dtype):
+    """Every write checks its space: the first segment has 16 KB."""
+    for text in ("-1e15", "-65504", "0.1", "nan", "-inf") if dtype != "float16" else ("-65504", "0.1", "nan", "-inf"):
+        v = np.array([text], dtype)[0]
+        number = dumps(v)
+        for free in range(80):
+            fill = "x" * (16 * 1024 - free)
+            assert dumps([fill, np.array([v] * 9)]) == b'["%s",[%s]]' % (fill.encode(), b",".join([number] * 9))
+            assert dumps([fill, v, v]) == b'["%s",%s,%s]' % (fill.encode(), number, number)
 
 
 def test_bool():
@@ -225,7 +261,8 @@ def test_datetime_errors_do_not_go_to_default():
 
 def test_shapes():
     for shape in [(1,), (3,), (64,), (65,), (1, 1), (2, 3), (3, 1), (1, 3), (2, 3, 4), (2, 1, 3, 1), (4,) * 4,
-                  (0,), (0, 4, 2), (4, 0, 2), (2, 4, 0), (2, 0), (0, 0), (1,) * 32]:
+                  (2, 3, 1, 2, 3, 2), (3, 2, 2, 1, 3, 1, 2), (2, 3, 1, 2, 1, 2, 1, 2), (3, 2, 1, 2, 1, 2, 1, 2, 2), (2,) * 10,
+                  (2, 3) + (2,) * 8, (0,), (0, 4, 2), (4, 0, 2), (2, 4, 0), (2, 0), (0, 0), (1,) * 32]:
         a = np.arange(math.prod(shape)).reshape(shape)
         for dtype in ("i8", "u1", "f8", "f4", "bool", "M8[D]"):
             b = a.astype(dtype)
@@ -404,23 +441,81 @@ def test_large_arrays():
         both(a / 1000)
 
 
-@pytest.mark.parametrize("dtype", ["i8", "u8"])
+@pytest.mark.parametrize("dtype", ["i4", "u4", "i8", "u8"])
 def test_small_and_large_integers(dtype):
-    """Arrays are written in blocks, and the first number of a block decides how."""
+    """Arrays are written in blocks, and some numbers of a block decide how."""
     info = np.iinfo(dtype)
     edges = {0, info.min, info.max, *(sign * (b + d) for sign in (1, -1) for d in (-1, 0, 1)
              for b in (*(10**k for k in range(20)), 2**31, 2**32, 2**53, 2**63))}
     edges = sorted(v for v in edges if info.min <= v <= info.max)
-    edges += edges[:-len(edges) % 63]         # all of them follow each first number
-    for first in (0, 7, 2**53 - 1, 2**53, info.min, info.max, 10**16 - 1, 10**16, 10**18):
-        blocks = [[first, *edges[i:i + 63]] for i in range(0, len(edges), 63)]
+    edges += edges[:-len(edges) % 60]
+    for first in (0, 7, 10**6 - 1, 10**6, -(10**6), 10**10 - 1, 10**10, 2**53 - 1, 2**53, info.min, info.max, 10**16 - 1,
+                  10**16, 10**18):
+        if not info.min <= first <= info.max:
+            continue
+        # it stands where the numbers are that decide, and all others follow
+        blocks = [[first, *e[:21], first, *e[21:41], first, *e[41:], first] for e in
+                  (edges[i:i + 60] for i in range(0, len(edges), 60))]
         values = sum(blocks, [])
         assert len(values) == 64 * len(blocks)
         assert dumps(np.array(values, dtype)) == json.dumps(values, separators=(",", ":")).encode()
-        for shape in ((-1,), (-1, 64), (-1, 16), (-1, 2)):
+        for shape in ((-1,), (-1, 64), (-1, 16), (-1, 4), (-1, 2), (-1, 1)):
             array = np.array(values, dtype).reshape(shape)
             assert both(array, OPT_INDENT_2) == json.dumps(array.tolist(), indent=2).encode()
             assert both(array) == json.dumps(array.tolist(), separators=(",", ":")).encode()
+
+
+@pytest.mark.parametrize("dtype", ["i4", "u4", "i8", "u8"])
+def test_short_blocks_of_large_integers(dtype):
+    """The last block may not have all the places that are looked at."""
+    for value in (10**7, np.iinfo(dtype).max):
+        for size in (*range(1, 10), *range(63, 74), 129):
+            for shape in ((-1,), (-1, size), (-1, 3)):
+                if size % 3 and shape == (-1, 3):
+                    continue
+                array = np.full(size, value, dtype).reshape(shape)
+                assert both(array) == json.dumps(array.tolist(), separators=(",", ":")).encode()
+                assert both(array, OPT_INDENT_2) == json.dumps(array.tolist(), indent=2).encode()
+
+
+@pytest.mark.parametrize("dtype", ["i8", "u8"])
+@pytest.mark.parametrize("option", [0, OPT_INDENT_2])
+def test_strict_integer_in_small_arrays(dtype, option):
+    for size in range(1, 11):
+        for place in range(size):
+            values = np.arange(size).astype(dtype)
+            for shape in ((-1,), (-1, 1), (1, -1)):
+                values[place] = 2**53 - 1
+                array = values.reshape(shape)
+                assert both(array, option | braced.OPT_STRICT_INTEGER) == both(array, option)
+                values[place] = 2**53
+                assert "53" in error(values.reshape(shape), option | braced.OPT_STRICT_INTEGER)
+
+
+@pytest.mark.parametrize("dtype", ["i8", "u8"])
+def test_strict_integer_in_large_blocks(dtype):
+    """The limit holds in the loop for large numbers, and wherever in a block a number is."""
+    limit = 2**53 - 1
+    for shape in ((-1,), (-1, 8), (-1, 4), (-1, 3), (-1, 1)):
+        for first in (10**6, 10**12, limit):
+            values = [first + 1 - k % 2 if first < limit else limit - k for k in range(192)]
+            array = np.array(values, dtype)
+            assert both(array.reshape(shape), braced.OPT_STRICT_INTEGER) == both(array.reshape(shape))
+            for i in (1, 21, 22, 43, 62, 63, 64, 100, 191):
+                bad = array.copy()
+                bad[i] = limit + 1
+                assert "53-bit" in error(bad.reshape(shape), braced.OPT_STRICT_INTEGER)
+
+
+def test_tables_with_large_and_small_columns():
+    rng = np.random.default_rng(SEED)
+    for columns in (*range(1, 12), 16, 21, 32, 63, 64, 65):
+        for large in ([0], [columns - 1], range(0, columns, 2), range(1, columns), range(columns - 1), range(columns)):
+            a = rng.integers(-1000, 1000, (200, columns))
+            for column in large:
+                a[:, column] = rng.integers(10**11, 10**15, 200)
+            for option in (0, OPT_INDENT_2):
+                assert json.loads(both(a, option)) == a.tolist()
 
 
 @pytest.mark.parametrize("dtype", ["bool", *INTS, *FLOATS, "M8[ms]"])
@@ -452,25 +547,12 @@ def test_floats_with_few_decimals(columns):
             assert indented == braced.dumps(a.tolist(), option=braced.OPT_INDENT_2)
 
 
-# For each processor: where its control register is in what `fegetenv` stores on macOS and elsewhere, the bits for
-# the other rounding modes, and those that turn subnormal numbers into 0.
-CONTROL = {"arm64": ((8, 0), (0x400000, 0x800000, 0xc00000), 0x1000000), "x86_64": ((4, 28), (0x2000, 0x4000, 0x6000), 0x8040)}
-CONTROL["aarch64"] = CONTROL["arm64"]
-
-
-@pytest.mark.skipif(sys.platform not in ("darwin", "linux") or platform.machine() not in CONTROL,
-                    reason="control register not known")
+@pytest.mark.skipif(not modes.KNOWN, reason="control register not known")
 def test_floats_in_other_modes_of_the_processor():
     """Set by other code in the process. Numbers next to a short one, or to 0, must not be taken for it."""
-    offsets, rounding, flush = CONTROL[platform.machine()]
-    run = f"offset, modes = {offsets[sys.platform != 'darwin']}, {[*rounding, flush, flush | rounding[0]]}" + """
-import ctypes, math, sys
-import numpy as np, braced
-lib = ctypes.CDLL(None)
-usual = ctypes.create_string_buffer(64)
-assert lib.fegetenv(usual) == 0
-ctypes.c_uint32.from_buffer(usual, offset).value &= ~(modes[2] | modes[3])  # whatever a library may have set
-assert lib.fesetenv(usual) == 0
+    modes.run("""
+import math, sys
+import numpy as np, braced, modes
 short = [k / 100 for k in range(1, 2000)]
 small = [5e-324, -5e-324, 1e-310, sys.float_info.min, math.nextafter(sys.float_info.min, 0), 0.0, -0.0, 1e-5, 9e-6]
 values = short + small + [math.nextafter(v, 99) for v in short] + [math.nextafter(v, 0) for v in short]
@@ -482,25 +564,11 @@ single = np.concatenate([np.arange(0x2000, dtype="u4"), np.arange(0x2000, dtype=
 others = [half, single, np.float64(5e-324), np.float32(1e-45), np.float16(6e-8)]
 dump = lambda o: braced.dumps(o, option=braced.OPT_SERIALIZE_NUMPY)
 want = braced.dumps(array.tolist()), dump(others)
-# quotients that are rounded, one with a subnormal result, and a product with a subnormal operand
-def results():
-    return [(x / y).hex() for x, y in ((1.0, 3.0), (-1.0, 3.0), (1.0, 10.0), (-1.0, 10.0))], (
-        1 / (1.5 * 2.0 ** 1022) == 0, small[4] * 4.0 == 0)
-before = results()
-assert before[1] == (False, False)
-for mode in modes:
-    env = ctypes.create_string_buffer(usual.raw)
-    control = ctypes.c_uint32.from_buffer(env, offset)
-    control.value |= mode
-    assert lib.fesetenv(env) == 0
-    now = results()
-    got = dump(array), dump(others)
-    assert lib.fesetenv(usual) == 0
-    # or the test tests nothing
-    assert (now[0] != before[0]) == (mode & modes[2] != 0) and now[1] == (mode & modes[3] != 0,) * 2, mode
-    assert got == want, mode
-"""
-    subprocess.run([sys.executable, "-c", run], check=True)
+for name in modes.MODES:
+    with modes.mode(name):
+        got = dump(array), dump(others)
+    assert got == want, name
+""")
 
 
 def test_indentation_of_nested_arrays():

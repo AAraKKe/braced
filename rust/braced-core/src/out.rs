@@ -27,7 +27,8 @@ pub type Step<'b> = Result<Free<'b>, Fail>;
 pub trait Memory {
     /// Bytes with arbitrary contents.
     type Block: DerefMut<Target = [u8]>;
-    /// At least `n` bytes.
+    /// At least `n` bytes. Called while objects of the host are borrowed, so this must not run foreign
+    /// code, also not when it fails.
     fn alloc(&mut self, n: usize) -> Option<Self::Block>;
 }
 
@@ -57,6 +58,21 @@ const THIRD: usize = 1024 * 1024 / SCALE;
 /// The first segment. One word, so it is cheap to pass around.
 pub type Scratch = Box<[u8; FIRST]>;
 
+/// New boxed values, made in place. `None`: out of memory, for which `Box::new` would end the process.
+pub fn boxed<T, const N: usize>(values: impl Iterator<Item = T>) -> Option<Box<[T; N]>> {
+    let mut v = Vec::new();
+    v.try_reserve_exact(N).ok()?;
+    v.extend(values.take(N));
+    v.try_into().ok()
+}
+
+/// `None`: out of memory.
+#[cold]
+#[inline(never)]
+pub fn scratch() -> Option<Scratch> {
+    boxed(core::iter::repeat_n(0, FIRST))
+}
+
 pub struct Storage<M: Memory> {
     first: Scratch,
     used: usize,
@@ -73,17 +89,11 @@ pub enum Output<'a, B> {
 }
 
 impl<M: Memory> Storage<M> {
-    /// `scratch` is reused as the first segment; its contents are irrelevant. `expect` is a guess
-    /// of the size of an output that does not fit there, or 0.
+    /// The contents of `first` are irrelevant. `expect` is a guess of the size of an output that does
+    /// not fit there, or 0.
     #[inline]
-    pub fn new(scratch: Option<Scratch>, memory: M, expect: usize) -> Self {
-        Storage { first: scratch.unwrap_or_else(Self::scratch), used: 0, memory, expect, more: None }
-    }
-
-    #[cold]
-    #[inline(never)]
-    fn scratch() -> Scratch {
-        Box::new([0; FIRST])
+    pub fn new(first: Scratch, memory: M, expect: usize) -> Self {
+        Storage { first, used: 0, memory, expect, more: None }
     }
 
     #[inline]
@@ -166,7 +176,8 @@ impl<'b, M: Memory> Out<'b, M> {
         *self.position = total;
         let mut least = if self.end < SECOND { SECOND } else { THIRD };
         if let Some(slot) = self.more.take() {
-            self.spare = slot.insert(Box::new([const { Segment::EMPTY }; MORE])).iter_mut();
+            let empty = boxed(core::iter::repeat_with(|| Segment::EMPTY)).ok_or(Fail)?;
+            self.spare = slot.insert(empty).iter_mut();
             // Not SECOND if less is expected: some allocators get blocks of that size from the system
             // each time (macOS does on some machines), and touching new pages costs more than the output.
             if self.expect != 0 {

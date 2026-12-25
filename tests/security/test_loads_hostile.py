@@ -419,3 +419,232 @@ else:
 i.close()
 assert braced.loads('{"a":1}') == {"a": 1}
 """)
+
+
+# ---- the stack that is kept between calls ------------------------------------
+
+def test_value_stack_is_kept_up_to_a_limit():
+    run_child("""
+import sys, tracemalloc, braced
+def memory(doc):    # that a call takes beyond its result, and that it keeps
+    tracemalloc.reset_peak()
+    before = tracemalloc.get_traced_memory()[0]
+    result = braced.loads(doc)
+    peak = tracemalloc.get_traced_memory()[1] - sys.getsizeof(result)
+    del result
+    return peak - before, tracemalloc.get_traced_memory()[0] - before
+small, middle, large = ("[" + ",".join(["1"] * n) + "]" for n in (10, 50_000, 1_000_000))
+tracemalloc.start()
+braced.loads(small)
+first, kept = memory(middle)
+assert first >= 400_000 and 400_000 <= kept <= 1_100_000, (first, kept)
+again, more = memory(middle)
+assert again < 50_000 and abs(more) < 50_000, (again, more)     # the same one
+for bad in (middle[:-1], middle[:-1] + "x", middle + "x"):      # and after an error
+    try: braced.loads(bad)
+    except braced.JSONDecodeError: pass
+    assert memory(middle)[0] < 50_000
+more = memory(large)[1]
+assert abs(more) < 1_100_000, more      # too large to keep
+assert braced.loads(middle) == [1] * 50_000
+""")
+
+
+def test_calls_inside_a_call_have_their_own_value_stack():
+    """Before CPython 3.12, creating a container can run the garbage collector, and with it Python
+    code that calls loads while the stack is in use. Later versions run it between the calls."""
+    run_child("""
+import braced, gc, sys
+def make(n, what): return "[" + ",".join(what % (i, i) for i in range(n)) + "]"
+def want(n, pair): return [pair(i) for i in range(n)]
+inner = [(make(n, '[%d,%d]'), want(n, lambda i: [i, i])) for n in (10, 1500, 9000)]
+outer = [(make(n, '{"a":%d,"b":[[%d]]}'), want(n, lambda i: {"a": i, "b": [[i]]})) for n in (300, 2000, 30_000)]
+calls, inside = 0, False
+def collected(phase, info):
+    global calls, inside
+    if inside or phase != "stop": return
+    inside = True
+    doc, result = inner[calls % len(inner)]
+    assert braced.loads(doc) == result
+    try: braced.loads(doc[:-1])
+    except braced.JSONDecodeError: pass
+    calls += 1
+    inside = False
+failures = []
+sys.unraisablehook = failures.append
+gc.callbacks.append(collected)
+for threshold in (50, 700):
+    gc.set_threshold(threshold)
+    for _ in range(3):
+        for doc, result in outer:
+            assert braced.loads(doc) == result
+assert calls > 10 and not failures, (calls, failures)
+""")
+
+
+DROPPED_INPUT = r"""
+import functools, gc, sys
+import braced
+N = 3000
+def text(n): return b"[" + b",".join([b"[%d]" % n] * N) + b"]"
+def wide(n): return (chr(0x65e5) + chr(48 + n)) * N
+forms = [text, lambda n: text(n).decode(), lambda n: bytearray(text(n)), lambda n: memoryview(text(n)),
+         lambda n: '["%s",%s]' % (wide(n), text(n).decode()),
+         lambda n: text(n) + b"x", lambda n: text(n).decode() + "x", lambda n: wide(n).join(('["', '",%s,x]' % text(n).decode()))]
+def outcome(f):
+    try: return f()
+    except braced.JSONDecodeError as e: return str(e), e.doc, e.pos
+ran = 0
+for form in forms:
+    want = outcome(lambda: braced.loads(form(1)))
+    for wait in range(3):
+        starts = 0
+        junk = []
+        def callback(phase, info):
+            global starts, ran
+            if phase != "start": return
+            starts += 1
+            if starts == wait + 1:
+                ran += 1
+                p.__setstate__((braced.loads, (), {}, None))      # with it goes the only reference to the input
+                junk.extend(form(7) for _ in range(50))           # which may take its place
+        p = functools.partial(braced.loads, form(1))
+        gc.collect()
+        gc.callbacks.append(callback)
+        try: got = outcome(p)
+        finally: gc.callbacks.remove(callback)
+        assert got == want, (forms.index(form), wait)
+assert ran or sys.version_info >= (3, 12)
+"""
+
+
+def test_input_dropped_during_the_call():
+    """The caller can have a borrowed reference only. Before 3.12 a collection can start in the middle of a parse."""
+    run_child(DROPPED_INPUT)
+
+
+@pytest.mark.skipif(sys.version_info < (3, 12), reason="no __buffer__")
+@pytest.mark.parametrize("caller", ("partial", "C"))
+def test_input_dropped_by_its_own_buffer_method(caller):
+    run_child(f"caller = {caller!r}" + """
+import ctypes, functools, braced
+junk = []
+class Input:
+    def __init__(self): self.pad = [0] * 8
+    def __buffer__(self, flags):
+        drop()                      # the only reference to the input
+        return memoryview(b"[1,2,3]" if good else b"[1,2")
+    def __release_buffer__(self, view): junk.append(type(self).__name__)
+if caller == "partial":
+    p = functools.partial(braced.loads)
+    def call(owner): p.__setstate__((braced.loads, (owner.pop(),), {}, None)); return p()
+    def drop(): p.__setstate__((braced.loads, (), {}, None))
+else:                               # C code that lends what is in a list
+    vectorcall = ctypes.pythonapi.PyObject_Vectorcall
+    vectorcall.restype = ctypes.py_object
+    vectorcall.argtypes = [ctypes.py_object, ctypes.c_void_p * 1, ctypes.c_size_t, ctypes.c_void_p]
+    def call(owner): return vectorcall(braced.loads, (ctypes.c_void_p * 1)(id(owner[0])), 1, None)
+    def drop(): owner.clear()
+for i in range(2000):
+    good = i % 2
+    owner = [Input()]
+    try: assert call(owner) == [1, 2, 3]
+    except braced.JSONDecodeError: assert not good
+    junk.extend([[i] * 8 for _ in range(4)])
+""")
+
+
+# Code that the collector calls in the middle of a parse, before 3.12, at each of its allocations in turn.
+IN_THE_MIDDLE = r"""
+import _imp, gc, importlib.machinery, importlib.util, json, os, sys
+import braced
+native = braced._braced
+loader = importlib.machinery.ExtensionFileLoader("braced._braced", native.__file__)
+def again(): return _imp.create_dynamic(importlib.util.spec_from_file_location("braced._braced", native.__file__, loader=loader))
+ran = 0
+def loads(doc, wait, action):
+    first = True
+    def callback(phase, info):
+        nonlocal first
+        global ran
+        if first and phase == "start":
+            first = False
+            ran += 1
+            action()
+    gc.collect()
+    gc.disable()
+    gc.set_threshold(60)
+    due = [[] for _ in range(wait)]
+    old.clear()
+    old.update(map(id, gc.get_objects()))
+    gc.callbacks.append(callback)
+    gc.enable()
+    try: return braced.loads(doc)
+    finally:
+        gc.callbacks.remove(callback)
+        gc.set_threshold(700, 10, 10)
+old = set()     # what was there before the call
+"""
+
+
+def test_imported_again_during_the_call():
+    """The second import can find other settings, which then apply to the parse that is going on."""
+    run_child(IN_THE_MIDDLE + """
+doc = "[" + ",".join(["[1,2,3]"] * 20 + ['{"a":[1,[2]],"b":{"c":3}}'] * 5) + "]"
+want = json.loads(doc)
+def without():
+    os.environ["BRACED_SAFE_OBJECTS"] = "1"
+    try: assert again().fast_objects == ()
+    finally: del os.environ["BRACED_SAFE_OBJECTS"]
+for before, during in ((again, without), (without, again)):
+    for wait in range(62):
+        before()
+        assert loads(doc, wait, during) == want
+assert ran > 60 or sys.version_info >= (3, 12), ran
+""")
+
+
+def test_unfinished_dicts_changed_during_the_call():
+    """gc.get_objects() finds them. What is put into one may show up in it, but nowhere else."""
+    run_child(IN_THE_MIDDLE + """
+for i in range(400):
+    a, b = "a%d" % i, "b%d" % i
+    def change():
+        for o in gc.get_objects():
+            if id(o) in old or o: pass
+            elif type(o) is dict: o[b] = [0]
+            elif type(o) is list: o.append([0])
+    doc = '[{"%s":[1],"%s":[2]},{"%s":[3],"%s":[4]},{"%s":[5],"%s":[6]}]' % ((a, b) * 3)
+    assert len(loads(doc, 40 + i % 22, change)) >= 3
+    for _ in range(2):
+        later = braced.loads(doc)
+        assert later == json.loads(doc) and [list(d) for d in later] == [[a, b]] * 3, later
+assert ran > 200 or sys.version_info >= (3, 12), ran
+""")
+
+
+def test_unfinished_dicts_with_a_larger_table():
+    """The same keys in the same order, but in the table of a dict that was to get more."""
+    run_child(IN_THE_MIDDLE + """
+class Stop:
+    def __del__(self): large["another"] = 1         # ends the update below after two keys
+stopped = 0
+for i in range(200):
+    a, b = "a%d" % i, "b%d" % i
+    doc = '[{"%s":[1],"%s":[2]}]' % (a, b)
+    first, second = braced.loads(doc)[0]            # the objects that braced uses for these keys
+    large = {first: 1, second: 2, **{"x%d" % j: j for j in range(1000)}}
+    def change():
+        global stopped
+        for o in gc.get_objects():
+            if id(o) in old or o or type(o) is not dict: continue
+            o[first] = 0; o[second] = Stop()
+            try: o.update(large)
+            except RuntimeError: stopped += 1
+    loads(doc, 40 + i % 22, change)
+    for _ in range(3):
+        later = braced.loads(doc)
+        assert later == json.loads(doc) and sys.getsizeof(later[0]) < 1000, sys.getsizeof(later[0])
+# The collector knows an empty dict of a parse on 3.11 only.
+assert stopped > 5 or sys.version_info[:2] != (3, 11), stopped
+""")

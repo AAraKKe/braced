@@ -19,6 +19,7 @@ import glob
 import importlib.util
 import os
 import platform
+import re
 import sys
 import sysconfig
 
@@ -95,8 +96,6 @@ class BuildExt(build_ext):
                          BUILD=os.path.abspath(self.build_temp),
                          CARGO_ARGS="" if private else "--locked --offline")
         sysroot = rust_build.ask_rustc(build_env, "--print", "sysroot").strip()
-        if " " not in sysroot:  # otherwise panic messages carry the path of this machine's toolchain
-            flags.append(f"--remap-path-prefix={sysroot}=/rust")
         if sys.platform == "darwin":
             archs = env.get("ARCHFLAGS", "").replace("-arch", "").split()
             if archs not in ([], [platform.machine()]):
@@ -106,7 +105,8 @@ class BuildExt(build_ext):
                 build_env.setdefault("MACOSX_DEPLOYMENT_TARGET", str(minimum))
             # rustc's default is the absolute path of the file in the build directory.
             build_env["BRACED_LINK_ARGS"] = "-Wl,-install_name,@rpath/" + os.path.basename(out)
-        elif triple.endswith("-musl"):
+        link = [] if sys.platform == "darwin" else env.get("BRACED_LINK_ARGS", "").splitlines()
+        if triple.endswith("-musl"):
             # The default is a static libc, which a shared library cannot have.
             flags.append("-Ctarget-feature=-crt-static")
             # Alpine has no libgcc_s, so the wheel would carry a copy (200 KB) for the few functions
@@ -115,7 +115,18 @@ class BuildExt(build_ext):
             os.makedirs(libs, exist_ok=True)
             with open(os.path.join(libs, "libgcc_s.so"), "w") as f:
                 f.write("INPUT(-lgcc_eh)\n")
-            build_env["BRACED_LINK_ARGS"] = "-L" + libs
+            link.append("-L" + libs)
+        if private and sys.platform.startswith("linux") and triple.startswith("aarch64"):
+            # The lld that comes with Rust: it ends RELRO on a page boundary with padding in memory, where
+            # GNU ld puts up to a page of zeros into the file, 64 KiB here. On processors with 4 KiB pages
+            # the difference is small, and on Alpine for x86-64 the startup files have compressed debug
+            # information, which this lld cannot read. rust/build.py adds the other options for Linux.
+            gcc_ld = os.path.join(sysroot, "lib", "rustlib", triple, "bin", "gcc-ld")
+            if not os.path.exists(os.path.join(gcc_ld, "ld.lld")):
+                raise SystemExit(f"{gcc_ld}/ld.lld is missing: the Rust toolchain has no lld")
+            link += ["-fuse-ld=lld", "-B" + gcc_ld]
+        if link:
+            build_env["BRACED_LINK_ARGS"] = "\n".join(link)
         build_env["RUSTFLAGS"] = " ".join(flags)
         made = rust_build.build(os.path.dirname(out), build_env)
         if not os.path.samefile(made, out):
@@ -139,7 +150,7 @@ if sys.platform == "win32":  # clang-cl and lld-link, see BuildExt
 else:
     cflags = ["-std=c11", "-fvisibility=hidden", "-Wall", "-Wextra", "-Wshadow",
               "-Wno-unused-parameter", "-fno-strict-aliasing"]
-    ldflags = []
+    ldflags = rust_build.linux_link() if sys.platform.startswith("linux") else []
     if sanitize:
         san = ["-fsanitize=address,undefined", "-fno-sanitize-recover=undefined",
                "-fno-omit-frame-pointer", "-g", "-O1"]
@@ -149,8 +160,10 @@ else:
     else:
         cflags += ["-O3", "-flto", "-g0"]
         ldflags += ["-flto"]
-        if sys.platform.startswith("linux"):  # no symbol table, and the hardening that rustc uses
-            ldflags += ["-Wl,-s,-z,relro,-z,now"]
+        if sys.platform.startswith("linux"):  # no symbol table
+            ldflags += ["-Wl,-s"]
+        if sys.platform == "darwin":  # no names of functions that are not exported
+            ldflags += ["-Wl,-x"]
 
 modules = [
     Extension(
@@ -167,4 +180,26 @@ modules = [
 if rust:
     modules.append(RustExtension(PACKAGE + "._dumps_rs"))
 
-setup(ext_modules=modules, cmdclass={"build_ext": BuildExt})
+
+def description():
+    """README.md for PyPI, which has no files that a relative link could lead to: images and links go to
+    the tag of this version on GitHub, so that they stay as they were when it was released."""
+    with open("pyproject.toml", encoding="utf-8") as f:
+        version = re.search(r'^version = "(.+)"$', f.read(), re.M)[1]
+    with open("README.md", encoding="utf-8") as f:
+        text = f.read()
+
+    def absolute(match):
+        before, path = match.groups()
+        if path is None:                                    # code
+            return match[0]
+        if "src" in before or before.startswith("!"):
+            return f"{before}https://raw.githubusercontent.com/AAraKKe/braced/v{version}/{path}"
+        return f"{before}https://github.com/AAraKKe/braced/{'tree' if path.endswith('/') else 'blob'}/v{version}/{path}"
+    # tools/check_wheel.py refuses the forms of links that this does not know.
+    code = r"^```.*?^```|`[^`\n]+`"
+    return re.sub(code + r'|(!\[[^\]]*\]\(|\]\(|\b(?:src|srcset|href)=")(?![a-z]+:|#)(?:\.?/)?([^)"\s]+)', absolute, text, flags=re.M | re.S)
+
+
+setup(ext_modules=modules, cmdclass={"build_ext": BuildExt},
+      long_description=description(), long_description_content_type="text/markdown")

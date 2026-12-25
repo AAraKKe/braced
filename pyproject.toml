@@ -4,12 +4,12 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "braced"
-version = "0.1.0"
-description = "Proof of concept: a fast, hardened JSON library for Python with orjson's API, written in C and Rust."
-readme = "README.md"
+version = "0.0.2"
+description = "Early version of a fast, hardened JSON library for Python with orjson's API, written in C and Rust."
 requires-python = ">=3.10"
 license = "MIT"
 license-files = ["LICENSE", "THIRD-PARTY-NOTICES.md"]
+dynamic = ["readme"]     # README.md, with links that work on PyPI: see setup.py
 keywords = ["json", "orjson", "serialization", "parser", "fast", "rfc8259"]
 classifiers = [
     "Development Status :: 2 - Pre-Alpha",
@@ -42,12 +42,22 @@ Changelog = "https://github.com/AAraKKe/braced/blob/main/CHANGELOG.md"
 [dependency-groups]
 # setuptools: some tests build variants of the C module. psutil: for orjson's tests of memory use, and
 # ours on Windows. orjson has no wheel for Python 3.10 on Windows on Arm and does not build there.
-# numpy: its objects are tested with it; braced does not need it. Only where it has wheels.
+# numpy: its objects are tested with it; braced does not need it. Only where it has wheels, and so pandas.
+# pendulum, faker, pandas: orjson's suite skips some of its tests without them.
 test = [
-    "pytest", "pytest-xdist", "setuptools>=77", "psutil", "python-dateutil", "pytz", "tzdata",
+    "pytest", "pytest-xdist", "setuptools>=77", "psutil", "python-dateutil", "pytz", "tzdata", "pendulum", "faker",
     "orjson==3.13.0; python_version >= '3.11' or sys_platform != 'win32' or platform_machine != 'ARM64'",
     "numpy; platform_machine == 'x86_64' or platform_machine == 'aarch64' or platform_machine == 'arm64' or platform_machine == 'AMD64' or platform_machine == 'ARM64' and python_version >= '3.11'",
+    "pandas; platform_machine == 'x86_64' or platform_machine == 'aarch64' or platform_machine == 'arm64' or platform_machine == 'AMD64' or platform_machine == 'ARM64' and python_version >= '3.11'",
 ]
+# What CI builds the wheels and the sdist with. maturin: builds orjson for the tests where it has no wheel.
+# CI installs these groups from the locks in tools/ci/ (`make locks`).
+build = ["build", "setuptools>=77", "maturin"]
+# For the tests with NumPy 1.
+numpy1 = ["numpy<2"]
+# For the changelog: `python tools/release.py prepare`, and the workflow `changelog`, which also runs the
+# tests that need towncrier.
+changelog = ["towncrier", "pytest"]
 
 [tool.setuptools.packages.find]
 where = ["src"]
@@ -61,15 +71,37 @@ pythonpath = ["tests", "tests/security"]    # helper modules; braced itself come
 markers = ["slow: takes long, or measures time or memory; run with `-m slow`"]
 addopts = "-m 'not slow'"
 
+# Entries for CHANGELOG.md, see CONTRIBUTING.md. tools/release.py has the kinds as well, with the version
+# that each one leads to, and puts the section that towncrier makes into the changelog.
+[tool.towncrier]
+directory = "changelog.d"
+filename = "CHANGELOG.md"
+title_format = "## [{version}] - {project_date}"
+issue_format = "[#{issue}](https://github.com/AAraKKe/braced/pull/{issue})"
+type = [
+    { directory = "added", name = "Added" },
+    { directory = "changed", name = "Changed" },
+    { directory = "removed", name = "Removed" },
+    { directory = "eol", name = "End of support" },
+    { directory = "fixed", name = "Fixed" },
+    { directory = "security", name = "Security" },
+]
+
 [tool.cibuildwheel]
+# The versions of a release; tools/release.py reads them here, too. Free-threaded builds (cp3??t) are
+# not supported. CI sets `skip`, see wheels.yml.
 build = "cp310-* cp311-* cp312-* cp313-* cp314-* cp315-*"
-skip = "cp3??t-*"          # free-threaded builds are not supported
 archs = "auto64"
 # rust/small.toml rebuilds Rust's standard library with unstable flags, hence one exact version.
 environment = { BRACED_RUST_STD = "private", BRACED_RUST_TARGET = "/tmp/braced-rust", RUSTUP_TOOLCHAIN = "1.100.1" }
 before-all = "rustup toolchain install 1.100.1 --profile minimal --component rust-src"
-test-groups = ["test"]
-test-command = "python {project}/tools/test_installed.py"
+# Exact versions with hashes, for the build and for the tests, which run between the builds. cibuildwheel
+# installs `build` and its dependencies before, without hashes, and pip checks none of a package that it
+# keeps: hence --force-reinstall.
+build-frontend = { name = "build", args = ["--no-isolation"] }
+before-build = 'python -m pip install --force-reinstall --require-hashes -r "{project}/tools/ci/requirements-build.txt"'
+before-test = 'python -m pip install --force-reinstall --build-constraint "{project}/tools/ci/requirements-build.txt" --require-hashes -r "{project}/tools/ci/requirements-test.txt"'
+test-command = 'python "{project}/tools/test_installed.py" --wheel'
 
 # Rust supports Intel Macs from macOS 10.12; these two Pythons would ask for 10.9. Newer ones ask
 # for more than 10.12 themselves.
@@ -79,8 +111,9 @@ inherit.environment = "append"
 environment = { MACOSX_DEPLOYMENT_TARGET = "10.12" }
 
 [tool.cibuildwheel.windows]
-# The modules need no libraries but Python's and those of the system; tools/check_wheel.py checks it.
-repair-wheel-command = ""
+# The modules need no libraries but Python's and those of the system; tools/check_wheel.py checks it. The
+# wheel is only compressed again: Python 3.14 and later compress it less than earlier ones do.
+repair-wheel-command = 'python "{project}/tools/ci/recompress_wheel.py" "{wheel}" "{dest_dir}"'
 
 [tool.cibuildwheel.linux]
 manylinux-x86_64-image = "manylinux_2_28"
