@@ -139,7 +139,7 @@ problems = []
 sys.unraisablehook = lambda u: early and u.exc_type is MemoryError or problems.append(repr(u.exc_value))
 spare = []
 failed = 0
-def loads_without_memory(doc, k, lists=50):
+def loads_without_memory(doc, k, lists=40):     # with many more a collection is often due before the failure
     gc.disable()
     spare.extend([MemoryError() for _ in range(3)])
     due = [[] for _ in range(lists)]
