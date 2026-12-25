@@ -353,6 +353,9 @@ def test_rows_at_the_end_of_the_output():
         part = dumps(row)
         for n in range(16000, 16800, 7):
             assert dumps([["x" * n]] + [row] * 60) == b'[["' + b"x" * n + b'"],' + b",".join([part] * 60) + b"]"
+            # The first row decides about the loop, so here all rows of numbers are written along with their list.
+            assert dumps({"p": "x" * n, "r": [[5]] + [row] * 60}) == (
+                b'{"p":"' + b"x" * n + b'","r":[[5],' + b",".join([part] * 60) + b"]}")
 
 
 def test_rows_at_the_depth_limit():

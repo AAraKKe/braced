@@ -481,9 +481,8 @@ static CONSTS: Aligned<[[u8; 8]; 4]> = Aligned([*b"null\0\0\0\0", *b"true\0\0\0\
 impl<'b, H: Host> State<'b, '_, H> {
     /// Writes the value if it is a leaf, otherwise takes a reference to it.
     ///
-    /// Apart from [`State::rows`], this is the only place where a borrowed item exists, and nothing in here can run foreign
-    /// code: the host is only available as `&H`. (As a reference to the reference, because the loops
-    /// would otherwise load that for every item, although only few need it.)
+    /// The item is borrowed, and nothing in here can run foreign code: the host is only available as `&H`. (As a
+    /// reference to the reference, because the loops would otherwise load that for every item, although only few need it.)
     #[inline(always)]
     fn start<'q, const IN: u8>(
         host: &'q &mut H,
@@ -831,7 +830,8 @@ impl<'b, H: Host> State<'b, '_, H> {
     ///
     /// Many documents have lists of a few numbers: coordinates, pairs, the rows of a table. A reference to each, a level
     /// of nesting and a function that can write anything take longer than the numbers. Nothing here can run foreign code
-    /// as long as there are only numbers, so a row needs no reference: it stays in the list around it.
+    /// as long as there are only numbers, so a row needs no reference: it stays in the list around it. This is the only
+    /// function that reads the items of a list to which `dumps` has no reference.
     ///
     /// The first item of another kind ends this. The rest of its row and the rows after it are written as in other
     /// documents. A separate loop, because in that of [`State::containers`] the tests slowed down all other lists.
@@ -841,6 +841,7 @@ impl<'b, H: Host> State<'b, '_, H> {
         // At the limit, the general function reports the error.
         while self.sink.depth < MAX_DEPTH {
             let items = self.host.list_items(list);
+            // Never more than the list had at first. Nothing in this loop can make it longer; this does not rely on it.
             let items = items.get(..n).unwrap_or(items);
             let Some(&Some(item)) = items.get(i) else { break };
             let r = match self.host.container(item) {

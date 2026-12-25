@@ -35,7 +35,7 @@ docs = [
     ([Y()], {}),
     ("\\ud800", {}), (2**70, {}), ([1, 2, 3], {}),
     ([[i, i + 0.5, -(2**62)] for i in range(3000)], {}),        # rows without a reference of their own
-    ([[i, "x" * 30, i] for i in range(1500)], {}),
+    ([[7] * 5] * 1400 + [[1, "x" * 40000, 1], [2]], {}),        # the output grows in a row that ends that
     ([[], [1]] * 6000, {}),
 ]
 injected = 0
