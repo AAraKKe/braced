@@ -62,15 +62,16 @@ Fourteen synthetic documents, generated with a fixed seed, each of which isolate
 | `nested_num_lists` | many short lists of small integers |
 | `wide_dict` | one object with 20,000 different keys |
 
-Twenty-four cases with NumPy objects ([`numpy_cases.py`](../bench/numpy_cases.py)), for the operation `numpy` only:
+Twenty-six cases with NumPy objects ([`numpy_cases.py`](../bench/numpy_cases.py)), for the operation `numpy` only:
 
 | Name | Contents |
 |---|---|
 | `np_f64`, `np_f32`, `np_f16` | random numbers from 0 to 1 in rows of 100; the first has the form of the arrays in orjson's README |
 | `np_f64_short` | floats with two decimals |
 | `np_i64`, `np_i32`, `np_i16`, `np_u64`, `np_u8` | integers from the whole range of the type; `np_i64` from half of it, −2^62 to 2^62 |
-| `np_i64_small` | integers below 1000 |
+| `np_i64_small`, `np_i64_mid` | integers below 1000 and below 10^12 |
 | `np_bool`, `np_datetime` | bools, and `datetime64[us]` in one dimension |
+| `np_datetime_ns` | `datetime64[ns]` in one dimension, rising by about a millisecond |
 | `np_f64_points`, `np_i64_points` | 50,000 rows of two floats, or of three small integers |
 | `np_i64_3`, `np_f64_3`, `np_datetime_1` | one array of one or three elements; shows the cost of the call |
 | `np_arrays` | a list of 5,000 arrays of three floats |

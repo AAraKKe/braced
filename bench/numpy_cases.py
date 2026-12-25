@@ -20,11 +20,13 @@ def load():
         "np_i32": r.integers(-(2**31), 2**31, (10_000, 100), "i4"),
         "np_i64": r.integers(-(2**62), 2**62, (5_000, 100)),
         "np_i64_small": r.integers(0, 1000, (5_000, 100)),
+        "np_i64_mid": np.random.default_rng(1).integers(0, 10**12, (5_000, 100)),
         "np_u64": r.integers(0, 2**64, (5_000, 100), "u8"),
         "np_i16": r.integers(-(2**15), 2**15, (5_000, 100), "i2"),
         "np_u8": r.integers(0, 256, (5_000, 100), "u1"),
         "np_bool": r.random((10_000, 200)) < 0.5,
         "np_datetime": moments.astype("M8[us]"),
+        "np_datetime_ns": np.datetime64("2026-01-01", "ns") + np.arange(20_000) * 1_234_567,
         # many short rows
         "np_f64_points": f64.reshape(-1, 2)[:50_000],
         "np_i64_points": r.integers(0, 1000, (50_000, 3)),
