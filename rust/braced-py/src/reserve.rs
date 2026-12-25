@@ -179,4 +179,4 @@ unsafe impl GlobalAlloc for Allocator {
 }
 
 #[cfg(test)]
-mod tests;
+pub mod tests;

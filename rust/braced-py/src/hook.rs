@@ -109,6 +109,7 @@ mod tests {
     /// Both cases in one test, as the place is one for the process.
     #[test]
     fn kept() {
+        let _one = crate::reserve::tests::ONE.lock().unwrap_or_else(|e| e.into_inner());
         keep("rust\\braced-py\\src\\dumps.rs", 7);
         assert_eq!(Message::new("e", caught()).as_str(), "e at rust/braced-py/src/dumps.rs:7");
         assert!(caught().is_none());
