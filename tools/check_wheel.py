@@ -139,13 +139,14 @@ def function_starts(macho):
                     address += value
                     starts.append(address)
                     value = shift = 0
-        at += size
+        at += max(size, 8)                                          # a damaged file must not stand still
     return starts
 
 
 def alignment(module):
     """Whether the functions of the Rust module for Intel Macs begin at multiples of 64, for the reason in
-    rust/build.py. The option for that is an internal one of LLVM, so a newer version may ignore it."""
+    docs/building.md. The option for that is an internal one of LLVM, and rust/build.py leaves it out if LLVM does not
+    know it."""
     if module[:8] != b"\xcf\xfa\xed\xfe\x07\0\0\x01":                    # 64-bit Mach-O for x86-64
         return
     starts = function_starts(module)

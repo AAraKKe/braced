@@ -260,8 +260,8 @@ does not come with Python or the system, and modules that are not linked as the 
 code on a page that also holds headers or sections that are not code, a segment that is writable and executable, RELRO that
 does not end on a page boundary, symbols that are bound lazily, relocations in the code, an executable stack or none marked as
 not executable, segments that are not aligned to 64 KiB on Arm, and a processor whose page size it does not know; on macOS,
-local symbols. A Rust module must also have the tables through which a panic unwinds, without which the panic would end the
-process instead of becoming `SystemError`: `.eh_frame` and `PT_GNU_EH_FRAME` on Linux (`.ARM.exidx` and `PT_ARM_EXIDX` on
+local symbols, and in the Rust module for Intel Macs functions that do not begin at a multiple of 64 bytes. A Rust module must
+also have the tables through which a panic unwinds, without which the panic would end the process instead of becoming `SystemError`: `.eh_frame` and `PT_GNU_EH_FRAME` on Linux (`.ARM.exidx` and `PT_ARM_EXIDX` on
 32-bit Arm), `__unwind_info` or `__eh_frame` on macOS, `.pdata` on Windows. That a panic does unwind is shown by the tests,
 not by this check. The tests check the same of the modules they use (`tests/test_sizes.py`).
 
@@ -298,7 +298,8 @@ one that crosses or ends at a multiple of 32 bytes is decoded again each time, a
 A change anywhere in the module could therefore move a loop, and with it the time of a document by about 20 %. With
 `-align-all-functions=6`, an option of LLVM, only the code of a function itself decides where its jumps are. LLVM can also move
 the jumps away from these places, but not in the file format of macOS. On Linux, where the measured processors do not have this
-erratum, the option made nothing faster. `check_wheel.py` checks that it had an effect.
+erratum, the option made `dumps` faster on average nowhere. If rustc does not know the option, the module is built without it;
+`check_wheel.py` refuses such a wheel.
 
 To the C options, setuptools adds those that Python itself was compiled with, and `CFLAGS`. On Windows `setup.py` replaces them: the
 options there have the form that clang-cl takes. `_braced` checks for SSE4.2 and POPCNT at import, before the Rust module is loaded, and raises `ImportError`

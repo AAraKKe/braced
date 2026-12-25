@@ -216,6 +216,25 @@ def test_alignment_rules(starts, problem):
     assert list(check_wheel.alignment(elf(GOOD, RELRO))) == []
 
 
+def test_functions_of_a_damaged_file():
+    table = macho_with_functions(range(0x1000, 0x9000, 64))
+    no_table = table[:32] + struct.pack("<I", 0x27) + table[36:]
+    assert "only 0 functions" in next(check_wheel.alignment(no_table))
+    # A command without a length, and more of them than the file has room for
+    endless = table[:16] + struct.pack("<I", 2**32 - 1) + table[20:32] + struct.pack("<2I", 0x27, 0) + table[40:]
+    for damaged in (endless, table[:40]):
+        with pytest.raises(struct.error):
+            list(check_wheel.alignment(damaged))
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="only modules for Intel Macs are made that way")
+def test_alignment_of_this_build():
+    module = getattr(braced, "_dumps_rs", None)
+    if module is None:
+        pytest.skip("Rust dumps not in use")
+    assert list(check_wheel.alignment(open(module.__file__, "rb").read())) == []
+
+
 def test_unwinding_of_this_build():
     """The Rust module has the tables through which its panics unwind, and check_wheel.py finds them."""
     module = getattr(braced, "_dumps_rs", None)

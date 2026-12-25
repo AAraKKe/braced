@@ -37,6 +37,17 @@ def ask_rustc(env, *args):
     return subprocess.run([rustc, *args], env=env, stdout=subprocess.PIPE, text=True, check=True).stdout
 
 
+def accepted(env, option):
+    """`option` in a list, or nothing if this rustc refuses it: for options that only affect speed and that another
+    version of LLVM may not have."""
+    try:
+        ask_rustc(env, option, "--print", "cfg")
+    except subprocess.CalledProcessError:
+        print(f"rust/build.py: this rustc does not accept {option}, so the module is built without it", file=sys.stderr)
+        return []
+    return [option]
+
+
 def target(env):
     """The target triple: that of rustc, and on Windows the one of this Python, because an Arm64
     machine also runs x86-64 programs."""
@@ -102,12 +113,14 @@ def build(dest, env=os.environ):
         env["BRACED_PYTHON_LIBS"] = os.path.join(sys.base_exec_prefix, "libs")
     flags = env.get("RUSTFLAGS", "").split()
     # SSE4.2, POPCNT and older extensions (the level x86-64-v2). csrc/common/module.c checks them at import.
-    if (triple or target(env)).startswith("x86_64-"):
+    made_for = triple or target(env)
+    if made_for.startswith("x86_64-"):
         flags.append("-Ctarget-cpu=x86-64-v2")
-    # Intel Macs have processors that decode a 64-byte line again and again if it holds a jump that crosses or ends at a
-    # multiple of 32 bytes. With every function at the start of a line, only the function's own code decides about that.
-    if (triple or target(env)) == "x86_64-apple-darwin":
-        flags.append("-Cllvm-args=-align-all-functions=6")
+    # Many Intel Macs have a processor that decodes a jump again each time if it crosses or ends at a multiple of 32 bytes
+    # (docs/building.md, "Why functions begin at multiples of 64 on Intel Macs"). With every function at the start of a
+    # cache line, only the function's own code decides about that.
+    if made_for == "x86_64-apple-darwin":
+        flags += accepted(env, "-Cllvm-args=-align-all-functions=6")
     # Cargo names the files of the crates relative to rust/; SystemError names them relative to the repository.
     crates = ("braced-core", "braced-py", "braced-simd", "braced-tables")
     flags += [f"--remap-path-prefix={crate}=rust/{crate}" for crate in crates]
