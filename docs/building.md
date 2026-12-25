@@ -81,7 +81,7 @@ What is slower or missing in comparison with 64-bit Linux:
   3.15 for `loads`, and 1.85 (1.74–1.93) and 1.72 (1.66–1.80) for `dumps`. `dumps` was slower for `deep_nesting`, 0.78 (0.75–0.82)
   and 0.67 (0.66–0.68), and with 3.15 for `str_nonascii`, 0.963 (0.935–0.998).
 - The speed on ARMv7 is not measured, because some of GitHub's Arm machines can only emulate it.
-- The wheels are larger than orjson's, by more than on other platforms: a download of about 220 KB against 130 KB on i686, and 235 KB
+- The wheels are larger than orjson's, by more than on other platforms: a download of about 230 KB against 130 KB on i686, and 250 KB
   against 113 KB on ARMv7.
 - There are no wheels for musl. NumPy has no wheels for either processor; its arrays work with a NumPy built from source.
 - A document can have at most 2 GiB.
