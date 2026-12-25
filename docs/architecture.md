@@ -45,7 +45,7 @@ State is released when the interpreter ends, so a program that embeds Python can
 again ([`tests/test_loads_reinit.py`](../tests/test_loads_reinit.py),
 [`tests/test_dumps_rs_interpreters.py`](../tests/test_dumps_rs_interpreters.py)). Each module learns of the end
 twice. A capsule in the dict of the interpreter is freed when finalization clears that dict; then the module releases its objects,
-unless a call is running. Python code can reach the dict, always since 3.13; if it removes the capsule before the end, the module goes on, and the
+unless a call or an import is running, which then does it at its end. An import of `_braced` in which this happened fails. Python code can reach the dict, always since 3.13; if it removes the capsule before the end, the module goes on, and the
 objects stay. When the interpreter is gone, a function registered with `Py_AtExit` resets the static variables without
 touching the objects, so nothing of one interpreter is used in the next. Finalizers that run after the release can still call
 `loads`, which then sets up its caches for that call; `dumps` raises `RuntimeError`.
