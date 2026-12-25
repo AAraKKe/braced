@@ -2,8 +2,9 @@
 use super::*;
 use std::sync::Mutex;
 
-/// The tests use the same blocks, so they run one at a time.
-static ONE: Mutex<()> = Mutex::new(());
+/// The tests use the same blocks, so they run one at a time. So does every test that panics or reads where a panic
+/// happened: the hook keeps one place for the process, and outside of tests the GIL keeps others from changing it.
+pub static ONE: Mutex<()> = Mutex::new(());
 
 #[test]
 fn blocks() {
@@ -98,6 +99,7 @@ fn only_in_a_panic() {
 /// the unit tests run, also on Windows and with the oldest supported Rust.
 #[test]
 fn panicking_while_the_message_is_written() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     use core::sync::atomic::AtomicU8;
     /// Bit 0: the message was written; bit 1: while the thread did not panic.
     static SEEN: AtomicU8 = AtomicU8::new(0);
