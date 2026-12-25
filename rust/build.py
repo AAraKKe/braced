@@ -104,6 +104,10 @@ def build(dest, env=os.environ):
     # SSE4.2, POPCNT and older extensions (the level x86-64-v2). csrc/common/module.c checks them at import.
     if (triple or target(env)).startswith("x86_64-"):
         flags.append("-Ctarget-cpu=x86-64-v2")
+    # Intel Macs have processors that decode a 64-byte line again and again if it holds a jump that crosses or ends at a
+    # multiple of 32 bytes. With every function at the start of a line, only the function's own code decides about that.
+    if (triple or target(env)) == "x86_64-apple-darwin":
+        flags.append("-Cllvm-args=-align-all-functions=6")
     # Cargo names the files of the crates relative to rust/; SystemError names them relative to the repository.
     crates = ("braced-core", "braced-py", "braced-simd", "braced-tables")
     flags += [f"--remap-path-prefix={crate}=rust/{crate}" for crate in crates]
