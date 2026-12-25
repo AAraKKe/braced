@@ -10,6 +10,8 @@ on:
   schedule:
     - cron: "41 4 * * 6"
   workflow_dispatch:
+  push:
+    branches: [lab-32bit-sizes]
 
 permissions:
   contents: read
@@ -47,35 +49,42 @@ jobs:
           NUMPY: ${{ matrix.python == '3.14' && '1' || '' }}
         run: tools/ci/start_32bit.sh "$PLATFORM" "$PYTHON" clang qemu-user valgrind libc6-dbg
       - name: Build, then the tests
-        run: docker exec py make test ARGS="-rs -n auto"
-      - name: orjson's own test suite
-        run: docker exec -e PYTHONPATH=src py python tools/run_orjson_suite.py -q -rs
-      - name: Unit tests of the crates
-        run: docker exec py make test-rust
-      - name: The tests with sanitizers
-        # In three parts, each test in one of them: AddressSanitizer keeps freed memory, and a process that runs too many
-        # tests has no addresses left.
         run: |
-          docker exec py make test-asan ARGS="-rs -n auto --ignore-glob=tests/test_*"
-          docker exec py make test-asan ARGS="-rs -n auto --ignore=tests/security --ignore-glob=tests/test_loads*"
-          docker exec py make test-asan ARGS="-rs -n auto --ignore=tests/security --ignore-glob=tests/test_[!l]*"
+          tools/ci/quiet.sh "build" docker exec py make build
+          tools/ci/quiet.sh "tests" docker exec py make test ARGS="-rs -n auto"
+      - name: orjson's own test suite
+        if: "!cancelled()"
+        run: tools/ci/quiet.sh "suite" docker exec -e PYTHONPATH=src py python tools/run_orjson_suite.py -q -rs
+      - name: Unit tests of the crates
+        if: "!cancelled()"
+        run: tools/ci/quiet.sh "crates" docker exec py make test-rust
+      - name: The tests with sanitizers
+        if: "!cancelled()"
+        run: |
+          failed=0
+          tools/ci/quiet.sh "sanitizers, security" docker exec py make test-asan ARGS="-rs -n auto --ignore-glob=tests/test_*" || failed=1
+          tools/ci/quiet.sh "sanitizers, without loads" docker exec py make test-asan ARGS="-rs -n auto --ignore=tests/security --ignore-glob=tests/test_loads*" || failed=1
+          tools/ci/quiet.sh "sanitizers, loads" docker exec py make test-asan ARGS="-rs -n auto --ignore=tests/security --ignore-glob=tests/test_[!l]*" || failed=1
+          exit $failed
       - name: Fuzzing with sanitizers
-        run: docker exec py python verify/run_all.py --asan --seconds 60 --seed "$GITHUB_RUN_NUMBER"
+        if: "!cancelled()"
+        run: tools/ci/quiet.sh "fuzzing with sanitizers" docker exec py python verify/run_all.py --asan --seconds 60 --seed "$GITHUB_RUN_NUMBER"
       - name: Fuzzing under Valgrind, for the Rust code as well
         # QEMU cannot run Valgrind, and Valgrind on 32-bit x86 knows no SSE4.1, which braced needs there
-        if: env.EMULATED != 'true' && matrix.arch != 'i686'
-        run: docker exec py tools/ci/valgrind.sh "$GITHUB_RUN_NUMBER"
+        if: "!cancelled() && env.EMULATED != 'true' && matrix.arch != 'i686'"
+        run: docker exec py tools/ci/valgrind_quiet.sh "$GITHUB_RUN_NUMBER"
       - name: Fuzzing
-        run: docker exec py python verify/run_all.py --seconds 180 --seed "$GITHUB_RUN_NUMBER"
+        if: "!cancelled()"
+        run: tools/ci/quiet.sh "fuzzing" docker exec py python verify/run_all.py --seconds 180 --seed "$GITHUB_RUN_NUMBER"
       - name: Old processors
-        if: matrix.arch == 'i686'
-        run: docker exec py tools/ci/old_processors.sh
+        if: "!cancelled() && matrix.arch == 'i686'"
+        run: tools/ci/quiet.sh "old processors" docker exec py tools/ci/old_processors.sh
       - name: Built with Clang, which computes with x87 registers under other conditions
-        if: matrix.arch == 'i686'
+        if: "!cancelled() && matrix.arch == 'i686'"
         run: |
-          docker exec -e CC=clang -e "LDSHARED=clang -shared" py make build BUILD=build/clang
-          docker exec py tools/ci/old_processors.sh
-          docker exec -e PYTHONPATH=src -e BRACED_INSTALLED_ONLY=1 py python -m pytest -q -rs -n auto tests
+          tools/ci/quiet.sh "build with Clang" docker exec -e CC=clang -e "LDSHARED=clang -shared" py make build BUILD=build/clang
+          tools/ci/quiet.sh "old processors, Clang" docker exec py tools/ci/old_processors.sh
+          tools/ci/quiet.sh "tests, Clang" docker exec -e PYTHONPATH=src -e BRACED_INSTALLED_ONLY=1 py python -m pytest -q -rs -n auto tests
 
   miri:
     # Miri can act as another machine than the one it runs on.
@@ -99,4 +108,4 @@ jobs:
           python-version: "3.14"
       - run: rustup toolchain install "$BRACED_MIRI_TOOLCHAIN" --profile minimal --component miri,rust-src
       - name: Unit tests of the crates under Miri
-        run: make test-rust PY=python ARGS=miri
+        run: tools/ci/quiet.sh "Miri" make test-rust PY=python ARGS=miri
