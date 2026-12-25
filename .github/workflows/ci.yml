@@ -27,7 +27,13 @@ permissions:
 cache-mode: none
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  # Only one run of a group can wait: the next one cancels it. A release needs the run of its commit on main, so
+  # that one gets a group of its own. It is known by the title that tools/release.py gives it, or by the one that
+  # GitHub gives a merge from an advisory, see .github/RELEASING.md.
+  group: >-
+    ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}-${{
+    (startsWith(github.event.head_commit.message, 'Release ') || startsWith(github.event.head_commit.message, 'Merge commit from fork'))
+    && github.sha || 'any' }}
   # release.yml asks whether the run for a commit on main passed, so those are left to finish.
   cancel-in-progress: ${{ github.event_name != 'push' }}
 

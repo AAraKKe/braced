@@ -58,7 +58,9 @@ The GitHub release comes last, so there is never one without the packages on PyP
    ```
 
    Its summary shows the wheels and the release notes; the files are in the artifact `release`.
-7. Merge, and wait until `ci` has passed on `main`. It builds no wheels there. If a change to the build was merged since the wheels of the pull request
+7. Merge, and wait until `ci` has passed on `main`. It builds no wheels there. Keep the title `Release X.Y.Z` for the commit: `ci` knows a release by
+   it, and does not cancel its run when more is merged while it waits. If commits are pushed without a pull request, the release has to be the last one of
+   the push, because `ci` runs only for that one. If a change to the build was merged since the wheels of the pull request
    were built, update its branch first, so that they are built again.
 
 ## Tag

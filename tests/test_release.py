@@ -689,6 +689,17 @@ def test_prepare_opens_a_pull_request(github):
     assert asked.startswith("pr create --repo AAraKKe/braced --base main --head release-0.1.1 --title Release 0.1.1 --body 0.1.1 follows from 0.1.0")
 
 
+def test_ci_yml_does_not_cancel_the_run_of_a_release(github):
+    """The group of a release is its own. ci.yml knows it by its title."""
+    group = re.search(r"^concurrency:\n.*?^  group: >-\n(.*?)^  #", workflow("ci.yml"), re.M | re.S)[1]
+    titles = re.findall(r"startsWith\(github\.event\.head_commit\.message, '([^']+)'\)", group)
+    assert titles == ["Release ", "Merge commit from fork"] and re.search(r"&& github\.sha \|\| 'any' \}\}$", group.rstrip())
+    git, script = github
+    script("prepare")
+    assert git("log", "-1", "--format=%s", "origin/release-0.1.1").startswith(titles[0])
+    assert " --title Release 0.1.1 " in git.asked.read_text(encoding="utf-8")
+
+
 @pytest.mark.parametrize("address, accepted", [
     ("https://github.com/AAraKKe/braced", True),
     ("https://github.com/AAraKKe/braced.git", True),
