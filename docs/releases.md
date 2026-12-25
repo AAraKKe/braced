@@ -75,8 +75,11 @@ Fixed for a given commit: the version of Rust, the checksum of its installer on 
 [cibuildwheel](https://cibuildwheel.pypa.io) with the digests of its Linux images, and the Python packages used in the build and the tests,
 with their checksums ([`tools/ci/`](../tools/ci)). That includes what pip needs to build a package that has no wheel for a
 platform: pip refuses a build dependency that is not in the list or has another checksum. That is pip 26.3, the version that
-cibuildwheel sets; it is not certain that later versions do the same. Some tools that cibuildwheel itself
-installs, such as `virtualenv` and `delocate`, have a fixed version but no checksum. The dates of the files in a wheel are that of the
+cibuildwheel sets; it is not certain that later versions do the same. cibuildwheel comes from a fixed commit, and the packages
+that it needs to run have checksums, too. What it then installs next to each Python has a fixed version but no checksum: `pip`, `build` and
+`virtualenv` with what they need, `delocate` on macOS and `delvewheel` on Windows. The same goes for Python on Windows,
+which comes from NuGet. Neither the version nor the checksum is fixed for `nuget.exe`, and for `certifi`, which cibuildwheel installs
+together with the Python from python.org on macOS: both are the newest ones. The dates of the files in a wheel are that of the
 commit. No cache is used, so nothing from another run can get into a release.
 
 Not fixed: the machines that GitHub provides, and with them the compiler and SDK on macOS and Windows.
