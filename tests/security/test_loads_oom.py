@@ -114,7 +114,6 @@ import braced
 lib = ctypes.PyDLL(HOOK)
 lib.oom_call.restype = ctypes.py_object
 lib.oom_call.argtypes = [ctypes.py_object, ctypes.py_object, ctypes.py_object, ctypes.c_long, ctypes.c_int]
-lib.oom_failed_size.restype = ctypes.c_size_t
 ONCE, COLLECT = 1, 2
 def text(name, n):      # strings, keys, ints, floats, objects of one shape and of others, long lists
     return json.dumps([{name: i, "%s%d" % (name, i % 7): [1.5 * i, i * 1000, [i, 2.5], "%s value %d" % (name, i)],
@@ -123,31 +122,23 @@ def text(name, n):      # strings, keys, ints, floats, objects of one shape and 
 inner = [text("a", 5), text("b", 9), b'{"a":1,"x"', b'["a value 1",5001,' + b"1," * 700 + b"5002]"]
 inner_want = [json.loads(t) if t[-1:] in b"}]" else None for t in inner]
 starts = 0
-early = False           # the planned failure was still to come when the last collection began: it can hit the callback
 def callback(phase, info):
-    global starts, early
+    global starts
     if phase != "start": return
-    early = True
-    early = lib.oom_failed_size() == 0
     starts += 1
     for t, want in zip(inner, inner_want):
         try: got = braced.loads(t)
         except braced.JSONDecodeError: got = None
         assert got == want
 gc.callbacks.append(callback)
+in_callback = []        # the allocation that fails can be one of the callback, if the collection came before it
 problems = []
-hit = 0                 # how often that happened
-def report(u):
-    global hit
-    if early and u.exc_type is MemoryError: hit += 1
-    else: problems.append(repr(u.exc_value))
-sys.unraisablehook = report
+def unraisable(u): (in_callback if type(u.exc_value) is MemoryError else problems).append(repr(u.exc_value))
+sys.unraisablehook = unraisable
 spare = []
 failed = 0
-def loads_without_memory(doc, k, lists=40):     # with many more a collection is often due before the failure
-    global early
+def loads_without_memory(doc, k, lists=50):
     gc.disable()
-    early = True        # until the first callback runs, only CPython's preparations for it can fail
     spare.extend([MemoryError() for _ in range(3)])
     due = [[] for _ in range(lists)]
     try: raise KeyError
@@ -159,12 +150,13 @@ for doc in (text("a", 6), text("c", 12), b"[5001,5001,5002,123456789012,[1,2],{}
         gc.set_threshold(threshold)
         for k in range(100000):
             if k % 3 == 0: braced.loads(text("other%d" % k, 20))       # so that the caches hold something else
-            hit = 0
             result, exc, failures = loads_without_memory(doc, k)
             assert result == want if exc is None else failures and type(exc) is MemoryError, repr(exc)
-            assert not hit or hit == failures and exc is None, (k, hit, failures, repr(exc))    # there is only one failure
+            assert not in_callback or exc is None and failures == len(in_callback) == 1, (exc, failures, in_callback)
+            in_callback.clear()
             del exc
             assert braced.loads(doc) == want
+            assert not in_callback
             if not failures: break
             failed += 1
 assert not problems, problems[:3]

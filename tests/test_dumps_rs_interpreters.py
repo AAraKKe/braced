@@ -148,8 +148,8 @@ def in_loads():
     braced.loads(text)
 if round % 2 == 0:
     for f in (in_dumps, in_loads):
+        n = len(inside)         # before the start: the thread can be faster
         _thread.start_new_thread(f, ())
-        n = len(inside)
         while len(inside) == n: time.sleep(0.001)
         gc.callbacks.clear()
     assert sum(inside) == entries, inside

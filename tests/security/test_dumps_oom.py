@@ -250,7 +250,6 @@ def import_and_use(phase, info):
         user.start()
         assert started.wait(60)
 written = []
-user = threading.Thread(target=use)
 used = 0
 gc.set_threshold(40)
 for wait in range(42):
@@ -258,6 +257,7 @@ for wait in range(42):
     if pid == 0:
         status = 99
         try:
+            user = threading.Thread(target=use)     # CPython 3.13.0 cannot start one that was made before the fork
             gc.collect()
             gc.disable()
             due = [[] for _ in range(wait)]
