@@ -90,10 +90,11 @@ def test_whole_suite_with_every_slot_colliding(colliding):
 def test_portable_build():
     """-DBRACED_NO_SIMD, the reference implementation, passes the same tests."""
     lib = build_variant("nosimd", "BRACED_NO_SIMD")
-    out = run_variant(lib, ["-m", "pytest", "-q", "-p", "no:cacheprovider", "-p", "no:faulthandler", "tests/test_loads.py",
-                            "tests/test_loads_differential.py", "tests/test_loads_numbers.py",
-                            "tests/security/test_loads_hostile.py"], BRACED_FUZZ_N="20000")
-    assert "passed" in out and "failed" not in out
+    # In two processes: AddressSanitizer keeps freed memory, and one process for all has too few addresses on 32-bit systems.
+    for files in (["tests/test_loads.py", "tests/test_loads_differential.py"],
+                  ["tests/test_loads_numbers.py", "tests/security/test_loads_hostile.py"]):
+        out = run_variant(lib, ["-m", "pytest", "-q", "-p", "no:cacheprovider", "-p", "no:faulthandler", *files], BRACED_FUZZ_N="20000")
+        assert "passed" in out and "failed" not in out
 
 
 def test_advisory_sequence():

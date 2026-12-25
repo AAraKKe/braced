@@ -53,7 +53,12 @@ jobs:
       - name: Unit tests of the crates
         run: docker exec py make test-rust
       - name: The tests with sanitizers
-        run: docker exec py make test-asan ARGS="-rs -n auto"
+        # In three parts, each test in one of them: AddressSanitizer keeps freed memory, and a process that runs too many
+        # tests has no addresses left.
+        run: |
+          docker exec py make test-asan ARGS="-rs -n auto --ignore-glob=tests/test_*"
+          docker exec py make test-asan ARGS="-rs -n auto --ignore=tests/security --ignore-glob=tests/test_loads*"
+          docker exec py make test-asan ARGS="-rs -n auto --ignore=tests/security --ignore-glob=tests/test_[!l]*"
       - name: Fuzzing with sanitizers
         run: docker exec py python verify/run_all.py --asan --seconds 60 --seed "$GITHUB_RUN_NUMBER"
       - name: Fuzzing under Valgrind, for the Rust code as well
