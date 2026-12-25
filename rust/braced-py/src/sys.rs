@@ -147,6 +147,9 @@ mod declared {
 /// Anything else that unwinds the stack, such as a C++ exception that nobody catches, is a bug outside of this module.
 /// Then the thread can have the GIL, and to stop it would block the whole process, so the process is ended, as it would be
 /// without this function. While Python ends the two cases look the same, and the thread stops in both.
+///
+/// On 32-bit Arm, CPython's functions have no unwind tables unless it was built with them. The unwinding ends there then, and
+/// the thread with it: nothing of this module runs.
 #[cfg(stop_threads)]
 #[inline(always)]
 fn stopping<R>(f: impl FnOnce() -> R) -> R {

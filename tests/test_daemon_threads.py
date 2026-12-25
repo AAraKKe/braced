@@ -105,16 +105,23 @@ def test_python_ends_during_a_call(script):
 
 @pytest.mark.skipif(sys.platform != "linux" or platform.libc_ver()[0] != "glibc" or sys.version_info >= (3, 14),
                     reason="only builds for glibc and Python before 3.14 stop threads")
+@pytest.mark.skipif(braced.dumps.__module__ != "braced._dumps_rs", reason="C needs no guard")
 def test_a_thread_that_ends_itself_during_a_call():
     """Python is not ending, so this is a bug of the called code. Stopping the thread could block the others."""
     code = """
-import ctypes, threading, braced
+import ctypes, sys, threading, braced
 end = ctypes.CDLL(None).pthread_exit
-t = threading.Thread(target=lambda: braced.dumps([object()], default=lambda o: end(None)))
+t = threading.Thread(target=lambda: braced.dumps([object()], default=lambda o: end(None)), daemon=True)
 t.start()
-t.join(60)
-print("went on")
+t.join(float(sys.argv[1]))
+print(braced.dumps(["went on"]))
 """
-    p = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=120, env=child_env())
+    arm32 = sys.maxsize < 2**32 and platform.machine().startswith(("arm", "aarch64"))
+    p = subprocess.run([sys.executable, "-c", code, "5" if arm32 else "60"], capture_output=True, text=True, timeout=120, env=child_env())
+    if arm32 and p.returncode == 0:
+        # The functions of CPython have no unwind tables there, unless it was built with them. Then the unwinding ends before
+        # it gets to the module, and the thread is gone without having run anything there.
+        assert (p.stdout, p.stderr) == ("b'[\"went on\"]'\n", "")
+        return
     assert (p.returncode, p.stdout) == (-signal.SIGABRT, "")
-    assert p.stderr == "FATAL: braced.dumps: something other than CPython has unwound the stack\n"
+    assert p.stderr.splitlines()[:1] == ["FATAL: braced.dumps: something other than CPython has unwound the stack"]  # QEMU adds a line

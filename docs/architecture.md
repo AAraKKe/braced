@@ -397,6 +397,8 @@ thread for good at that moment (`stopping` in [`sys.rs`](../rust/braced-py/src/s
 `setuid`, for example, does not reach it, unlike a thread that CPython itself lets wait. If anything else unwinds the stack while
 Python is not ending, `dumps` writes a message to stderr after about a second and aborts the process. `loads` needs nothing of the kind,
 as C has no destructors.
+On 32-bit Arm the functions of CPython have no unwind tables, unless it was built with them. There the unwinding ends before it gets
+to the module, and the thread is gone without having run anything there.
 
 **Without the GIL** none of that would hold. The build of `_dumps_rs` stops for a free-threaded Python, and
 subinterpreters are refused at import, also those that share the GIL of the main one.

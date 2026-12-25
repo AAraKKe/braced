@@ -114,6 +114,7 @@ import braced
 lib = ctypes.PyDLL(HOOK)
 lib.oom_call.restype = ctypes.py_object
 lib.oom_call.argtypes = [ctypes.py_object, ctypes.py_object, ctypes.py_object, ctypes.c_long, ctypes.c_int]
+lib.oom_failed_size.restype = ctypes.c_size_t
 ONCE, COLLECT = 1, 2
 def text(name, n):      # strings, keys, ints, floats, objects of one shape and of others, long lists
     return json.dumps([{name: i, "%s%d" % (name, i % 7): [1.5 * i, i * 1000, [i, 2.5], "%s value %d" % (name, i)],
@@ -122,9 +123,12 @@ def text(name, n):      # strings, keys, ints, floats, objects of one shape and 
 inner = [text("a", 5), text("b", 9), b'{"a":1,"x"', b'["a value 1",5001,' + b"1," * 700 + b"5002]"]
 inner_want = [json.loads(t) if t[-1:] in b"}]" else None for t in inner]
 starts = 0
+early = False           # a collection was due before the planned failure, which can then hit the callback itself
 def callback(phase, info):
-    global starts
+    global starts, early
     if phase != "start": return
+    early = True
+    early = lib.oom_failed_size() == 0
     starts += 1
     for t, want in zip(inner, inner_want):
         try: got = braced.loads(t)
@@ -132,7 +136,7 @@ def callback(phase, info):
         assert got == want
 gc.callbacks.append(callback)
 problems = []
-sys.unraisablehook = lambda u: problems.append(repr(u.exc_value))
+sys.unraisablehook = lambda u: early and u.exc_type is MemoryError or problems.append(repr(u.exc_value))
 spare = []
 failed = 0
 def loads_without_memory(doc, k, lists=50):
