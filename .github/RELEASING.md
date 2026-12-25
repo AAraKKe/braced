@@ -103,7 +103,7 @@ delete it.
 
 After the upload, the job `publish` compares the files on PyPI and in the draft with those that were built, and makes the draft public. If
 one of them differs, it stops and the draft stays a draft. With immutable releases turned on, the tag and the files can no longer be
-changed from then on.
+changed from then on. GitHub shows the release as the latest one, unless a higher version is public already or this is 0.0.x.
 
 Check the [page on PyPI](https://pypi.org/project/braced/). `pyproject.toml` keeps the version of this release until the next one is prepared.
 

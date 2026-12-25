@@ -464,6 +464,28 @@ def test_release_yml_looks_at_pypi_right_before_the_upload():
     assert names[-2:] == ["PyPI has no other files of this version", "pypa/gh-action-pypi-publish"]
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="the step runs on Linux")
+@pytest.mark.parametrize("tag, public, latest", [
+    ("v0.0.3", "", True),
+    ("v0.10.0", "v0.9.1 v0.2.0", True),
+    ("v0.9.2", "v0.10.0 v0.9.1", False),
+    ("v1.0.0", "v0.10.0", True),
+])
+def test_release_yml_marks_only_the_highest_version_as_the_latest(tmp_path, tag, public, latest):
+    if not shutil.which("bash"):
+        needs.missing("bash")
+    gh = f"""case "$*" in
+  api*) printf '%s\\n' {public};;
+  *isDraft*) echo true;;
+  *isImmutable*) echo true;;
+  *) echo "$@" >> asked;;
+esac"""
+    env = {**stand_in(tmp_path, gh=gh), "GITHUB_REF_NAME": tag, "GITHUB_REPOSITORY": "o/r"}
+    step = workflow("release.yml").split("- name: Publish it\n", 1)[1].split("run: |\n", 1)[1]
+    subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", step], cwd=tmp_path, env=env, check=True)
+    assert (tmp_path / "asked").read_text(encoding="utf-8") == f"release edit {tag} --draft=false{'' if latest else ' --latest=false'}\n"
+
+
 COMMIT, OBJECT = "c" * 40, "d" * 40
 REF = {"object": {"type": "tag", "sha": OBJECT}}
 TAG = {"tag": "v0.1.0", "object": {"type": "commit", "sha": COMMIT}, "verification": {"verified": True}}

@@ -270,7 +270,11 @@ jobs:
       - name: Publish it
         run: |
           if [ "$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft)" = true ]; then
-            gh release edit "$GITHUB_REF_NAME" --draft=false
+            # GitHub takes what is published last for the latest release, so a lower version has to say that it is not.
+            others=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[] | select((.draft or .prerelease) | not) | .tag_name')
+            latest=()
+            if [ "$(sort -V <<< "$others"$'\n'"$GITHUB_REF_NAME" | tail -n 1)" != "$GITHUB_REF_NAME" ]; then latest=(--latest=false); fi
+            gh release edit "$GITHUB_REF_NAME" --draft=false "${latest[@]}"
           fi
           if [ "$(gh release view "$GITHUB_REF_NAME" --json isImmutable --jq .isImmutable)" != true ]; then
             echo "::warning::This release is not immutable. Turn on immutable releases in the settings of the repository."
