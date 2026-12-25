@@ -528,16 +528,17 @@ impl<'q> Ref<'q, host::Str> {
     }
 
     /// For a string made by the old wchar_t API and not looked at since. Out of line, because `text` is
-    /// a part of the loops.
+    /// a part of the loops. It returns the string, and `text` does not come back to its usual way after
+    /// it: otherwise each string that is not ASCII pays for keeping registers for this call.
     #[cfg(not(py312))]
     #[cold]
     #[inline(never)]
-    fn make_ready(self) -> Option<()> {
+    fn make_ready(self) -> Option<Self> {
         // SAFETY: R1. This only fills in the fields that `text` reads, or raises an exception of a
         // built-in type. No other is set while something is written.
         unsafe { attempt(|| (PyUnicode_GetLength(self.0.as_ptr()) >= 0).then_some(()))? }
         assert!(self.header().0 & STATE_READY != 0);
-        Some(())
+        Some(self)
     }
 
     /// Any string, by its storage kind. `None`: out of memory.
@@ -545,8 +546,14 @@ impl<'q> Ref<'q, host::Str> {
     pub fn text(self) -> Option<Text<'q>> {
         #[cfg(not(py312))]
         if self.header().0 & STATE_READY == 0 {
-            self.make_ready()?;
+            return self.make_ready()?.stored();
         }
+        self.stored()
+    }
+
+    /// [`text`](Self::text) of a string that is ready.
+    #[inline(always)]
+    fn stored(self) -> Option<Text<'q>> {
         let p = self.cast::<Unicode>();
         let (state, len) = self.header();
         let compact = state & STATE_COMPACT != 0;
