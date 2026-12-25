@@ -29,7 +29,10 @@ import sys
 from pathlib import Path, PurePosixPath
 
 ROOT = Path(__file__).resolve().parent.parent
-REPOSITORY = "AAraKKe/braced"
+sys.path.append(str(ROOT))
+import markdown_links  # noqa: E402
+
+REPOSITORY = markdown_links.REPOSITORY
 URL = f"https://github.com/{REPOSITORY}"
 NUMBER = r"(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)"
 VERSION_LINE = re.compile(r'^version = "(.+)"$', re.M)
@@ -139,6 +142,9 @@ def check(pyproject, changelog, entries=(), tag=None):
     if version != versions[0]:
         raise SystemExit(f"pyproject.toml has the version {version}, but the newest section of CHANGELOG.md is {versions[0]}. "
                          "Only `python tools/release.py prepare` changes the two")
+    # The section becomes the release notes. Better to find this now than when the tag is there.
+    if problems := list(markdown_links.problems(markdown_links.absolute(sections[0][1], version))):
+        raise SystemExit(f"CHANGELOG.md: the section of {version} has {'; '.join(problems)}")
     if tag is not None and tag != "v" + version:
         raise SystemExit(f"the tag {tag} needs the version {tag[1:]} in pyproject.toml and a section for it in CHANGELOG.md")
     if tag is not None and entries:
@@ -291,9 +297,9 @@ def tag(yes):
 
 def notes(pyproject, changelog):
     """The section of the version as Markdown that works outside the repository."""
-    blob = f"{URL}/blob/v{check(pyproject, changelog)}"
-    body = re.sub(r"\]\((?![a-z]+:|#)", f"]({blob}/", split(changelog)[1][0][1])
-    return f"{body}\n\nHow to verify the files: [docs/releases.md]({blob}/docs/releases.md#verifying-a-download).\n"
+    version = check(pyproject, changelog)
+    text = f"{split(changelog)[1][0][1]}\n\nHow to verify the files: [docs/releases.md](docs/releases.md#verifying-a-download).\n"
+    return markdown_links.absolute(text, version)
 
 
 def machines():

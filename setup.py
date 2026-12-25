@@ -37,9 +37,16 @@ from setuptools.command.build_ext import build_ext  # noqa: E402
 
 PACKAGE = "braced"
 
-spec = importlib.util.spec_from_file_location("braced_rust_build", "rust/build.py")
-rust_build = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(rust_build)
+
+def load(path):
+    """A module of this repository that is not in the package."""
+    spec = importlib.util.spec_from_file_location("braced_" + os.path.basename(path)[:-3], path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+rust_build = load("rust/build.py")
 
 sanitize = env.get("BRACED_SANITIZE") == "1"
 c_dumps = env.get("BRACED_C_DUMPS") == "1"
@@ -182,23 +189,11 @@ if rust:
 
 
 def description():
-    """README.md for PyPI, which has no files that a relative link could lead to: images and links go to
-    the tag of this version on GitHub, so that they stay as they were when it was released."""
+    """README.md for PyPI, which has no files that a relative link could lead to."""
     with open("pyproject.toml", encoding="utf-8") as f:
         version = re.search(r'^version = "(.+)"$', f.read(), re.M)[1]
     with open("README.md", encoding="utf-8") as f:
-        text = f.read()
-
-    def absolute(match):
-        before, path = match.groups()
-        if path is None:                                    # code
-            return match[0]
-        if "src" in before or before.startswith("!"):
-            return f"{before}https://raw.githubusercontent.com/AAraKKe/braced/v{version}/{path}"
-        return f"{before}https://github.com/AAraKKe/braced/{'tree' if path.endswith('/') else 'blob'}/v{version}/{path}"
-    # tools/check_wheel.py refuses the forms of links that this does not know.
-    code = r"^```.*?^```|`[^`\n]+`"
-    return re.sub(code + r'|(!\[[^\]]*\]\(|\]\(|\b(?:src|srcset|href)=")(?![a-z]+:|#)(?:\.?/)?([^)"\s]+)', absolute, text, flags=re.M | re.S)
+        return load("markdown_links.py").absolute(f.read(), version)
 
 
 setup(ext_modules=modules, cmdclass={"build_ext": BuildExt},

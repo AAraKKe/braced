@@ -13,6 +13,10 @@ import re
 import struct
 import sys
 import zipfile
+from pathlib import Path
+
+sys.path.append(str(Path(__file__).resolve().parent.parent))
+import markdown_links  # noqa: E402
 
 
 # vcruntime140.dll comes with Python, the others with Windows.
@@ -163,12 +167,8 @@ def relative_links(meta):
     """Links in the description of the package that lead nowhere on PyPI, which has only the text."""
     if "\nDescription-Content-Type: text/markdown" not in meta or "\n# " not in meta and "\n## " not in meta:
         yield "no description in Markdown"
-    text = re.sub(r"^```.*?^```|`[^`\n]+`", "", meta.split("\n\n", 1)[-1], flags=re.M | re.S)     # without code
-    for link in re.findall(r'(?:\]\(|\b(?:src|srcset|href)="|^ {0,3}\[[^\]]+\]: *)(?! |https://|#)([^)"\s]*)', text, re.M):
-        yield f"the description has the relative link {link}"
-    # Forms that setup.py does not make absolute.
-    for link in re.findall(r'<[^>]*\b((?:src|srcset|href)\s*=(?!")[^>]*|srcset="[^",]*,[^"]*)', text):
-        yield f"the description has a link in a form that setup.py does not know: {link}"
+    for problem in markdown_links.problems(meta.split("\n\n", 1)[-1]):
+        yield f"the description has {problem}"
 
 
 def problems(path):

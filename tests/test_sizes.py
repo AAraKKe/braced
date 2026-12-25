@@ -316,37 +316,15 @@ def test_links_of_the_description():
     tag = f"/AAraKKe/braced/{{}}v{braced.__version__}/"
     for path in found:
         if (needs.ROOT / "docs").is_dir():                  # not in the source distribution
-            assert (needs.ROOT / path).exists(), path
+            assert (needs.ROOT / path).is_dir() if path.endswith("/") else (needs.ROOT / path).is_file(), path
         host, kind = ("raw.githubusercontent.com", "") if path.endswith(".svg") else ("github.com", "tree/" if path.endswith("/") else "blob/")
         assert f"https://{host}{tag.format(kind)}{path}" in p.stdout, path
 
 
-def test_how_the_links_are_made_absolute(tmp_path, monkeypatch):
-    """The function of setup.py, without the rest of that file, which would build the package."""
-    source = (needs.ROOT / "setup.py").read_text(encoding="utf-8")
-    names = {"re": re}
-    exec(source[source.index("def description():"):source.index("\nsetup(")], names)
-    (tmp_path / "pyproject.toml").write_text('[project]\nversion = "1.2.3"\n', encoding="utf-8")
-    code = "`x[0](y)` \n```python\nhandlers[kind](value)\n```\n"
-    (tmp_path / "README.md").write_text(code + "[a](docs/a.md#b) [![b](c.png)](./d/) ![e](/f.svg) [g](#h) [i](https://example.org/)" + code, encoding="utf-8")
-    monkeypatch.chdir(tmp_path)
-    page, raw = "https://github.com/AAraKKe/braced", "https://raw.githubusercontent.com/AAraKKe/braced/v1.2.3"
-    assert names["description"]() == (f"{code}[a]({page}/blob/v1.2.3/docs/a.md#b) [![b]({raw}/c.png)]({page}/tree/v1.2.3/d/) ![e]({raw}/f.svg) "
-                                      f"[g](#h) [i](https://example.org/){code}")
-
-
-@pytest.mark.parametrize("text, problems", [
-    ("[a](https://example.org/a) [b](#b) `x[0](y)`\n\n```python\nhandlers[kind](value)\n```\n", 0),
-    ("[a](docs/a.md)", 1),
-    ("![a](a.png)", 1),
-    ("[a]\n\n[a]: docs/a.md", 1),
-    ("[a]\n\n[a]: https://example.org/a", 0),
-    ("<img src='a.svg'>", 1),
-    ("<img src=a.svg>", 1),
-    ('<source srcset="https://example.org/a.svg, b.svg 2x">', 1),
-])
-def test_links_that_do_not_work_on_pypi(text, problems):
-    assert len(list(check_wheel.relative_links(f"Name: a\nDescription-Content-Type: text/markdown\n\n## A\n\n{text}"))) == problems
+def test_a_link_in_the_description_that_does_not_work_is_found():
+    """tests/test_markdown_links.py has the forms of links."""
+    meta = "Name: a\nDescription-Content-Type: text/markdown\n\n## A\n\n[a](docs/a.md) `x[0](y)`"
+    assert list(check_wheel.relative_links(meta)) == ["the description has the relative link docs/a.md"]
 
 
 def test_a_missing_description_is_found():

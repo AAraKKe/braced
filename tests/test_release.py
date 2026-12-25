@@ -87,6 +87,8 @@ def test_check_accepts(version, text):
     ("0.1.0", changelog(ONE, links=f"[0.1.0]: {URL}"), "must end with these links"),
     ("0.1.0", changelog(ONE).replace("## ", "## [Unreleased]\n\n- New.\n\n## "), "YYYY-MM-DD"),
     ("0.1.0", "# Changelog\n", "no sections"),
+    ("0.1.0", changelog(("0.1.0", "2027-01-02", "- See [a](../a.md).")), r"the section of 0\.1\.0 has the relative link \.\./a\.md"),
+    ("0.1.0", changelog(("0.1.0", "2027-01-02", "- A.\n\n  ```\n  x")), "code without an end"),
 ])
 def test_check_rejects(version, text, message):
     with pytest.raises(SystemExit, match=message):
@@ -193,9 +195,11 @@ def test_prepare_keeps_what_is_there():
 
 
 def test_notes():
-    body = "See [a](docs/a.md#b), [c](https://example.org/x) and [d](#e)."
+    """tests/test_markdown_links.py has the forms of links."""
+    body = "See [a](./docs/a.md#b), [c](docs/) and `d[0](e)`."
     out = release.notes(project("0.2.0"), changelog(("0.2.0", "2027-01-09", body), ONE))
-    assert out.startswith(f"See [a]({URL}/blob/v0.2.0/docs/a.md#b), [c](https://example.org/x) and [d](#e).\n")
+    assert out.startswith(f"See [a]({URL}/blob/v0.2.0/docs/a.md#b), [c]({URL}/tree/v0.2.0/docs/) and `d[0](e)`.\n")
+    assert out.endswith(f"[docs/releases.md]({URL}/blob/v0.2.0/docs/releases.md#verifying-a-download).\n")
     assert "[0.2.0]:" not in out and "First" not in out
 
 

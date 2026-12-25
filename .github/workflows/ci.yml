@@ -241,7 +241,7 @@ jobs:
           PLATFORMS: ${{ inputs.platforms || 'none' }}
         run: |
           files=(
-            pyproject.toml setup.py MANIFEST.in 'rust/*.toml' rust/Cargo.lock rust/build.py
+            pyproject.toml setup.py markdown_links.py MANIFEST.in 'rust/*.toml' rust/Cargo.lock rust/build.py
             tools/ci tools/rustenv.sh tools/check_wheel.py tools/size_report.py tools/size_budget.toml tools/sections.py
             tools/test_installed.py tools/fetch_test_data.py tools/run_orjson_suite.py
             csrc/loads/fastobj.h # the releases of CPython that the test of a wheel wants to be listed
