@@ -382,6 +382,19 @@ impl<'q> Ref<'q, Any> {
         // SAFETY: R1, R3, and the type was just checked.
         (self.ty() == &raw mut PyFloat_Type).then(|| unsafe { (*self.cast::<Float>()).value })
     }
+    /// A `list`, not a subclass.
+    #[inline(always)]
+    pub fn as_list(self) -> Option<Ref<'q, host::List>> {
+        (self.ty() == &raw mut PyList_Type).then(|| self.kind())
+    }
+    /// The value of an `int` that fits, not of a subclass.
+    #[inline(always)]
+    pub fn as_i64(self) -> Option<i64> {
+        match (self.ty() == &raw mut PyLong_Type).then(|| self.kind::<Int>().number()) {
+            Some(Number::Int(v)) => Some(v),
+            _ => None,
+        }
+    }
     /// An `int`, not a subclass.
     pub fn as_int(self) -> Option<Ref<'q, Int>> {
         (self.ty() == &raw mut PyLong_Type).then(|| self.kind())

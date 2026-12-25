@@ -28,7 +28,7 @@
 </p>
 
 <p align="center">
-  <sub>Speed relative to orjson 3.13.0 on GitHub's CI machines (CPython 3.15, 18 test documents, geometric mean with error bars). The numbers are in the table below.</sub>
+  <sub>Speed relative to orjson 3.13.0 on GitHub's CI machines (CPython 3.15, all test documents, geometric mean with error bars). The numbers are in the table below.</sub>
 </p>
 
 ## Why braced
@@ -75,7 +75,7 @@ Replacing `import orjson` with `import braced as orjson` covers the shared API; 
 
 ## Benchmarks and size
 
-Benchmarks compare `braced` against `orjson` 3.13.0 on GitHub's CI machines across 18 test documents (geometric mean). On CPython 3.15:
+Benchmarks compare `braced` against `orjson` 3.13.0 on GitHub's CI machines across all test documents (geometric mean). On CPython 3.15:
 
 <!-- bench:start -->
 All 18 documents:

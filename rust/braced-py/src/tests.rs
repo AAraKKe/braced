@@ -901,6 +901,9 @@ fn owed_references() {
 /// Before 3.12 a failing `Py_EnterRecursiveCall` can run Python code, so every container that is open then holds a
 /// reference of `dumps`, whether the call fails at the limit or only near it, and at each 16-level boundary. Before
 /// each call the references are taken exactly when it is within the margin of 64 levels of the limit.
+///
+/// A list of numbers is written along with the one around it and is not counted. With any other item, a list counts like
+/// the others, also if it begins and ends with numbers.
 #[test]
 fn recursion_limit_with_owed_references() {
     if cfg!(py312) {
@@ -912,12 +915,18 @@ fn recursion_limit_with_owed_references() {
         set_recursion_limit(limit);
         let ran = Rc::new(Cell::new(0));
         let (taken, owed) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
-        for containers in [15, 16, 17, 31, 32, 33, 47, 48, 49] {
+        let sizes = [15, 16, 17, 31, 32, 33, 47, 48, 49];
+        for (containers, last) in sizes.into_iter().flat_map(|n| [(n, "[1,\"gone\"]"), (n, "[1,2]"), (n, "[1,\"gone\",2]")]) {
+            let numbers = last == "[1,2]";
             // levels left before the call fails: around the limit, and around the margin of 64
             for left in [0, 1, 2, 3, 63, 64, 65, 66] {
                 let start = limit - left;
                 let mut open = Vec::new();
-                let mut o = list(&[int(1), str("gone")]);
+                let mut o = match last {
+                    "[1,2]" => list(&[int(1), int(2)]),
+                    "[1,\"gone\"]" => list(&[int(1), str("gone")]),
+                    _ => list(&[int(1), str("gone"), int(2)]),
+                };
                 open.push(o);
                 for i in 1..containers {
                     let after = str(&format!("after {i}"));
@@ -926,7 +935,7 @@ fn recursion_limit_with_owed_references() {
                 }
                 open.reverse(); // from the root
                 // the call that fails, if any, enters container 16 * calls - 1
-                let calls = containers / 16;
+                let calls = (containers - numbers as usize) / 16;
                 let fails = calls > left as usize;
                 let seen = ran.clone();
                 let chain = open.clone();
@@ -950,7 +959,7 @@ fn recursion_limit_with_owed_references() {
                         // the call that enters container 16 * n - 1, inside container 16 * n - 2
                         let n = (depth - start + 1) as usize;
                         let near = limit - depth <= 64;
-                        assert_eq!((*chain[16 * n - 2]).refcnt, 1 + near as isize, "{containers} {left} {n}");
+                        assert_eq!((*chain[16 * n - 2]).refcnt, 1 + near as isize, "{containers} {last} {left} {n}");
                         let c = if near { &t } else { &w };
                         c.set(c.get() + 1);
                     }))
@@ -958,10 +967,10 @@ fn recursion_limit_with_owed_references() {
                 set_recursion_depth(start);
                 let before = ran.get();
                 match dumps(o, None, 0) {
-                    Ok(s) => assert!(!fails && s.contains("[1,\"gone\"]"), "{containers} {left} {s}"),
-                    Err(e) => assert!(fails && e.contains("maximum recursion depth exceeded"), "{containers} {left} {e}"),
+                    Ok(s) => assert!(!fails && s.contains(last), "{containers} {last} {left} {s}"),
+                    Err(e) => assert!(fails && e.contains("maximum recursion depth exceeded"), "{containers} {last} {left} {e}"),
                 }
-                assert_eq!(ran.get() - before, fails as i32, "{containers} {left}");
+                assert_eq!(ran.get() - before, fails as i32, "{containers} {last} {left}");
                 assert_eq!(recursion_depth(), start);
                 ON_RECURSION_ERROR.with_borrow_mut(|f| *f = None);
                 ON_RECURSION_CALL.with_borrow_mut(|f| *f = None);
@@ -971,6 +980,31 @@ fn recursion_limit_with_owed_references() {
         assert!(taken.get() > 0 && owed.get() > 0);
         set_recursion_depth(0);
         set_recursion_limit(1000);
+    }
+}
+
+/// On every version: each 16th container is entered with a call, a list of numbers in a list is not counted, and all
+/// calls are undone.
+#[test]
+fn recursive_calls_are_paired() {
+    let _s = Session::new();
+    unsafe {
+        for containers in [2, 15, 16, 17, 18, 31, 32, 33, 34] {
+            for (last, text) in [(list(&[int(1), int(2)]), "[1,2]"), (list(&[int(1), str("a"), int(2)]), "[1,\"a\",2]")] {
+                let o = (1..containers).fold(last, |o, _| list(&[o, int(7)]));
+                let calls = Rc::new(Cell::new(0));
+                let seen = calls.clone();
+                ON_RECURSION_CALL.with_borrow_mut(|f| *f = Some(Rc::new(move |_| seen.set(seen.get() + 1))));
+                let start = recursion_depth();
+                let got = dumps(o, None, 0).unwrap();
+                ON_RECURSION_CALL.with_borrow_mut(|f| *f = None);
+                let around = containers - 1;
+                assert_eq!(got, format!("{}{text}{}", "[".repeat(around), ",7]".repeat(around)));
+                assert_eq!(calls.get(), (containers - (text == "[1,2]") as usize) / 16, "{containers} {text}");
+                assert_eq!(recursion_depth(), start, "{containers} {text}");
+                Py_DecRef(o);
+            }
+        }
     }
 }
 
@@ -1179,6 +1213,36 @@ fn no_memory_for_a_legacy_string() {
             (*old.cast::<crate::layout::Ascii>()).state &= !crate::layout::STATE_READY;
             let part = list(&[list(&[int(1), old, int(2)]), str("last")]);
             assert_eq!(dumps_without_memory(part, collector, 0, false), (Err("MemoryError".into()), 0));
+        }
+    }
+}
+
+/// A list that is still being filled has null in the places after the last item. Each loop ends there.
+#[test]
+fn rows_with_empty_places() {
+    let _s = Session::new();
+    unsafe {
+        let (one, half, text) = (|| int(1), || float(1.5), || str("a"));
+        for make in [&one as &dyn Fn() -> Ptr, &half, &text] {
+            for n in 0..4 {
+                for after in 0..3 {
+                    let row = || {
+                        let mut items: Vec<Ptr> = (0..n).map(|_| make()).collect();
+                        items.push(null_mut());
+                        items.extend((0..after).map(|_| make()));
+                        list(&items)
+                    };
+                    let alone = row();
+                    let want = dumps(alone, None, 0).unwrap();
+                    Py_DecRef(alone);
+                    let rows = list(&[list(&[one(), one()]), row(), list(&[one()]), row()]);
+                    assert_eq!(dumps(rows, None, 0).unwrap(), format!("[[1,1],{want},[1],{want}]"));
+                    Py_DecRef(rows);
+                    let rows = list(&[row(), row()]);
+                    assert_eq!(dumps(rows, None, 0).unwrap(), format!("[{want},{want}]"));
+                    Py_DecRef(rows);
+                }
+            }
         }
     }
 }

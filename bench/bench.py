@@ -106,6 +106,7 @@ def _synthetic():
     out["deep_nesting"] = [deep] * 100
     out["nested_num_lists"] = [[r.randrange(0, 255) for _ in range(8)] for _ in range(8000)]
     out["wide_dict"] = {"key_%05d" % i: i for i in range(20_000)}
+    out["short_rows"] = [[r.randrange(0, 1000) for _ in range(r.randrange(1, 4))] for _ in range(20_000)]
     return out
 
 
