@@ -245,12 +245,13 @@ def test_escapes_at_every_place_of_a_block():
 def test_lengths_of_the_pieces_between_escapes():
     """Pieces of up to 16 bytes are copied with 16 bytes at once, but only where the str has room for them."""
     lengths = (0, 1, 3, 4, 7, 8, 9, 13, 14, 15, 16, 17, 18, 31, 32, 33)
+    # From 64 bytes after the first escape on, another function copies the pieces.
     as_utf8 = ctypes.pythonapi.PyUnicode_AsUTF8AndSize      # of ASCII: the characters in the str itself
     as_utf8.argtypes = [ctypes.py_object, ctypes.POINTER(ctypes.c_ssize_t)]
     as_utf8.restype = ctypes.POINTER(ctypes.c_ubyte)
     size = ctypes.c_ssize_t()
     for first in (0, 1, 5, 15, 16, 17, 33, 70):
-        for middle in lengths:
+        for middle in (*lengths, 60, 70):
             for last in lengths:
                 pieces = "a" * first, "b" * middle, "c" * last
                 got = braced.loads(r'["%s\n%s\"%s",1]' % pieces + " " * 90)

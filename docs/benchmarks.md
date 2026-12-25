@@ -257,7 +257,7 @@ Some cases are expected to be slower than orjson, or to gain less than others:
 | very small documents | the fixed cost of a call dominates, and there is little left to gain |
 | documents whose keys do not repeat (`wide_dict` in `loads`) | the key cache and the prediction of keys find nothing to reuse |
 | `loads` without fast objects | each object is built through the public functions |
-| `dumps` of deeply nested containers (`deep_nesting`) | On Python 3.10, 0.89 (0.83–0.96) on an i7-8700B, 0.94 (0.93–0.96) on a Xeon 6973P-C and 0.957 (0.951–0.963) on a Neoverse-N2; on 3.15, 0.92 (0.87–0.98) on the i7-8700B; in one job each. On 3.10 on x86-64 a part comes from the [check of a dict's table](architecture.md#checking-cpythons-layouts) after each nested value. On Arm that is not the reason: on an Apple M5, `dumps` was not measurably faster without the check. The rest is not explained |
+| `dumps` of deeply nested containers (`deep_nesting`) | Measured on Python 3.10 and 3.15, see the tables below. On 3.10 on x86-64 a part comes from the [check of a dict's table](architecture.md#checking-cpythons-layouts) after each nested value. On Arm that is not the reason: on an Apple M5, `dumps` was not measurably faster without the check. The rest is not explained |
 
 Some operations are not part of the benchmark, and its results say nothing about them. These do more work than plain data:
 
