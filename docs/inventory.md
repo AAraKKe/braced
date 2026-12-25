@@ -212,7 +212,7 @@ Files without any: [`braced-core/array.rs`](../rust/braced-core/src/array.rs), [
 | `Ref<'_, Int>::digit` | block | R1, R3: there are `n` digits. The pointer is derived from the object, not from the one-element array. |
 | `Ref<'q, host::Str>::header` | block | R1, R3. |
 | `Ref<'q, host::Str>::value` | block | R3: the characters follow the header in the same object. |
-| `Ref<'q, host::Str>::make_ready` | block | R1. This only fills in the fields that `text` reads, or raises an exception of a built-in type. No other is set while something is written. |
+| `Ref<'q, host::Str>::make_ready` | block | R1. This only fills in the fields that `stored` reads, or raises an exception of a built-in type. No other is set while something is written. |
 | `Ref<'q, host::Str>::stored` | block | R1, R3: a compact ASCII string has `length` immutable bytes after the header. |
 | `Ref<'q, host::Str>::stored` | block | R1, R3: `utf8`, when set, points to `utf8_length` bytes that the string owns; once set it is never replaced or freed before the string. The characters, `length` units of the string's kind and aligned for it, are immutable and come after the header if the string is compact, otherwise at `data`. |
 | `bytes_of` | block | R1, R3: a compact ASCII string has `length` immutable bytes after the header. |

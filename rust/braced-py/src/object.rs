@@ -534,7 +534,7 @@ impl<'q> Ref<'q, host::Str> {
     #[cold]
     #[inline(never)]
     fn make_ready(self) -> Option<Self> {
-        // SAFETY: R1. This only fills in the fields that `text` reads, or raises an exception of a
+        // SAFETY: R1. This only fills in the fields that `stored` reads, or raises an exception of a
         // built-in type. No other is set while something is written.
         unsafe { attempt(|| (PyUnicode_GetLength(self.0.as_ptr()) >= 0).then_some(()))? }
         assert!(self.header().0 & STATE_READY != 0);

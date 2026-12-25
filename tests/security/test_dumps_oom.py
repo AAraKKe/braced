@@ -402,6 +402,13 @@ for action in (empty, nested):
 result, exc, failures = attempt((97, 0xe9, 98), 0, empty, collect=False)
 assert type(exc) is MemoryError and failures and not events
 assert dumps(other) == other_want
+# each kind of storage, first alone and then between other values
+code = "utf-16" if ctypes.sizeof(ctypes.c_wchar) == 2 else "utf-32"
+for text in ("ab", "a\\xe9", "\\u65e5\\u672c", "a\\U0001f680", 'a"\\xe9'):
+    data = memoryview((text * 9).encode(code + "-le")).cast("H" if code == "utf-16" else "I")
+    want = '"' + (text * 9).replace('"', '\\\\"') + '"'
+    assert dumps(old(*data)).decode() == want
+    assert dumps(["x", old(*data), {"k": old(*data)}, 1]).decode() == f'["x",{want},{{"k":{want}}},1]'
 """
 
 def test_allocation_failures(tmp_path):
