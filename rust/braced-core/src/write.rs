@@ -691,9 +691,6 @@ impl<'b, H: Host> State<'b, '_, H> {
                     return self.sink.close(free, c, b']');
                 };
                 i += 1;
-                if let Some(&Some(later)) = items.get(i + AHEAD) {
-                    H::soon(later);
-                }
                 let (host, sink) = (&self.host, &mut self.sink);
                 let nested = match host.value(item) {
                     Value::List(r) => Nested::List(host.hold(r)),
@@ -710,6 +707,12 @@ impl<'b, H: Host> State<'b, '_, H> {
                         continue;
                     }
                     leaf => {
+                        // Not for numbers: small ones are in the caches anyway, and the loop for them is short.
+                        if FETCH && matches!(leaf, Value::Ascii(_)) {
+                            if let Some(&Some(later)) = items.get(i + AHEAD) {
+                                H::soon(later);
+                            }
+                        }
                         free = sink.leaf::<LIST>(host, free, leaf, c)?;
                         c = b',';
                         continue;
@@ -1605,6 +1608,7 @@ fn entries<'q, H: Host, const WHICH: u8>(host: &'q H, dict: &'q H::Held<host::Di
 
 /// How far ahead objects are fetched.
 const AHEAD: usize = 12;
+const FETCH: bool = cfg!(target_arch = "x86_64");
 
 /// The next entry of `dict`; `entries` is what [`entries`] returns for it now.
 #[inline(always)]
@@ -1624,8 +1628,10 @@ fn next_entry<'q, H: Host>(
     loop {
         let [key, value] = H::entry(entries.get(pos.0 as usize)?);
         pos.0 += 1;
-        if let Some(e) = entries.get(pos.0 as usize + AHEAD) {
-            H::entry(e).into_iter().flatten().for_each(H::soon);
+        if FETCH {
+            if let Some(e) = entries.get(pos.0 as usize + AHEAD) {
+                H::entry(e).into_iter().flatten().for_each(H::soon);
+            }
         }
         if let (Some(key), Some(value)) = (key, value) {
             return Some((key, value));

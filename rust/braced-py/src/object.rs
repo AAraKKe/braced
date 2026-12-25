@@ -180,11 +180,8 @@ impl<'q, K> Ref<'q, K> {
             unsafe {
                 core::arch::x86_64::_mm_prefetch::<{ core::arch::x86_64::_MM_HINT_T0 }>(at)
             };
-            #[cfg(target_arch = "aarch64")]
-            // SAFETY: the same.
-            unsafe {
-                core::arch::asm!("prfm pldl1keep, [{}]", in(reg) at, options(nostack, preserves_flags, readonly))
-            };
+            #[cfg(not(target_arch = "x86_64"))]
+            let _ = at;
         }
     }
     #[inline(always)]
