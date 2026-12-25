@@ -60,6 +60,7 @@ extern br_shape br_shapes[BR_SHAPE_NODES]; /* [0] is the root */
 int br_shape_enter(void);
 void br_shape_leave(void);
 void br_shape_release(void); /* back to the initial state */
+void br_shape_forget(void);  /* the same after the end of the interpreter */
 extern uint64_t br_shape_earned; /* since the trie was last emptied */
 BR_INLINE void br_shape_earn(uint32_t points) { br_shape_earned += points; }
 
@@ -77,6 +78,7 @@ BR_INLINE void br_shape_earn(uint32_t points) {}
 BR_INLINE int br_shape_enter(void) { return -1; }
 BR_INLINE void br_shape_leave(void) {}
 BR_INLINE void br_shape_release(void) {}
+BR_INLINE void br_shape_forget(void) {}
 BR_INLINE br_shape *br_shape_step(br_shape *nd, PyObject *k, const br_key_entry *src, int *credit)
 {
     return NULL;

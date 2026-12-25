@@ -106,17 +106,19 @@ A few details behind the averages:
 - **Older Python versions:** on CPython 3.10 the averages are **1.33 (1.32–1.35)** to **1.51 (1.46–1.55)** for `loads` and **1.02 (0.99–1.04)** to **1.39 (1.36–1.43)** for `dumps`; the lowest, on Linux x86-64, is no measurable difference.
 - **Error bars:** every figure comes from three jobs for each machine, with 12 processes each. The bar reaches over the 95% intervals of all three.
 
-Download sizes are slightly larger than `orjson`'s on every platform except Intel Macs, where `braced` is smaller (140 KB against 223 KB). Installed size is smaller everywhere except Linux Arm (490 KB against 338 KB), where much of the difference is empty alignment padding for systems with 64 KB memory pages; that padding uses disk space, not memory.
+`braced`'s wheels are larger than `orjson`'s, both to download and installed, on every platform except Intel Macs, where `orjson`'s wheel contains the code for both kinds of Mac. On Linux Arm, much of the installed size is empty padding for systems with 64 KB memory pages; it uses disk space, not memory. The table is for CPython 3.15.
 
 <!-- sizes:start -->
 | Wheel | Download | orjson | Installed | orjson |
 | --- | --: | --: | --: | --: |
-| macOS, Apple Silicon | 132 KB | 124 KB | 289 KB | 351 KB |
-| Linux, Arm | 137 KB | 129 KB | 490 KB | 338 KB |
-| Linux, x86-64 | 141 KB | 130 KB | 274 KB | 337 KB |
-| macOS, Intel | 140 KB | 223 KB | 271 KB | 646 KB |
-| Alpine Linux, Arm | 153 KB | 135 KB | 357 KB | 363 KB |
-| Alpine Linux, x86-64 | 158 KB | 127 KB | 316 KB | 335 KB |
+| macOS, Apple Silicon | 193 KB | 124 KB | 456 KB | 351 KB |
+| Linux, Arm | 197 KB | 129 KB | 563 KB | 338 KB |
+| Linux, x86-64 | 205 KB | 130 KB | 423 KB | 337 KB |
+| macOS, Intel | 205 KB | 223 KB | 412 KB | 646 KB |
+| Windows, x86-64 | 199 KB | 121 KB | 396 KB | 323 KB |
+| Windows, Arm | 191 KB | 126 KB | 367 KB | 329 KB |
+| Alpine Linux, Arm | 214 KB | 135 KB | 561 KB | 363 KB |
+| Alpine Linux, x86-64 | 223 KB | 127 KB | 459 KB | 335 KB |
 <!-- sizes:end -->
 
 See [docs/benchmarks.md](docs/benchmarks.md) for the benchmark method, fixtures, and full per-document numbers.

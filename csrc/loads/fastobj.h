@@ -112,11 +112,16 @@ int br_built_with_tested_release(void);
  * on a debug build of Python, which wheels do not tell from others since 3.8. */
 int br_layouts_allowed(void);
 void br_fastobj_release(void); /* everything off, back to the initial state */
+void br_fastobj_forget(void);  /* the same after the end of the interpreter */
 
 /* ---- lists ---------------------------------------------------------------- */
 
 /* Make l, an empty list from PyList_New(0), hold v[0..n), n >= 1. Takes over the
- * references on success (0); on failure returns -1 with MemoryError set. */
+ * references on success (0); on failure returns -1 with MemoryError set.
+ *
+ * Before 3.12 code that the garbage collector calls can find l, or the dict of br_dict_fill, with
+ * gc.get_objects() and put something into it first. That is then dropped without being released,
+ * so that whoever is still using the old contents can go on. */
 #if BR_FAST_LIST
 int br_list_fill(PyObject *l, PyObject *const *v, Py_ssize_t n);
 #else
@@ -135,12 +140,14 @@ typedef struct {
 } br_template;
 
 #if BR_FAST_DICT
-/* Make a template from d, a dict that CPython just filled with n distinct str keys. Leaves
- * t->keys NULL when that is not possible, which is not an error (no exception is set). */
-void br_template_make(br_template *t, PyObject *d, Py_ssize_t n);
+/* Make a template from d, a dict that CPython just filled with the n distinct str keys k[i]. Leaves
+ * t->keys NULL when that is not possible, which is not an error (no exception is set). That includes
+ * a dict that has other keys, too, or another order or table: before 3.12 code that the garbage collector
+ * calls can find and change it before it is filled. */
+void br_template_make(br_template *t, PyObject *d, PyObject *const *k, Py_ssize_t n);
 void br_template_clear(br_template *t);
-/* Make d, a dict from PyDict_New() that nothing else refers to yet, hold the keys of t with
- * the values v[0..t->n). Same contract as br_list_fill. Does not start GC tracking. */
+/* Make d, an empty dict from PyDict_New(), hold the keys of t with the values v[0..t->n). Same
+ * contract as br_list_fill. Does not start GC tracking. */
 int br_dict_fill(PyObject *d, const br_template *t, PyObject *const *v);
 #else
 BR_INLINE int br_dict_fill(PyObject *d, const br_template *t, PyObject *const *v) { return -1; }

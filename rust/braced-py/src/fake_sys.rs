@@ -1024,7 +1024,46 @@ pub unsafe fn Py_LeaveRecursiveCall() {
     set_recursion_depth(recursion_depth() - 1);
 }
 
+thread_local! {
+    /// How many more objects `PyBytes_FromStringAndSize` can make without contents, if limited, and whether it can
+    /// make others after the next failure.
+    pub static BYTES_LEFT: Cell<Option<(usize, bool)>> = const { Cell::new(None) };
+    /// Called when an allocation fails and the garbage collector is on, as if making the exception had started it.
+    pub static ON_NO_MEMORY: RefCell<Option<Rc<dyn Fn()>>> = const { RefCell::new(None) };
+    /// `gc.isenabled()`
+    pub static COLLECTOR: Cell<bool> = const { Cell::new(true) };
+}
+#[cfg(not(py312))]
+pub unsafe fn PyGC_Disable() -> c_int {
+    assert!(ERROR.get().is_null(), "an exception is set, which `attempt` would clear");
+    COLLECTOR.replace(false) as c_int
+}
+#[cfg(not(py312))]
+pub unsafe fn PyGC_Enable() -> c_int {
+    COLLECTOR.replace(true) as c_int
+}
+/// As in CPython 3.10 and 3.11; since 3.12 making an exception runs no Python code.
+fn no_memory() {
+    if cfg!(not(py312)) && COLLECTOR.get() {
+        if let Some(f) = ON_NO_MEMORY.with_borrow(Option::clone) {
+            f()
+        }
+    }
+    raise("MemoryError");
+}
+
 pub unsafe fn PyBytes_FromStringAndSize(p: *const c_char, n: isize) -> Ptr {
+    if p.is_null() {
+        match BYTES_LEFT.get() {
+            Some((0, once)) => {
+                BYTES_LEFT.set(if once { None } else { Some((0, false)) });
+                no_memory();
+                return null_mut();
+            }
+            Some((n, once)) => BYTES_LEFT.set(Some((n - 1, once))),
+            None => {}
+        }
+    }
     unsafe {
         let o = new(offset_of!(BytesObject, data) + n as usize + 1, &raw mut PyBytes_Type);
         (&raw mut (*o.cast::<Var>()).size).write(n);
@@ -1038,6 +1077,11 @@ pub unsafe fn _PyBytes_Resize(o: *mut Ptr, n: isize) -> c_int {
     unsafe {
         assert_eq!((**o).refcnt, 1);
         let new = PyBytes_FromStringAndSize(null(), n);
+        if new.is_null() {
+            Py_DecRef(*o);
+            *o = new;
+            return -1;
+        }
         let keep = n.min((*(*o).cast::<Var>()).size) as usize;
         PyBytes_AsString(new).cast::<core::mem::MaybeUninit<u8>>().copy_from(PyBytes_AsString(*o).cast(), keep);
         Py_DecRef(*o);
@@ -1059,7 +1103,13 @@ pub unsafe fn PyUnicode_InternFromString(p: *const c_char) -> Ptr {
 }
 #[cfg(not(py312))]
 pub unsafe fn PyUnicode_GetLength(o: Ptr) -> isize {
-    unsafe { (*o.cast::<Ascii>()).length }
+    unsafe {
+        if (*o.cast::<Ascii>()).state & STATE_READY == 0 {
+            no_memory(); // for the characters of a string made by the old API
+            return -1;
+        }
+        (*o.cast::<Ascii>()).length
+    }
 }
 pub unsafe fn PyLong_FromLongLong(v: i64) -> Ptr {
     unsafe { int(v as i128) }
@@ -1108,6 +1158,10 @@ pub enum Interpreter {}
 pub unsafe fn PyInterpreterState_Get() -> *mut Interpreter {
     if SUBINTERPRETER.get() { core::ptr::dangling_mut::<u8>().cast() } else { null_mut() }
 }
+static FINALIZING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub unsafe fn Py_IsFinalizing() -> c_int {
+    FINALIZING.load(std::sync::atomic::Ordering::Acquire) as c_int
+}
 pub unsafe fn PyInterpreterState_Main() -> *mut Interpreter {
     null_mut()
 }
@@ -1129,8 +1183,34 @@ pub unsafe fn PyDict_SetItemString(_: Ptr, _: *const c_char, v: Ptr) -> c_int {
     assert!(old.is_null(), "registered twice");
     0
 }
+static AT_EXIT: std::sync::Mutex<Option<extern "C" fn()>> = std::sync::Mutex::new(None);
+pub unsafe fn Py_AtExit(f: Option<extern "C" fn()>) -> c_int {
+    assert!(AT_EXIT.lock().unwrap().is_none(), "registered twice");
+    *AT_EXIT.lock().unwrap() = f;
+    0
+}
+/// The part in which finalizers can still call `dumps`.
+pub unsafe fn clear_interpreter_dict() {
+    FINALIZING.store(true, std::sync::atomic::Ordering::Release);
+    unsafe { free_exit_capsule() }
+    FINALIZING.store(false, std::sync::atomic::Ordering::Release);
+}
 pub unsafe fn end_interpreter() {
-    unsafe { Py_DecRef(INTERPRETER_DICT.swap(null_mut(), std::sync::atomic::Ordering::AcqRel)) }
+    unsafe { clear_interpreter_dict() }
+    let f = AT_EXIT.lock().unwrap().take();
+    f.unwrap()();
+}
+/// What Python code can do that has found the dict, also `at_the_end` of the interpreter.
+pub unsafe fn take_out_exit_capsule(at_the_end: bool) {
+    FINALIZING.store(at_the_end, std::sync::atomic::Ordering::Release);
+    unsafe { free_exit_capsule() }
+    FINALIZING.store(false, std::sync::atomic::Ordering::Release);
+}
+unsafe fn free_exit_capsule() {
+    let capsule = INTERPRETER_DICT.swap(null_mut(), std::sync::atomic::Ordering::AcqRel);
+    if !capsule.is_null() {
+        unsafe { Py_DecRef(capsule) }
+    }
 }
 unsafe fn own(o: Ptr) -> Ptr {
     unsafe { Py_IncRef(o) };

@@ -3,6 +3,7 @@ use crate::float::float;
 use crate::host::Number;
 use crate::int::{int, two};
 use crate::out::put;
+use braced_simd::U8x16;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Date {
@@ -30,17 +31,15 @@ impl Date {
 }
 
 impl Time {
-    /// `THH:MM:SS`
+    /// `THH:MM:SS.mmmmmm`, for less than 10^6 microseconds
     #[inline(always)]
-    pub fn text(self) -> [u8; 9] {
-        let ([a, b], [c, d], [e, f]) = (two(self.hour as u32), two(self.minute as u32), two(self.second as u32));
-        [b'T', a, b, b':', c, d, b':', e, f]
-    }
-    /// `.mmmmmm`
-    #[inline(always)]
-    pub fn fraction(self) -> [u8; 7] {
-        let ([a, b], [c, d], [e, f]) = (two(self.micros / 10_000), two(self.micros / 100 % 100), two(self.micros % 100));
-        [b'.', a, b, c, d, e, f]
+    pub fn text(self) -> [u8; 16] {
+        const FROM: [u8; 16] = [!0, 2, 3, !0, 4, 5, !0, 6, 7, !0, 10, 11, 12, 13, 14, 15];
+        let seconds = self.hour as u32 * 10_000 + self.minute as u32 * 100 + self.second as u32;
+        let digits = U8x16::digits8x2(seconds as u64, self.micros as u64).lookup(U8x16::load(&FROM));
+        let mut text = [0; 16];
+        digits.or(U8x16::load(b"T00:00:00.000000")).store(&mut text);
+        text
     }
 }
 
@@ -101,19 +100,27 @@ pub const NAT: i64 = i64::MIN;
 
 const DAY: i64 = 86_400;
 
+/// From 0000-01-01T00:00:00 to 1970, in seconds.
+const YEAR_0: i64 = 62_167_219_200;
+
+/// Whole seconds and microseconds of `v`, of which `PARTS` are a second.
+#[inline(always)]
+fn split<const PARTS: u64>(v: u64) -> (u64, u32) {
+    (v / PARTS, (v % PARTS * (1_000_000 / PARTS)) as u32)
+}
+
 impl Ticks {
     /// `None` for units that are not supported, and for multiples below 1.
     pub fn new(unit: Unit, multiple: i32) -> Option<Self> {
-        const FIRST: i64 = -62_167_219_200; // 0000-01-01T00:00:00
         const LAST: i64 = 253_402_300_799; // 9999-12-31T23:59:59
         let (min, max) = match unit {
             Unit::Year => (-1970, 9999 - 1970),
             Unit::Month => (-1970 * 12, (9999 - 1970) * 12 + 11),
             _ => match unit.seconds() {
-                Some(s) => (FIRST / s, LAST / s),
+                Some(s) => (-YEAR_0 / s, LAST / s),
                 None => {
                     let parts = unit.parts()?;
-                    (FIRST.saturating_mul(parts), LAST.saturating_mul(parts).saturating_add(parts - 1))
+                    ((-YEAR_0).saturating_mul(parts), LAST.saturating_mul(parts).saturating_add(parts - 1))
                 }
             },
         };
@@ -140,20 +147,21 @@ impl Ticks {
                 let v = (v + 1970 * 12) as u32;
                 return Some((Date { year: (v / 12) as u16, month: (v % 12) as u8 + 1, day: 1 }, MIDNIGHT));
             }
-            // one arm each, so that the divisions are by constants
-            Unit::Milli => (v.div_euclid(1000), v.rem_euclid(1000) * 1000),
-            Unit::Micro => (v.div_euclid(1_000_000), v.rem_euclid(1_000_000)),
-            Unit::Nano => (v.div_euclid(1_000_000_000), v.rem_euclid(1_000_000_000) / 1000),
-            unit => (v * unit.seconds()?, 0),
+            // one arm each, so that the divisions are by constants, and of unsigned numbers, which is quicker
+            Unit::Milli => split::<1000>((v + 1000 * YEAR_0) as u64),
+            Unit::Micro => split::<1_000_000>((v + 1_000_000 * YEAR_0) as u64),
+            // 8 * 125 is 1000; the shift makes room for the years before 1677
+            Unit::Nano => split::<1_000_000>(((v >> 3) + 125 * 1_000_000 * YEAR_0) as u64 / 125),
+            unit => ((v * unit.seconds()? + YEAR_0) as u64, 0),
         };
-        let second = seconds.rem_euclid(DAY) as u32;
+        let (days, second) = (seconds / DAY as u64, (seconds % DAY as u64) as u32);
         let time = Time {
             hour: (second / 3600) as u8,
             minute: (second / 60 % 60) as u8,
             second: (second % 60) as u8,
-            micros: micros as u32,
+            micros,
         };
-        Some((civil(seconds.div_euclid(DAY)), time))
+        Some((civil(days as u32), time))
     }
 }
 
@@ -182,13 +190,13 @@ impl Unit {
     }
 }
 
-/// The date `days` after 1970-01-01, in the Gregorian calendar, for years from 0 to 9999. (Howard
+/// The date `days` after 0000-01-01, in the Gregorian calendar, for years from 0 to 9999. (Howard
 /// Hinnant, "chrono-Compatible Low-Level Date Algorithms")
 #[inline]
-fn civil(days: i64) -> Date {
+fn civil(days: u32) -> Date {
     const ERA: u32 = 146_097; // days in 400 years
     // since March 1 of 400 years before year 0, so that nothing is negative
-    let z = (days + 719_468 + ERA as i64) as u32;
+    let z = days + ERA - 60;
     let day = z % ERA;
     let year = (day - day / 1460 + day / 36_524 - day / 146_096) / 365;
     let day = day - (365 * year + year / 4 - year / 100);
@@ -397,6 +405,47 @@ mod tests {
                 for v in [NAT, i64::MAX, -i64::MAX, t.min, t.max, t.min.saturating_sub(1), t.max.saturating_add(1)] {
                     assert_eq!(t.moment(v).is_some(), v != NAT && (t.min..=t.max).contains(&v), "{v} {unit:?} {multiple}");
                 }
+            }
+        }
+        // the parts of a second, against the definition
+        let day = Ticks::new(Unit::Day, 1).unwrap();
+        for (unit, parts, multiple) in [
+            (Unit::Second, 1, 1), (Unit::Milli, 1000, 1), (Unit::Micro, 1_000_000, 1), (Unit::Nano, 1_000_000_000, 1),
+            (Unit::Milli, 1000, 7), (Unit::Micro, 1_000_000, 25), (Unit::Nano, 1_000_000_000, 2), (Unit::Nano, 1_000_000_000, 100),
+        ] {
+            let t = Ticks::new(unit, multiple).unwrap();
+            let check = |v: i64| {
+                if !t.contains(v) {
+                    return;
+                }
+                let ticks = v * multiple as i64;
+                let (seconds, rest) = (ticks.div_euclid(parts), ticks.rem_euclid(parts));
+                let second = seconds.rem_euclid(DAY) as u32;
+                let time = Time {
+                    hour: (second / 3600) as u8,
+                    minute: (second / 60 % 60) as u8,
+                    second: (second % 60) as u8,
+                    micros: (rest as i128 * 1_000_000 / parts as i128) as u32,
+                };
+                assert_eq!(t.moment(v), Some((day.moment(seconds.div_euclid(DAY)).unwrap().0, time)), "{v} {unit:?} {multiple}");
+                let text = format!("T{:02}:{:02}:{:02}.{:06}", time.hour, time.minute, time.second, time.micros);
+                assert_eq!(time.text(), text.as_bytes(), "{v} {unit:?}");
+            };
+            // around every whole second, minute, hour and day nearby, and at both ends
+            for length in [1, 60, 3600, DAY, 365 * DAY, 146_097 * DAY] {
+                for k in if cfg!(miri) { -1..1 } else { -30..30 } {
+                    (-9..9).for_each(|d| check((k * length).saturating_mul(parts).saturating_add(d)));
+                }
+            }
+            (0..if cfg!(miri) { 9 } else { 2000 }).for_each(|d| {
+                check(t.min + d);
+                check(t.max - d);
+            });
+            let mut v = 1i64;
+            for _ in 0..if cfg!(miri) { 30 } else { 1_000_000 } {
+                v = v.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(0x1405_7b7e_f767_814f);
+                let part = (v >> 1).unsigned_abs() as i128 * (t.max as i128 - t.min as i128) >> 62;
+                check((t.min as i128 + part) as i64);
             }
         }
         // each day follows the one before it

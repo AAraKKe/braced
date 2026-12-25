@@ -52,54 +52,70 @@ PyTypeObject br_Fragment_Type = {
 
 /* ---- end of the interpreter --------------------------------------------- */
 
-static void exit_capsule_destroyed(PyObject *capsule)
+static PyTypeObject pristine_fragment_type; /* as it was before PyType_Ready */
+static int registered = 0;                  /* forget() will be called */
+static int capsule_made = 0;                /* release() will be called */
+static int released = 0;                    /* between release() and forget() */
+
+/* Called by CPython when the interpreter is gone, and nothing can prevent that. If there still is an object that is
+ * referred to here, it is a leak, but nothing of it is used in the next interpreter. */
+static void forget(void)
 {
-    void (*fn)(void) = (void (*)(void))PyCapsule_GetPointer(capsule, PyCapsule_GetName(capsule));
-    if (fn != NULL) {
-        fn();
+    br_loads_forget();
+    br_JSONEncodeError = br_JSONDecodeError = NULL;
+    br_Fragment_Type = pristine_fragment_type;
+    registered = capsule_made = released = 0;
+}
+
+/* The destructor of the capsule in the dict of the interpreter. Clearing that dict is one of the last steps of
+ * finalization, so this is the time to release objects. But gc.get_objects() can find the dict, always since 3.13,
+ * before if an object in it is known to the collector, so Python code can take the capsule out at any time. Before
+ * the end everything then stays as it is until forget(). */
+static void release(PyObject *capsule)
+{
+    if (!Py_IsFinalizing()) {
+        return;
+    }
+    /* A finalizer can have done it, too, even in the middle of a call of loads; br_loads_release allows for that. */
+    br_loads_release();
+    if (!released) {
+        PyObject *encode = br_JSONEncodeError, *decode = br_JSONDecodeError;
+        /* Their base classes, which live longer, for calls from late finalizers (borrowed). */
+        br_JSONEncodeError = PyExc_TypeError;
+        br_JSONDecodeError = PyExc_ValueError;
+        released = 1;
+        Py_XDECREF(encode);
+        Py_XDECREF(decode);
     }
 }
 
-int br_at_interpreter_exit(const char *name, void (*fn)(void))
+/* Each of the two once for every interpreter. */
+static int register_end(void)
 {
-    /* Clearing this dict is one of the last steps of finalization. */
+    if (!registered) {
+        if (Py_AtExit(forget) < 0) {
+            PyErr_SetString(PyExc_ImportError, "braced cannot be imported: no room for another function of Py_AtExit");
+            return -1;
+        }
+        registered = 1;
+        pristine_fragment_type = br_Fragment_Type;
+    }
+    if (capsule_made) {
+        return 0;
+    }
     PyObject *dict = PyInterpreterState_GetDict(PyInterpreterState_Main());
     if (dict == NULL) {
         PyErr_NoMemory();
         return -1;
     }
-    PyObject *key = PyUnicode_FromString(name);
-    if (key == NULL) {
-        return -1;
-    }
-    int r = PyDict_Contains(dict, key); /* a repeated import must not replace the capsule */
-    if (r == 0) {
-        PyObject *capsule = PyCapsule_New((void *)fn, name, NULL);
-        r = -1;
-        if (capsule != NULL) {
-            r = PyDict_SetItem(dict, key, capsule);
-            if (r == 0) {
-                r = PyCapsule_SetDestructor(capsule, exit_capsule_destroyed);
-            }
-            Py_DECREF(capsule);
-        }
-    }
-    Py_DECREF(key);
-    return r < 0 ? -1 : 0;
-}
-
-static PyTypeObject pristine_fragment_type; /* as it was before PyType_Ready */
-static enum { NEVER_USED, IN_USE, RELEASED } state = NEVER_USED;
-
-static void release_module(void)
-{
-    PyObject *encode = br_JSONEncodeError, *decode = br_JSONDecodeError;
-    /* Their base classes, which live longer, for calls from late finalizers (borrowed). */
-    br_JSONEncodeError = PyExc_TypeError;
-    br_JSONDecodeError = PyExc_ValueError;
-    state = RELEASED;
-    Py_XDECREF(encode);
-    Py_XDECREF(decode);
+    /* With an address, because a process can have loaded several copies of this library. */
+    PyObject *key = PyUnicode_FromFormat("braced._braced %p", (void *)&registered);
+    PyObject *capsule = key == NULL ? NULL : PyCapsule_New(&registered, NULL, release);
+    const int r = capsule == NULL ? -1 : PyDict_SetItem(dict, key, capsule);
+    Py_XDECREF(key);
+    Py_XDECREF(capsule);
+    capsule_made |= r == 0;
+    return r;
 }
 
 /* ---- module ------------------------------------------------------------ */
@@ -140,6 +156,23 @@ static int cpu_is_supported(void)
 }
 #endif
 
+/* Creates the class at *at, unless it is there. Other code can run in the meantime and import this module,
+ * too; then its class stays. */
+static int make_exception(PyObject **at, const char *name, PyObject *base)
+{
+    if (*at == NULL) {
+        PyObject *made = PyErr_NewException(name, base, NULL);
+        if (*at == NULL) {
+            *at = made;
+        }
+        else {
+            Py_XDECREF(made);
+        }
+        return made == NULL ? -1 : 0;
+    }
+    return 0;
+}
+
 /* The only way to get a module object, called in the interpreter that does the import. Does
  * everything, so that there never is a module that is not completely set up.
  *
@@ -170,26 +203,18 @@ static PyObject *create_module(PyObject *spec, PyModuleDef *def)
     if (PyModule_AddStringConstant(m, "__version__", BRACED_VERSION) < 0) {
         goto fail;
     }
-    if (state == NEVER_USED) {
-        pristine_fragment_type = br_Fragment_Type;
+    if (released) {
+        PyErr_SetString(PyExc_ImportError, "braced cannot be imported at the end of the interpreter");
+        goto fail;
     }
-    else if (state == RELEASED) {
-        /* What PyType_Ready stored in it belonged to an interpreter that is gone. */
-        br_Fragment_Type = pristine_fragment_type;
-        br_JSONEncodeError = br_JSONDecodeError = NULL;
-    }
-    state = IN_USE;
-    if (br_at_interpreter_exit("braced.module", release_module) < 0) {
+    if (register_end() < 0) {
         goto fail;
     }
 
     /* JSONEncodeError(TypeError), JSONDecodeError(json.JSONDecodeError): same bases as orjson.
      * A second import gets the classes of the first: _dumps_rs and the code that imported the
      * module before still refer to them. */
-    if (br_JSONEncodeError == NULL) {
-        br_JSONEncodeError = PyErr_NewException("braced.JSONEncodeError", PyExc_TypeError, NULL);
-    }
-    if (br_JSONEncodeError == NULL ||
+    if (make_exception(&br_JSONEncodeError, "braced.JSONEncodeError", PyExc_TypeError) < 0 ||
         PyModule_AddObjectRef(m, "JSONEncodeError", br_JSONEncodeError) < 0) {
         goto fail;
     }
@@ -202,11 +227,9 @@ static PyObject *create_module(PyObject *spec, PyModuleDef *def)
     if (base == NULL) {
         goto fail;
     }
-    if (br_JSONDecodeError == NULL) {
-        br_JSONDecodeError = PyErr_NewException("braced.JSONDecodeError", base, NULL);
-    }
+    const int made = make_exception(&br_JSONDecodeError, "braced.JSONDecodeError", base);
     Py_DECREF(base);
-    if (br_JSONDecodeError == NULL ||
+    if (made < 0 ||
         PyModule_AddObjectRef(m, "JSONDecodeError", br_JSONDecodeError) < 0) {
         goto fail;
     }

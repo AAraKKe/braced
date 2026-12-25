@@ -12,22 +12,32 @@ static struct {
 int br_number_init(void)
 {
     for (int i = 0; i < BR_SMALL_INTS; i++) {
-        if (br_small_ints[i] == NULL && (br_small_ints[i] = PyLong_FromLong(i)) == NULL) {
-            return -1;
+        if (br_small_ints[i] == NULL) {
+            PyObject *o = PyLong_FromLong(i);
+            if (o == NULL) { /* another import can have set it in the meantime, see parser.c */
+                return -1;
+            }
+            br_small_ints[i] = o;
         }
     }
     return 0;
 }
 
+void br_number_forget(void)
+{
+    memset(br_small_ints, 0, sizeof(br_small_ints));
+    memset(int_cache, 0, sizeof(int_cache));
+}
+
 void br_number_release(void)
 {
     for (int i = 0; i < BR_SMALL_INTS; i++) {
-        Py_CLEAR(br_small_ints[i]);
+        Py_XDECREF(br_small_ints[i]);
     }
     for (int i = 0; i < BR_INT_SLOTS; i++) {
         Py_XDECREF(int_cache[i].obj);
     }
-    memset(int_cache, 0, sizeof(int_cache));
+    br_number_forget();
 }
 
 BR_NOINLINE PyObject *br_int_get(br_ctx *c, int64_t v)
@@ -40,7 +50,9 @@ BR_NOINLINE PyObject *br_int_get(br_ctx *c, int64_t v)
             return Py_NewRef(old);
         }
         PyObject *o = PyLong_FromLongLong(v);
-        int_cache[slot].obj = Py_XNewRef(o);
+        if (BR_LIKELY(o != NULL)) { /* else the slot can have changed, see parser.c */
+            int_cache[slot].obj = Py_NewRef(o);
+        }
         return o;
     }
     c->int_credit--;
