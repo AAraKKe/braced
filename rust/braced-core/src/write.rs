@@ -691,6 +691,9 @@ impl<'b, H: Host> State<'b, '_, H> {
                     return self.sink.close(free, c, b']');
                 };
                 i += 1;
+                if let Some(&Some(later)) = items.get(i + AHEAD) {
+                    H::soon(later);
+                }
                 let (host, sink) = (&self.host, &mut self.sink);
                 let nested = match host.value(item) {
                     Value::List(r) => Nested::List(host.hold(r)),
@@ -1600,6 +1603,9 @@ fn entries<'q, H: Host, const WHICH: u8>(host: &'q H, dict: &'q H::Held<host::Di
     (host.dict_entries(dict), if WHICH == ANY_DICT { None } else { host.dict_shared(dict) })
 }
 
+/// How far ahead objects are fetched.
+const AHEAD: usize = 12;
+
 /// The next entry of `dict`; `entries` is what [`entries`] returns for it now.
 #[inline(always)]
 #[allow(clippy::type_complexity)]
@@ -1618,6 +1624,9 @@ fn next_entry<'q, H: Host>(
     loop {
         let [key, value] = H::entry(entries.get(pos.0 as usize)?);
         pos.0 += 1;
+        if let Some(e) = entries.get(pos.0 as usize + AHEAD) {
+            H::entry(e).into_iter().flatten().for_each(H::soon);
+        }
         if let (Some(key), Some(value)) = (key, value) {
             return Some((key, value));
         }

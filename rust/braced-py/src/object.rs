@@ -169,6 +169,24 @@ unsafe fn decref_shared(o: Ptr) -> bool {
 pub enum Int {}
 
 impl<'q, K> Ref<'q, K> {
+    /// Asks the processor to fetch the object. Reads nothing.
+    #[inline(always)]
+    pub fn soon(self) {
+        let at = self.0.as_ptr().cast_const().cast::<i8>();
+        for offset in [8, 40] {
+            let at = at.wrapping_add(offset);
+            #[cfg(target_arch = "x86_64")]
+            // SAFETY: a prefetch is a hint that never faults; it reads nothing the program can see.
+            unsafe {
+                core::arch::x86_64::_mm_prefetch::<{ core::arch::x86_64::_MM_HINT_T0 }>(at)
+            };
+            #[cfg(target_arch = "aarch64")]
+            // SAFETY: the same.
+            unsafe {
+                core::arch::asm!("prfm pldl1keep, [{}]", in(reg) at, options(nostack, preserves_flags, readonly))
+            };
+        }
+    }
     #[inline(always)]
     fn cast<T>(self) -> *const T {
         self.0.as_ptr().cast_const().cast()

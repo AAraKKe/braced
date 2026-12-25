@@ -343,6 +343,8 @@ pub trait Host {
     fn dict_entries<'q>(&'q self, dict: &'q Self::Held<Dict>) -> Option<Entries<'q, Self>>;
     /// The key and the value of an entry.
     fn entry<'q>(entry: &Self::Entry<'q>) -> [Option<Self::Ref<'q, Any>>; 2];
+    /// Asks the processor to fetch an object that is needed soon. Reads nothing.
+    fn soon(r: Self::Ref<'_, Any>);
     /// The same for a dict that shares its keys with others, for which [`Host::dict_entries`] is `None`.
     fn dict_shared<'q>(&'q self, dict: &'q Self::Held<Dict>) -> Option<Shared<'q, Self>>;
 
