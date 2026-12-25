@@ -407,6 +407,63 @@ def test_release_yml_compares_with_pypi(tmp_path, change, accepted):
     assert accepted or "::error::PyPI does not have the files" in p.stdout
 
 
+def stand_in(folder, **programs):
+    """Shell scripts that take the place of programs. Returns the environment in which they do."""
+    for name, script in programs.items():
+        (folder / name).write_text(f"#!/bin/sh\n{script}\n", encoding="utf-8")
+        (folder / name).chmod(0o755)
+    return {"PATH": f"{folder}:{os.environ['PATH']}"}
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the step runs on Linux")
+@pytest.mark.parametrize("status, theirs, accepted", [
+    ("404", "", True),                                                          # the project is new
+    ("200", {}, True),                                                          # the version is new
+    ("200", {"braced-0.1.0.tar.gz": "1"}, True),                                # an earlier attempt stopped halfway
+    ("200", {"braced-0.1.0.tar.gz": "1", "braced-0.1.0-cp310-cp310-win_amd64.whl": "2"}, True),
+    ("200", {"braced-0.0.9.tar.gz": "3", "braced-0.1.0.1.tar.gz": "3", "braced-0.1.01-cp310-cp310-win_amd64.whl": "3"}, True),     # others
+    ("200", {"braced-0.1.0.tar.gz": "3"}, False),                               # another build
+    ("200", {"braced-0.1.0.tar.gz": "2"}, False),
+    ("200", {"braced-0.1.0.tar.gz": "1", "braced-0.1.0-cp39-cp39-win_amd64.whl": "3"}, False),
+    ("200", "<html>", False),
+    ("200", "{}", False),
+    ("200", "", False),
+    ("200", "[]", False),
+    ("200", '{"files": null}', False),
+    ("200", '{"files": {}}', False),
+    ("200", '{"files": []} {"files": []}', False),
+    ("301", {}, False),
+    ("403", {}, False),
+    ("503", {}, False),
+    ("", {}, False),                                                            # no answer
+])
+def test_release_yml_does_not_mix_two_builds_on_pypi(tmp_path, status, theirs, accepted, grep=None):
+    for program in ("bash", "jq"):
+        if not shutil.which(program):
+            needs.missing(program)
+    sums = tmp_path / "release" / "files" / "SHA256SUMS"
+    sums.parent.mkdir(parents=True)
+    sums.write_text(f"{'2' * 64}  braced-0.1.0-cp310-cp310-win_amd64.whl\n{'1' * 64}  braced-0.1.0.tar.gz\n", encoding="utf-8")
+    if not isinstance(theirs, str):
+        theirs = json.dumps({"files": [{"filename": n, "hashes": {"sha256": d * 64}} for n, d in theirs.items()]})
+    (tmp_path / "theirs").write_text(theirs, encoding="utf-8")
+    curl = f"cp theirs answer; printf %s '{status}'" if status else "printf 000; exit 28"
+    env = {**stand_in(tmp_path, curl=curl, **({"grep": grep} if grep else {})), "GITHUB_REF_NAME": "v0.1.0"}
+    p = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", step_of("release.yml", "PyPI has no other files of this version")],
+                       cwd=tmp_path, env=env, capture_output=True, text=True)
+    assert (p.returncode == 0) == accepted, p.stdout + p.stderr
+    assert sums.exists() != accepted                                            # PyPI does not take it
+
+
+def test_release_yml_uploads_nothing_if_the_comparison_fails(tmp_path):
+    test_release_yml_does_not_mix_two_builds_on_pypi(tmp_path, "200", {}, False, grep="exit 2")
+
+
+def test_release_yml_looks_at_pypi_right_before_the_upload():
+    names = re.findall(r"^      - (?:name|uses): (.*?)(?:@.*)?$", workflow("release.yml").split("\n  pypi:\n", 1)[1].split("\n  publish:\n", 1)[0], re.M)
+    assert names[-2:] == ["PyPI has no other files of this version", "pypa/gh-action-pypi-publish"]
+
+
 COMMIT, OBJECT = "c" * 40, "d" * 40
 REF = {"object": {"type": "tag", "sha": OBJECT}}
 TAG = {"tag": "v0.1.0", "object": {"type": "commit", "sha": COMMIT}, "verification": {"verified": True}}

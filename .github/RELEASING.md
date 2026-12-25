@@ -81,6 +81,8 @@ public at that point except the tag and the attestations.
   tag; it refuses that. If the job `draft` stopped halfway, delete the
   incomplete draft first. The job `pypi` leaves out what an earlier attempt has uploaded.
   Never choose "Re-run all jobs" once `pypi` has started: that builds the files again, and new ones may differ from those that are on PyPI already.
+- Because PyPI has files of this version from another build: the job `pypi` lists them and uploads nothing. If they come from an earlier attempt of
+  this run, the version cannot be completed: [yank](#a-bad-release) it and release the next one. If `release.yml` did not build them, it is a break-in, see there.
 - Because of the code or a workflow: the tag stays, without a release. Fix the problem, with an entry of the kind `fixed` which says that this version
   was not published, and release the next one.
 
