@@ -357,7 +357,7 @@ for bad in (None, "x", 1.5, -1, 1 << 128, 1 << 500, True, type("I", (int,), {})(
     raises(JSONEncodeError, dumps, bad_key, option=OPT_NON_STR_KEYS)
 u = uuid.uuid4(); object.__delattr__(u, "int")
 raises(JSONEncodeError, dumps, u)
-for v in (0, 1, (1 << 30) - 1, 1 << 30, 1 << 120, (1 << 128) - 1):
+for v in (0, 1, 1 << 15, (1 << 30) - 1, 1 << 30, (1 << 120) - 1, 1 << 120, (1 << 128) - 1):
     assert dumps(uuid.UUID(int=v)) == b'"%s"' % str(uuid.UUID(int=v)).encode()
 # a hook that mutates the list while the UUID is being read
 class Hook:
@@ -470,7 +470,7 @@ class I(int):
     def __int__(self): raise ValueError
     def __index__(self): raise ValueError
     def __str__(self): raise ValueError
-for v in (0, 1, -1, 1 << 29, 1 << 30, -(1 << 60), (1 << 63) - 1, -(1 << 63), 1 << 63, (1 << 64) - 1):
+for v in (0, 1, -1, (1 << 15) - 1, 1 << 15, -(1 << 15), 1 << 29, 1 << 30, (1 << 45) - 1, 1 << 45, (1 << 60) - 1, -(1 << 60), (1 << 63) - 1, -(1 << 63), 1 << 63, (1 << 64) - 1):
     assert dumps([I(v)]) == b"[%d]" % v
     assert dumps({I(v): 0}, option=OPT_NON_STR_KEYS) == b'{"%d":0}' % v
 for v in (1 << 64, -(1 << 63) - 1, 1 << 90, 1 << 200):

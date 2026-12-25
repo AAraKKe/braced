@@ -41,10 +41,11 @@ def module(name):
 def numpy():
     """NumPy. Where it has no wheels, see the group `test` in pyproject.toml, its absence is no mistake."""
     machine = platform.machine()
-    wheels = machine in ("x86_64", "aarch64", "arm64", "AMD64") or machine == "ARM64" and sys.version_info >= (3, 11)
+    wheels = sys.maxsize > 2**32 and machine in ("x86_64", "aarch64", "arm64", "AMD64") or machine == "ARM64" and sys.version_info >= (3, 11)
     if not wheels and importlib.util.find_spec("numpy") is None:
         version = "{}.{}".format(*sys.version_info)
-        pytest.skip(f"NumPy has no wheels for Python {version} on {sys.platform} {machine}", allow_module_level=True)
+        bits = 64 if sys.maxsize > 2**32 else 32
+        pytest.skip(f"NumPy has no wheels for {bits}-bit Python {version} on {sys.platform} {machine}", allow_module_level=True)
     return module("numpy")
 
 

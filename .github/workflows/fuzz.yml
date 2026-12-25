@@ -56,3 +56,35 @@ jobs:
         run: |
           make asan data PY=python
           python verify/run_all.py --asan --seconds $((MINUTES * 60)) --seed "$GITHUB_RUN_NUMBER" --workers 4
+
+  linux-32bit:
+    name: ${{ matrix.build }} ${{ matrix.platform }} cp${{ matrix.python }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [linux/386, linux/arm/v7]
+        python: ["3.10", "3.14"]
+        build: [release, sanitizers]
+        include:
+          - {platform: linux/386, runner: ubuntu-24.04}
+          - {platform: linux/arm/v7, runner: ubuntu-24.04-arm}
+    env:
+      MINUTES: ${{ inputs.minutes || 45 }}
+      PLATFORM: ${{ matrix.platform }}
+      PYTHON: ${{ matrix.python }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: python3 tools/fetch_test_data.py
+      - run: tools/ci/start_32bit.sh "$PLATFORM" "$PYTHON"
+      - if: matrix.build == 'release'
+        run: |
+          docker exec py make build
+          docker exec py python verify/run_all.py --seconds $((MINUTES * 60)) --seed "$GITHUB_RUN_NUMBER" --workers 4
+      - if: matrix.build == 'sanitizers'
+        run: |
+          docker exec py make asan
+          docker exec py python verify/run_all.py --asan --seconds $((MINUTES * 60)) --seed "$GITHUB_RUN_NUMBER" --workers 4

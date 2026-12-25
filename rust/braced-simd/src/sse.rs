@@ -1,3 +1,6 @@
+#[cfg(target_arch = "x86")]
+use core::arch::x86::*;
+#[cfg(target_arch = "x86_64")]
 use core::arch::x86_64::*;
 
 /// Every intrinsic below takes and returns values; none takes a pointer except the load and store
@@ -59,11 +62,14 @@ impl U8x16 {
     }
     #[inline(always)]
     pub fn low_half(self) -> u64 {
-        sse!(_mm_cvtsi128_si64(self.0)) as u64
+        low64(self.0)
     }
     #[inline(always)]
     pub fn high_half(self) -> u64 {
-        sse!(_mm_extract_epi64::<1>(self.0)) as u64
+        #[cfg(target_arch = "x86_64")]
+        return sse!(_mm_extract_epi64::<1>(self.0)) as u64;
+        #[cfg(target_arch = "x86")]
+        low64(sse!(_mm_unpackhi_epi64(self.0, self.0)))
     }
     #[inline(always)]
     pub fn splat(b: u8) -> Self {
@@ -114,7 +120,7 @@ impl U8x16 {
         // the middle eight bits of each pair of lanes
         sse!({
             let v = _mm_and_si128(_mm_srli_epi16::<4>(self.0), _mm_set1_epi16(0xff));
-            _mm_cvtsi128_si64(_mm_packus_epi16(v, v)) as u64
+            low64(_mm_packus_epi16(v, v))
         })
     }
     /// `out[i] = self[idx[i]]`, 0 where `idx[i] >= 16`.
@@ -165,6 +171,15 @@ impl U8x16 {
     pub fn digits8x2(hi: u64, lo: u64) -> Self {
         Self(sse!(digits16(_mm_set_epi64x(lo as i64, hi as i64))))
     }
+}
+
+#[inline(always)]
+fn low64(v: __m128i) -> u64 {
+    #[cfg(target_arch = "x86_64")]
+    return sse!(_mm_cvtsi128_si64(v)) as u64;
+    // There are no 64-bit registers to move it to.
+    #[cfg(target_arch = "x86")]
+    sse!(_mm_cvtsi128_si32(v) as u32 as u64 | (_mm_extract_epi32::<1>(v) as u32 as u64) << 32)
 }
 
 /// Indices for `pshufb`, which looks at bit 7 and the low four bits: 16 and above get bit 7.
@@ -318,7 +333,7 @@ impl U32x4 {
             let len = _mm_sub_epi32(_mm_setzero_si128(), _mm_add_epi32(_mm_add_epi32(ge2, ge3), ge4));
             // len0 + 4 * len1 in one 32-bit lane, 16 * len2 + 64 * len3 in the next
             let sums = _mm_madd_epi16(_mm_packs_epi32(len, len), _mm_set_epi16(0, 0, 0, 0, 64, 16, 4, 1));
-            let sums = _mm_cvtsi128_si64(sums) as u64;
+            let sums = low64(sums);
             (U8x16(enc), (sums | sums >> 32) as u8)
         })
     }

@@ -164,6 +164,10 @@ else:
             ldflags += ["-Wl,-s"]
         if sys.platform == "darwin":  # no names of functions that are not exported
             ldflags += ["-Wl,-x"]
+    if sys.maxsize < 2**32 and platform.machine() in ("i386", "i486", "i586", "i686", "x86_64"):
+        # For the SSE2 code in csrc/loads/reader.h, which needs __SSE2__, and to keep doubles out of the x87
+        # unit. The Rust module needs more; csrc/common/module.c checks for it before either of them runs.
+        cflags += ["-msse2", "-mfpmath=sse"]
 
 modules = [
     Extension(

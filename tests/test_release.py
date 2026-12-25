@@ -244,6 +244,9 @@ def test_bundle_rejects(tmp_path, names):
     ("manylinux-x86_64", ["manylinux_2_24_x86_64.manylinux_2_28_x86_64", "manylinux2014_x86_64"],
      ["manylinux_2_28_aarch64", "musllinux_1_2_x86_64", "linux_x86_64", "manylinux_2_28_x86_64.musllinux_1_2_x86_64"]),
     ("manylinux-aarch64", ["manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64"], ["manylinux_2_28_x86_64"]),
+    ("manylinux-i686", ["manylinux1_i686.manylinux_2_28_i686.manylinux_2_5_i686", "manylinux2014_i686.manylinux_2_17_i686.manylinux_2_28_i686"],
+     ["manylinux_2_28_x86_64", "linux_i686", "manylinux3_i686"]),
+    ("manylinux-armv7l", ["manylinux_2_31_armv7l"], ["manylinux_2_31_aarch64", "musllinux_1_2_armv7l"]),
     ("musllinux-x86_64", ["musllinux_1_2_x86_64"], ["manylinux_2_17_x86_64", "musllinux_1_2_aarch64"]),
     ("macos-arm64", ["macosx_11_0_arm64"], ["macosx_11_0_universal2", "macosx_11_0_x86_64"]),
     ("macos-x86_64", ["macosx_10_12_x86_64"], ["macosx_11_0_arm64"]),
@@ -838,4 +841,5 @@ def test_changelog_yml_wants_an_entry(tmp_path, towncrier, changes, passed):
 def test_machines_are_those_of_the_matrix():
     assert {m["name"] for m in release.machines()} == {
         f"{system}-{processor}" for system in ("manylinux", "musllinux") for processor in ("x86_64", "aarch64")} | {
+        "manylinux-i686", "manylinux-armv7l"} | {
         f"{system}-{processor}" for system in ("macos", "windows") for processor in ("x86_64", "arm64")}

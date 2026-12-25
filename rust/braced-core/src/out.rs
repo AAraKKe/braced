@@ -186,10 +186,16 @@ impl<'b, M: Memory> Out<'b, M> {
         }
         let segment = self.spare.next().ok_or(Fail)?;
         let need = total.checked_add(need).ok_or(Fail)?;
-        let want = need.max(self.end.saturating_mul(2)).max(least);
-        let block = match self.memory.alloc(want) {
-            Some(b) => b,
-            None => self.memory.alloc(need).ok_or(Fail)?,
+        // Half the address space is the limit for one block, which 32-bit systems do reach. If there is
+        // not enough memory, less may do, but as much as there is: each segment is a new block.
+        let want = need.max(self.end.saturating_mul(2).max(least).min(isize::MAX as usize));
+        let mut more = want - need;
+        let block = loop {
+            match self.memory.alloc(need + more) {
+                Some(b) => break b,
+                None if more == 0 => return Err(Fail),
+                None => more = if more < FIRST { 0 } else { more / 2 },
+            }
         };
         segment.start = total;
         let block = &mut **segment.block.insert(block);
@@ -227,4 +233,46 @@ pub(crate) use token;
 #[inline(always)]
 pub fn put<const N: usize>(t: &mut [u8], at: usize, v: [u8; N]) {
     t[at..at + N].copy_from_slice(&v);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Has only so many bytes to give away.
+    struct Little(usize);
+    impl Memory for Little {
+        type Block = Vec<u8>;
+        fn alloc(&mut self, n: usize) -> Option<Vec<u8>> {
+            self.0 = self.0.checked_sub(n)?;
+            Some(vec![0xaa; n])
+        }
+    }
+
+    /// Writes tokens until there is no more memory. Returns how many bytes that were.
+    fn fill(memory: usize) -> usize {
+        let mut storage = Storage::new(scratch().expect("memory for the first segment"), Little(memory), 0);
+        let mut n = 0;
+        let (mut out, mut free) = storage.start();
+        loop {
+            if free.len() < 16 {
+                match out.grow(free, 16) {
+                    Ok(f) => free = f,
+                    Err(Fail) => return n,
+                }
+            }
+            free = &mut free[16..];
+            n += 16;
+        }
+    }
+
+    /// The second segment is `THIRD` long and the third twice as much. Twice as much again does not fit into
+    /// what is left, but more than the next token does.
+    #[test]
+    fn a_segment_takes_what_there_is() {
+        let n = fill(7 * THIRD);
+        assert!(n > 2 * THIRD + THIRD / 2, "{n}");
+        assert!(fill(SECOND) > SECOND / 2);
+        assert!(fill(0) <= FIRST);
+    }
 }

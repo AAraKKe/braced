@@ -6,7 +6,7 @@ on:
   workflow_call:
     inputs:
       platforms:
-        description: linux, linux-macos, windows or all
+        description: linux, linux-macos, linux-32bit, windows or all
         type: string
         default: all
 
@@ -34,7 +34,7 @@ jobs:
     needs: plan
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 120
+    timeout-minutes: ${{ matrix.timeout }}
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
@@ -50,15 +50,28 @@ jobs:
       - name: Date the files in the wheels by the commit, not by the clock
         run: echo "SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)" >> "$GITHUB_ENV"
         shell: bash
+      - name: Can this machine run 32-bit Arm code?
+        if: matrix.archs == 'armv7l'
+        run: tools/ci/arm32.sh
       - uses: pypa/cibuildwheel@c00fd09edf27d24e38c7ca523f71e198115bee93 # v4.4.0
         env:
           # The other C library. The versions of Python are in pyproject.toml; CIBW_BUILD would replace
           # that list, not narrow it.
           CIBW_SKIP: ${{ matrix.skip }}
+          CIBW_ARCHS: ${{ matrix.archs }}
+      - name: The i686 wheel refuses processors that are too old
+        if: matrix.archs == 'i686'
+        run: |
+          # python:3.14-bookworm. It cannot change the wheels, which may be those of a release.
+          docker run --rm --platform linux/386 -v "$PWD:/braced:ro" -w /braced \
+            python@sha256:e49d39abd1c4bea92dcd5ef3fc2d7af4428bddae392507ab0e9fcca47dbe50d4 sh -euc '
+            apt-get -qq update && apt-get -qq install -y --no-install-recommends qemu-user > /dev/null
+            python -m pip install -q --no-deps --target /tmp/installed wheelhouse/*-cp314-*_i686.whl
+            BRACED_DIR=/tmp/installed tools/ci/old_processors.sh'
       - name: Check the contents
         run: python -c "import glob, subprocess, sys; sys.exit(subprocess.call([sys.executable, 'tools/check_wheel.py', *glob.glob('wheelhouse/*.whl')]))"
       - name: Test on glibc 2.17
-        if: matrix.name == 'manylinux-x86_64' || matrix.name == 'manylinux-aarch64'
+        if: startsWith(matrix.name, 'manylinux-') && matrix.archs != 'armv7l'
         run: python tools/ci/test_old_glibc.py wheelhouse/*.whl
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

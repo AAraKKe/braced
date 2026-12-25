@@ -1,11 +1,11 @@
-"""Test manylinux wheels on glibc 2.17, the oldest that their tags allow.
+"""Test manylinux wheels on glibc 2.17, the oldest that Rust supports.
 
     python3 tools/ci/test_old_glibc.py wheelhouse/*.whl
 
 The wheels are built in the manylinux_2_28 image, so the tests that cibuildwheel runs there use glibc
-2.28. This runs tools/test_installed.py once more for each wheel of this machine's architecture, in
-the manylinux2014 image (CentOS 7, glibc 2.17) with the CPython of the wheel. Needs Docker on Linux,
-and the test data of tools/fetch_test_data.py. The images are pinned here, apart from cibuildwheel's.
+2.28. This runs tools/test_installed.py once more for each wheel of this machine's architecture, or for
+each i686 wheel if there are any, in the manylinux2014 image (CentOS 7, glibc 2.17) with the CPython of the
+wheel. There is no such image for armv7l. Needs Docker on Linux, and the test data of tools/fetch_test_data.py. The images are pinned here, apart from cibuildwheel's.
 
 The test packages are those of tools/ci/requirements-test.txt, with their hashes. Some of them have no
 wheel for glibc 2.17 in the version there; ABSENT lists them, and their tests are skipped. Any other
@@ -22,9 +22,11 @@ from pathlib import Path
 IMAGES = {
     "x86_64": "quay.io/pypa/manylinux2014_x86_64@sha256:cc6823d5b35a317f75c55431a036eb74dbf8b1e2d1bcdc46da5a6d3033e61e9c",
     "aarch64": "quay.io/pypa/manylinux2014_aarch64@sha256:0cc97fd7dd03b7cc3165d195da5740db842514d4759238b9c33bafefd27529f5",
+    "i686": "quay.io/pypa/manylinux2014_i686@sha256:ddf14ac7c39070504ee220bd007e2a00068606fff5418f567f54659e7047846f",
 }
 # Locked test packages without a wheel for glibc 2.17, by CPython.
 ABSENT = {"cp310": {"pandas"}, **{f"cp31{n}": {"numpy", "pandas"} for n in range(1, 5)}, "cp315": {"numpy", "orjson", "pandas"}}
+ABSENT_I686 = {"psutil"}     # on any CPython; the lock leaves out NumPy and pandas there
 ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -34,7 +36,7 @@ def oldest_glibc(name):
 
 def outside(wheels):
     """Start this script in the image, with the repository at /project."""
-    machine = platform.machine()
+    machine = "i686" if any(w.endswith("_i686.whl") for w in wheels) else platform.machine()
     wheels = [w for w in wheels if Path(w).name.endswith(f"_{machine}.whl") and oldest_glibc(Path(w).name) <= 17]
     if not wheels:
         sys.exit(f"no wheel for glibc 2.17 on {machine}")
@@ -59,6 +61,7 @@ def inside(wheels):
     if libc != "glibc 2.17":
         sys.exit("not glibc 2.17")
     failed = False
+    absent = ABSENT_I686 if sys.maxsize < 2**32 else set()
     for wheel in wheels:
         tag = Path(wheel).name.split("-")[2]
         print(f"\n{wheel}", flush=True)
@@ -74,7 +77,7 @@ def inside(wheels):
             lock = env / "requirement.txt"
             lock.write_text(r, encoding="utf-8")
             if subprocess.call([*pip, "--no-deps", "--require-hashes", "-r", lock]) != 0:
-                if name not in ABSENT.get(tag, ()):
+                if name not in ABSENT.get(tag, set()) | absent:
                     sys.exit(f"cannot install {r.splitlines()[0]}")
                 print(f"left out: {name}, which has no wheel for {tag} on glibc 2.17", flush=True)
         # Outside the repository, so that the package is imported from the environment.

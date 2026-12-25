@@ -18,7 +18,7 @@ on:
         default: ""
       platforms:
         type: choice
-        options: [linux-macos, linux, windows, all]
+        options: [linux-macos, linux, linux-32bit, windows, all]
         default: linux-macos
       pythons:
         description: For example 310,315
@@ -91,6 +91,7 @@ jobs:
     env:
       CIBW_BUILD: ${{ matrix.build }}
       CIBW_SKIP: ${{ matrix.skip }}
+      CIBW_ARCHS: ${{ matrix.archs }}
       CIBW_TEST_SKIP: "*"       # packages.yml and release.yml test the wheels
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -137,6 +138,7 @@ jobs:
       NAME: ${{ matrix.name }}
       PYTHON: ${{ matrix.python }}
       JOB: ${{ matrix.job }}
+      CONTAINER: ${{ matrix.container }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -150,11 +152,10 @@ jobs:
         with:
           name: compare-wheels-${{ matrix.name }}
           path: wheels
-      - name: orjson and NumPy, from the packages for the tests
-        run: python -m pip install --build-constraint tools/ci/requirements-build.txt --require-hashes -r tools/ci/requirements-test.txt
-      - run: python -m pip install --no-index wheels/head/*-cp"$PYTHON"-*.whl
+      - run: tools/ci/install_to_measure.sh wheels/head/*-cp"$PYTHON"-*.whl
+        shell: bash
       - run: python tools/fetch_test_data.py
-      - run: python bench/bench.py --base wheels/base/*-cp"$PYTHON"-*.whl --json "bench-$NAME-cp$PYTHON-$JOB.json"
+      - run: sh tools/ci/python.sh bench/bench.py --base wheels/base/*-cp"$PYTHON"-*.whl --json "bench-$NAME-cp$PYTHON-$JOB.json"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}         # a wrong result fails the job, and has to be in the summary
         with:

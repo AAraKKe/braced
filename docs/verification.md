@@ -44,6 +44,18 @@ platforms every week, and [`release.yml`](../.github/workflows/release.yml) for 
 | Valgrind | 3.14 | 3.14 | | | |
 | Fuzzing, 2 minutes | 3.14 | 3.14 | 3.14 | 3.14 | |
 
+**32-bit Linux.** `ci.yml` runs the tests and the Rust unit tests on i686 with Python 3.14, in a container with the official image
+of Python. The tests on the wheels cover all versions for i686 and armv7l, wherever wheels are built. Those for i686 run once more
+on glibc 2.17, without psutil, which has no wheel for it. There is no image with that glibc for armv7l.
+[`linux-32bit.yml`](../.github/workflows/linux-32bit.yml) has the rest every week, on i686 and armv7l with Python 3.10 and 3.14, and with
+3.12 on i686, as 3.12 and 3.13 mark immortal objects differently there: the tests, orjson's suite, the Rust unit tests,
+the tests with sanitizers with 60 seconds of fuzzing, the fuzzing harness for 3 minutes, and Miri acting as an i686 machine with 3.10
+and 3.14. Valgrind runs only on machines that run armv7l code themselves: on 32-bit x86 it knows no SSE4.1, and under QEMU it does
+not run. Where GitHub's Arm machine cannot run 32-bit code, armv7l is emulated. NumPy has to be built there; the tests about it run
+in the weekly job with Python 3.14, unless it is emulated, and are skipped in the others. On i686, the tests run on a build with
+Clang, too, and [`old_processors.sh`](../tools/ci/old_processors.sh) checks with an emulator that the import refuses processors
+without SSE2, SSE3, SSSE3 or SSE4.1, for that build, the default one and the wheel for 3.14.
+
 The version in the row of the Rust tests is the Python whose headers the crates are compiled with. The tests on the wheels are
 those of the default build without the ones that compile a variant of the C module
 ([`test_installed.py`](../tools/test_installed.py)). On a CPython release that is not
@@ -53,9 +65,9 @@ of its version have, the test of the wheel fails. On glibc 2.17 the test package
 no wheel for it there: the tests that need pandas are skipped for every version, those that need NumPy for Python 3.11 and later,
 and those that compare with orjson for 3.15.
 
-[`fuzz.yml`](../.github/workflows/fuzz.yml) runs the fuzzing harness every week for 45 minutes on each of the four systems
-with Linux or Windows, and again on both Linux systems with sanitizers, on Python 3.14. The other workflows are in the
-[table in CONTRIBUTING.md](../CONTRIBUTING.md#what-runs-on-github). The job `ok` does not depend on any of them.
+[`fuzz.yml`](../.github/workflows/fuzz.yml) runs the fuzzing harness every week for 45 minutes on each of the four 64-bit systems
+with Linux or Windows, and again on both Linux systems with sanitizers, on Python 3.14. 32-bit Linux has
+both as well, on 3.10 and 3.14. The other workflows are in the [table in CONTRIBUTING.md](../CONTRIBUTING.md#what-runs-on-github). The job `ok` does not depend on any of them.
 
 In CI, `BRACED_REQUIRE_ALL=1` turns a test that is skipped for want of a package, the data or a compiler into a failure. Tests
 for another system or Python version are skipped in any case, and reported. The tests on the wheels and the job with the
@@ -91,8 +103,9 @@ In [`tests/`](../tests); those about hostile input and objects in [`tests/securi
 
 - **Floating-point modes.** `loads` and `dumps` run with the processor set to round up, down and toward zero, and to treat
   subnormal numbers as zero ([`modes.py`](../tests/modes.py)). The results must be those of the usual mode, and the mode must be the
-  same after the call. The test sets the control register of x86-64 and 64-bit Arm on Linux, macOS and Windows. Elsewhere it is
-  skipped. The modes that only some Arm processors have, and the unit for `long double` on x86-64, are not set.
+  same after the call. The test sets the control register of x86-64 and 64-bit Arm on Linux, macOS and Windows, and of 32-bit Arm
+  on Linux. On 32-bit x86 Linux it sets only the rounding, with `fesetround`, which sets the x87 unit and the SSE register alike, and checks that both have it.
+  Elsewhere it is skipped. The modes that only some Arm processors have, and the unit for `long double` on x86-64, are not set.
 
 They find wrong results in the cases that somebody thought of, or that the random documents hit. A read beyond an object
 that happens to hit readable memory goes unnoticed here. That is what the next tools are for.
@@ -125,6 +138,8 @@ overflow are on in these builds, unlike in a release.
 [Miri](https://github.com/rust-lang/miri) interprets the unit tests and reports undefined behaviour: use after free, reads of
 uninitialised memory, wrong alignment, broken aliasing rules. This covers the `unsafe` code of `braced-py`, as far as the tests
 reach it.
+
+Miri can act as another machine than the one it runs on (`BRACED_MIRI_TARGET`), and so checks the 32-bit layouts, too.
 
 It does not see CPython, only the miniature version of it. It uses the portable code instead of NEON and SSE, and the stack
 limits of the system are not asked for. The random tests of numbers have far fewer rounds than without Miri.
@@ -220,8 +235,10 @@ A dry run from a branch does everything except the checks of the tag and the ste
   Rust unit tests with the headers of Python 3.14 only.
 - **`loads` under sanitizers or Valgrind on Windows.** The build refuses sanitizers there.
 - **musl beyond the wheels.**
-- **Sanitizers, Valgrind, Miri, fuzzing and slow tests on Python versions other than 3.14.** The other versions have the normal
-  tests, and Miri runs a few with the layouts of 3.10. `BRACED_MIRI_MINOR` selects another version for Miri by hand.
+- **Slow tests on 32-bit systems,** and the refusal of old processors on x86-64: the latter is tested on i686 only.
+- **Valgrind on 32-bit x86,** which knows no SSE4.1. The Rust code there is checked by Miri acting as an i686 machine.
+- **Sanitizers, Valgrind, Miri, fuzzing and slow tests on Python versions other than 3.14,** except 3.10 and, on i686, 3.12 on 32-bit Linux. The
+  other versions have the normal tests, and Miri runs a few with the layouts of 3.10. `BRACED_MIRI_MINOR` selects another version for Miri by hand.
 - **Other systems and processors.** The portable code that they would use is tested on the processors above: for `loads` by a
   variant without SIMD, for `dumps` by Miri. Nothing runs on a big-endian machine, on a BSD, or on an x86-64 processor
   without SSE4.2, where the import is refused.

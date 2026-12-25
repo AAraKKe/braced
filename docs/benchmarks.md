@@ -242,7 +242,7 @@ How to read it:
 - **The mean hides cases.** The tables also count the documents that are faster and slower, and name the slower ones. Look at the documents that
   resemble your data.
 - **The type of processor matters.** CI gets whatever processor is free, and the tables name it. Both directions have SIMD code for 64-bit Arm and
-  x86-64, but `loads` uses less of it on x86-64.
+  x86, but `loads` uses less of it on x86. On 32-bit Arm there is none.
 - **The Python release matters for `loads`.** On a release that is not listed as tested, `loads` builds objects through
   CPython's exported functions and is slower ([explanation](architecture.md#fast-objects)).
 

@@ -1,6 +1,7 @@
 //! Ties the crate to one Python version, using its headers.
 //!
-//! 1. Sets `cfg(py311)`, `cfg(py312)`, ... for every version up to the target's.
+//! 1. Sets `cfg(py311)`, `cfg(py312)`, ... for every version up to the target's, and `cfg(digit15)`
+//!    if its ints have digits of 15 bits.
 //! 2. Has the C compiler evaluate every constant that `src/layout.rs` assumes and writes them to
 //!    `layout_c.rs`, which `layout.rs` compares with its own structs at compile time.
 //! 3. Has the C compiler check the declarations in `src/sys.rs`.
@@ -221,8 +222,14 @@ fn main() {
     }
     if env::var_os("CARGO_CFG_MIRI").is_some() {
         // The tests run against fake_sys.rs, which uses layout.rs itself.
-        println!("cargo::rustc-cfg=dict_entries");
-        return set_version(env::var("BRACED_MIRI_MINOR").map_or(14, |v| v.parse().expect("BRACED_MIRI_MINOR")));
+        let minor = env::var("BRACED_MIRI_MINOR").ok().filter(|v| !v.is_empty());
+        let minor = minor.map_or(14, |v| v.parse().expect("BRACED_MIRI_MINOR"));
+        // The tables of dicts in layout.rs are those of 64-bit systems.
+        if env::var("CARGO_CFG_TARGET_POINTER_WIDTH").as_deref() == Ok("64") {
+            println!("cargo::rustc-cfg=dict_entries");
+        }
+        set_digits(if minor == 10 && env::var("CARGO_CFG_TARGET_POINTER_WIDTH").as_deref() == Ok("32") { 15 } else { 30 });
+        return set_version(minor);
     }
 
     let include = env::var("BRACED_PYTHON_INCLUDE").expect("set BRACED_PYTHON_INCLUDE, see rust/build.py");
@@ -241,6 +248,8 @@ fn main() {
     let out = Path::new(&out);
     let cc = env::var("CC").unwrap_or(if windows { "clang-cl" } else { "cc" }.into());
     let target = format!("--target={}", env::var("TARGET").unwrap());
+    // the compiler of a 64-bit system can serve a 32-bit Python
+    let word: &[&str] = if env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("x86") { &["-m32"] } else { &[] };
     // optimised, so that unused inline functions of the headers disappear
     let compile = |source: &Path, program: &Path| {
         let mut cmd = Command::new(&cc);
@@ -250,32 +259,38 @@ fn main() {
             // the header asks for the library, although the program uses nothing of it
             cmd.args(["/link", &format!("/LIBPATH:{}", libs.as_ref().unwrap())]);
         } else {
-            cmd.args(["-std=c11", "-O1", "-w", "-I", &include, "-o"]).arg(program).arg(source);
+            cmd.args(word).args(["-std=c11", "-O1", "-w", "-I", &include, "-o"]).arg(program).arg(source);
         }
         cmd.output().expect("run the C compiler")
     };
 
     let found = evaluate(&compile, PRELUDE, CONSTANTS.iter().copied(), out, "layout_c");
-    assert!(found.is_some(), "src/layout.rs does not know this Python");
-    let as_expected = |prelude: &str, constants: &[(&str, &str, usize)], name| {
-        let found = evaluate(&compile, prelude, constants.iter().map(|c| (c.0, c.1)), out, name);
-        found.is_some_and(|v| v.iter().copied().eq(constants.iter().map(|c| c.2)))
-    };
-    // Key tables have this form since 3.11.
-    let own = match minor {
-        10 => as_expected(DICT_310_PRELUDE, DICT_310_CONSTANTS, "layout_dict"),
-        _ => as_expected(PRIVATE_PRELUDE, DICT_CONSTANTS, "layout_dict"),
-    };
-    // Until 3.12 the order was in front of the values, and not described in a header.
-    let shared = own && minor >= 13 && as_expected(&format!("{PRIVATE_PRELUDE}{VALUES_PRELUDE}"), VALUES_CONSTANTS, "layout_values");
-    if own {
-        println!("cargo::rustc-cfg=dict_entries");
-    }
-    if shared {
-        println!("cargo::rustc-cfg=shared_entries");
-    }
-    if !own || !shared && minor >= 13 {
-        println!("cargo::warning=this Python stores dicts in another way: dumps reads them with PyDict_Next");
+    let found = found.expect("src/layout.rs does not know this Python");
+    let digits = CONSTANTS.iter().position(|c| c.0 == "DIGIT_BITS").expect("DIGIT_BITS");
+    set_digits(found[digits]);
+    // Key tables have this form since 3.11, and those of 3.10 another. Those of 32-bit systems are left to
+    // `PyDict_Next`, as `_braced` does not know their layout either.
+    if env::var("CARGO_CFG_TARGET_POINTER_WIDTH").as_deref() == Ok("64") {
+        let as_expected = |prelude: &str, constants: &[(&str, &str, usize)], name| {
+            let found = evaluate(&compile, prelude, constants.iter().map(|c| (c.0, c.1)), out, name);
+            found.is_some_and(|v| v.iter().copied().eq(constants.iter().map(|c| c.2)))
+        };
+        let own = match minor {
+            10 => as_expected(DICT_310_PRELUDE, DICT_310_CONSTANTS, "layout_dict"),
+            _ => as_expected(PRIVATE_PRELUDE, DICT_CONSTANTS, "layout_dict"),
+        };
+        // Until 3.12 the order was in front of the values, and not described in a header.
+        let shared =
+            own && minor >= 13 && as_expected(&format!("{PRIVATE_PRELUDE}{VALUES_PRELUDE}"), VALUES_CONSTANTS, "layout_values");
+        if own {
+            println!("cargo::rustc-cfg=dict_entries");
+        }
+        if shared {
+            println!("cargo::rustc-cfg=shared_entries");
+        }
+        if !own || !shared && minor >= 13 {
+            println!("cargo::warning=this Python stores dicts in another way: dumps reads them with PyDict_Next");
+        }
     }
 
     fs::write(out.join("sys.c"), format!("{PRELUDE}\n{}", declarations())).unwrap();
@@ -283,11 +298,19 @@ fn main() {
     if windows {
         cmd.args(["/nologo", &target, "/std:c11", "/Zs", "/w"]);
     } else {
-        cmd.args(["-std=c11", "-fsyntax-only", "-w"]);
+        cmd.args(word).args(["-std=c11", "-fsyntax-only", "-w"]);
     }
     cmd.args(["-Werror=incompatible-pointer-types", "-Werror=int-conversion"]);
     cmd.args(["-Werror=implicit-function-declaration", "-I", &include]);
     assert!(cmd.arg(out.join("sys.c")).status().is_ok_and(|s| s.success()), "src/sys.rs does not match Python.h");
+}
+
+/// CPython can be built with digits of 15 or 30 bits for its ints.
+fn set_digits(bits: usize) {
+    println!("cargo::rustc-check-cfg=cfg(digit15)");
+    if bits == 15 {
+        println!("cargo::rustc-cfg=digit15");
+    }
 }
 
 /// Writes `name.rs` with the values of `constants`, and returns them. `None` if the headers do not have all of them.

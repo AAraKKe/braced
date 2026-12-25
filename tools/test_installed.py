@@ -8,6 +8,7 @@ off. The loads tests then run a second time with it on: if they pass, the releas
 With --wheel, which CI gives for the wheels it builds, also fails if the wheel lacks a fast path that its
 Python version has: if it was built with a release that is not listed for its system, it has every fast
 path off wherever it is installed, and a wheel built with an early release lacks those of later ones.
+Wheels for 32-bit systems have no fast objects.
 """
 import os
 import platform
@@ -56,7 +57,11 @@ def main():
         failed |= run(*tests, *both, BRACED_UNTESTED_OBJECTS="1")
     failed |= run("tools/run_orjson_suite.py", "-q")
     missing = sorted(NEWEST.get(sys.version_info[:2], ALL) - set(core.fast_objects))
-    if wheel and core.built_with_tested_release is not True:
+    if sys.maxsize < 2**32:
+        if core.fast_objects:       # their layouts are those of 64-bit systems
+            failed = True
+            print(f"The fast objects {core.fast_objects} are on in a 32-bit Python.", flush=True)
+    elif wheel and core.built_with_tested_release is not True:
         failed = True
         print("This wheel was built with a CPython release that csrc/loads/fastobj.h does not list for this system, or "
               "with a build that has no fast objects, so every fast path is off in it. List the release "

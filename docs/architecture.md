@@ -45,7 +45,8 @@ State is released when the interpreter ends, so a program that embeds Python can
 again ([`tests/test_loads_reinit.py`](../tests/test_loads_reinit.py),
 [`tests/test_dumps_rs_interpreters.py`](../tests/test_dumps_rs_interpreters.py)).
 
-At import, `_braced` first refuses a subinterpreter, then an x86-64 processor without SSE4.2 and POPCNT. It creates the
+At import, `_braced` first refuses a subinterpreter, then an x86-64 processor without SSE4.2 and POPCNT, or a 32-bit x86 one
+without SSE2, SSE3, SSSE3 and SSE4.1. It creates the
 exception classes, the options and the caches, and tests which [fast objects](#fast-objects) it can use. `_dumps_rs` is imported
 second. It [checks CPython's layouts](#checking-cpythons-layouts) and looks up the objects that it needs, such as the exception
 class and `Fragment`. What is seldom needed, such as the types of `datetime`, is looked up at first use.
@@ -98,7 +99,7 @@ least 128 bytes are readable, and anything of unbounded length checks the limit 
 zero-filled buffer on the stack and parsing goes on there. Nothing relies on the bytes behind the caller's
 object. Sanitizer builds check the rule with assertions.
 
-`loads` has SIMD code for little-endian AArch64 (NEON) and, for scanning strings and whitespace, x86-64 (SSE2). Elsewhere, and for decoding blocks of non-ASCII text and digits on x86-64, it uses portable C. `dumps` has it for AArch64 (NEON) and x86-64 (SSE4.1, as part of x86-64-v2, which the C module checks for at import).
+`loads` has SIMD code for little-endian AArch64 (NEON) and, for scanning strings and whitespace, x86 (SSE2). Elsewhere, and for decoding blocks of non-ASCII text and digits on x86, it uses portable C. `dumps` has it for AArch64 (NEON) and x86 (SSE4.1, which the C module checks for at import, on x86-64 as part of x86-64-v2).
 
 ### Parser
 
@@ -118,7 +119,7 @@ of one of the two kinds, the parser stops trying that loop.
 
 Other code in the process may have set the processor to another rounding mode, or to treat subnormal numbers as zero. The results of
 `loads` and `dumps` do not depend on that: they come from integer arithmetic, or from operations that give the right result in every
-mode. The one exception is a division for short numbers on Arm, which is used only if the processor rounds to nearest.
+mode. The one exception is a division for short numbers on 64-bit Arm, which is used only if the processor rounds to nearest.
 
 Strings must be valid UTF-8, and lone surrogate escapes are rejected.
 
@@ -309,7 +310,8 @@ whether this is on. All other dicts are read with `PyDict_Next`.
 
 On Python 3.10 the entries are read directly as well, from tables for keys of any type. There `loads` has no such feature,
 and CPython's headers do not describe the table. So braced has a declaration of its own, and a more thorough test at import,
-which goes through tables of all sizes up to 65536 ([details](inventory.md#python-310)). It takes about 0.1 ms.
+which goes through tables of all sizes up to 65536 ([details](inventory.md#python-310)). It takes about 0.1 ms. On 32-bit
+systems all dicts are read with `PyDict_Next`, on every version.
 
 Python code can run while a value nested in a dict is written, so each time the loop comes back to the dict it checks the
 table again, as on later versions. On 3.10 that check is longer. In documents in which every dict holds a container, it

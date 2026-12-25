@@ -4,7 +4,8 @@
 //! at the caller. The NEON and SSE4.1 backends contain `unsafe` for one reason only: calling a
 //! `#[target_feature]` intrinsic. The precondition (the CPU has NEON or SSE4.1) is established by
 //! the `cfg(target_feature)` that selects the module. The exception is [`tail`], an `unsafe fn`.
-//! On x86-64, braced is compiled for x86-64-v2, and its C module checks for that at import.
+//! On x86, braced is compiled for x86-64-v2, or for the same vector instructions on 32-bit systems,
+//! and its C module checks for that at import.
 //!
 //! `portable` is plain safe Rust with identical results; it is used under Miri, on other
 //! targets, and as the reference in tests.
@@ -28,9 +29,9 @@ mod neon;
 ))]
 pub use neon::{U8x16, U16x8, U32x4, tail};
 
-#[cfg(all(target_arch = "x86_64", target_feature = "sse4.1", not(miri), not(feature = "portable")))]
+#[cfg(all(any(target_arch = "x86_64", target_arch = "x86"), target_feature = "sse4.1", not(miri), not(feature = "portable")))]
 mod sse;
-#[cfg(all(target_arch = "x86_64", target_feature = "sse4.1", not(miri), not(feature = "portable")))]
+#[cfg(all(any(target_arch = "x86_64", target_arch = "x86"), target_feature = "sse4.1", not(miri), not(feature = "portable")))]
 pub use sse::{U8x16, U16x8, U32x4, tail};
 
 #[forbid(unsafe_code)]
@@ -38,7 +39,7 @@ pub mod portable;
 #[cfg(any(
     not(any(
         all(target_arch = "aarch64", target_endian = "little", target_feature = "neon"),
-        all(target_arch = "x86_64", target_feature = "sse4.1")
+        all(any(target_arch = "x86_64", target_arch = "x86"), target_feature = "sse4.1")
     )),
     miri,
     feature = "portable"

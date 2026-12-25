@@ -120,9 +120,22 @@ static int add_opt(PyObject *m, const char *name, unsigned value)
     return PyModule_AddIntConstant(m, name, (long)value);
 }
 
-#ifdef __x86_64__
-/* Whether the CPU has what the Rust module is compiled for, see rust/build.py: SSE4.2 and POPCNT. */
-static int cpu_is_supported(void)
+/* A 32-bit system can be older than SSE2, which setup.py has the compiler use: not before the check. */
+#if defined(__i386__) && defined(__clang__)
+#define BR_ANY_CPU __attribute__((noinline, target("no-sse"))) /* it ignores all if it sees fpmath= */
+#elif defined(__i386__)
+#define BR_ANY_CPU __attribute__((noinline, target("no-sse,fpmath=387")))
+#else
+#define BR_ANY_CPU
+#endif
+#if defined(__x86_64__) || defined(__i386__)
+/* Whether the CPU has what the Rust module is compiled for, see rust/build.py. */
+#ifdef __i386__
+#define BR_CPU_NEEDS "SSSE3 and SSE4.1"
+#else
+#define BR_CPU_NEEDS "SSE4.2 and POPCNT (x86-64-v2)"
+#endif
+static BR_ANY_CPU int cpu_is_supported(void)
 {
 #ifdef _MSC_VER
     int r[4]; /* EAX, EBX, ECX, EDX */
@@ -135,34 +148,19 @@ static int cpu_is_supported(void)
     return (ecx >> 20 & 1) && (ecx >> 23 & 1);
 #else
     __builtin_cpu_init();
+#ifdef __i386__
+    return __builtin_cpu_supports("sse2") && __builtin_cpu_supports("sse3") && __builtin_cpu_supports("ssse3")
+           && __builtin_cpu_supports("sse4.1");
+#else
     return __builtin_cpu_supports("sse4.2") && __builtin_cpu_supports("popcnt");
+#endif
 #endif
 }
 #endif
 
-/* The only way to get a module object, called in the interpreter that does the import. Does
- * everything, so that there never is a module that is not completely set up.
- *
- * Other interpreters than the main one are refused. The caches and classes of this module are
- * shared by the whole process, and an interpreter that runs a method of json.JSONDecodeError,
- * the base of ours, leaves pointers to its own objects in the bytecode: our exception must not
- * be raised in a second interpreter. This cannot be checked in PyInit__braced: for a
- * module that is created there (single-phase initialization), CPython copies the module dict
- * into later interpreters without calling anything, and since 3.13 it calls PyInit in the main
- * interpreter whoever imports. */
-static PyObject *create_module(PyObject *spec, PyModuleDef *def)
+/* Called by create_module only. */
+static __attribute__((noinline)) PyObject *make_module(void)
 {
-    if (PyInterpreterState_Get() != PyInterpreterState_Main()) {
-        PyErr_SetString(PyExc_ImportError, "braced does not support subinterpreters");
-        return NULL;
-    }
-#ifdef __x86_64__
-    /* Here, because the Rust module is imported after this one. */
-    if (!cpu_is_supported()) {
-        PyErr_SetString(PyExc_ImportError, "braced needs a CPU with SSE4.2 and POPCNT (x86-64-v2)");
-        return NULL;
-    }
-#endif
     PyObject *m = PyModule_New("braced._braced");
     if (m == NULL) {
         return NULL;
@@ -249,6 +247,32 @@ fail:
     return NULL;
 }
 
+/* The only way to get a module object, called in the interpreter that does the import. Does
+ * everything, so that there never is a module that is not completely set up.
+ *
+ * Other interpreters than the main one are refused. The caches and classes of this module are
+ * shared by the whole process, and an interpreter that runs a method of json.JSONDecodeError,
+ * the base of ours, leaves pointers to its own objects in the bytecode: our exception must not
+ * be raised in a second interpreter. This cannot be checked in PyInit__braced: for a
+ * module that is created there (single-phase initialization), CPython copies the module dict
+ * into later interpreters without calling anything, and since 3.13 it calls PyInit in the main
+ * interpreter whoever imports. */
+static BR_ANY_CPU PyObject *create_module(PyObject *spec, PyModuleDef *def)
+{
+    if (PyInterpreterState_Get() != PyInterpreterState_Main()) {
+        PyErr_SetString(PyExc_ImportError, "braced does not support subinterpreters");
+        return NULL;
+    }
+#if defined(__x86_64__) || defined(__i386__)
+    /* Here, because the Rust module is imported after this one. */
+    if (!cpu_is_supported()) {
+        PyErr_SetString(PyExc_ImportError, "braced needs a CPU with " BR_CPU_NEEDS);
+        return NULL;
+    }
+#endif
+    return make_module();
+}
+
 static PyModuleDef_Slot slots[] = {
     {Py_mod_create, (void *)create_module},
 #if PY_VERSION_HEX >= 0x030C0000
@@ -267,7 +291,7 @@ static struct PyModuleDef moduledef = {
     .m_slots = slots,
 };
 
-PyMODINIT_FUNC PyInit__braced(void)
+BR_ANY_CPU PyMODINIT_FUNC PyInit__braced(void)
 {
     return PyModuleDef_Init(&moduledef);
 }

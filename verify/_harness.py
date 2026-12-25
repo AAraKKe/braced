@@ -96,7 +96,8 @@ def child_env(asan: bool = False) -> dict[str, str]:
             raise SystemExit(f"--asan: no build in {ASAN_LIB}, run `make asan`")
         paths.insert(0, str(ASAN_LIB))
         env.update(_sanitizer_runtime(), PYTHONMALLOC="malloc", UBSAN_OPTIONS="halt_on_error=1",
-                   ASAN_OPTIONS="detect_leaks=0:abort_on_error=0:allocator_may_return_null=1:detect_stack_use_after_return=0")
+                   ASAN_OPTIONS="detect_leaks=0:abort_on_error=0:allocator_may_return_null=1:"
+                                "detect_stack_use_after_return=0:full_address_space=1")
         env.setdefault("BRACED_DUMPS", "c")  # this build has no Rust module
     if env.get("PYTHONPATH"):
         paths.append(env["PYTHONPATH"])

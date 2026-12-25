@@ -106,7 +106,7 @@ A few details behind the averages:
 - **Older Python versions:** on CPython 3.10 the averages are **1.33 (1.32–1.35)** to **1.51 (1.46–1.55)** for `loads` and **1.02 (0.99–1.04)** to **1.39 (1.36–1.43)** for `dumps`; the lowest, on Linux x86-64, is no measurable difference.
 - **Error bars:** every figure comes from three jobs for each machine, with 12 processes each. The bar reaches over the 95% intervals of all three.
 
-Download sizes are slightly larger than `orjson`'s on every platform except Intel Macs, where `braced` is smaller (140 KB against 223 KB). Installed size is smaller everywhere except Linux Arm (490 KB against 338 KB), where much of the difference is empty alignment padding for systems with 64 KB memory pages; that padding uses disk space, not memory.
+Download sizes are slightly larger than `orjson`'s on every 64-bit platform except Intel Macs, where `braced` is smaller (140 KB against 223 KB). Installed size is smaller on every 64-bit platform except Linux Arm (490 KB against 338 KB), where much of the difference is empty alignment padding for systems with 64 KB memory pages; that padding uses disk space, not memory. The wheels for 32-bit Linux are larger than `orjson`'s, see [docs/building.md](docs/building.md).
 
 <!-- sizes:start -->
 | Wheel | Download | orjson | Installed | orjson |
@@ -158,9 +158,9 @@ See [docs/security.md](docs/security.md) for the threat model, verification deta
 
 **What works**
 
-- CPython 3.10 to 3.15 (64-bit, with the GIL) with no runtime dependencies.
-- Built and tested in CI on Linux (glibc and musl, x86-64 and Arm), macOS (Apple Silicon and Intel) and Windows (x86-64 and Arm).
-- On x86-64, requires a processor with SSE4.2 and POPCNT (the level x86-64-v2); otherwise importing fails with a clear error.
+- CPython 3.10 to 3.15 (with the GIL) with no runtime dependencies.
+- Built and tested in CI on Linux (glibc and musl, x86-64 and Arm; with glibc also 32-bit x86 and Arm), macOS (Apple Silicon and Intel) and Windows (x86-64 and Arm).
+- On x86-64, requires a processor with SSE4.2 and POPCNT (the level x86-64-v2), on 32-bit x86 SSSE3 and SSE4.1; otherwise importing fails with a clear error.
 
 **Not supported yet**
 

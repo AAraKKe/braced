@@ -33,9 +33,9 @@ The GitHub release comes last, so there is never one without the packages on PyP
 
 ## Prepare
 
-1. `main` is green, and the last weekly runs of `packages`, `fuzz` and `audit` are, too.
+1. `main` is green, and the last weekly runs of `packages`, `fuzz`, `linux-32bit` and `audit` are, too.
 2. The machines in [`matrix.py`](../tools/ci/matrix.py) are those that this release supports: Linux with glibc and with musl, macOS, and
-   Windows, each on x86-64 and 64-bit Arm. A release needs a wheel from each of them for every version of CPython in `pyproject.toml`; if
+   Windows, each on x86-64 and 64-bit Arm, and Linux with glibc on i686 and armv7l. A release needs a wheel from each of them for every version of CPython in `pyproject.toml`; if
    one is missing, `release.yml` stops before it attests anything.
 3. Update the locked packages with `make locks`, in a pull request of its own, if that was not done lately.
 4. On the newest commit of `main`, run
@@ -77,7 +77,8 @@ public at that point except the tag and the attestations.
 
 **If it fails:**
 
-- For a reason that has nothing to do with the code, such as the network: "Re-run failed jobs". Do not start the workflow by hand on the
+- For a reason that has nothing to do with the code, such as the network, or `manylinux-armv7l` on a machine that is too slow because it
+  has to emulate 32-bit Arm: "Re-run failed jobs". Do not start the workflow by hand on the
   tag; it refuses that. If the job `draft` stopped halfway, delete the
   incomplete draft first. The job `pypi` leaves out what an earlier attempt has uploaded.
   Never choose "Re-run all jobs" once `pypi` has started: that builds the files again, and new ones may differ from those that are on PyPI already.

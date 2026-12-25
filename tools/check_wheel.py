@@ -1,6 +1,6 @@
 """Check that wheels contain what is meant to ship: two extension modules, the licenses, and nothing
 unexpected, no C `dumps`, one version number, a description whose links work on PyPI, no path of the machine that built them, for the
-manylinux wheels on x86-64 and AArch64 nothing that glibc 2.17 lacks, and for Windows no libraries
+manylinux wheels on x86-64, AArch64 and i686 nothing that glibc 2.17 lacks, and for Windows no libraries
 that a computer with Python may not have. On Linux the modules must keep code on pages of its own and
 protect all of RELRO with the largest pages of the processor; on macOS they must have no local symbols.
 The Rust module must have the tables through which a panic unwinds, as the panic becomes SystemError
@@ -214,11 +214,11 @@ def problems(path):
                 yield f"{n}: contains the C dumps"
             if version.encode() + b"\0" not in data:
                 yield f"{n}: __version__ is not {version}"
-    if re.search(r"linux_(x86_64|aarch64)\.whl$", path) and "manylinux" not in path and "musllinux" not in path:
+    if re.search(r"linux_(x86_64|aarch64|i686|armv7l)\.whl$", path) and "manylinux" not in path and "musllinux" not in path:
         yield "not a manylinux or musllinux wheel"
     # Built on glibc 2.28, but only with symbols that glibc 2.17 has, so that pip installs it there too.
     name = os.path.basename(path)
-    if re.search(r"manylinux.*_(x86_64|aarch64)\.whl$", name):
+    if re.search(r"manylinux.*_(x86_64|aarch64|i686)\.whl$", name):
         if min(map(int, re.findall(r"manylinux_2_(\d+)_", name)), default=99) > 17:
             yield "no tag manylinux_2_17 or older: the wheel would not install on glibc 2.17"
         for n, data in files.items():

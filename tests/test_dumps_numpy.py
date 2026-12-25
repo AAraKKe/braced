@@ -36,6 +36,7 @@ INTS = ["int8", "int16", "int32", "int64", "uint8", "uint16", "uint32", "uint64"
 FLOATS = ["float16", "float32", "float64"]
 SCALARS = [*INTS, "intp", "uintp", *FLOATS]
 V2 = np.lib.NumpyVersion(np.__version__) >= "2.0.0"
+WIDE = sys.maxsize > 2**32
 
 
 def dumps(o, option=0, **kw):
@@ -309,11 +310,11 @@ def test_views_and_memory_of_others():
     assert dumps(a[500:].reshape(5, 100)) == braced.dumps(a[500:].reshape(5, 100).tolist())
     a.setflags(write=False)
     assert both(a) == braced.dumps(a.tolist())
-    # not aligned
+    # not aligned: the output is that of the same values in an aligned array
     for dtype in ("i8", "i4", "u2", "f8", "f4", "M8[s]"):
         want = np.arange(100).astype(dtype)
         b = np.frombuffer(b"\0" + want.tobytes(), dtype, offset=1)
-        assert not b.flags.aligned and both(b) == dumps(want)
+        assert want.flags.aligned and not b.flags.aligned and dumps(b) == both(want)
 
 
 def test_byte_order():
@@ -528,7 +529,9 @@ def test_arrays_without_elements():
     """The text is limited, not the number of elements."""
     message = "numpy array without elements is too large to serialize"
     ones = 63 if V2 else 31
-    for shape in [(2**40, 0), (2**31, 2**20, 0), (10**7 * 3, 0), (10**6,) + (1,) * (ones - 1) + (0,), (2**50, 0, 5)]:
+    # NumPy limits the product of the dimensions that are not 0
+    large = [(2**40, 0), (2**31, 2**20, 0), (2**50, 0, 5)] if WIDE else [(2**30, 0), (2**10, 2**20, 0), (2**28, 0, 5)]
+    for shape in large + [(10**7 * 3, 0), (10**6,) + (1,) * (ones - 1) + (0,)]:
         a = np.empty(shape, "i1")
         for option in (0, OPT_INDENT_2):
             assert error(a, option) == error([a], option) == error(a, option, default=list) == message
@@ -539,7 +542,7 @@ def test_arrays_without_elements():
     for _ in range(250):
         nested = [nested]
     assert len(dumps(nested)) == 4096 * 7 + 1 + 500
-    assert len(dumps(np.empty((2, 0, 2**40)), OPT_INDENT_2)) == len(json.dumps([[], []], indent=2))
+    assert len(dumps(np.empty((2, 0, 2**40 if WIDE else 2**26)), OPT_INDENT_2)) == len(json.dumps([[], []], indent=2))
     deep = np.empty((2**16, 1, 1, 0))
     for _ in range(200):
         deep = [deep]

@@ -210,21 +210,21 @@ DOCUMENTS = ("twitter", "github", "citm_catalog", "canada", *(f"made_up_{i}" for
 ARRAYS = tuple(f"np_{i}" for i in range(24))
 
 
-MACHINES = ("macos-arm64", "macos-x86_64", "manylinux-aarch64", "manylinux-x86_64", "windows-arm64", "windows-x86_64")
+MACHINES = ("macos-arm64", "macos-x86_64", "manylinux-aarch64", "manylinux-i686", "manylinux-x86_64", "windows-arm64", "windows-x86_64")
 
 
-def results(folder, machines=MACHINES, jobs=3, sizes=8, last=lambda r: r, **kw):
+def results(folder, machines=MACHINES, jobs=3, sizes=10, last=lambda r: r, **kw):
     """The files of a whole CI run."""
     kw = {"documents": DOCUMENTS, "arrays": ARRAYS, "processes": 3, "rounds": 2, **kw}
     names = [f"{m}-{python}" for m in machines for python in ("cp311" if m == "windows-arm64" else "cp310", "cp315")]
     for k, name in enumerate(names):
         for i in range(jobs):
-            run = made_up(100 * k + i, **kw)
+            run = made_up(100 * k + i, **kw | ({"arrays": ()} if "i686" in name else {}))
             if (k, i) == (len(names) - 1, jobs - 1):
                 last(run)
             (folder / f"bench-{name}-{i + 1}.json").write_text(json.dumps(run))
     wheels = ["win_arm64", "win_amd64", "macosx_11_0_arm64", "macosx_11_0_x86_64", "manylinux_2_28_aarch64", "manylinux_2_28_x86_64",
-              "musllinux_1_2_aarch64", "musllinux_1_2_x86_64"][:sizes]
+              "manylinux_2_28_i686", "manylinux_2_31_armv7l", "musllinux_1_2_aarch64", "musllinux_1_2_x86_64"][:sizes]
     one = {"compressed": 1000, "installed": 2000}
     (folder / "sizes.json").write_text(json.dumps([{"ours": {"file": f"braced-1-cp315-cp315-{w}.whl", **one}, "other": one} for w in wheels]))
 
@@ -238,7 +238,7 @@ def results(folder, machines=MACHINES, jobs=3, sizes=8, last=lambda r: r, **kw):
     ({"documents": DOCUMENTS[:-1]}, "17 documents"),
     ({"arrays": ARRAYS[:-1]}, "23 documents"),
     ({"arrays": ()}, "0 documents for numpy"),
-    ({"sizes": 7}, "musllinux-x86_64"),
+    ({"sizes": 9}, "musllinux-x86_64"),
     ({"last": lambda r: r.update(commit="other")}, "different commits"),
 ])
 def test_publish_refuses(tmp_path, monkeypatch, change, message):
@@ -263,7 +263,7 @@ def test_publish(tmp_path, monkeypatch):
     text = readme.read_text(encoding="utf-8")
     assert "old" not in text and text.startswith("Text.\n") and text.endswith("More.\n")
     assert text.count("| macOS, Intel |") == text.count("| Windows, Arm |") == 3 and "missing" not in text
-    assert text.count("–") == 2 * 6 * 3       # an error bar for each mean, machine and operation
+    assert text.count("–") == 2 * len(MACHINES) * 3       # an error bar for each mean, machine and operation
     assert "`made_up_13`" in page.read_text(encoding="utf-8") and "`np_23`" in page.read_text(encoding="utf-8")
     assert "with error bars" in (tmp_path / "root" / "assets" / "charts" / "speedup.svg").read_text(encoding="utf-8")
 

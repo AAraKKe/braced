@@ -6,6 +6,7 @@ import platform
 import subprocess
 import sys
 import sysconfig
+import warnings
 from pathlib import Path
 
 import pytest
@@ -46,13 +47,18 @@ def test_kernels(tmp_path, defines):
     # A sanitizer runtime preloaded for the interpreter must not end up in the compiler: GCC leaks.
     env = {k: v for k, v in os.environ.items() if not k.startswith(("DYLD_", "LD_PRELOAD"))}
     # The last one is off on macOS anyway, and takes 70 times as long with GCC on Linux.
-    env["ASAN_OPTIONS"] = "abort_on_error=0:detect_stack_use_after_return=0"
+    env["ASAN_OPTIONS"] = "abort_on_error=0:full_address_space=1:detect_stack_use_after_return=0"
     subprocess.run(
         [cc, "-std=c11", "-g", "-O1", "-fsanitize=address,undefined",
          "-fno-sanitize-recover=undefined", *("-D" + d for d in defines),
          "-I" + sysconfig.get_path("include"), "-Icsrc/common", "-Icsrc/dumps",
          "fuzz/dumps_kernels.c", "-o", str(exe)],
         cwd=ROOT, env=env, check=True)
-    p = subprocess.run([str(exe), os.environ.get("BRACED_KERNEL_ITERATIONS", "50000")],
-                       capture_output=True, text=True, env=env)
+    command = [str(exe), os.environ.get("BRACED_KERNEL_ITERATIONS", "50000")]
+    p = subprocess.run(command, capture_output=True, text=True, env=env)
+    if "LeakSanitizer has encountered a fatal error" in p.stderr:
+        # It cannot look for leaks where it cannot stop the process, as under QEMU.
+        warnings.warn("LeakSanitizer cannot run here: tested without its check")
+        env["ASAN_OPTIONS"] += ":detect_leaks=0"
+        p = subprocess.run(command, capture_output=True, text=True, env=env)
     assert p.returncode == 0, p.stderr[-4000:]

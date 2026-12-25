@@ -123,6 +123,11 @@ impl<T> Once<T> {
 
 pub type Value<'q> = host::Value<'q, PyHost>;
 
+/// Reference counts below this belong to ordinary objects in every supported version. Those of
+/// immortal objects must not change: they begin at 2^31 in the low half of a 64-bit count, and at
+/// 2^30 - 1 in a 32-bit one.
+const ORDINARY: u32 = if cfg!(target_pointer_width = "64") { 1 << 31 } else { 1 << 29 };
+
 /// `Py_INCREF` without a call for ordinary counts.
 ///
 /// # Safety
@@ -131,13 +136,13 @@ pub type Value<'q> = host::Value<'q, PyHost>;
 unsafe fn incref(o: Ptr) {
     if cfg!(target_endian = "little") {
         // In every supported version the low 32 bits of the first word are the (low part of the)
-        // count. From 2^31 on, the object may be immortal or the count may carry into the upper
-        // half; both are left to CPython.
+        // count. From `ORDINARY` on, the object may be immortal or the count may carry into the
+        // upper half; both are left to CPython.
         // SAFETY: the count is the first word of the object, and only touched under the GIL.
         unsafe {
             let count = o.cast::<u32>();
             let c = count.read();
-            if (c as i32) >= 0 {
+            if c < ORDINARY {
                 return count.write(c + 1);
             }
         }
@@ -157,7 +162,7 @@ unsafe fn decref_shared(o: Ptr) -> bool {
         unsafe {
             let count = o.cast::<u32>();
             let c = count.read();
-            if (c as i32) > 1 {
+            if c > 1 && c < ORDINARY {
                 count.write(c - 1);
                 return true;
             }
@@ -265,8 +270,8 @@ impl Member {
 }
 
 /// Whether [`Ref::value`] looks for constants after floats and containers. These would have to wait
-/// for the three comparisons on x86-64; on Arm, with its conditional comparisons, that costs nothing.
-const CONSTANTS_LAST: bool = cfg!(target_arch = "x86_64");
+/// for the three comparisons on x86; on Arm, with its conditional comparisons, that costs nothing.
+const CONSTANTS_LAST: bool = cfg!(any(target_arch = "x86_64", target_arch = "x86"));
 
 impl<'q> Ref<'q, Any> {
     /// If `descr` is the descriptor of a reference in the instances of the type `self`: the version of the type, and
@@ -349,7 +354,7 @@ impl<'q> Ref<'q, Any> {
         let is_none = (o == &raw mut _Py_NoneStruct) as u32;
         let is_bool = (self.ty() == &raw mut PyBool_Type) as u32;
         let is_true = (o == &raw mut _Py_TrueStruct) as u32;
-        if cfg!(target_arch = "x86_64") {
+        if CONSTANTS_LAST {
             // Compilers turn an "or" into two branches here, but not a sum.
             (is_none + 3 * is_bool - is_true).checked_sub(1)
         } else {
@@ -469,7 +474,7 @@ impl Ref<'_, Int> {
         let p = self.cast::<Long>();
         // SAFETY: R1, R3: there are `n` digits. The pointer is derived from the object, not from
         // the one-element array.
-        unsafe { *(&raw const (*p).digit).cast::<u32>().add(i) as u64 }
+        unsafe { *(&raw const (*p).digit).cast::<Digit>().add(i) as u64 }
     }
 
     #[inline(always)]
@@ -478,11 +483,17 @@ impl Ref<'_, Int> {
         if n <= 1 {
             return Number::Int(if n == 0 { 0 } else { sign * self.digit(0, n) as i64 });
         }
-        let top = if n == 3 { self.digit(2, n) } else { 0 };
-        if n > 3 || top >> 4 != 0 {
+        const TOP: usize = 60 / DIGIT_BITS; // the digit that begins at bit 60
+        let top = if n == TOP + 1 { self.digit(TOP, n) } else { 0 };
+        if n > TOP + 1 || top >> 4 != 0 {
             return Number::Huge;
         }
-        let abs = self.digit(0, n) | self.digit(1, n) << 30 | top << 60;
+        let low = if TOP == 2 {
+            self.digit(0, n) | self.digit(1, n) << 30
+        } else {
+            (0..n.min(TOP)).fold(0, |v, i| v | self.digit(i, n) << (DIGIT_BITS * i))
+        };
+        let abs = low | top << 60;
         match (sign >= 0, i64::try_from(abs)) {
             (true, Ok(v)) => Number::Int(v),
             (true, Err(_)) => Number::Big(abs),
@@ -494,10 +505,11 @@ impl Ref<'_, Int> {
     /// `None` if out of range.
     pub fn to_u128(self) -> Option<u128> {
         let (n, sign) = self.size();
-        if n > 5 || sign < 0 || (n == 5 && self.digit(4, n) >> 8 != 0) {
+        const TOP: usize = 120 / DIGIT_BITS; // the digit that begins at bit 120
+        if n > TOP + 1 || sign < 0 || (n == TOP + 1 && self.digit(TOP, n) >> 8 != 0) {
             return None;
         }
-        Some((0..n).fold(0, |v, i| v | (self.digit(i, n) as u128) << (30 * i)))
+        Some((0..n).fold(0, |v, i| v | (self.digit(i, n) as u128) << (DIGIT_BITS * i)))
     }
 }
 
@@ -1313,9 +1325,9 @@ impl Memory for BytesMemory {
     fn alloc(&mut self, n: usize) -> Option<Block> {
         // SAFETY: the thread is attached, as this type is not `Send` and lives no longer than the
         // call from Python. A null pointer asks for arbitrary contents; a size that does not fit
-        // turns negative or is too large, which is an error.
+        // is an error.
         unsafe {
-            let o = PyBytes_FromStringAndSize(core::ptr::null(), n as isize);
+            let o = PyBytes_FromStringAndSize(core::ptr::null(), isize::try_from(n).ok()?);
             let Some(object) = NonNull::new(o) else {
                 PyErr_Clear();
                 return None;
@@ -1454,8 +1466,8 @@ impl RecursionCounter {
     /// * `_Py_MakeRecCheck` is `++tstate->recursion_depth > tstate->interp->ceval.recursion_limit` on 3.10 and
     ///   `tstate->recursion_remaining-- <= 0` on 3.11. With `USE_STACKCHECK` it also calls `_Py_CheckRecursiveCall`
     ///   every 64 calls, for `PyOS_CheckStack`; `pythonrun.h` defines that only for 32-bit Windows built with MSVC
-    ///   (`WIN32` and `_MSC_VER` without `MS_WIN64` or `_M_ARM`), and braced is not built for that (`POINTER` in
-    ///   `layout.rs` is 8). A CPython built with `USE_STACKCHECK` defined by hand is not covered.
+    ///   (`WIN32` and `_MSC_VER` without `MS_WIN64` or `_M_ARM`), and braced is not built for that (`rust/build.py`
+    ///   knows no 32-bit Windows target). A CPython built with `USE_STACKCHECK` defined by hand is not covered.
     /// * Only `_Py_CheckRecursiveCall` can make an exception (a `RecursionError`, or a `MemoryError` from the stack
     ///   check) or end the process (overflowing again while one is handled, `recursion_headroom`). Making an exception
     ///   can start the garbage collector, whose callbacks and the finalizers it calls are Python code. If it is not
@@ -1482,6 +1494,14 @@ impl RecursionCounter {
 /// Checks what `layout.rs` assumes about bit fields, and the reference counts, on objects created
 /// through the public API. Objects created here are leaked on failure only.
 pub fn self_check(gil: &mut Gil) -> Result<(), &'static str> {
+    // First whether the digits are as long as expected, or reading them would go past the end.
+    // SAFETY: attached.
+    let o = unsafe { Owned::new(PyLong_FromLongLong(1 << 15)) }.ok_or("out of memory")?;
+    let digits = o.borrow(gil).kind::<Int>().size().0;
+    gil.discard(o);
+    if digits != 30 / DIGIT_BITS {
+        return Err("int digits");
+    }
     let mut int = |v: i64| {
         // SAFETY: attached.
         let o = unsafe { Owned::new(PyLong_FromLongLong(v)) }.ok_or("out of memory")?;
@@ -1516,7 +1536,7 @@ pub fn self_check(gil: &mut Gil) -> Result<(), &'static str> {
     let o = gil.bytes(b"refcount").ok_or("out of memory")?;
     let count = |o: &Owned<Any>| {
         // SAFETY: R2, R3.
-        unsafe { (*o.0.as_ptr()).refcnt & 0xffff_ffff }
+        unsafe { (*o.0.as_ptr()).refcnt as u32 }
     };
     let before = count(&o);
     let second = o.borrow(gil).to_owned();
@@ -1524,5 +1544,13 @@ pub fn self_check(gil: &mut Gil) -> Result<(), &'static str> {
     gil.release(second);
     let ok = (before, during, count(&o)) == (1, 2, 1);
     gil.release(o);
-    if ok { Ok(()) } else { Err("reference count") }
+    // That of an immortal object stays what it is.
+    // SAFETY: `None` always exists; this handle is not given up, and stands for no reference.
+    let none = ManuallyDrop::new(unsafe { Owned::<Any>::new(&raw mut _Py_NoneStruct) }.ok_or("None")?);
+    let before = count(&none);
+    let second = none.borrow(gil).to_owned();
+    let during = count(&none);
+    gil.release(second);
+    let grows = cfg!(not(py312)) as u32;
+    if ok && (during, count(&none)) == (before + grows, before) { Ok(()) } else { Err("reference count") }
 }

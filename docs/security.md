@@ -159,11 +159,11 @@ The compiler does not check the memory safety of `unsafe` Rust, so its amount an
 
 | Crate | Code lines | `unsafe` blocks | Lines in them | Used for |
 |---|---|---|---|---|
-| `braced-core` | 3720 | 0 | 0 | forbidden by the compiler |
+| `braced-core` | 3758 | 0 | 0 | forbidden by the compiler |
 | `braced-tables` | 654 | 0 | 0 | two `unsafe` attributes that place constant tables |
-| `braced-simd` | 718 | 66 | 179 | NEON and SSE instructions |
-| `braced-py` | 3833 | 153 | 564 | CPython: 79 in `object.rs`, 19 in `lib.rs`, 10 in `sys.rs`, 7 in `object/dict310.rs`, 7 in `stack.rs`; NumPy: 22 in `object/numpy.rs`; the allocator: 9 in `reserve.rs` |
-| Total | 8925 | 219 | 743 | |
+| `braced-simd` | 731 | 68 | 181 | NEON and SSE instructions |
+| `braced-py` | 3863 | 155 | 566 | CPython: 81 in `object.rs`, 19 in `lib.rs`, 10 in `sys.rs`, 7 in `object/dict310.rs`, 7 in `stack.rs`; NumPy: 22 in `object/numpy.rs`; the allocator: 9 in `reserve.rs` |
+| Total | 9006 | 223 | 747 | |
 
 There are also 39 `unsafe fn` and 8 `unsafe impl`. The numbers describe the current source; run the script for
 those of another version. The invariants that the blocks rely on are listed at the top of
@@ -199,7 +199,8 @@ The sections above are about the code. Someone who can change what is built or d
 - A pull request is tested with a token that can only read, without secrets, and without a cache that a later run would use. Nothing that
   it builds is used for a release.
 - Released files are built by one [workflow](../.github/workflows/release.yml), from a signed tag on a commit of `main` that passed `ci`. Actions are
-  pinned to commits, and the Python packages for the build to checksums.
+  pinned to commits, the Python packages for the build to checksums, and the images of containers to digests. One of these images is QEMU's, from
+  the project [`tonistiigi/binfmt`](https://github.com/tonistiigi/binfmt): the armv7l wheels are built with it when GitHub's machine cannot run 32-bit Arm code.
 - The jobs that can sign files or create a release run no code of this repository.
 - Each file has a signed statement about the commit and the workflow it comes from. The upload to PyPI checks it for every file, and so can everyone else.
 
@@ -256,6 +257,7 @@ What is **not** guaranteed:
     can fail when memory runs out was not tested.
   - Linux with glibc on 64-bit Arm made no such allocation during a panic when tested: it placed the storage when the module
     was loaded. Where it cannot place it then, the outcome of x86-64 applies.
+  - Linux with glibc on i686 and on 32-bit Arm behaves like x86-64; this was seen with glibc 2.28 and 2.31.
   - Linux with musl allocates it when the module is loaded and when a thread starts. Every failure during a panic ended
     as an exception. There the unwinder that is linked into the module also allocates two tables of a few kilobytes on
     the first panic, and when that fails it searches without them; a later toolchain could change that.

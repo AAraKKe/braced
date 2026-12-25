@@ -71,7 +71,7 @@ def is_tested():
 
 def supported():
     """What csrc/loads/fastobj.h whitelists. Versions outside it run on the public API."""
-    if FREE_THREADED or V[:2] < (3, 10) or V[:2] > (3, 15) or (V[:2] == (3, 15) and V.releaselevel != "final"):
+    if sys.maxsize < 2**32 or FREE_THREADED or V[:2] < (3, 10) or V[:2] > (3, 15) or (V[:2] == (3, 15) and V.releaselevel != "final"):
         return ()
     out = ["list"]
     if V >= (3, 11):
@@ -184,6 +184,7 @@ def test_running_version():
         assert at(v) == at(v, **trust) == ((), reasons("unsupported version"))
 
 
+@pytest.mark.skipif(not supported(), reason="no fast objects on this version")
 @pytest.mark.skipif(V[:3] < (3, 14, 5) or V[:2] != (3, 14), reason="about 3.14.5 and later")
 def test_running_on_the_incremental_collector():
     """Built for 3.14.5+, running on 3.14.0 to 3.14.4, where the collector is another one."""

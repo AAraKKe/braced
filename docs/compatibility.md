@@ -160,7 +160,9 @@ size, arrays of it are supported, and scalars go to `default`.
 - **Arrays without elements** are written as the lists that they correspond to. One whose empty brackets would
   take more than 64 MiB is an error: an array of shape `(10**9, 0)` has no data but a text of 3 GB.
 
-NumPy is not a dependency. braced never imports it, and recognizes its types when it meets them.
+NumPy is not a dependency. braced never imports it, and recognizes its types when it meets them. NumPy has no
+wheels for 32-bit Linux. braced is tested there with one built from source, for Python 3.14 on i686, and on 32-bit Arm when
+the machine runs that code itself (see [verification](verification.md#where-each-check-runs)).
 
 ## Differences
 
@@ -200,8 +202,9 @@ braced is an early version. This is what it is built for and tested on.
 |---|---|---|
 | Python | CPython 3.10 to 3.15 with the GIL | free-threaded builds (rejected at build time), PyPy, GraalPy |
 | Interpreters | the main interpreter, also after the host has ended and restarted Python | subinterpreters: the import raises `ImportError` |
-| Wheels | Linux (glibc 2.17 and musl 1.2), macOS and Windows, each for x86-64 and 64-bit Arm | |
-| Word size | 64-bit | 32-bit |
+| Wheels, 64-bit | Linux (glibc 2.17 and musl 1.2), macOS and Windows, each for x86-64 and 64-bit Arm | |
+| Wheels, 32-bit | Linux with glibc: i686 from 2.17, ARMv7 with hardware floating point (armv7l) from 2.31 | musl, Windows |
+| Processors | x86-64 with SSE4.2 and POPCNT (x86-64-v2), i686 with SSSE3 and SSE4.1; every 64-bit Arm; ARMv7 with VFPv3-D16 | older x86 ones: the import raises `ImportError` |
 
 Free-threaded builds and subinterpreters are excluded because caches and exception classes are shared by the
 whole process and protected by the GIL.
@@ -209,6 +212,11 @@ whole process and protected by the GIL.
 CPython patch releases that braced does not list as tested work, more slowly: unless both the release that braced was
 built with and the one it runs on are listed, `loads` builds lists and dicts, and `dumps` reads the entries of dicts, through
 CPython's public functions. See [fast objects](architecture.md#fast-objects) and [building.md](building.md#cpython-releases).
+
+On a 32-bit system the results are the same, for integers of up to 64 bits as well. Two things differ: the
+[fast objects](architecture.md#fast-objects) are off, so lists and dicts are built and dicts are read with CPython's
+functions, and a document can have at most 2 GiB, the limit of CPython for any object there. The address space usually runs
+out before that.
 
 ## How compatibility is checked
 

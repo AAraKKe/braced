@@ -62,7 +62,7 @@ BR_INLINE br_v16 br_special(br_v16 v)
     return br_vor(br_vcontrol_or_high(v), br_vor(br_veq(v, '"'), br_veq(v, '\\')));
 }
 
-BR_INLINE uint64_t br_special_mask(br_v16 v)
+BR_INLINE br_mask br_special_mask(br_v16 v)
 {
     return br_vmask(br_special(v));
 }
@@ -77,7 +77,7 @@ BR_INLINE int br_is_special(uint8_t b)
 BR_INLINE unsigned br_plain16(const uint8_t *s)
 {
 #if BR_SIMD
-    uint64_t m = br_special_mask(br_vload(s));
+    br_mask m = br_special_mask(br_vload(s));
     return m == 0 ? 16 : br_vfirst(m);
 #else
     unsigned i = 0;
@@ -93,7 +93,7 @@ BR_INLINE const uint8_t *br_skip_plain(const uint8_t *s, const uint8_t *lim)
 {
 #if BR_SIMD
     while (BR_LIKELY(lim - s >= 16)) {
-        uint64_t m = br_special_mask(br_vload(s));
+        br_mask m = br_special_mask(br_vload(s));
         if (m != 0) {
             return s + br_vfirst(m);
         }
@@ -108,14 +108,14 @@ BR_INLINE const uint8_t *br_skip_plain(const uint8_t *s, const uint8_t *lim)
 
 /* The same for a run that may be long. On EPYC 9V45 the speed of the loop above depends on where it is in the code of
  * the parser: padding in front of it, without any other change, made strings of 1200 bytes take a third longer. So on
- * x86-64 there is no loop in the parser: the first 64 bytes are looked at one step after the other, and a function of
+ * x86 there is no loop in the parser: the first 64 bytes are looked at one step after the other, and a function of
  * its own does the rest, and everything near the end of the input. */
 #if BR_SSE
 const uint8_t *br_skip_plain_long(const uint8_t *s, const uint8_t *lim);
 BR_INLINE const uint8_t *br_skip_run(const uint8_t *s, const uint8_t *lim)
 {
     if (BR_LIKELY(lim - s >= 64)) {
-        uint64_t m;
+        br_mask m;
         if ((m = br_special_mask(br_vload(s))) != 0) {
             return s + br_vfirst(m);
         }

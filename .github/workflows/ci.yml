@@ -1,8 +1,9 @@
 # Every push to main and every pull request: the tests on Linux and Windows for each supported CPython,
 # and for the oldest and the newest on Linux on Arm and macOS, the slow tests, the Rust tests, sanitizers
-# and a short fuzzing run, on x86-64 and 64-bit Arm where the code differs, and a check of the workflow
-# files. A pull request that changes how the wheels are built, as every release does, also gets the
-# wheels for all platforms and their sizes. packages.yml has them every week, with the benchmarks.
+# and a short fuzzing run, on x86-64 and 64-bit Arm where the code differs, the tests on 32-bit x86, and a
+# check of the workflow files. A pull request that changes how the wheels are built, as every release does,
+# also gets the wheels for all platforms and their sizes. packages.yml has them every week, with the
+# benchmarks, and linux-32bit.yml has the other checks for 32-bit systems.
 #
 # Pull requests from forks get a read-only token and no secrets; nothing here needs more. In a fork
 # it runs without any setting: CONTRIBUTING.md describes what runs where.
@@ -17,7 +18,7 @@ on:
       platforms:
         description: Platforms to build and test wheels for
         type: choice
-        options: [none, linux, linux-macos, windows, all]
+        options: [none, linux, linux-macos, linux-32bit, windows, all]
         default: none
 
 permissions:
@@ -139,8 +140,26 @@ jobs:
           PYTHONPATH=src python -m pytest -q -rs -p no:cacheprovider tests/security/test_dumps_panic.py | tee panic-tests.txt
           if grep -qi skipped panic-tests.txt; then echo 'a test of panics was skipped'; exit 1; fi
 
+  linux-32bit:
+    # One 32-bit system, in a container. linux-32bit.yml has the others every week, with sanitizers, fuzzing and
+    # Miri, and the wheels for 32-bit systems are tested where they are built.
+    name: 32-bit i686 cp3.14
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: python3 tools/fetch_test_data.py
+      - name: Start the container
+        run: tools/ci/start_32bit.sh linux/386 3.14
+      - name: Unit tests of the crates
+        run: docker exec py make test-rust
+      - name: Build, then the tests
+        run: docker exec py make test ARGS="-rs -n auto"
+
   miri:
-    # Looks for undefined behaviour in the unsafe Rust code.
+    # Looks for undefined behaviour in the unsafe Rust code. linux-32bit.yml does the same for 32-bit x86.
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 30
     env:
@@ -267,7 +286,7 @@ jobs:
   ok:
     # The one status to require in the rules for main.
     if: always()
-    needs: [test, slow, rust, miri, sanitizers, fuzz, workflows, plan, wheels, sizes]
+    needs: [test, slow, rust, linux-32bit, miri, sanitizers, fuzz, workflows, plan, wheels, sizes]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

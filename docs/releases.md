@@ -44,7 +44,7 @@ replaced.
 Each [GitHub Release](https://github.com/AAraKKe/braced/releases) belongs to a signed tag `vX.Y.Z` and has
 
 - a wheel for each supported version of CPython on each platform: Linux with glibc and with musl, macOS, and Windows, all on x86-64 and
-  64-bit Arm, see [building.md](building.md#wheels-and-source-distribution),
+  64-bit Arm, and 32-bit Linux with glibc on i686 and ARMv7, see [building.md](building.md#wheels-and-source-distribution),
 - the source distribution,
 - `SHA256SUMS`, with the checksums of these files.
 
@@ -79,7 +79,12 @@ cibuildwheel sets; it is not certain that later versions do the same. Some tools
 installs, such as `virtualenv` and `delocate`, have a fixed version but no checksum. The dates of the files in a wheel are that of the
 commit. No cache is used, so nothing from another run can get into a release.
 
-Not fixed: the machines that GitHub provides, and with them the compiler and SDK on macOS and Windows.
+Not fixed: the machines that GitHub provides, and with them the compiler and SDK on macOS and Windows. Some of its Arm machines cannot
+run 32-bit code. There the armv7l wheels are built and tested with QEMU, from an image with a fixed digest
+([`arm32.sh`](../tools/ci/arm32.sh)). The log of the job says which it was.
+
+For 32-bit Linux, some of the test packages have no wheels. They are compiled in the container that builds the wheels, between the builds,
+from sources with the checksums of the list.
 
 In practice, two runs of the workflow for the same commit in December 2026 gave byte for byte the same wheels on Linux and on
 macOS for Intel. The source distribution had the same contents, but not the same checksum, because the archive

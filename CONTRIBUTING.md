@@ -136,6 +136,7 @@ The tests in [`tests/security`](tests/security) have helpers for that.
 | [`compare`](.github/workflows/compare.yml) | pull requests that change the code, by hand | [speed before and after the change](docs/benchmarks.md) |
 | [`packages`](.github/workflows/packages.yml) | every week, by hand | the wheels for every platform with their tests, their sizes, and [their speed](docs/benchmarks.md) |
 | [`fuzz`](.github/workflows/fuzz.yml) | every week, by hand | long fuzzing |
+| [`linux-32bit`](.github/workflows/linux-32bit.yml) | every week, by hand | tests, sanitizers, short fuzzing and Miri on 32-bit Linux; `ci` has only the tests on i686 with one Python |
 | [`audit`](.github/workflows/audit.yml) | every week, by hand | the workflow files, against lists of known problems |
 | [`release`](.github/workflows/release.yml) | tags `v*`, by hand as a dry run | [a release](.github/RELEASING.md) on PyPI and GitHub, after the maintainer's approval |
 
@@ -148,7 +149,7 @@ variables or secrets, and runs on free machines only. It starts for pushes to th
 within it. To test another branch before you open a pull request, choose **Run workflow** on the page of `ci`, or:
 
 ```sh
-gh workflow run ci.yml --repo YOU/braced --ref YOUR-BRANCH -f platforms=linux      # or none, linux-macos, windows, all
+gh workflow run ci.yml --repo YOU/braced --ref YOUR-BRANCH -f platforms=linux      # or none, linux-macos, linux-32bit, windows, all
 ```
 
 `platforms` says for which systems the run also builds and tests wheels. Use it for a change that may behave differently on musl or on an
@@ -160,7 +161,7 @@ is uploaded to PyPI, which accepts files only from this repository.
 **Locked packages.** CI installs the Python packages for the build, the tests and the changelog from `tools/ci/requirements-*.txt`, with exact versions and
 checksums. If you change a group in `pyproject.toml`, run `make locks` (it needs [`uv`](https://docs.astral.sh/uv/)) and commit the result; CI fails
 otherwise. Tools that are not used for a release have a fixed version but no checksum: `actionlint` and `zizmor`, and `cibuildwheel` in
-`compare`.
+`compare`. What NumPy itself needs to be compiled, for the tests on 32-bit Linux, has neither.
 
 ## What a change must come with
 

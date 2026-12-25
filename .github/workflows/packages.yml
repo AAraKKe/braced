@@ -15,7 +15,7 @@ on:
       platforms:
         description: Platforms to build wheels and run benchmarks on
         type: choice
-        options: [all, linux-macos, linux, windows]
+        options: [all, linux-macos, linux, linux-32bit, windows]
         default: all
       jobs:
         description: Benchmark jobs for each machine and Python. Results are published from 3
@@ -46,4 +46,5 @@ jobs:
     uses: ./.github/workflows/benchmarks.yml
     with:
       platforms: ${{ inputs.platforms || 'all' }}
-      jobs: ${{ inputs.jobs || 3 }}
+      # started by hand, the number arrives as text, which a reusable workflow refuses
+      jobs: ${{ fromJSON(inputs.jobs || '3') }}

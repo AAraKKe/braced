@@ -275,6 +275,14 @@ def test_integers():
                 assert braced.loads('{"k":%d}' % x) == {"k": x}
 
 
+def test_quotients_are_rounded_once():
+    """Each of these is wrong in the last bit if it is rounded to 64 bits before it is rounded to a double, which is
+    what the x87 unit of 32-bit x86 does."""
+    texts = ["88606.6524954212", "47650.8846913415", "2318528.70462022", "909302808.122428", "8398203.18957463",
+             "3.59955724288501", "6.82222625490015", "704.263217730289", "1.10613012290071", "9.67559497125779"]
+    check_batch(texts + ["-" + t for t in texts])
+
+
 def test_rows_of_small_integers():
     """In a list, integers from 0 to 999 that follow one another are read by a loop of their own."""
     r = random.Random(SEED + 6)
