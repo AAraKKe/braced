@@ -45,6 +45,7 @@ def main():
     if args.jobs < 1:
         ap.error("--jobs must be at least 1")
     machines = [m for m in MACHINES if m["os"] in SYSTEMS[args.platforms]]
+    machines = [m for m in machines if m["name"].startswith("manylinux")]    # only for a measurement
     if args.what != "wheels":
         # The runners use glibc, so the musllinux wheels are not measured.
         machines = [m for m in machines if not m["name"].startswith("musllinux")]
