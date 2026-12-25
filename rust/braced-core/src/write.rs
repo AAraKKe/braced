@@ -842,7 +842,7 @@ impl<'b, H: Host> State<'b, '_, H> {
         while self.sink.depth < MAX_DEPTH {
             let items = self.host.list_items(list);
             // Never more than the list had at first. Foreign code, which could make it longer, only runs right before
-            // the end of this loop; this does not rely on it.
+            // the loop is left; this does not rely on it.
             let items = items.get(..n).unwrap_or(items);
             let Some(&Some(item)) = items.get(i) else { break };
             let r = match self.host.container(item) {

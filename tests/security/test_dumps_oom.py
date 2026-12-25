@@ -35,7 +35,7 @@ docs = [
     ([Y()], {}),
     ("\\ud800", {}), (2**70, {}), ([1, 2, 3], {}),
     ([[i, i + 0.5, -(2**62)] for i in range(3000)], {}),        # rows without a reference of their own
-    ([[7] * 5] * 1360 + [[1, "x" * 40000, 1], [2]], {}),        # the output grows in a row that ends that
+    ([[7] * 5] * 1360 + [[1, "x" * 40000, 1], [2]], {}),        # grows in a row that ends that: 1360 * 12 bytes fit in 16 KiB, the string does not
     ([[], [1]] * 6000, {}),
 ]
 injected = 0
