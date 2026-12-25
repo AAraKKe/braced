@@ -252,7 +252,7 @@ def test_lengths_of_the_pieces_between_escapes():
     size = ctypes.c_ssize_t()
     for first in (0, 1, 5, 15, 16, 17, 33, 70):
         for middle in (*lengths, 60, 70):
-            for last in lengths:
+            for last in (*lengths, 60, 70):
                 pieces = "a" * first, "b" * middle, "c" * last
                 got = braced.loads(r'["%s\n%s\"%s",1]' % pieces + " " * 90)
                 assert got == ['%s\n%s"%s' % pieces, 1]
