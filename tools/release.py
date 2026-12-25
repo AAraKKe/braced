@@ -34,6 +34,8 @@ import markdown_links  # noqa: E402
 
 REPOSITORY = markdown_links.REPOSITORY
 URL = f"https://github.com/{REPOSITORY}"
+# How Git writes the address of the repository: HTTPS, SSH, and SSH through the port of HTTPS.
+ORIGIN = re.compile(rf"(?:(?:https|ssh)://(?:[\w.:%~+-]*@)?(?:ssh\.)?github\.com(?::\d+)?/|(?:[\w.-]+@)?github\.com:/?){REPOSITORY}(?:\.git)?/?")
 NUMBER = r"(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)"
 VERSION_LINE = re.compile(r'^version = "(.+)"$', re.M)
 
@@ -79,7 +81,7 @@ def pythons(pyproject):
 def split(changelog):
     """The changelog as (text above the sections, [(heading, body)], link definitions)."""
     head, *rest = re.split(r"^## ", changelog, flags=re.M)
-    sections = [tuple(part.split("\n", 1)) for part in rest]
+    sections = [part.partition("\n")[::2] for part in rest]
     if not sections:
         raise SystemExit("CHANGELOG.md has no sections")
     title, last = sections[-1]
@@ -116,6 +118,8 @@ def read_entries(folder):
         match = ENTRY.fullmatch(path.name)
         if not match or match[1] not in KINDS:
             raise SystemExit(f"{folder.name}/{path.name}: the name must be NUMBER.KIND.md or +NAME.KIND.md, where KIND is one of {', '.join(KINDS)}")
+        if not path.is_file():
+            raise SystemExit(f"{folder.name}/{path.name} is not a file")
         if not path.read_text(encoding="utf-8").strip():
             raise SystemExit(f"{folder.name}/{path.name} is empty")
         entries[path] = match[1]
@@ -214,7 +218,7 @@ def run(*command):
 def fetch():
     """Brings origin/main and the tags up to date, if origin is the repository that releases."""
     origin = run("git", "remote", "get-url", "--push", "origin")
-    if not re.search(rf"[/:]{REPOSITORY}(\.git)?/?$", origin):
+    if not ORIGIN.fullmatch(origin):
         raise SystemExit(f"the remote origin is {origin}, but releases are made in {URL}")
     run("git", "fetch", "--quiet", "--tags", "origin", "main")
 

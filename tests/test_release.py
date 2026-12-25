@@ -87,6 +87,7 @@ def test_check_accepts(version, text):
     ("0.1.0", changelog(ONE, links=f"[0.1.0]: {URL}"), "must end with these links"),
     ("0.1.0", changelog(ONE).replace("## ", "## [Unreleased]\n\n- New.\n\n## "), "YYYY-MM-DD"),
     ("0.1.0", "# Changelog\n", "no sections"),
+    ("0.1.0", "# Changelog\n\n## [0.1.0] - 2027-01-02", "is empty"),
     ("0.1.0", changelog(("0.1.0", "2027-01-02", "- See [a](../a.md).")), r"the section of 0\.1\.0 has the relative link \.\./a\.md"),
     ("0.1.0", changelog(("0.1.0", "2027-01-02", "- A.\n\n  ```\n  x")), "code without an end"),
 ])
@@ -137,6 +138,12 @@ def test_entries_are_rejected(tmp_path, name, text, message):
     entries(tmp_path / "changelog.d", **{"1_fixed": "Good."})
     (tmp_path / "changelog.d" / name).write_text(text, encoding="utf-8")
     with pytest.raises(SystemExit, match=message):
+        release.read_entries(tmp_path / "changelog.d")
+
+
+def test_an_entry_must_be_a_file(tmp_path):
+    (tmp_path / "changelog.d" / "51.fixed.md").mkdir(parents=True)
+    with pytest.raises(SystemExit, match=r"51\.fixed\.md is not a file"):
         release.read_entries(tmp_path / "changelog.d")
 
 
@@ -522,7 +529,8 @@ def test_a_failure_changes_nothing(copy, run, monkeypatch):
 @pytest.fixture
 def github(tmp_path, monkeypatch, capsys):
     """A clone of a repository that has v0.1.0, with a `gh` that answers from files and notes what it is
-    asked, and a `gpg` that signs nothing. Returns functions for git and for the script."""
+    asked, a `gpg` that signs nothing, and an `ssh` that finds GitHub in a folder. Returns functions for git and
+    for the script."""
     if sys.platform == "win32":
         pytest.skip("the programs that stand in for others are shell scripts")
     if not shutil.which("git"):
@@ -532,6 +540,7 @@ def github(tmp_path, monkeypatch, capsys):
     for name, script in {
         "gh": f"""echo "$@" >> '{tmp_path}/asked'; if [ "$1" = api ]; then cat '{tmp_path}/runs'; else echo https://example.org/pull/1; fi""",
         "gpg": """cat > /dev/null; printf '\\n[GNUPG:] SIG_CREATED \\n' >&2; printf -- '-----BEGIN PGP SIGNATURE-----\\n\\nx\\n-----END PGP SIGNATURE-----\\n'""",
+        "ssh": f"""cd '{tmp_path}' && for command; do :; done && eval "git ${{command#git-}}\"""",
     }.items():
         (programs / name).write_text(f"#!/bin/sh\n{script}\n", encoding="utf-8")
         (programs / name).chmod(0o755)
@@ -539,6 +548,9 @@ def github(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    monkeypatch.setenv("GIT_SSH", str(programs / "ssh"))
+    monkeypatch.setenv("GIT_SSH_VARIANT", "simple")
+    monkeypatch.delenv("GIT_SSH_COMMAND", raising=False)
     for who in ("AUTHOR", "COMMITTER"):
         for what in ("NAME", "EMAIL"):
             monkeypatch.setenv(f"GIT_{who}_{what}", "a@example.org")
@@ -565,7 +577,7 @@ def github(tmp_path, monkeypatch, capsys):
     git("init", "--quiet", "--bare", str(origin))
     git("init", "--quiet", "--initial-branch", "main")
     git("config", "gpg.program", str(programs / "gpg"))
-    git("remote", "add", "origin", str(origin))
+    git("remote", "add", "origin", "git@github.com:AAraKKe/braced.git")
     commit("Release 0.1.0", **{"pyproject.toml": project("0.1.0"), "CHANGELOG.md": changelog(ONE)})
     git("tag", "v0.1.0")
     entries(clone / "changelog.d", **{"7_fixed": "New."})
@@ -596,6 +608,46 @@ def test_prepare_opens_a_pull_request(github):
     assert git("status", "--porcelain") == ""
     asked = git.asked.read_text(encoding="utf-8")
     assert asked.startswith("pr create --repo AAraKKe/braced --base main --head release-0.1.1 --title Release 0.1.1 --body 0.1.1 follows from 0.1.0")
+
+
+@pytest.mark.parametrize("address, accepted", [
+    ("https://github.com/AAraKKe/braced", True),
+    ("https://github.com/AAraKKe/braced.git", True),
+    ("https://github.com/AAraKKe/braced/", True),
+    ("https://name@github.com/AAraKKe/braced.git", True),
+    ("https://name:token@github.com/AAraKKe/braced.git", True),
+    ("git@github.com:AAraKKe/braced.git", True),
+    ("git@github.com:/AAraKKe/braced", True),
+    ("github.com:AAraKKe/braced.git", True),
+    ("ssh://git@github.com/AAraKKe/braced.git", True),
+    ("ssh://git@github.com:22/AAraKKe/braced.git", True),
+    ("ssh://git@ssh.github.com:443/AAraKKe/braced.git", True),
+    ("https://github.com/someone/braced.git", False),
+    ("https://github.com/AAraKKe/braced-py", False),
+    ("https://github.com/AAraKKe/bracedXgit", False),
+    ("https://example.org/AAraKKe/braced.git", False),
+    ("https://example.org/github.com/AAraKKe/braced.git", False),
+    ("https://github.com.example.org/AAraKKe/braced.git", False),
+    ("https://github.com@example.org/AAraKKe/braced.git", False),
+    ("https://example.org?@github.com/AAraKKe/braced.git", False),              # the address ends before the @
+    ("https://example.org#@github.com/AAraKKe/braced.git", False),
+    ("https://example.org\\@github.com/AAraKKe/braced.git", False),
+    ("ssh://example.org?@github.com/AAraKKe/braced.git", False),
+    ("https://notgithub.com/AAraKKe/braced.git", False),
+    ("git@example.org:AAraKKe/braced.git", False),
+    ("git@example.org:github.com/AAraKKe/braced.git", False),
+    ("ssh://git@example.org/AAraKKe/braced.git", False),
+    ("/home/me/AAraKKe/braced.git", False),
+])
+def test_the_remote_must_be_on_github(monkeypatch, address, accepted):
+    asked = []
+    monkeypatch.setattr(release, "run", lambda *command: asked.append(command[1]) or address)
+    if accepted:
+        release.fetch()
+    else:
+        with pytest.raises(SystemExit, match="releases are made in"):
+            release.fetch()
+    assert asked == ["remote", "fetch"][:1 + accepted]
 
 
 @pytest.mark.parametrize("problem, message", [
