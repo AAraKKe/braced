@@ -53,12 +53,21 @@ void br_shape_leave(void)
     parsing--;
 }
 
-void br_shape_release(void)
+void br_shape_forget(void)
 {
-    empty_trie();
+    memset(br_shapes, 0, sizeof(br_shapes));
+    memset(table, 0, sizeof(table));
+    used = 1;
+    parsing = 0;
     br_shape_earned = 0;
     pause_left = 0;
     pause_next = 64;
+}
+
+void br_shape_release(void)
+{
+    empty_trie();
+    br_shape_forget();
 }
 
 static int same_key(const br_key_entry *a, const br_key_entry *b)
@@ -122,7 +131,7 @@ BR_NOINLINE int br_shape_fill_slow(PyObject *d, br_shape *nd, PyObject *const *v
         nd->seen = 1; /* most shapes that occur twice occur often */
     }
     else if (nd->tmpl.keys == NULL) {
-        br_template_make(&nd->tmpl, d, n);
+        br_template_make(&nd->tmpl, d, k, n);
     }
     for (Py_ssize_t i = 0; i < n; i++) {
         Py_DECREF(v[i]);

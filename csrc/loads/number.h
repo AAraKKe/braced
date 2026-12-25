@@ -21,6 +21,7 @@ extern PyObject *br_small_ints[BR_SMALL_INTS];
 
 int br_number_init(void);
 void br_number_release(void); /* back to the state before br_number_init */
+void br_number_forget(void);  /* the same after the end of the interpreter */
 
 /* Other ints of at most 32 bits plus sign go through a direct-mapped cache, because ids and
  * references to them repeat. A hit compares the value; an int is only kept the second time

@@ -45,6 +45,7 @@ extern const uint64_t br_head_mask[17][2];
 
 int br_cache_init(void);
 void br_cache_release(void); /* back to the state before br_cache_init */
+void br_cache_forget(void);  /* the same after the end of the interpreter, which has taken the objects along */
 
 BR_INLINE br_head br_load_head(const uint8_t *s, size_t n)
 {
