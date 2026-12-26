@@ -124,11 +124,12 @@ trusted publisher on PyPI, and publish a security advisory.
 
 ## A security release
 
-A report arrives as a draft [security advisory](https://github.com/AAraKKe/braced/security/advisories). Until the fix is released, nothing about it goes into an
-issue, a pull request, a branch or a run of GitHub Actions in this repository.
+A report arrives as a draft [security advisory](https://github.com/AAraKKe/braced/security/advisories). Until the fix is merged, nothing about it goes into an
+issue, a pull request, a branch or a run of GitHub Actions in this repository. A problem that input data cannot trigger can be
+fixed in a normal pull request instead.
 
-1. Answer within the time that [SECURITY.md](../SECURITY.md) promises. Determine which versions are affected and how severe it is, and
-   request a CVE in the advisory; that can take some days.
+1. Answer within the time that [SECURITY.md](../SECURITY.md) promises. Determine which versions are affected and how severe it is. If the
+   advisory is going to be published, request a CVE in it; that can take some days.
 2. Start a temporary private fork from the advisory and fix the problem there, with a test. GitHub runs no workflows in it, so run
    everything yourself: `make test test-slow test-asan test-rust`, orjson's suite, and the fuzzing harness.
 3. Put the release into the same change: describe the fix in `changelog.d/+NAME.security.md`, without a number because there is no public
@@ -137,6 +138,7 @@ issue, a pull request, a branch or a run of GitHub Actions in this repository.
 4. Merge it from the advisory. GitHub applies no branch rules to that merge, and from now on the fix is public. Go on without a
    break: as there was no pull request, nobody has built the wheels yet. Start `gh workflow run ci.yml --ref main -f platforms=all`, wait
    for it and for the run of the merge, then tag and approve as above.
-5. When the files can be installed, publish the advisory with the fixed version, and thank the reporter there.
+5. When the files can be installed, tell the reporter. If the advisory is published, name the fixed version and thank the reporter
+   there.
 
 If the problem is in another project, such as CPython or orjson, it is reported to that project in private, and not mentioned here.
