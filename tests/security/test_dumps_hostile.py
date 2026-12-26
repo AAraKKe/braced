@@ -43,7 +43,7 @@ def child_env():
 
 
 def run(body, timeout=600, prelude=PRELUDE, **extra):
-    """extra: environment variables"""
+    """extra: environment variables. Returns what the case printed."""
     code = prelude + body + "\nprint('completed')\n"
     env = dict(child_env(), **extra)
     env["PYTHONPATH"] = os.pathsep.join([*filter(None, [env.get("PYTHONPATH")]), TESTS])
@@ -52,6 +52,7 @@ def run(body, timeout=600, prelude=PRELUDE, **extra):
     assert not needs.memory_fault(p.returncode), "memory fault: " + detail
     assert "Sanitizer" not in p.stderr and "runtime error:" not in p.stderr, detail
     assert p.returncode == 0 and p.stdout.endswith("completed\n"), detail
+    return p.stdout
 
 
 CASES = {
@@ -273,17 +274,19 @@ for size in (256 * 1024, 1024 * 1024):
     "reentrant_on_a_stack_at_the_end_of_memory": """
 import ctypes
 class X: pass
-size, got = 100 << 10, 0
+# The C `dumps` wants to leave 128 KiB. That far above the start of each of these stacks there is no memory any more.
+size, reserve, got = 64 << 10, 128 << 10, 0
 if sys.platform == "linux" and sys.maxsize < 2**32:     # elsewhere no stack is there
     libc = ctypes.CDLL(None)
     libc.mmap.restype = ctypes.c_void_p
     libc.mmap.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_long]
-    for end in range(2**32 - 4096, 2**32 - (64 << 10), -4096):      # less than `dumps` wants to leave is above the start
+    for end in range(2**32 - 4096, 2**32 + size - reserve, -4096):
         got = libc.mmap(end - size, size, 3, 0x22 | 0x100000, -1, 0)    # private, anonymous, MAP_FIXED_NOREPLACE
         if got == end - size: break
         if got != 2**32 - 1: libc.munmap(ctypes.c_void_p(got), ctypes.c_size_t(size))
         got = 0
-if got:         # the kernel of a 32-bit system has that part for itself
+if not got: print("skip: no stack can be at the end of memory")     # on a 32-bit system that part is the kernel's, too
+else:
     doc = X()
     for _ in range(100): doc = [doc]
     def default(o): return dumps(doc, default=default)
@@ -409,4 +412,6 @@ SLOW = ("other_threads_mutate", "huge_strings")
 
 @pytest.mark.parametrize("name", [pytest.param(n, marks=pytest.mark.slow) if n in SLOW else n for n in CASES])
 def test_hostile(name):
-    run(CASES[name])
+    out = run(CASES[name])
+    if out.startswith("skip: "):
+        pytest.skip(out.splitlines()[0][6:])

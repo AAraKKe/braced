@@ -3,8 +3,8 @@
     python3 tools/ci/test_old_glibc.py wheelhouse/*.whl
 
 The wheels are built in the manylinux_2_28 image, so the tests that cibuildwheel runs there use glibc
-2.28. This runs tools/test_installed.py once more for each wheel of this machine's architecture, or, if all
-are for i686, for each of them, in the manylinux2014 image (CentOS 7, glibc 2.17) with the CPython of the
+2.28. This runs tools/test_installed.py once more for each wheel of this machine's architecture, or, on
+x86-64 if all are for i686, for each of them, in the manylinux2014 image (CentOS 7, glibc 2.17) with the CPython of the
 wheel. There is no such image for armv7l. Needs Docker on Linux, and the test data of tools/fetch_test_data.py. The images are pinned here, apart from cibuildwheel's.
 
 The test packages are those of tools/ci/requirements-test.txt, with their hashes. Some of them have no
@@ -36,7 +36,9 @@ def oldest_glibc(name):
 
 def outside(wheels):
     """Start this script in the image, with the repository at /project."""
-    machine = "i686" if wheels and all(w.endswith("_i686.whl") for w in wheels) else platform.machine()
+    machine = platform.machine()
+    if machine == "x86_64" and wheels and all(w.endswith("_i686.whl") for w in wheels):
+        machine = "i686"
     wheels = [w for w in wheels if Path(w).name.endswith(f"_{machine}.whl") and oldest_glibc(Path(w).name) <= 17]
     if not wheels:
         sys.exit(f"no wheel for glibc 2.17 on {machine}")

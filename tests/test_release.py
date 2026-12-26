@@ -851,6 +851,7 @@ def test_machines_are_those_of_the_matrix():
     ("x86_64", ["x86_64", "i686"], "x86_64"),
     ("aarch64", ["x86_64", "aarch64"], "aarch64"),
     ("aarch64", ["x86_64"], None),
+    ("aarch64", ["i686"], None),                    # that would need an emulator
     ("x86_64", [], None),
 ])
 def test_wheels_that_are_tested_on_an_old_glibc(monkeypatch, machine, processors, tested):
