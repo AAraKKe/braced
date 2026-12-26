@@ -1700,7 +1700,7 @@ fn next_entry<'q, H: Host>(
     if let (_, Some(host::Shared { keys, values, order })) = entries {
         let i = *order.get(pos.0 as usize)? as usize;
         pos.0 += 1;
-        return Some((H::entry(keys.get(i)?)[0]?, (*values.get(i)?)?));
+        return Some((H::entry(H::shared_entry(keys, i)?)[0]?, (*values.get(i)?)?));
     }
     let Some(entries) = entries.0 else { return host.dict_next(dict, pos) };
     loop {

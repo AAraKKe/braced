@@ -61,12 +61,12 @@ in the script covers them, and the exceptions are in the last table of this sect
 | [`braced-py/object/biased.rs`](../rust/braced-py/src/object/biased.rs) | 5 | 4 | 0 | 0 |
 | [`braced-py/object/dict310.rs`](../rust/braced-py/src/object/dict310.rs) | 7 | 4 | 2 | 0 |
 | [`braced-py/object/numpy.rs`](../rust/braced-py/src/object/numpy.rs) | 21 | 3 | 0 | 0 |
-| [`braced-py/object.rs`](../rust/braced-py/src/object.rs) | 85 | 13 | 2 | 0 |
+| [`braced-py/object.rs`](../rust/braced-py/src/object.rs) | 87 | 14 | 2 | 0 |
 | [`braced-py/once.rs`](../rust/braced-py/src/once.rs) | 2 | 0 | 1 | 0 |
 | [`braced-py/reserve.rs`](../rust/braced-py/src/reserve.rs) | 9 | 4 | 2 | 0 |
 | [`braced-py/stack.rs`](../rust/braced-py/src/stack.rs) | 7 | 0 | 0 | 0 |
 | [`braced-py/sys.rs`](../rust/braced-py/src/sys.rs) | 13 | 8 | 0 | 0 |
-| Total | 236 | 49 | 8 | 3 |
+| Total | 238 | 50 | 8 | 3 |
 
 Files without any: [`braced-core/array.rs`](../rust/braced-core/src/array.rs), [`braced-core/decimals.rs`](../rust/braced-core/src/decimals.rs), [`braced-core/float/direct.rs`](../rust/braced-core/src/float/direct.rs), [`braced-core/float/late.rs`](../rust/braced-core/src/float/late.rs), [`braced-core/float.rs`](../rust/braced-core/src/float.rs), [`braced-core/host.rs`](../rust/braced-core/src/host.rs), [`braced-core/int.rs`](../rust/braced-core/src/int.rs), [`braced-core/lib.rs`](../rust/braced-core/src/lib.rs), [`braced-core/out.rs`](../rust/braced-core/src/out.rs), [`braced-core/string.rs`](../rust/braced-core/src/string.rs), [`braced-core/time.rs`](../rust/braced-core/src/time.rs), [`braced-core/write.rs`](../rust/braced-core/src/write.rs), [`braced-simd/portable.rs`](../rust/braced-simd/src/portable.rs), [`braced-py/dumps.rs`](../rust/braced-py/src/dumps.rs), [`braced-py/hook.rs`](../rust/braced-py/src/hook.rs), [`braced-py/host.rs`](../rust/braced-py/src/host.rs), [`braced-py/layout.rs`](../rust/braced-py/src/layout.rs).
 
@@ -183,7 +183,7 @@ Files without any: [`braced-core/array.rs`](../rust/braced-core/src/array.rs), [
 | `Types::scalar` | block | R5. |
 | `Types::matches` | block | The type has the size that this needs, see `Class::fits`. |
 | `Types::matches` | block | As above. |
-| `Ref::class` | block | R1, R3; the name is a NUL-terminated string that lives as long as the type. |
+| `Ref::class` | block | R1, R3; the name is a NUL-terminated string that stays during 'q, see `Ref::type_name`. |
 | `Gil::int` | block | Attached. |
 | `Gil::call2` | block | R2 for all; no `Ref` exists because `self` is borrowed mutably. |
 | `Gil::probe_array` | block | Attached, R2. This runs no Python code but for making an exception, which is null. |
@@ -226,7 +226,7 @@ Files without any: [`braced-core/array.rs`](../rust/braced-core/src/array.rs), [
 | `Ref<'q, Any>::value` | block | R1, R3, and the type was just checked. |
 | `Ref<'q, Any>::as_float` | block | R1, R3, and the type was just checked. |
 | `Ref<'q, Any>::as_bytes` | block | R1, R3, and the type was just checked: `size` immutable bytes follow the header. |
-| `Ref<'q, Any>::type_name` | block | R1, R3; `tp_name` is a NUL-terminated string that lives as long as the type, which the object keeps alive. |
+| `Ref<'q, Any>::type_name` | block | R1, R3; `tp_name` is a NUL-terminated string that lives as long as the type, which the object keeps alive, or until `__name__` is set. With the GIL only Python code does that. Without it, CPython stops all threads for it (`type_set_name`), which it cannot do to this one during 'q. That is so since 3.14.1; 3.14.0 has to be refused. `PyType_GetName` would be no safer there, and gives another name for types such as `re.Pattern`. |
 | `Ref<'_, Int>::size` | block | R1, R3. |
 | `Ref<'_, Int>::digit` | block | R1, R3: there are `n` digits. The pointer is derived from the object, not from the one-element array. |
 | `Ref<'q, host::Str>::header` | block | R1, R3. |
@@ -240,10 +240,12 @@ Files without any: [`braced-core/array.rs`](../rust/braced-core/src/array.rs), [
 | `Ref<'q, host::List>::get` | block | R1, R3: `items` has `size` entries, each null or a reference owned by the list, and the list cannot change during 'q. |
 | `Ref<'q, host::List>::items` | block | As above. `items` can be null if there are none, which a slice must not be. `Ref` is transparent around a `NonNull`, for which `None` is null. |
 | `Ref<'q, host::Tuple>::get` | block | R1, R3: as for lists, with the entries inside the object. |
+| `SharedKeys::get` | block | As for `Ref::shared`, the only place that makes this. The order names only entries that were there before the dict used them, and those do not change. |
 | `Ref<'q, host::Dict>::len` | block | R1, R3. |
 | `Ref<'q, host::Dict>::entries` | block | R1, R3, and `DictLayout` for the key table. A dict always has one. If it has no separate values, the table is its own, which only Python code can change, or the one that all empty dicts share, which nobody can. All `entries` of its entries are initialised, and are two pointers each, null or a reference of the dict. `Ref` is transparent around a `NonNull`, for which `None` is null. |
-| `Ref<'q, host::Dict>::shared` | block | As for `entries`, except that the table belongs to several dicts, all of which keep it alive. Keys are only added behind those that are there, and only by Python code. There is room for `capacity` values, of which those that have a key are initialised, as the garbage collector visits them all. Then follow the positions, of which `size` are in use. |
+| `Ref<'q, host::Dict>::shared` | block | As for `entries`, except that the table belongs to several dicts, all of which keep it alive. Keys are only added behind those that are there. With the GIL only Python code does that. There is room for `capacity` values, of which those that have a key are initialised, as the garbage collector visits them all. Then follow the positions, of which `size` are in use.  Without the GIL, other dicts can add keys at any time, and `entries` says nothing about the keys that this one uses: it is stored after the key and without an order, so it can be too large and too small. But in the releases without the GIL all `capacity` values are initialised (`new_dict_with_shared_keys`, `_PyObject_InitInlineValues`). |
 | `Ref<'q, host::Dict>::table` | block | See `entries`. |
+| `Ref<'q, host::Dict>::first` | block | See `entries`. |
 | `Ref<'q, host::Dict>::next` | block | R1. PyDict_Next runs no Python code and checks `pos` against the current state of the dict. On success the dict owns `k` and `v` and cannot change during 'q. |
 | `DateTimeTypes::read` | block | R1, R3, and the type was just checked. `tz` is only there if `has_tz`. |
 | `DateTimeTypes::read` | block | As above. |
@@ -302,7 +304,8 @@ Files without any: [`braced-core/array.rs`](../rust/braced-core/src/array.rs), [
 | `load` | `fn` | As declared. |
 | `load` | `fn` | As for [`Field::load`]. |
 | `Ref<'q, Any>::new` | `fn` | `p` is null or points to an object that satisfies R1 for `'q`. |
-| `Ref<'q, host::Dict>::table` | `fn` | `keys` is the table of a dict that stays as it is for `'q`, with keys that are exactly `str`. Without the GIL, other dicts can add entries to a table that is shared, so only those that this dict uses may be read. |
+| `Ref<'q, host::Dict>::table` | `fn` | `keys` is the table of a dict that stays as it is for `'q`, with keys that are exactly `str`. |
+| `Ref<'q, host::Dict>::first` | `fn` | `keys` is the table of a dict that stays alive for `'q`, with keys that are exactly `str`. |
 | `Owned<Any>::new` | `fn` | `p` is null or a reference that the caller owns and gives away. |
 | `Args::new` | `fn` | The arguments CPython passed to such a function, which has just been entered. `get` and `name` are not called after the first use of the `Gil` by `&mut`, other than to raise. |
 | `Gil::assume` | `fn` | The thread is attached, and until it returns to Python no Python code runs except through the result. `owed` outlives the result; it may be shared with other `Gil`s, of other threads, too. |

@@ -37,7 +37,7 @@ use core::ffi::{CStr, c_ulong};
 use core::fmt;
 use core::marker::PhantomData;
 use core::mem::ManuallyDrop;
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(gil_disabled, target_arch = "x86_64"))]
 use core::mem::offset_of;
 use core::num::NonZeroU32;
 use core::ops::{Deref, DerefMut};
@@ -473,8 +473,10 @@ impl<'q> Ref<'q, Any> {
     }
 
     pub fn type_name(self) -> TypeName<'q> {
-        // SAFETY: R1, R3; `tp_name` is a NUL-terminated string that lives as long as the type,
-        // which the object keeps alive.
+        // SAFETY: R1, R3; `tp_name` is a NUL-terminated string that lives as long as the type, which the object keeps alive,
+        // or until `__name__` is set. With the GIL only Python code does that. Without it, CPython stops all threads for it
+        // (`type_set_name`), which it cannot do to this one during 'q. That is so since 3.14.1; 3.14.0 has to be refused.
+        // `PyType_GetName` would be no safer there, and gives another name for types such as `re.Pattern`.
         TypeName(unsafe { CStr::from_ptr((*self.ty()).name) })
     }
 }
@@ -613,7 +615,8 @@ impl<'q> Ref<'q, host::Str> {
         unsafe {
             let utf8 = load(&raw const (*p).utf8);
             if !utf8.is_null() {
-                return Some(Text::Utf8(slice::from_raw_parts(utf8, (*p).utf8_length as usize)));
+                // CPython stores the length first, and `utf8` with release (`unicode_fill_utf8`).
+                return Some(Text::Utf8(slice::from_raw_parts(utf8, load(&raw const (*p).utf8_length) as usize)));
             }
             let data = if compact { p.add(1).cast() } else { (*self.cast::<Legacy>()).data };
             assert!(!data.is_null());
@@ -662,6 +665,12 @@ impl AsciiStr for Ascii<'_> {
             return tail8(self.bytes()); // other threads can write to the header: the hash, and whether the string is interned
         }
         const { assert!(size_of::<AsciiHeader>() >= 16) };
+        // Longer strings leave at most 7 bytes for the header, and neither of the two is in its last 7.
+        #[cfg(gil_disabled)]
+        const {
+            assert!(offset_of!(AsciiHeader, hash) + 8 + 7 <= size_of::<AsciiHeader>());
+            assert!(offset_of!(AsciiHeader, interned) + 1 + 7 <= size_of::<AsciiHeader>());
+        }
         // SAFETY: R1, R3: the characters follow a header of at least 16 bytes in the same object.
         // The header may end with padding that nobody has ever written to.
         unsafe { tail(self.0.add(self.1), self.1) }
@@ -705,6 +714,33 @@ impl<'q> Ref<'q, host::Tuple> {
             }
             Ref::new(*(&raw const (*p).items).cast::<Ptr>().add(i))
         }
+    }
+}
+
+/// The keys of a table that several dicts share.
+#[cfg(not(gil_disabled))]
+#[derive(Clone, Copy)]
+pub struct SharedKeys<'q>(&'q [DictEntry<Option<Ref<'q, Any>>>]);
+#[cfg(not(gil_disabled))]
+impl<'q> SharedKeys<'q> {
+    /// The entry at `i`, a place that the dict's own order names.
+    #[inline(always)]
+    pub fn get(&self, i: usize) -> Option<&'q DictEntry<Option<Ref<'q, Any>>>> {
+        self.0.get(i)
+    }
+}
+/// Not a slice: another thread can be writing the ones that this dict does not use, and the number, which is that of the
+/// values of the dict, may go beyond the table (`shared_keys_usable_size`: "the right value or larger").
+#[cfg(gil_disabled)]
+#[derive(Clone, Copy)]
+pub struct SharedKeys<'q>(*const DictEntry<Option<Ref<'q, Any>>>, usize);
+#[cfg(gil_disabled)]
+impl<'q> SharedKeys<'q> {
+    #[inline(always)]
+    pub fn get(&self, i: usize) -> Option<&'q DictEntry<Option<Ref<'q, Any>>>> {
+        // SAFETY: as for `Ref::shared`, the only place that makes this. The order names only entries that were there before
+        // the dict used them, and those do not change.
+        if i < self.1 { Some(unsafe { &*self.0.add(i) }) } else { None }
     }
 }
 
@@ -755,35 +791,50 @@ impl<'q> Ref<'q, host::Dict> {
         }
         let d = self.cast::<DictObject>();
         // SAFETY: as for `entries`, except that the table belongs to several dicts, all of which keep it alive.
-        // Keys are only added behind those that are there, and only by Python code. There is room for `capacity`
-        // values, of which those that have a key are initialised, as the garbage collector visits them all.
+        // Keys are only added behind those that are there. With the GIL only Python code does that. There is room for
+        // `capacity` values, of which those that have a key are initialised, as the garbage collector visits them all.
         // Then follow the positions, of which `size` are in use.
+        //
+        // Without the GIL, other dicts can add keys at any time, and `entries` says nothing about the keys that this one
+        // uses: it is stored after the key and without an order, so it can be too large and too small. But in the releases
+        // without the GIL all `capacity` values are initialised (`new_dict_with_shared_keys`, `_PyObject_InitInlineValues`).
         unsafe {
             let (keys, v) = ((*d).keys, (*d).values);
             if v.is_null() || (*keys).kind != KEYS_SHARED {
                 return None;
             }
-            let keys = Self::table(keys);
+            #[cfg(not(gil_disabled))]
+            let keys = Self::table(keys); // here, because the order of these reads decides how the loop is compiled
             let values = (&raw const (*v).values).cast::<Option<Ref<'q, Any>>>();
             let capacity = (*v).capacity as usize;
+            #[cfg(gil_disabled)]
+            let (keys, len) = (SharedKeys(Self::first(keys), capacity), capacity);
+            #[cfg(not(gil_disabled))]
+            let (keys, len) = (SharedKeys(keys), capacity.min(keys.len()));
             Some(host::Shared {
                 keys,
-                values: slice::from_raw_parts(values, capacity.min(keys.len())),
+                values: slice::from_raw_parts(values, len),
                 order: slice::from_raw_parts(values.add(capacity).cast(), (*v).size as usize),
             })
         }
     }
     /// # Safety
-    /// `keys` is the table of a dict that stays as it is for `'q`, with keys that are exactly `str`. Without the GIL, other
-    /// dicts can add entries to a table that is shared, so only those that this dict uses may be read.
+    /// `keys` is the table of a dict that stays as it is for `'q`, with keys that are exactly `str`.
     #[cfg(py311)]
     #[inline(always)]
     unsafe fn table(keys: *const DictKeys) -> host::Entries<'q, PyHost> {
         // SAFETY: see `entries`.
-        unsafe {
-            let table = keys.add(1).cast::<u8>().add(1 << (*keys).log2_index_bytes);
-            slice::from_raw_parts(table.cast(), load(&raw const (*keys).entries) as usize)
-        }
+        unsafe { slice::from_raw_parts(Self::first(keys), (*keys).entries as usize) }
+    }
+    /// Where the entries begin.
+    ///
+    /// # Safety
+    /// `keys` is the table of a dict that stays alive for `'q`, with keys that are exactly `str`.
+    #[cfg(py311)]
+    #[inline(always)]
+    unsafe fn first(keys: *const DictKeys) -> *const DictEntry<Option<Ref<'q, Any>>> {
+        // SAFETY: see `entries`.
+        unsafe { keys.add(1).cast::<u8>().add(1 << (*keys).log2_index_bytes).cast() }
     }
     #[inline(always)]
     pub fn next(self, pos: &mut DictPos) -> Option<(Ref<'q, Any>, Ref<'q, Any>)> {
