@@ -73,7 +73,7 @@ In [`tests/`](../tests); those about hostile input and objects in [`tests/securi
   second implementation of `dumps` in C ([`csrc/dumps`](../csrc/dumps)) that exists for this purpose.
 - **Crashes.** A case that may end the interpreter runs in a process of its own, so a crash is a failed test.
 - **Panics.** [`test_dumps_panic.py`](../tests/security/test_dumps_panic.py) makes the Rust module panic
-  [on purpose](security.md#writes-beyond-the-output-buffer-111186-120505-120506), in each wheel that CI tests. The
+  [on purpose](security.md#writes-beyond-the-output-buffer), in each wheel that CI tests. The
   panic must become `SystemError`, 50,000 of them must not keep memory, and `dumps` must still work: in other threads
   between the panics and while one of them waits in `default`, when the panic happens inside `default`, and when
   Python's allocators fail. Every allocation of the panic itself fails in turn, too, through `malloc`, with the outcomes

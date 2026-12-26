@@ -353,7 +353,7 @@ def gen_random_tree(rng: random.Random, depth: int = 0, max_depth: int = 5) -> A
 
 def gen_mixed_sequence(rng: random.Random) -> Any:
     """Strings of many lengths and densities of escapes, then a run of numbers: whatever is reserved
-    for the numbers must not be used up by the strings (as in CVE-2026-111186)."""
+    for the numbers must not be used up by the strings."""
     use_tuple = rng.random() < 0.35
     n_strings = rng.choice([1, 2, 3, 5, 10, 20, rng.randint(1, 30)])
     n_nums = rng.choice([16, 64, 128, 256, 512, 1024, rng.randint(32, 1500)])
@@ -396,7 +396,7 @@ def gen_mixed_sequence(rng: random.Random) -> Any:
 
 def gen_deep_nested(rng: random.Random) -> tuple[str, Any]:
     """Containers nested up to and beyond the limit, some with a neighbour at each level or a list in
-    front: the closing brackets need room as well (as in CVE-2026-120506)."""
+    front: the closing brackets need room as well."""
     container = rng.choice(["list", "list", "tuple", "dict", "mixed"])
     if container == "list":
         regime = rng.choice(["near_limit", "near_limit", "near_limit", "above_limit", "moderate"])
