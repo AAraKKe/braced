@@ -1229,6 +1229,37 @@ fn no_memory_for_a_legacy_string() {
     }
 }
 
+/// Without the GIL, the number of entries in a table that dicts share says nothing about the keys that one of them uses:
+/// another thread may just have added one that it already uses.
+#[cfg(gil_disabled)]
+#[test]
+fn shared_keys_without_their_number() {
+    use crate::layout::DictObject;
+    let _s = Session::new();
+    share_keys(true);
+    unsafe {
+        let o = dict(&[(str("a"), int(1)), (str("b"), list(&[int(2)])), (str("c"), int(3))]);
+        let keys = (*o.cast::<DictObject>()).keys.cast_mut();
+        let entries = (*keys).entries;
+        for n in [entries, 0, 1, entries + 1, 1 << 40] {
+            (*keys).entries = n;
+            assert_eq!(dumps(o, None, 0).unwrap(), r#"{"a":1,"b":[2],"c":3}"#);
+        }
+        (*keys).entries = entries;
+        Py_DecRef(o);
+    }
+    share_keys(false);
+}
+
+/// With the headers that this was compiled with, `dumps` reads dicts directly. Otherwise build.rs only warns, and
+/// neither the build nor another test would fail.
+#[cfg(py311)]
+#[test]
+fn dicts_are_known() {
+    const { assert!(crate::layout::DICT_ENTRIES, "dicts") };
+    const { assert!(crate::layout::SHARED_ENTRIES || cfg!(not(py313)), "dicts that share their keys") };
+}
+
 /// The last characters of a string of any length. Without the GIL nothing comes from the header of a short one.
 #[test]
 fn ends_of_strings() {

@@ -298,6 +298,8 @@ pub trait Host {
     type Held<K>;
     /// An entry of the table of a dict, see [`Host::dict_entries`].
     type Entry<'q>;
+    /// The keys that dicts share, see [`Host::shared_entry`].
+    type SharedKeys<'q>: Copy;
     type Ascii<'q>: AsciiStr
     where
         Self: 'q;
@@ -345,6 +347,9 @@ pub trait Host {
     fn entry<'q>(entry: &Self::Entry<'q>) -> [Option<Self::Ref<'q, Any>>; 2];
     /// The same for a dict that shares its keys with others, for which [`Host::dict_entries`] is `None`.
     fn dict_shared<'q>(&'q self, dict: &'q Self::Held<Dict>) -> Option<Shared<'q, Self>>;
+    /// The entry with the key at `i`, which comes from [`Shared::order`]. Others can belong to other dicts, so there is no
+    /// slice.
+    fn shared_entry<'q>(keys: &Self::SharedKeys<'q>, i: usize) -> Option<&'q Self::Entry<'q>>;
     /// Asks the processor to fetch an object that is needed soon. A hint: it reads nothing, and may do nothing.
     fn fetch(r: Self::Ref<'_, Any>);
 
@@ -413,9 +418,9 @@ pub trait Host {
 pub type Entries<'q, H> = &'q [<H as Host>::Entry<'q>];
 
 /// The entries of a dict whose keys belong to several dicts, such as the attributes of the instances of a class.
-/// The entry at position i has the key of `keys[order[i]]` and the value `values[order[i]]`.
+/// The entry at position i has the key of `keys` at `order[i]` and the value `values[order[i]]`.
 pub struct Shared<'q, H: Host + ?Sized + 'q> {
-    pub keys: Entries<'q, H>,
+    pub keys: H::SharedKeys<'q>,
     pub values: &'q [Option<H::Ref<'q, Any>>],
     pub order: &'q [u8],
 }

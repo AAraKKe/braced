@@ -1323,8 +1323,8 @@ pub unsafe fn PyUnicode_AsUTF8AndSize(o: Ptr, _: *mut isize) -> *const c_char {
             let p = alloc(Layout::from_size_align(s.len() + 1, 1).unwrap());
             p.copy_from_nonoverlapping(s.as_ptr(), s.len());
             p.add(s.len()).write(0);
-            (&raw mut (*u).utf8).write(p);
             (&raw mut (*u).utf8_length).write(s.len() as isize);
+            (&raw mut (*u).utf8).write(p);
         }
         (*u).utf8.cast()
     }

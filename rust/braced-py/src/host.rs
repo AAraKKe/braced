@@ -5,7 +5,7 @@ use crate::layout::{DICT_ENTRIES, DictEntry};
 use crate::once::Once;
 use crate::stack;
 use crate::object::numpy::{Data, Found, Types};
-use crate::object::{Ascii, BytesMemory, DateTimeTypes, DictLayout, Exc, Gil, Member, Moment, NoMemory, Owned, RecursionCounter, Ref, Subclass, TypeVersion};
+use crate::object::{Ascii, BytesMemory, DateTimeTypes, DictLayout, Exc, Gil, Member, Moment, NoMemory, Owned, RecursionCounter, Ref, SharedKeys, Subclass, TypeVersion};
 use core::ffi::CStr;
 use core::fmt::{self, Write};
 use braced_core::flag;
@@ -526,6 +526,7 @@ impl Host for PyHost {
         Self: 'q;
     type Held<K> = Owned<K>;
     type Entry<'q> = DictEntry<Option<Ref<'q, Any>>>;
+    type SharedKeys<'q> = SharedKeys<'q>;
     type Ascii<'q>
         = Ascii<'q>
     where
@@ -595,6 +596,10 @@ impl Host for PyHost {
     #[inline(always)]
     fn entry<'q>(entry: &Self::Entry<'q>) -> [Option<Ref<'q, Any>>; 2] {
         entry.item
+    }
+    #[inline(always)]
+    fn shared_entry<'q>(keys: &Self::SharedKeys<'q>, i: usize) -> Option<&'q Self::Entry<'q>> {
+        keys.get(i)
     }
     #[inline(always)]
     fn fetch(r: Ref<'_, Any>) {
