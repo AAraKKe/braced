@@ -128,9 +128,9 @@ def main(src):
     rows = []
     for key, label in WHEELS.items():
         s = wheel_size(sizes, key)
-        rows.append([label] + [f"{s[who][what] / 1000:.0f} KB" for what in ("compressed", "installed") for who in ("ours", "other")])
+        rows.append([label] + [f"{s['ours'][what] / 1000:.0f} KB" for what in ("compressed", "installed")])
     replace("README.md", "sizes", merge.table(
-        ["Wheel", "Download", "orjson", "Installed", "orjson"], rows, 4))
+        ["Wheel", "Download", "Installed"], rows, 2))
 
 
 if __name__ == "__main__":
