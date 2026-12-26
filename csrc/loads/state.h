@@ -7,7 +7,10 @@
  *
  * Not in here is what belongs to the process and not to a document: the switches of the fast objects and the hand-off to
  * the garbage collector (fastobj.c), and whether the module is in use (loads.c). A new static variable that a parse writes
- * to belongs in here. */
+ * to belongs in here.
+ *
+ * It is aligned to a cache line (BR_LINE_ALIGNED). A static variable is, but malloc, calloc and PyMem_Malloc promise 16 bytes
+ * at most: whoever allocates one has to ask for BR_STATE_ALIGN, or the compiler may use instructions that need it. */
 #ifndef BRACED_STATE_H
 #define BRACED_STATE_H
 
@@ -22,5 +25,8 @@ typedef struct br_state {
     br_cache cache;
     br_shapes shapes;
 } br_state;
+
+#define BR_STATE_ALIGN 64
+_Static_assert(_Alignof(br_state) == BR_STATE_ALIGN, "the alignment of br_state");
 
 #endif
