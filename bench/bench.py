@@ -121,6 +121,23 @@ def load_fixtures():
             fx[name] = (raw, obj)
     r = random.Random(7)
     texts = {}
+    for name, sentence in {
+            "german": "Die Züge fahren über die Brücke, aber größere Verspätungen sind für heute nicht gemeldet",
+            "spanish": "El próximo tren saldrá a las nueve de la mañana desde la estación del norte",
+            "turkish": "Bugün hava çok güzel, öğleden sonra şehirde yürüyüş yapacağız",
+            "czech": "Příliš žluťoučký kůň úpěl ďábelské ódy",
+            "russian": "Сегодня хорошая погода, и мы пойдём гулять в парк после обеда",
+            "greek": "Σήμερα ο καιρός είναι καλός και θα πάμε βόλτα στο πάρκο",
+            "hebrew": "היום מזג האוויר נעים ונלך לטייל בפארק אחרי הצהריים",
+            "vietnamese": "Hôm nay thời tiết đẹp, chúng tôi sẽ đi dạo trong công viên",
+            "hindi": "आज मौसम अच्छा है और हम पार्क में घूमने जाएंगे",
+            "chinese": "今天天气很好，我们下午去公园散步，然后回家吃饭。",
+            "chinese_ascii": "我在 GitHub 上看到了 Python 3.15 的新版本，速度很快",
+            "japanese": "今日は天気がいいので、午後は公園へ散歩に行きます。",
+            "korean": "오늘은 날씨가 좋아서 오후에 공원으로 산책하러 갑니다",
+            "emoji_end": "Heute ist schönes Wetter, wir gehen in den Park 🌳☀️😀",
+            "quotes": "She said “we’ll be there at nine” – and then they weren’t"}.items():
+        texts[f"s_{name}"] = [sentence + str(i % 10) for i in range(3000)]
     for name, phrase in {"french": "naïve café", "greek": "Ελληνικά κείμενο", "russian": "русский текст", "japanese": "日本語のテキスト",
                          "korean": "한국어 텍스트", "arabic": "العربية", "emoji_mix": "emoji 🚀🔥 mix", "polish": "żółć gęślą jaźń",
                          "ascii_emoji_end": "see you tomorrow at the station 👍", "ascii_one_accent": "The café opens at nine in the morning"}.items():
@@ -128,7 +145,7 @@ def load_fixtures():
             texts[f"t_{name}_x{times}"] = [phrase * times + str(i % 10) for i in range(5000)]
     for name, letters in {"latin1": "éàüöñçßøåæ", "latin1_ascii": "éabcdefgh", "cyrillic": "абвгдежзик", "cyrillic_words": "абвгде ",
                           "cjk": "日本語漢字中文字符", "cjk_ascii": "日本語漢字中文字符ab", "ascii_cjk": "日abcdefgh ", "emoji": "😀😁😂🤣😃", "emoji_ascii": "😀abcdefgh "}.items():
-        for n in (4, 12, 40, 200):
+        for n in (4, 12, 24, 40, 200):
             texts[f"r_{name}_{n}"] = ["".join(r.choice(letters) for _ in range(n)) for _ in range(5000 if n < 200 else 1500)]
     for name, obj in texts.items():
         fx[name] = (json.dumps(obj, ensure_ascii=False, separators=(",", ":")).encode(), obj)
