@@ -502,7 +502,7 @@ guards:
 
 Not compared during the build are the place of the reference count, which `self_check` covers, and those members of `PyMethodDef` and
 `PyModuleDef` that the table does not name; `_dumps_rs` only fills them in, for its own module. An object whose count has reached
-2^31 may be immortal, so `dumps` leaves counting it to `Py_IncRef`.
+2^31, or 2^29 on 32-bit systems, may be immortal, so `dumps` leaves counting it to `Py_IncRef`.
 
 There is no list of tested patch releases for these structures and nothing to fall back to. What these guards cannot see is a field
 that keeps its place and type while its meaning changes, other than in the cases that `self_check` covers.

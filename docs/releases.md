@@ -81,7 +81,9 @@ commit. No cache is used, so nothing from another run can get into a release.
 
 Not fixed: the machines that GitHub provides, and with them the compiler and SDK on macOS and Windows. Some of its Arm machines cannot
 run 32-bit code. There the armv7l wheels are built and tested with QEMU, from an image with a fixed digest
-([`arm32.sh`](../tools/ci/arm32.sh)). The log of the job says which it was.
+([`arm32.sh`](../tools/ci/arm32.sh)). The log of the job says which it was. The test that an i686 wheel refuses old processors
+installs QEMU from Debian's package archive, in whatever version that has. It runs in a container that can only read the project, so it
+cannot change the wheels.
 
 For 32-bit Linux, some of the test packages have no wheels. They are compiled in the container that builds the wheels, between the builds,
 from sources with the checksums of the list.
