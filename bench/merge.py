@@ -196,7 +196,7 @@ def other_libraries(machines, names=None, absent="not installed"):
                   "\n".join(f"- {TITLES[lib]}, `{op}`, `{doc}`: {why}" + (f" ({', '.join(where)})" if len(where) < len(machines) else "")
                             for (lib, op, doc, why), where in refused.items())]
     for op in ops:
-        parts += [f"Each document, `{OPS[op]}`: braced against all of these libraries, with the name of the fastest one (“A / B”: another one in each job):", against_fastest(machines, op, names)]
+        parts += [f"Each document, `{OPS[op]}`: braced against all of these libraries, with the name of the fastest one (“A / B”: not the same one in every job):", against_fastest(machines, op, names)]
     return parts + ["Where another library is faster:", faster_than_braced(machines, names)]
 
 

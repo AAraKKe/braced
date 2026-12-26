@@ -307,7 +307,7 @@ class Slot:
         exec(compile(TIMER, f"<timer of {name}>", "exec"), scope)
         self.repeat, self.repeat_with, self.each = scope["repeat"], scope["repeat_with"], scope["each"]
 
-    def can(self, op, config):
+    def can(self, op):
         if self.name in OTHERS:
             return op in ("loads", "dumps")
         return op != "numpy" or self.numpy is not None
@@ -376,7 +376,7 @@ def first_child(config, documents, arrays):
     libs = [Slot(name, *where) for name, where in config["slots"].items()]
     failures, calls, sizes = [], {}, {}
     for op in config["ops"]:
-        able = [s for s in libs if s.can(op, config)]
+        able = [s for s in libs if s.can(op)]
         for doc in names(config, op):
             raw, array, want = documents.get(doc), arrays.get(doc), None
             if op == "numpy":

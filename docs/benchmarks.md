@@ -19,7 +19,7 @@ things are equally fast. It means that this measurement cannot tell.
 ## What is measured
 
 [`bench/bench.py`](../bench/bench.py) compares JSON libraries, or two builds of braced. orjson is the baseline: it is
-in every run, and the daily comparisons use only it.
+in every run, and comparisons in pull requests use only it.
 
 ### Libraries
 
@@ -33,7 +33,7 @@ UTF-8 `bytes`, without spaces and without escaping what does not need it.
 | ssrJSON | `loads` | `dumps_to_bytes` |
 | msgspec | `msgspec.json.Decoder().decode`, without a type | `msgspec.json.Encoder().encode` |
 | jiter | `from_json` | `to_json` |
-| pydantic-core | `from_json` | `SchemaSerializer(any_schema()).to_json` |
+| pydantic-core | `from_json` | `SchemaSerializer(core_schema.any_schema()).to_json` |
 | ujson | `loads` | `dumps(…, ensure_ascii=False, escape_forward_slashes=False).encode()` |
 | python-rapidjson | `loads` | `Encoder(ensure_ascii=False, number_mode=NM_NATIVE)(…).encode()` |
 | simplejson | `JSONDecoder().decode` | `JSONEncoder(ensure_ascii=False, separators=(",", ":")).encode(…).encode()` |
@@ -60,10 +60,11 @@ orjson, ssrJSON, msgspec, jiter, pydantic-core and python-rapidjson store the UT
 objects again and again, so it shows them at their best for text that is not ASCII; braced does that only
 [on request](compatibility.md#opt_cache_utf8). Fresh objects are measured for orjson and braced only.
 
-The table by document compares braced with all of the libraries at once and names the one that was fastest; "A / B" means A in one job and B in
-another. Its value is that of the fastest library, and each end of the bar is the lowest one that any library has. ▲ therefore means faster than
-every library in every job, and ▼ that in every job some library is faster. With several libraries that are about as fast as braced, chance picks the
-fastest one, so the value is on average a little too low for braced.
+The table by document compares braced with all of the libraries at once and names the one that was fastest; "A / B" means that it was not
+the same one in every job. In each job the value is that of the fastest library, and each end of the bar is the lowest one that any library
+has; the jobs are then combined as in the other tables. ▲ therefore means faster than every library in every job, and ▼ that in every job
+some library is faster. With several libraries that are about as fast as braced, chance picks the fastest one, so the value is on average a
+little too low for braced.
 
 If a library cannot handle a document, or its result differs from that of Python's `json`, the tables name the case with the reason. The
 mean of the real documents is only shown if all four were measured. A library without a wheel for a system is not measured there, and the tables say so.

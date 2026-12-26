@@ -47,9 +47,9 @@ def functions(name):
         return m.from_json, m.SchemaSerializer(m.core_schema.any_schema()).to_json
     loads = m.loads
     if name == "ujson":
-        def encode(obj):
-            return m.dumps(obj, ensure_ascii=False, escape_forward_slashes=False)
-    elif name == "rapidjson":   # NM_NATIVE is faster; in `loads` it would change the last digit of some floats
+        dumps = m.dumps
+        return loads, lambda obj: dumps(obj, ensure_ascii=False, escape_forward_slashes=False).encode()
+    if name == "rapidjson":   # NM_NATIVE is faster; in `loads` it would change the last digit of some floats
         encode = m.Encoder(ensure_ascii=False, number_mode=m.NM_NATIVE)
     else:
         if name == "simplejson":
