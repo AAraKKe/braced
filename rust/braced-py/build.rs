@@ -1,6 +1,6 @@
 //! Ties the crate to one Python version, using its headers.
 //!
-//! 1. Sets `cfg(py311)`, `cfg(py312)`, ... for every version up to the target's.
+//! 1. Sets `cfg(py312)`, `cfg(py313)`, ... for every version after the oldest supported one, up to the target's.
 //! 2. Has the C compiler evaluate every constant that `src/layout.rs` assumes and writes them to
 //!    `layout_c.rs`, which `layout.rs` compares with its own structs at compile time.
 //! 3. Has the C compiler check the declarations in `src/sys.rs`.
@@ -177,7 +177,7 @@ fn main() {
     println!("cargo::rerun-if-env-changed=BRACED_LINK_ARGS");
     println!("cargo::rerun-if-changed=src/sys.rs");
     println!("cargo::rerun-if-changed=build.rs");
-    for v in OLDEST..=NEWEST {
+    for v in OLDEST + 1..=NEWEST {
         println!("cargo::rustc-check-cfg=cfg(py3{v})");
     }
     // Arguments that differ between Python versions, one per line. In RUSTFLAGS they would make cargo
@@ -296,7 +296,7 @@ fn evaluate<'a>(
 
 fn set_version(minor: u32) {
     assert!((OLDEST..=NEWEST).contains(&minor), "braced supports CPython 3.{OLDEST} to 3.{NEWEST}, not 3.{minor}");
-    for v in OLDEST..=minor {
+    for v in OLDEST + 1..=minor {
         println!("cargo::rustc-cfg=py3{v}");
     }
 }
@@ -354,7 +354,6 @@ fn c_type(rust: &str) -> &'static str {
         "Ptr" => "PyObject *",
         "*mut Ptr" => "PyObject **",
         "*mut Type" => "PyTypeObject *",
-        "*mut DictObject" => "PyDictObject *",
         "isize" => "Py_ssize_t",
         "*mut isize" => "Py_ssize_t *",
         "c_int" => "int",

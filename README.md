@@ -103,7 +103,6 @@ A few details behind the averages:
 
 - **Real documents:** `loads` is faster for `twitter`, `github`, `citm_catalog` and `canada` on all four machines, from **1.20 (1.17–1.24)** to **2.41 (2.21–2.72)**. `dumps` is faster on both Arm machines in 7 of 8 cases, and `github` on Apple Silicon shows no measurable difference. On Linux x86-64 only `github` is measurably faster. On the Intel Mac the other three are faster and `github` is slower, at **0.56 (0.51–0.59)**.
 - **Linux x86-64:** the `dumps` figure depends on the processor that GitHub assigns, so its error bar is wide.
-- **Older Python versions:** on CPython 3.10 the averages are **1.33 (1.32–1.35)** to **1.51 (1.46–1.55)** for `loads` and **1.02 (0.99–1.04)** to **1.39 (1.36–1.43)** for `dumps`; the lowest, on Linux x86-64, is no measurable difference.
 - **Error bars:** every figure comes from three jobs for each machine, with 12 processes each. The bar reaches over the 95% intervals of all three.
 
 `braced`'s wheels are larger than `orjson`'s, both to download and installed, on every platform except Intel Macs, where `orjson`'s wheel contains the code for both kinds of Mac. On Linux Arm, much of the installed size is empty padding for systems with 64 KB memory pages; it uses disk space, not memory. The table is for CPython 3.15.
@@ -125,7 +124,7 @@ See [docs/benchmarks.md](docs/benchmarks.md) for the benchmark method, fixtures,
 
 ## Where it is slower
 
-These are the cases where `orjson` 3.13.0 is measurably faster on CPython 3.15. Below 1 means `braced` is slower; [docs/benchmarks.md](docs/benchmarks.md) has every document, and Python 3.10.
+These are the cases where `orjson` 3.13.0 is measurably faster on CPython 3.15. Below 1 means `braced` is slower; [docs/benchmarks.md](docs/benchmarks.md) has every document.
 
 | Case | Where | Speed |
 |---|---|--:|

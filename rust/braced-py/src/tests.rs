@@ -801,8 +801,8 @@ fn recursion_limit_with_owed_references() {
         set_recursion_limit(limit);
         let ran = Rc::new(Cell::new(0));
         let (taken, owed) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
-        let sizes = [15, 16, 17, 31, 32, 33, 47, 48, 49];
-        for (containers, last) in sizes.into_iter().flat_map(|n| [(n, "[1,\"gone\"]"), (n, "[1,2]"), (n, "[1,\"gone\",2]")]) {
+        let sizes: &[usize] = if cfg!(miri) { &[16, 17, 33] } else { &[15, 16, 17, 31, 32, 33, 47, 48, 49] };
+        for (containers, last) in sizes.iter().flat_map(|&n| [(n, "[1,\"gone\"]"), (n, "[1,2]"), (n, "[1,\"gone\",2]")]) {
             let numbers = last == "[1,2]";
             // levels left before the call fails: around the limit, and around the margin of 64
             for left in [0, 1, 2, 3, 63, 64, 65, 66] {

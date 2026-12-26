@@ -29,7 +29,7 @@ if [ "$1" = miri ]; then
     if [ $# = 0 ] && [ -z "${BRACED_MIRI_MINOR:-}" ]; then
         cargo "+$nightly" miri test
         export BRACED_MIRI_MINOR=11
-        set -- -p braced-py -- hostile no_memory owed recursi
+        set -- -p braced-py -- class_changes hostile no_memory owed recursi values
     fi
     exec cargo "+$nightly" miri test "$@"
 fi
