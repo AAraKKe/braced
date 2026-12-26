@@ -1613,6 +1613,11 @@ fn entries<'q, H: Host, const WHICH: u8>(host: &'q H, dict: &'q H::Held<host::Di
     (host.dict_entries(dict), if WHICH == ANY_DICT { None } else { host.dict_shared(dict) })
 }
 
+/// How many entries ahead the keys and values of a dict are fetched; 0 for never. The entries lie side by side, but the
+/// objects anywhere, and in a large dict most of them have to come from memory. On the 64-bit Arm processors that were
+/// measured it makes no difference. In lists it made some documents slower.
+const FETCH_AHEAD: usize = if cfg!(target_arch = "x86_64") { 12 } else { 0 };
+
 /// The next entry of `dict`; `entries` is what [`entries`] returns for it now.
 #[inline(always)]
 #[allow(clippy::type_complexity)]
@@ -1630,6 +1635,11 @@ fn next_entry<'q, H: Host>(
     let Some(entries) = entries.0 else { return host.dict_next(dict, pos) };
     loop {
         let [key, value] = H::entry(entries.get(pos.0 as usize)?);
+        if FETCH_AHEAD > 0 {
+            if let Some(later) = entries.get(pos.0 as usize + FETCH_AHEAD) {
+                H::entry(later).into_iter().flatten().for_each(H::fetch);
+            }
+        }
         pos.0 += 1;
         if let (Some(key), Some(value)) = (key, value) {
             return Some((key, value));

@@ -324,6 +324,11 @@ keys that are exactly `str` and if the feature `dict` of [`loads`](#fast-objects
 same tests and switches. In addition, both ways are compared on one dict at import. `braced._dumps_rs.fast_dicts` says
 whether this is on. All other dicts are read with `PyDict_Next`.
 
+The entries of a dict lie side by side, but its keys and values anywhere in memory. On x86-64 `dumps` therefore asks the processor
+to fetch those of the entry 12 places ahead while it writes one. That is a hint and reads nothing. It helps with dicts that are too
+large for the caches, such as `wide_dict` in the [benchmarks](benchmarks.md). On AArch64 there was no measurable difference, so it
+is not done there.
+
 On Python 3.10 the entries are read directly as well, from tables for keys of any type. There `loads` has no such feature,
 and CPython's headers do not describe the table. So braced has a declaration of its own, and a more thorough test at import,
 which goes through tables of all sizes up to 65536 ([details](inventory.md#python-310)). It takes about 0.1 ms.
