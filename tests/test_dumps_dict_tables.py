@@ -27,7 +27,7 @@ def same(d, d2=None, option=0):
     assert json.loads(braced.dumps(d, option=option | braced.OPT_INDENT_2)) == json.loads(expected)
 
 
-@pytest.mark.parametrize("n", sorted({m for room in ROOM for m in (room - 1, room, room + 1)}))
+@pytest.mark.parametrize("n", sorted({m for room in ROOM for m in (room - 1, room, room + 1)} | {12, 13, 14}))       # 12: FETCH_AHEAD
 def test_sizes(n):
     d = {"k%d" % i: i for i in range(n)}
     same(d)
