@@ -20,12 +20,10 @@ BR_INLINE int br_text_pays(size_t n, size_t chars, uint8_t max)
     return max < 0xe0 || n >= 48;
 #else
     /* strings.c has loops for runs of ASCII and of characters of two and of three bytes there, and they are quicker if the
-     * runs are long. So there must be enough characters that are not ASCII and, outside of Latin, enough that are. */
+     * runs are long. So only text without characters of three bytes gains, and only if there are enough characters that are
+     * not ASCII and, outside of Latin, enough that are. */
     const size_t extra = n - chars;
-    if (max < 0xe0) {
-        return 32 * extra >= chars && (max < 0xc4 || (n < 40 ? 8 : 16) * (chars - extra) >= chars);
-    }
-    return n >= 48 && 8 * extra >= chars && 4 * (3 * chars - n) >= chars;
+    return max < 0xe0 && 32 * extra >= chars && (max < 0xc4 || (n < 40 ? 8 : 16) * (chars - extra) >= chars);
 #endif
 }
 
