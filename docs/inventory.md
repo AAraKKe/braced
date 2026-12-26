@@ -301,7 +301,7 @@ Files without any: [`braced-core/array.rs`](../rust/braced-core/src/array.rs), [
 | `Args::new` | `fn` | The arguments CPython passed to such a function, which has just been entered. `get` and `name` are not called after the first use of the `Gil` by `&mut`, other than to raise. |
 | `Gil::assume` | `fn` | The thread is attached, and until it returns to Python no Python code runs except through the result. `room` outlives the result. With the GIL it may be shared with other `Gil`s, of other threads, too; without it, it is not used. |
 | `Gil::at_exit` | `fn` | `f` can be called with the thread attached and any pointer. |
-| `attempt` | `fn` | The thread is attached. There is no current exception. `f` does not panic, and all it does is to call a function of CPython that can neither release the GIL nor run Python code, except through the garbage collector, and that sets an exception of a built-in type if the result is `None`. |
+| `attempt` | `fn` | The thread is attached. There is no current exception. `f` does not panic, and all it does is to call a function of CPython that can neither release the GIL, wait, nor run Python code, except through the garbage collector, and that sets an exception of a built-in type if the result is `None`. |
 
 #### [`braced-py/once.rs`](../rust/braced-py/src/once.rs)
 
