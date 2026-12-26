@@ -443,7 +443,8 @@ works like this there:
   atomic operation makes it visible, or under one lock, which is never held while Python code can run, and which
   no import takes once all of that is made. The first import decides about the [fast objects](#fast-objects) for all.
 - **A fork during the first import** in another thread leaves a child that cannot import braced: it waits for ever. That is so
-  for every module, as the thread that has the lock of the module in `importlib` is not there any more.
+  for every module, as the thread that has the lock of the module in `importlib` is not there any more. The locks of
+  `_braced` and `_dumps_rs` for their first import are lost in the same way.
 
 `dumps` reads objects that other threads can change at the same time. In a build with the GIL it owes references and locks
 nothing. Without the GIL:

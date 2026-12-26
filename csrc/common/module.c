@@ -9,6 +9,15 @@
 #if defined(_MSC_VER) && defined(__x86_64__)
 #include <intrin.h>
 #endif
+#ifdef Py_GIL_DISABLED
+#ifdef _WIN32
+#include <windows.h>
+#define YIELD() SwitchToThread()
+#else
+#include <sched.h>
+#define YIELD() sched_yield()
+#endif
+#endif
 
 PyObject *br_JSONEncodeError = NULL;
 PyObject *br_JSONDecodeError = NULL;
@@ -17,23 +26,30 @@ PyObject *br_JSONDecodeError = NULL;
  * lets one thread do it while others wait. What the import changes for the whole process is done once, either by an atomic
  * operation (PUBLISH) or with the lock.
  *
- * The lock is only for calls that run no Python code, or a thread that has it could ask for it again. And not for when
- * Python is ending: then there is only one thread, and one that is gone can have had the lock. */
+ * The lock is only for calls that run no Python code, or a thread that has it could ask for it again. When Python is
+ * ending, it can belong to a thread that is stopped for ever, but then there is no other one that it could protect from.
+ *
+ * It is not a PyMutex. CPython keeps a list of the threads that wait for one, and those that it stopped at the end stay
+ * there. In the next interpreter it would pass the mutex on to one of them (mutex_unpark), and nobody would get it again. */
 #ifdef Py_GIL_DISABLED
 #define PUBLISH(at, new) __atomic_compare_exchange_n((at), &(PyObject *){NULL}, (new), 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)
-static PyMutex import_lock;
+static char importing = 0;
 static int lock_import(void)
 {
-    if (Py_IsFinalizing()) {
-        return 0;
+    while (__atomic_exchange_n(&importing, 1, __ATOMIC_ACQUIRE)) {
+        if (Py_IsFinalizing()) {
+            return 0;
+        }
+        Py_BEGIN_ALLOW_THREADS
+        YIELD();
+        Py_END_ALLOW_THREADS
     }
-    PyMutex_Lock(&import_lock);
     return 1;
 }
 static void unlock_import(int locked)
 {
     if (locked) {
-        PyMutex_Unlock(&import_lock);
+        __atomic_store_n(&importing, 0, __ATOMIC_RELEASE);
     }
 }
 #else
@@ -83,7 +99,7 @@ static const PyTypeObject pristine_fragment_type = FRAGMENT_TYPE; /* as it is be
 
 /* ---- end of the interpreter --------------------------------------------- */
 
-/* Set once, by SET and with import_lock. IS_SET needs no lock, so an import that finds all of them set takes none. */
+/* Set once, by SET and with lock_import. IS_SET needs no lock, so an import that finds all of them set takes none. */
 #define IS_SET(flag) __atomic_load_n(&(flag), __ATOMIC_ACQUIRE)
 #define SET(flag) __atomic_store_n(&(flag), 1, __ATOMIC_RELEASE)
 static int registered = 0;   /* forget() will be called */
@@ -100,7 +116,7 @@ static void forget(void)
     br_Fragment_Type = pristine_fragment_type;
     registered = capsule_made = fragment_ready = released = 0;
 #ifdef Py_GIL_DISABLED
-    import_lock = (PyMutex){0};
+    importing = 0;
 #endif
 }
 
@@ -393,5 +409,14 @@ static struct PyModuleDef moduledef = {
 
 PyMODINIT_FUNC PyInit__braced(void)
 {
-    return PyModuleDef_Init(&moduledef);
+    /* The first call writes to the definition, and marks it as done before all of that is there. The mark outlives the
+     * interpreter, and so does `defined`. */
+    static int defined = 0;
+    const int locked = IS_SET(defined) ? 0 : lock_import();
+    PyObject *def = PyModuleDef_Init(&moduledef);
+    if (def != NULL) {
+        SET(defined);
+    }
+    unlock_import(locked);
+    return def;
 }
