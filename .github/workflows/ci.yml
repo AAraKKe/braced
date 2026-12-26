@@ -79,6 +79,50 @@ jobs:
           PYTHONPATH=src python -m pytest -q -rs -n auto -k numpy tests
           python tools/run_orjson_suite.py -q -k numpy
 
+  free-threaded:
+    # Builds of Python without the GIL. The structures are compared with the headers there, and some of them depend on the
+    # compiler and the processor. The build only warns if the headers have other dicts than `dumps` knows; then the test
+    # `dicts_are_known` fails.
+    name: free-threaded ${{ matrix.runner }} cp${{ matrix.python }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm, windows-2025]
+        python: ["3.14t", "3.15t"]
+        include:
+          - {runner: windows-11-arm, python: "3.15t"}
+          - {runner: macos-15, python: "3.15t"}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+      # Not all of the group `test` can be installed there, orjson for one. The tests that need the rest are skipped.
+      - run: python -m pip install --only-binary ':all:' --require-hashes -c tools/ci/requirements-test.txt pytest pytest-xdist setuptools numpy pendulum
+      - name: Unit tests of braced-py
+        run: |
+          python -c 'import sysconfig; assert sysconfig.get_config_var("Py_GIL_DISABLED")'
+          make test-rust PY=python ARGS="-p braced-py"
+      - name: Build without the C `dumps`, which would switch the GIL on
+        run: python setup.py -q build_ext --inplace --build-temp build/release
+      - name: The tests
+        run: |
+          python tools/fetch_test_data.py
+          PYTHONPATH=src python -m pytest -q -rs -n auto tests
+      - name: orjson's own test suite, without NumPy arrays
+        run: PYTHONPATH=src python tools/run_orjson_suite.py -q -rs
+      - name: The tests with several threads again, for longer and one at a time
+        env:
+          BRACED_THREAD_SECONDS: "8"
+        run: PYTHONPATH=src python -m pytest -q -rs tests/security/test_loads_threads.py tests/security/test_dumps_threads.py
+
   slow:
     name: slow ${{ matrix.runner }}
     runs-on: ${{ matrix.runner }}
@@ -288,7 +332,7 @@ jobs:
   ok:
     # The one status to require in the rules for main.
     if: always()
-    needs: [test, slow, rust, oldest-rust-musl, miri, sanitizers, fuzz, workflows, plan, wheels, sizes]
+    needs: [test, free-threaded, slow, rust, oldest-rust-musl, miri, sanitizers, fuzz, workflows, plan, wheels, sizes]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

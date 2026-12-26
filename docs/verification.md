@@ -33,6 +33,7 @@ platforms every week, and [`release.yml`](../.github/workflows/release.yml) for 
 | Check | Linux x86-64 | Linux Arm | Windows x86-64 | Windows Arm | macOS |
 |---|---|---|---|---|---|
 | Tests and orjson's suite, default build | all | 3.11, 3.15 | all | all | 3.11, 3.15, arm64 |
+| Tests, orjson's test suite and the unit tests of `braced-py`, on free-threaded builds; the tests with several threads twice | 3.14, 3.15 | 3.14, 3.15 | 3.14, 3.15 | 3.15 | 3.15, arm64 |
 | The tests about NumPy again, with NumPy 1, default build | 3.11, 3.12 | 3.11 | 3.11, 3.12 | | 3.11, arm64 |
 | Tests and orjson's suite, on the wheels, where they are built | all, glibc and musl | all, glibc and musl | all | all | all, arm64 and x86-64 |
 | The same on glibc 2.17, on the manylinux wheels | all | all | | | |
