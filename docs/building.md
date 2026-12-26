@@ -158,6 +158,7 @@ For the first two, an empty value and `0` count as not set.
 | `BRACED_OOM_STEP` | the tests of failing allocations try every N-th one; 1 for all |
 | `BRACED_LEAK_ROUNDS` | rounds of the slow test of memory use in `loads` |
 | `BRACED_MIRI_TOOLCHAIN` | toolchain for `rust/test.sh miri`, `nightly` by default |
+| `BRACED_MIRI_PARTS` | parts that `rust/test.sh miri` runs: `14`, `11`, `14t`. All of them by default |
 | `BRACED_MIRI_MINOR` | minor version of the Python that Miri simulates; by default 14, and then 11 for the tests of what differs before 3.12 |
 | `BRACED_MIRI_GIL_DISABLED` | 1 for a simulated Python without the GIL, with `BRACED_MIRI_MINOR` |
 

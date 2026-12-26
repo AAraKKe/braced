@@ -40,7 +40,7 @@ platforms every week, and [`release.yml`](../.github/workflows/release.yml) for 
 | Rust unit tests, with the Rust of the machine and with 1.89, the oldest supported | 3.14 | 3.14 | 3.14 | 3.14 | |
 | Tests of panics, with a module built by Rust 1.89 | 3.14 | 3.14 | | | |
 | Tests, with a module built by Rust 1.89 | | 3.14, musl | | | |
-| Miri | | layouts of 3.14; some tests with those of 3.11 and of 3.14 without the GIL | | | |
+| Miri | | layouts of 3.14, with the GIL; those of `braced-py` also without it, and some with the layouts of 3.11 | | | |
 | Sanitizers: tests and 60 seconds of fuzzing | 3.14 | 3.14 | | | |
 | Valgrind | 3.14 | 3.14 | | | |
 | Fuzzing, 2 minutes | 3.14 | 3.14 | 3.14 | 3.14 | |
@@ -134,10 +134,8 @@ limits of the system are not asked for. The random tests of numbers have far few
 A second run has the layouts of Python 3.11, for the tests about hostile callbacks, the recursion limit and allocations that fail:
 before 3.12, making an exception can start the garbage collector, and strings can have an older form.
 
-A third run has the structures of a free-threaded Python 3.14, for the tests about its reference counts, in which several threads
-count at the same time, and some of those that read each kind of object. In one of them, simulated other threads change containers whenever `dumps`
-would wait for a lock. `BRACED_MIRI_GIL_DISABLED=1 BRACED_MIRI_MINOR=14` selects
-them for all tests.
+A third run has the structures of a free-threaded Python 3.14. In some of the tests several threads count references at the
+same time, and in one of them simulated other threads change containers whenever `dumps` would wait for a lock.
 
 ### Sanitizers
 
