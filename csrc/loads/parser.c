@@ -17,7 +17,15 @@
  * br_loads holds the input, and all state is per call, except the br_state: the caches and the spare
  * value stack. The caches are consistent whenever something is allocated, and after a
  * failure nothing relies on their being as they were before it. The spare stack belongs to
- * one call at a time.) */
+ * one call at a time.)
+ *
+ * Without the GIL a parse has the br_state for itself, and only the containers can be seen by
+ * others: gc.get_objects(), called by another thread, returns them as soon as they exist. For
+ * that CPython stops all threads, each at a place where it waits for something or runs bytecode.
+ * So a container that is filled without its lock is created last, when the memory for what is in
+ * it is there and has its contents (br_list_new, br_dict_new): after that only its fields are set.
+ * An allocation in between could wait, because a program can replace the allocators of CPython.
+ * That is also why none is created early. */
 #include "parser.h"
 
 #define STACK_INLINE 512
@@ -82,7 +90,15 @@ BR_INLINE int DICT_SET_STEAL(PyObject *d, PyObject *k, PyObject *v)
  * first saves 5-8% of loads on container-heavy documents). A list is created empty and
  * filled at the end. A dict wants its final table size up front, which is predicted from
  * the last dict seen under the same key; a wrong prediction only means the early dict is
- * dropped and an exact one is created. */
+ * dropped and an exact one is created.
+ *
+ * Without the GIL containers are not created early. Other threads could change them before they
+ * are filled, see the top of this file, and the collector of these builds has no such order. */
+#ifdef Py_GIL_DISABLED
+#define EARLY 0
+#else
+#define EARLY 1
+#endif
 
 /* Two dict sizes with equal classes get the same table from DICT_NEW. */
 BR_INLINE int dict_class(size_t n)
@@ -93,6 +109,7 @@ BR_INLINE int dict_class(size_t n)
 #define EARLY_DICT_MAX 85 /* largest predicted dict (4 KiB table) */
 #define EARLY_LIST_APPEND 8 /* from here on one bulk copy beats appending */
 
+#if EARLY
 static BR_NOINLINE int early_object(frame *f, int shaped)
 {
     if (shaped) {
@@ -114,6 +131,7 @@ static BR_NOINLINE int early_object(frame *f, int shaped)
     }
     return f->obj == NULL ? -1 : 0;
 }
+#endif
 
 /* Build the dict of frame f from kv[0..2n) = key, value, key, value, ... consuming
  * every reference, whether it succeeds or not. */
@@ -149,6 +167,11 @@ BR_INLINE PyObject *build_dict(frame *f, PyObject **kv, Py_ssize_t n)
  * Consumes the references on success only. */
 BR_INLINE PyObject *build_shaped(frame *f, br_shape *nd, PyObject **v)
 {
+#ifdef Py_GIL_DISABLED
+    if (BR_LIKELY(nd->tmpl.keys != NULL)) {
+        return br_dict_new(&nd->tmpl, v);
+    }
+#endif
     PyObject *d = f->obj;
     f->obj = NULL;
     if (d == NULL) {
@@ -157,8 +180,12 @@ BR_INLINE PyObject *build_shaped(frame *f, br_shape *nd, PyObject **v)
             return NULL;
         }
     }
+#ifdef Py_GIL_DISABLED
+    const int r = br_shape_fill_slow(d, nd, v);
+#else
     const int r = BR_LIKELY(nd->tmpl.keys != NULL) ? br_dict_fill(d, &nd->tmpl, v)
                                                    : br_shape_fill_slow(d, nd, v);
+#endif
     if (BR_UNLIKELY(r < 0)) {
         Py_CLEAR(d);
     }
@@ -178,6 +205,12 @@ static BR_NOINLINE void unshape(const br_shape *nd, PyObject **base)
 /* New list of v[0..n), consuming the references on success only. */
 BR_INLINE PyObject *new_list(PyObject **v, Py_ssize_t n)
 {
+#ifdef Py_GIL_DISABLED
+    if (br_fast_list) {
+        return br_list_new(v, n);
+    }
+    PyObject *l = PyList_New(n);
+#else
     const int fast = br_fast_list; /* once: code that runs in PyList_New can import the module again */
     PyObject *l = PyList_New(fast ? 0 : n);
     if (fast) {
@@ -186,6 +219,7 @@ BR_INLINE PyObject *new_list(PyObject **v, Py_ssize_t n)
         }
         return l;
     }
+#endif
     if (BR_UNLIKELY(l == NULL)) {
         return NULL;
     }
@@ -195,6 +229,7 @@ BR_INLINE PyObject *new_list(PyObject **v, Py_ssize_t n)
     return l;
 }
 
+#if EARLY
 /* Finish a list whose object was created early. Same contract as new_list. */
 static BR_NOINLINE PyObject *finish_early_list(frame *f, PyObject **v, Py_ssize_t n)
 {
@@ -232,6 +267,9 @@ static BR_NOINLINE PyObject *finish_early_list(frame *f, PyObject **v, Py_ssize_
     Py_DECREF(t);
     return l;
 }
+#else
+#define finish_early_list(f, v, n) NULL /* f->obj is always NULL */
+#endif
 
 /* ---- strings ------------------------------------------------------------ */
 
@@ -553,6 +591,7 @@ __attribute__((aligned(64))) PyObject *br_parse(br_state *state, const uint8_t *
 
     /* About to create a container: its parent has to exist first. nd != NULL only says
      * something about the parent if that is an object. */
+#if EARLY
 #define EARLY_PARENT() do {                                                            \
         if (depth != 0 && frames[depth - 1].obj == NULL &&                             \
             BR_UNLIKELY(early_object(&frames[depth - 1],                               \
@@ -560,6 +599,9 @@ __attribute__((aligned(64))) PyObject *br_parse(br_state *state, const uint8_t *
             goto fail;                                                                 \
         }                                                                              \
     } while (0)
+#else
+#define EARLY_PARENT() ((void)0)
+#endif
 
     ENSURE();
     SKIP_WS();
@@ -583,6 +625,7 @@ open_list:
         goto too_deep;
     }
     EARLY_PARENT();
+    BR_TEST_STOP();
     if (*p == ']') {
         p++;
         v = PyList_New(0);
@@ -670,6 +713,7 @@ open_dict:
         goto too_deep;
     }
     EARLY_PARENT();
+    BR_TEST_STOP();
     if (*p == '}') {
         p++;
         v = PyDict_New();

@@ -164,13 +164,14 @@ depends on CPython's private structures is in [`fastobj.c`](../csrc/loads/fastob
 |---|---|---|
 | `list` | fills the item array of a new list | 3.11 and later |
 | `dict` | builds a dict from a prepared key table | 3.11 and later |
-| `gc` | hands new containers to the garbage collector's next generation when a collection is due anyway | 3.12, 3.13, 3.14.5 and later, 3.15 |
+| `gc` | hands new containers to the garbage collector's next generation when a collection is due anyway | 3.12, 3.13, 3.14.5 and later, 3.15, with the GIL |
 
 A feature is active only if all of these hold:
 
-1. It was compiled in: a listed minor version, 64-bit, not a debug or free-threaded build.
+1. It was compiled in: a listed minor version, 64-bit, not a debug build.
 2. Both the release braced was built with and the release it runs on are in `BR_TESTED_RELEASES` in
-   [`fastobj.h`](../csrc/loads/fastobj.h). Pre-releases never are.
+   [`fastobj.h`](../csrc/loads/fastobj.h). Pre-releases never are. Free-threaded builds have other structures and a list of
+   their own, `BR_TESTED_FREE_THREADED`.
 3. A self-test at import passes. It first only reads objects that CPython made and compares them with the
    expected layout; after that it builds some and compares those.
 
@@ -401,8 +402,37 @@ Python is not ending, `dumps` writes a message to stderr after about a second an
 good. If it holds the GIL, all of Python waits for it. `loads` needs nothing of the kind,
 as C has no destructors.
 
-**Without the GIL** none of that would hold. The build of `_dumps_rs` stops for a free-threaded Python, and
-subinterpreters are refused at import, also those that share the GIL of the main one.
+**Without the GIL** none of that would hold. The build of `_dumps_rs` stops for a free-threaded Python, so braced cannot be
+installed there, and subinterpreters are refused at import, also those that share the GIL of the main one. The C module can
+already be built for free-threaded builds of 3.14.1 and later, and 3.15. There `loads` works like this:
+
+- **Caches.** Everything that a call changes is in one struct, `br_state` in [`state.h`](../csrc/loads/state.h). With the
+  GIL there is one. Without it a call takes one from a pool of 64 ([`pool.c`](../csrc/loads/pool.c)) and puts it back at its
+  end. Taking is an atomic exchange with `NULL`, so no other call can have the same one, and nobody waits. A call that finds
+  none makes a new one, which is freed later if the pool is full. A thread begins to look at a place that depends on its
+  identifier, so it usually gets the one that it had before.
+- **Containers.** `gc.get_objects()` gives other threads every list and dict as soon as it exists. For that CPython stops
+  all threads, each at a place where it waits or runs bytecode. So `loads` first allocates the memory for the contents of a
+  container and fills it, then creates the container, and then only sets its fields. An allocation in between could wait,
+  because a program can replace the allocators of CPython. For the same reason containers are not made before their children
+  there, as they are with the GIL.
+- **Locks of objects.** A thread that waits for something gives up the lock of an object that it has
+  ([critical sections](https://docs.python.org/3/c-api/init.html#python-critical-section-api)). So between
+  `BR_BEGIN_SECTION` and `BR_END_SECTION` nothing is allocated, released or called that could wait.
+- **Input.** A `bytearray` is copied with its lock, so the copy has the contents from before or after a call of one of its
+  methods in another thread. Writing through a `memoryview` of it does not take that lock, and other objects with a buffer,
+  such as an `array` or an `mmap`, have none. Then the copy can be a mixture. That gives another result or a
+  `JSONDecodeError`, and nothing worse, because only the copy is parsed.
+- **Dicts from a template** get a key table of their own. Sharing the table, as the instances of a class do, would need a
+  counter and a lock for it.
+- **The end of Python.** A daemon thread can be in the middle of a call. What is in the pool is released, and a state that
+  is still in use is left alone.
+- **A forked child** has only the thread that forked. It finds the pool without what other threads had taken.
+- **The import** can run in several threads at the same time. What belongs to the process is made completely before one
+  atomic operation makes it visible, or under one lock, which is never held while Python code can run, and which
+  no import takes once all of that is made. The first import decides about the [fast objects](#fast-objects) for all.
+- **A fork during the first import** in another thread leaves a child that cannot import braced: it waits for ever. That is so
+  for every module, as the thread that has the lock of the module in `importlib` is not there any more.
 
 ## Build variants
 

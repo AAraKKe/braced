@@ -28,7 +28,7 @@ import braced
 
 ACTIVE = braced._braced.fast_objects
 OFF = braced._braced.fast_objects_off
-FREE_THREADED = bool(getattr(sys, "_is_gil_enabled", None)) and "free-threading" in sys.version
+FREE_THREADED = bool(sysconfig.get_config_var("Py_GIL_DISABLED"))
 V = sys.version_info
 TESTS = Path(__file__).resolve().parent
 
@@ -36,8 +36,9 @@ TESTS = Path(__file__).resolve().parent
 def releases_in_header():
     """BR_TESTED_RELEASES in csrc/loads/fastobj.h: minor version -> [(first, last patch number)]."""
     text = (TESTS.parent / "csrc" / "loads" / "fastobj.h").read_text(encoding="utf-8")
-    body = text.split("#define BR_TESTED_RELEASES", 1)[1].split("#endif", 1)[0]
-    if sys.platform in ("win32", "darwin"):
+    name = "BR_TESTED_FREE_THREADED" if FREE_THREADED else "BR_TESTED_RELEASES"
+    body = text.rsplit(f"#define {name} ", 1)[1].split("#", 1)[0]
+    if sys.platform in ("win32", "darwin") and not FREE_THREADED:
         body += text.split("#define BR_TESTED_INSTALLERS", 1)[1].split("#else", 1)[0]
     out = {}
     for pair in re.findall(r"\{0x(\w{8}), 0x(\w{8})\}", body):
@@ -51,7 +52,7 @@ TESTED = releases_in_header()
 
 
 def test_every_supported_version_has_releases_in_header():
-    assert list(TESTED) == [(3, minor) for minor in range(11, 16)]
+    assert list(TESTED) == [(3, minor) for minor in range(14 if FREE_THREADED else 11, 16)]
 
 
 def test_release_of_the_build():
@@ -72,10 +73,10 @@ def is_tested():
 
 def supported():
     """What csrc/loads/fastobj.h whitelists. Versions outside it run on the public API."""
-    if FREE_THREADED or V[:2] < (3, 11) or V[:2] > (3, 15) or (V[:2] == (3, 15) and V.releaselevel != "final"):
+    if V[:2] < (3, 11) or V[:2] > (3, 15) or (V[:2] == (3, 15) and V.releaselevel != "final"):
         return ()
     out = ["list", "dict"]
-    if V >= (3, 12) and not (3, 14, 0) <= V[:3] < (3, 14, 5):
+    if V >= (3, 12) and not (3, 14, 0) <= V[:3] < (3, 14, 5) and not FREE_THREADED:
         out.append("gc")
     return tuple(out)
 
@@ -274,7 +275,7 @@ def test_layout_drift_switches_the_feature_off(name, tmp_path):
     """The headers say one thing and the running CPython does another, as if a patch release had
     changed a struct: the self-test must notice, without writing through a wrong offset first."""
     feature, since, struct, change = DRIFT[name]
-    if feature not in supported() or V[:2] < since:
+    if feature not in supported() or V[:2] < since or FREE_THREADED and struct == "_dictvalues":
         pytest.skip("not used on this version")
     include = tmp_path / "include"
     drifted_headers(include, struct, *change)
@@ -446,6 +447,7 @@ print(json.dumps(out))
 """
 
 
+@pytest.mark.skipif(FREE_THREADED, reason="the collector also looks at the memory of the process, so the number varies")
 def test_same_number_of_collections():
     """Whether results are dropped or kept, every generation is collected exactly as often as
     on the public-API path: no collection is avoided, postponed or added."""

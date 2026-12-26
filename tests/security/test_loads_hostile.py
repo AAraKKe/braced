@@ -454,7 +454,7 @@ def test_calls_inside_a_call_have_their_own_value_stack():
     """Before CPython 3.12, creating a container can run the garbage collector, and with it Python
     code that calls loads while the stack is in use. Later versions run it between the calls."""
     run_child("""
-import braced, gc, sys
+import braced, gc, sys, sysconfig
 def make(n, what): return "[" + ",".join(what % (i, i) for i in range(n)) + "]"
 def want(n, pair): return [pair(i) for i in range(n)]
 inner = [(make(n, '[%d,%d]'), want(n, lambda i: [i, i])) for n in (10, 1500, 9000)]
@@ -473,11 +473,13 @@ def collected(phase, info):
 failures = []
 sys.unraisablehook = failures.append
 gc.callbacks.append(collected)
+FREE_THREADED = bool(sysconfig.get_config_var("Py_GIL_DISABLED"))
 for threshold in (50, 700):
     gc.set_threshold(threshold)
     for _ in range(3):
         for doc, result in outer:
             assert braced.loads(doc) == result
+            if FREE_THREADED: gc.collect()      # by itself it seldom runs there
 assert calls > 10 and not failures, (calls, failures)
 """)
 
@@ -556,7 +558,7 @@ for i in range(2000):
 
 # Code that the collector calls in the middle of a parse, before 3.12, at each of its allocations in turn.
 IN_THE_MIDDLE = r"""
-import _imp, gc, importlib.machinery, importlib.util, json, os, sys
+import _imp, gc, importlib.machinery, importlib.util, json, os, sys, sysconfig
 import braced
 native = braced._braced
 loader = importlib.machinery.ExtensionFileLoader("braced._braced", native.__file__)
@@ -588,13 +590,16 @@ old = set()     # what was there before the call
 
 
 def test_imported_again_during_the_call():
-    """The second import can find other settings, which then apply to the parse that is going on."""
+    """The second import can find other settings, which then apply to the parse that is going on.
+
+    Without the GIL the first import decides, because others may be reading the settings."""
     run_child(IN_THE_MIDDLE + """
 doc = "[" + ",".join(["[1,2,3]"] * 20 + ['{"a":[1,[2]],"b":{"c":3}}'] * 5) + "]"
 want = json.loads(doc)
+first = native.fast_objects if sysconfig.get_config_var("Py_GIL_DISABLED") else None
 def without():
     os.environ["BRACED_SAFE_OBJECTS"] = "1"
-    try: assert again().fast_objects == ()
+    try: assert again().fast_objects == (() if first is None else first)
     finally: del os.environ["BRACED_SAFE_OBJECTS"]
 for before, during in ((again, without), (without, again)):
     for wait in range(62):

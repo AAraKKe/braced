@@ -122,6 +122,7 @@ On Windows, clang-cl takes more arguments from `CL` instead of `CFLAGS`.
 | `BRACED_NO_FAST_OBJECTS` | leaves out the direct construction of lists and dicts ([fast objects](architecture.md#fast-objects)) |
 | `BRACED_NO_SIMD` | portable C instead of NEON or SSE2 |
 | `BRACED_TEST_HASH=0` | for tests: all cached strings share one slot |
+| `BRACED_TEST_STOPS=0` | for tests without the GIL: `loads` lets other threads run at each container and before allocations, for so many milliseconds |
 
 `setup.py` sets `BRACED_VERSION`, from `pyproject.toml`, and `BRACED_NO_DUMPS` when the C `dumps` is not built.
 Tests also use `BRACED_DRIFT` and some names that begin with `BR_`. `BRACED_NO_INT128` is for a test program and
@@ -131,7 +132,7 @@ selects 64-bit arithmetic in the C `dumps`.
 
 | Variable | Effect |
 |---|---|
-| `BRACED_SAFE_OBJECTS=1` | turns off the direct construction of objects in `loads` and the direct reading of dicts in `dumps` |
+| `BRACED_SAFE_OBJECTS=1` | turns off the direct construction of objects in `loads` and the direct reading of dicts in `dumps`; in a free-threaded build only the first import in a process looks at it |
 | `BRACED_UNTESTED_OBJECTS=1` | permits both on a final CPython release that is not listed as tested; at your own risk |
 | `BRACED_DUMPS=c` | uses the C `dumps`; only in a build that has it |
 
@@ -389,6 +390,7 @@ For a new patch release of a supported minor version:
    variable set.
 
 A release that was tested only on some systems goes into a list of its own, like `BR_TESTED_INSTALLERS` for Windows and macOS.
+Free-threaded builds have the list `BR_TESTED_FREE_THREADED`; use such a Python for each step.
 
 The versions in step 1 are examples. CI does part of step 3 by itself: on an unlisted release,
 `tools/test_installed.py` runs the tests of `loads` and `dumps` a second time with `BRACED_UNTESTED_OBJECTS=1`.
