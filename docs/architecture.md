@@ -148,6 +148,9 @@ last time, including its closing quote, and skips the general path if the bytes 
 has a known sequence, its dict can be built from a prepared key table. Documents without repeated structure
 switch this off for themselves, and integers that do not repeat do the same for their cache. See [`shape.h`](../csrc/loads/shape.h).
 
+The caches, the shapes and the stack that is [kept for the next call](#memory-and-threads) are one struct, `br_state` in
+[`state.h`](../csrc/loads/state.h), and the parser gets a pointer to it. There is one such struct in the module.
+
 The caches live as long as the interpreter, and so do the keys and short strings in them. The same holds for the stack
 of finished values, up to 1 MiB: allocating it for each call can cost as much as the parsing.
 
@@ -161,13 +164,14 @@ depends on CPython's private structures is in [`fastobj.c`](../csrc/loads/fastob
 |---|---|---|
 | `list` | fills the item array of a new list | 3.11 and later |
 | `dict` | builds a dict from a prepared key table | 3.11 and later |
-| `gc` | hands new containers to the garbage collector's next generation when a collection is due anyway | 3.12, 3.13, 3.14.5 and later, 3.15 |
+| `gc` | hands new containers to the garbage collector's next generation when a collection is due anyway | 3.12, 3.13, 3.14.5 and later, 3.15, with the GIL |
 
 A feature is active only if all of these hold:
 
-1. It was compiled in: a listed minor version, 64-bit, not a debug or free-threaded build.
+1. It was compiled in: a listed minor version, 64-bit, not a debug build.
 2. Both the release braced was built with and the release it runs on are in `BR_TESTED_RELEASES` in
-   [`fastobj.h`](../csrc/loads/fastobj.h). Pre-releases never are.
+   [`fastobj.h`](../csrc/loads/fastobj.h). Pre-releases never are. Free-threaded builds have other structures and a list of
+   their own, `BR_TESTED_FREE_THREADED`.
 3. A self-test at import passes. It first only reads objects that CPython made and compares them with the
    expected layout; after that it builds some and compares those.
 
@@ -407,8 +411,28 @@ Python is not ending, `dumps` writes a message to stderr after about a second an
 good. If it holds the GIL, all of Python waits for it. `loads` needs nothing of the kind,
 as C has no destructors.
 
-**Without the GIL** none of that would hold. The build of `_dumps_rs` stops for a free-threaded Python, and
-subinterpreters are refused at import, also those that share the GIL of the main one. The source already has the structures and
+**Without the GIL** none of that would hold. The build of `_dumps_rs` stops for a free-threaded Python, so braced cannot be
+installed there, and subinterpreters are refused at import, also those that share the GIL of the main one. The C module can
+already be built for free-threaded builds of 3.14.1 and later, and 3.15. There `loads` works like this:
+
+- **Caches.** Everything that a call changes is in one struct, `br_state` in [`state.h`](../csrc/loads/state.h). With the
+  GIL there is one. Without it a call takes one from a pool of 64 ([`pool.c`](../csrc/loads/pool.c)) and puts it back at its
+  end. Taking is an atomic exchange with `NULL`, so no other call can have the same one, and nobody waits. A call that finds
+  none makes a new one, which is freed later if the pool is full. A thread begins to look at a place that depends on its
+  identifier, so it usually gets the one that it had before.
+- **Containers.** `gc.get_objects()` gives other threads every list and dict as soon as it exists. For that CPython stops
+  all threads, each at a place where it waits or runs bytecode. In `loads` there is no such place between the creation of a
+  container and the moment when it is filled. That is why containers are not made before their children there, as they are
+  with the GIL.
+- **Dicts from a template** get a key table of their own. Sharing the table, as the instances of a class do, would need a
+  counter and a lock for it.
+- **The end of Python.** A daemon thread can be in the middle of a call. What is in the pool is released, and a state that
+  is still in use is left alone.
+- **A forked child** has only the thread that forked. It finds the pool without what other threads had taken.
+- **The import** can run in several threads at the same time. Each object that belongs to the process is made completely
+  before one atomic operation makes it visible.
+
+The source already has the structures and
 the reference counts of free-threaded builds of 3.14 and 3.15 ([`biased.rs`](../rust/braced-py/src/object/biased.rs)), and the unit tests of the
 crate run with them, but no module can be built from it yet.
 

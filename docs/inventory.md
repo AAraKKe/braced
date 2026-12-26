@@ -396,6 +396,7 @@ and `gc`.
 | `PyListObject` | `cpython/listobject.h` | `list` | `ob_item`, `allocated` | to give a new list its items |
 | `PyDictObject` | `cpython/dictobject.h` | `dict` | `ma_keys`, `ma_values`, `ma_used` | to give a new dict its keys and values |
 | `PyDictKeysObject` | `internal/pycore_dict.h` | `dict` | `dk_refcnt`, `dk_version`, `dk_kind`, `dk_log2_size`, `dk_log2_index_bytes`, `dk_nentries`, `dk_usable` | to copy the key table that CPython made for a sequence of keys, and share or copy it again for each dict |
+| `PyDictKeysObject` | `internal/pycore_dict.h` | `dict`, without the GIL | `dk_mutex` | to give a copy a lock that nobody holds |
 | `PyDictUnicodeEntry` | `internal/pycore_dict.h` | `dict` | `me_key`, `me_value` | the entries of these tables |
 | `PyDictValues` | `internal/pycore_dict.h` | `dict`, 3.13 and later | `capacity`, `size`, `embedded`, `valid`, `values` | the values of a dict that shares its key table, and the order of insertion behind them |
 | `PyInterpreterState` | `internal/pycore_interp.h`; from 3.14 `pycore_interp_structs.h` | `gc` | `gc` | to find the state of the collector |
@@ -410,8 +411,8 @@ of a stable interface. The guards are the same for all:
 
 | When | Guard |
 |---|---|
-| Compilation | The declarations come from the headers of the Python that braced is built for; none is copied. |
-| | The minor version must be on a list for each feature (`BR_WHITELIST` in [`fastobj.h`](../csrc/loads/fastobj.h)). Free-threaded, debug and 32-bit builds, PyPy and GraalPy are excluded. |
+| Compilation | The declarations come from the headers of the Python that braced is built for. The only copy is `br_list_array`, for builds without the GIL: the number in front of the items of a list, for which there is no header (`_PyListArray` in `Objects/listobject.c`). |
+| | The minor version must be on a list for each feature (`BR_WHITELIST` in [`fastobj.h`](../csrc/loads/fastobj.h)). Debug and 32-bit builds, PyPy and GraalPy are excluded. Without the GIL, `gc` is, too. |
 | Import | The running Python must have the minor version of the build, and both releases must be listed below. |
 | | `test_list`, `test_dict` and `test_gc` compare the members in use with objects that CPython made, reading only. After that they build objects and compare those. The exception is `dk_version`: it is set to 0 in copies of a key table, and not compared. |
 | | `gc` is also off on 3.14.0 to 3.14.4, which have another collector, even if the build is for a later 3.14. |
@@ -422,6 +423,7 @@ The releases in question (`BR_TESTED_RELEASES`):
 <!-- releases:start -->
 - on all systems: 3.11.15 to 3.11.18; 3.12.13 to 3.12.16; 3.13.14 to 3.13.18; 3.14.4 to 3.14.11; 3.15.2, 3.15.3
 - on Windows and macOS also: 3.11.9; 3.12.10
+- without the GIL (`BR_TESTED_FREE_THREADED`): 3.14.11; 3.15.3
 <!-- releases:end -->
 
 How a release gets onto the list is described in [building.md](building.md#listing-a-new-cpython-release-as-tested).
