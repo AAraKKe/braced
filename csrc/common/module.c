@@ -11,7 +11,7 @@
 #endif
 #ifdef Py_GIL_DISABLED
 #ifdef _WIN32
-#include <windows.h>
+__declspec(dllimport) int __stdcall SwitchToThread(void); /* not <windows.h>, see braced.h */
 #define YIELD() SwitchToThread()
 #else
 #include <sched.h>
