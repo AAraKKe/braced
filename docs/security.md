@@ -31,26 +31,21 @@ Not covered:
   that. `loads` never returns such objects; they matter if an attacker can decide how the application connects its objects.
 - What the data means. Duplicate keys, for example, are accepted and the last one wins, as in Python's `json`.
 
-## Published orjson advisories
+## Kinds of bug that the design excludes
 
-braced has the same interface as orjson, so the advisories published for orjson 3.13.0 and earlier are the
-first classes of bug it has to exclude.
+These are the ones that are most likely in a fast JSON library. Each has a mechanism against it, and tests.
 
-| Advisory | Class of bug |
-|---|---|
-| [CVE-2026-111186](https://nvd.nist.gov/vuln/detail/CVE-2026-111186) | Heap buffer overflow in `dumps`: lists that mix strings and numbers |
-| CVE-2026-120505 ([VU#691395](https://kb.cert.org/vuls/id/691395)) | Out-of-bounds heap write in `dumps`: closing brackets of nested arrays |
-| CVE-2026-120506 ([VU#691395](https://kb.cert.org/vuls/id/691395)) | Out-of-bounds heap write in `dumps`: NumPy `float64` arrays |
-| [CVE-2026-111182](https://nvd.nist.gov/vuln/detail/CVE-2026-111182) | Key substitution in `loads`: cached keys compared by hash only |
-| [CVE-2026-111189](https://nvd.nist.gov/vuln/detail/CVE-2026-111189) | Use-after-free read in `loads`: released `memoryview` |
+| | Kind of bug | Against it |
+|---|---|---|
+| `dumps` | A write beyond the end of the output buffer | every token checks its own space, in code without `unsafe` |
+| `loads` | One key taken for another | a cache hit compares length and bytes, not only a hash |
+| `loads` | A read of memory that was freed | the input is held through CPython's buffer protocol, and copied where it could change |
+| `dumps` | Use of an object that a callback has freed | the compiler rejects a borrowed reference after code that can run Python |
 
-The numbers 120505 and 120506 are used here as in the CERT/CC note. The published CVE record of 120506
-describes the nested-array case. Both classes are covered below.
+### Writes beyond the output buffer
 
-### Writes beyond the output buffer (111186, 120505, 120506)
-
-In these bugs, space reserved for several tokens is used up by earlier ones, or the reservation is too small
-for one token, and a later write is not checked.
+Fast serializers reserve space for several tokens at a time. That goes wrong if an earlier token uses up what was meant for a
+later one, or if the reservation is too small for a token, and the write is not checked again.
 
 - The output code is in `braced-core`, which is compiled with `#![forbid(unsafe_code)]`. It can only write
   through slices, which carry their length.
@@ -70,7 +65,7 @@ for one token, and a later write is not checked.
 - The elements of NumPy arrays are written by the same code in the same way: each number, date or group of four bools
   asks for the space that it needs at most.
 
-### Key confusion (111182)
+### Key confusion
 
 `loads` caches keys and short strings across calls. The hash only selects a slot. A hit requires equal length
 and equal bytes, compared with a copy of the key in the cache entry. Predicted keys (shapes) are compared byte
@@ -79,7 +74,7 @@ by byte as well. A collision leads to a cache miss.
 The tests do not depend on finding collisions: they build a variant of the module in which every string has
 the same hash ([`test_loads_keycache.py`](../tests/security/test_loads_keycache.py)).
 
-### Reading freed memory (111189)
+### Reading freed memory
 
 `loads` never takes a pointer out of a `memoryview` object. It asks for the buffer through CPython's buffer
 protocol, which refuses a released view; the caller gets a `JSONDecodeError`. While the buffer is held, its
@@ -125,11 +120,11 @@ braced has to trust NumPy about the address and size of the data, as any user of
 |---|---|---|---|
 | 1 | The outcome is a correct result or an exception, never a crash | everything on this page | whether it is enough |
 | 2 | No `unsafe` in `braced-core` | the compiler: `#![forbid(unsafe_code)]` in [`lib.rs`](../rust/braced-core/src/lib.rs) | |
-| 3 | What can run Python code ends all borrows | the compiler, for users of the `Host` trait: such methods take `&mut self` ([compile-fail tests](../rust/braced-core/src/host.rs)). In `braced-py`, `Owned::ptr` needs a token that `Gil::settle` returns, and [`inventory.py`](../tools/inventory.py) looks for functions that take the `Gil` by `&mut` and have `unsafe` code but not that call | that a function which can run Python code takes the `Gil` by `&mut`; that `object.rs`, `object/numpy.rs` and `object/dict310.rs`, which can also read the pointer in an `Owned` without the token, do so only where no Python code can run |
+| 3 | What can run Python code ends all borrows | the compiler, for users of the `Host` trait: such methods take `&mut self` ([compile-fail tests](../rust/braced-core/src/host.rs)). In `braced-py`, `Owned::ptr` needs a token that `Gil::settle` returns, and [`inventory.py`](../tools/inventory.py) looks for functions that take the `Gil` by `&mut` and have `unsafe` code but not that call | that a function which can run Python code takes the `Gil` by `&mut`; that `object.rs` and `object/numpy.rs`, which can also read the pointer in an `Owned` without the token, do so only where no Python code can run |
 | 4 | A cache hit compares length and bytes | `br_key_matches` and its like in [`cache.h`](../csrc/loads/cache.h) | a build in which all strings have one hash runs the tests ([`test_loads_keycache.py`](../tests/security/test_loads_keycache.py)) |
 | 5 | Every write to the output checks its own space | the types in [`out.rs`](../rust/braced-core/src/out.rs): a token gets an array of fixed size out of a slice, or the buffer grows | |
 | 6 | Reads in `loads` follow the rules of [`reader.h`](../csrc/loads/reader.h) | assertions (`BR_CHECK`) in sanitizer builds | truncation at every offset and every alignment ([`test_loads_hostile.py`](../tests/security/test_loads_hostile.py)), sanitizers, fuzzing |
-| 7 | CPython's private structures only in two places, behind checks | `inventory.py` for the C code: internal headers and the members of dicts only in `fastobj.c`, private names only as listed; the [checks](inventory.md) at build and import time, which for the entries of dicts in `dumps` include the list of releases. On 3.10 the layout of these entries is checked at import only | other members of structures outside of `fastobj.c`; whether a field still means the same |
+| 7 | CPython's private structures only in two places, behind checks | `inventory.py` for the C code: internal headers and the members of dicts only in `fastobj.c`, private names only as listed; the [checks](inventory.md) at build and import time, which for the entries of dicts in `dumps` include the list of releases. | other members of structures outside of `fastobj.c`; whether a field still means the same |
 
 The limits that keep hostile input from using up the stack or the memory:
 
@@ -160,13 +155,13 @@ The compiler does not check the memory safety of `unsafe` Rust, so its amount an
 
 | Crate | Code lines | `unsafe` blocks | Lines in them | Used for |
 |---|---|---|---|---|
-| `braced-core` | 4145 | 0 | 0 | forbidden by the compiler |
+| `braced-core` | 4153 | 0 | 0 | forbidden by the compiler |
 | `braced-tables` | 654 | 0 | 0 | two `unsafe` attributes that place constant tables |
 | `braced-simd` | 718 | 66 | 179 | NEON and SSE instructions |
-| `braced-py` | 4056 | 161 | 562 | CPython: 83 in `object.rs`, 21 in `lib.rs`, 12 in `sys.rs`, 7 in `object/dict310.rs`, 7 in `stack.rs`; NumPy: 22 in `object/numpy.rs`; the allocator: 9 in `reserve.rs` |
-| Total | 9573 | 227 | 741 | |
+| `braced-py` | 3702 | 153 | 402 | CPython: 83 in `object.rs`, 21 in `lib.rs`, 11 in `sys.rs`, 7 in `stack.rs`; NumPy: 22 in `object/numpy.rs`; the allocator: 9 in `reserve.rs` |
+| Total | 9227 | 219 | 581 | |
 
-There are also 40 `unsafe fn` and 8 `unsafe impl`. The numbers describe the current source; run the script for
+There are also 35 `unsafe fn` and 6 `unsafe impl`. The numbers describe the current source; run the script for
 those of another version. The invariants that the blocks rely on are listed at the top of
 [`object.rs`](../rust/braced-py/src/object.rs) and [`object/numpy.rs`](../rust/braced-py/src/object/numpy.rs).
 
@@ -213,10 +208,6 @@ What is **not** guaranteed:
 
 - **The C half is C.** `loads`, the exceptions and `Fragment` have no compiler-enforced memory safety. They
   rely on a small set of written rules for reading, on tests, on fuzzing and on sanitizers.
-- **The tables of dicts on Python 3.10 are declared by braced.** No installed header describes them, so the layout is not compared
-  at build time. Instead it is verified at import, with dicts that CPython makes, and any difference turns the direct reading off.
-  This is accepted only for 3.10, whose layout has been the same in all releases and will not change any more
-  ([details](inventory.md#python-310)).
 - **Fast objects depend on CPython internals.** On listed releases `loads` writes to private structures of
   CPython, and `dumps` reads the entries of dicts from them. The list of releases, the check against the headers and
   the self-test are there to detect a change, but they cannot prove that there is none. `BRACED_SAFE_OBJECTS=1`
@@ -230,7 +221,7 @@ What is **not** guaranteed:
 - **`unsafe` Rust is reviewed, not proven.** One example: `braced-py` delays taking some references and must
   take them before any Python code runs. The compiler finds a forgotten call only where an owned object is passed on with
   `Owned::ptr`.
-  On Python 3.10 and 3.11 it skips taking them before `Py_EnterRecursiveCall` where that call cannot fail. That rests on
+  On Python 3.11 it skips taking them before `Py_EnterRecursiveCall` where that call cannot fail. That rests on
   reading CPython's source for the tested releases, on a counter in the thread state, and on tests at the limit; a release
   that is not listed, or a counter that does not move as expected at import, means that they are always taken.
   `BRACED_UNTESTED_OBJECTS=1` uses the counter on releases that are not listed, too.

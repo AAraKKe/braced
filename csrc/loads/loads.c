@@ -304,9 +304,6 @@ int br_loads_init(PyObject *module)
         const int tested = br_built_with_tested_release();
         r = PyModule_AddObjectRef(module, "built_with_tested_release", tested < 0 ? Py_None : tested ? Py_True : Py_False);
     }
-    if (r == 0) {
-        r = PyModule_AddObjectRef(module, "layouts_allowed", br_layouts_allowed() ? Py_True : Py_False);
-    }
     Py_XDECREF(on);
     Py_XDECREF(off);
     return r;

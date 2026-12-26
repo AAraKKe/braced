@@ -39,9 +39,8 @@
  * docs/building.md has the steps. Wheels are built with whatever release the build images
  * have and turn everything off if that one is not in here, so this has to be kept up to date. */
 #if defined(_WIN32) || defined(__APPLE__)
-/* The last releases of three old versions that python.org has installers for. The wheels are built with them. */
+/* The last releases of two old versions that python.org has installers for. The wheels are built with them. */
 #define BR_TESTED_INSTALLERS                     \
-    {0x030A0BF0, 0x030A0BF0}, /* 3.10.11 */      \
     {0x030B09F0, 0x030B09F0}, /* 3.11.9 */       \
     {0x030C0AF0, 0x030C0AF0}, /* 3.12.10 */
 #else
@@ -50,7 +49,6 @@
 #ifndef BR_TESTED_RELEASES
 #define BR_TESTED_RELEASES                                                             \
     BR_TESTED_INSTALLERS                                                               \
-    {0x030A14F0, 0x030A16F0}, /* 3.10.20 to 3.10.22 */                                 \
     {0x030B0FF0, 0x030B12F0}, /* 3.11.15 to 3.11.18 */                                 \
     {0x030C0DF0, 0x030C10F0}, /* 3.12.13 to 3.12.16 */                                 \
     {0x030D0EF0, 0x030D12F0}, /* 3.13.14 to 3.13.18 */                                 \
@@ -59,13 +57,13 @@
 #endif
 
 /* Lists: PyListObject is a public struct; 3.15 pre-releases were not tested. */
-#if BR_WHITELIST(0x030A0000, 0x030F0000) || BR_WHITELIST(0x030F00F0, 0x03100000)
+#if BR_WHITELIST(0x030B0000, 0x030F0000) || BR_WHITELIST(0x030F00F0, 0x03100000)
 #define BR_FAST_LIST 1
 #else
 #define BR_FAST_LIST 0
 #endif
 
-/* Dicts: key tables with 16-byte str entries exist since 3.11. */
+/* Dicts: key tables with 16-byte str entries. */
 #if (BR_WHITELIST(0x030B0000, 0x030F0000) || BR_WHITELIST(0x030F00F0, 0x03100000)) && \
     __has_include("internal/pycore_dict.h")
 #define BR_FAST_DICT 1
@@ -108,9 +106,6 @@ int br_fastobj_init(PyObject **on, PyObject **off);
 /* Whether the release this was built with is listed for this system: 1 or 0, or -1 if no feature is compiled in. A
  * wheel built with another one has every feature off wherever it is installed; tools/test_installed.py fails then. */
 int br_built_with_tested_release(void);
-/* Conditions 1 and 2 and the environment, for layouts that `dumps` knows and tests itself. Also false if this runs
- * on a debug build of Python, which wheels do not tell from others since 3.8. */
-int br_layouts_allowed(void);
 void br_fastobj_release(void); /* everything off, back to the initial state */
 void br_fastobj_forget(void);  /* the same after the end of the interpreter */
 

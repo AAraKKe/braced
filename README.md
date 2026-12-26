@@ -13,7 +13,7 @@
 <p align="center">
   <a href="https://github.com/AAraKKe/braced/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/AAraKKe/braced/actions/workflows/ci.yml/badge.svg"></a>
   <a href="LICENSE"><img alt="MIT Licence" src="https://img.shields.io/badge/license-MIT-blue"></a>
-  <a href="#status"><img alt="Python 3.10 to 3.15" src="https://img.shields.io/badge/python-3.10--3.15-blue"></a>
+  <a href="#status"><img alt="Python 3.11 to 3.15" src="https://img.shields.io/badge/python-3.11--3.15-blue"></a>
 </p>
 
 > [!WARNING]
@@ -33,7 +33,7 @@
 
 ## Why braced
 
-`braced` started as an experiment after memory-safety bugs were published in `orjson` 3.13.0 without a fixed release. The goal was to see how much faster and safer an `orjson`-compatible JSON library could be.
+`braced` started as an experiment: how fast, and how safe with hostile input, can a JSON library with the interface of `orjson` be?
 
 It implements `braced.loads` in C and `braced.dumps` in Rust, with the serialiser's core logic written in safe Rust. On CPython 3.15 across four CI machines, `braced` averages **1.52 (1.51–1.53) to 1.74 (1.70–1.80)** times the speed of `orjson` 3.13.0 for `loads` and **1.12 (1.04–1.25) to 1.72 (1.67–1.78)** times for `dumps`, while passing `orjson`'s test suite alongside its own tests.
 
@@ -103,7 +103,6 @@ A few details behind the averages:
 
 - **Real documents:** `loads` is faster for `twitter`, `github`, `citm_catalog` and `canada` on all four machines, from **1.20 (1.17–1.24)** to **2.41 (2.21–2.72)**. `dumps` is faster on both Arm machines in 7 of 8 cases, and `github` on Apple Silicon shows no measurable difference. On Linux x86-64 only `github` is measurably faster. On the Intel Mac the other three are faster and `github` is slower, at **0.56 (0.51–0.59)**.
 - **Linux x86-64:** the `dumps` figure depends on the processor that GitHub assigns, so its error bar is wide.
-- **Older Python versions:** on CPython 3.10 the averages are **1.33 (1.32–1.35)** to **1.51 (1.46–1.55)** for `loads` and **1.02 (0.99–1.04)** to **1.39 (1.36–1.43)** for `dumps`; the lowest, on Linux x86-64, is no measurable difference.
 - **Error bars:** every figure comes from three jobs for each machine, with 12 processes each. The bar reaches over the 95% intervals of all three.
 
 `braced`'s wheels are larger than `orjson`'s, both to download and installed, on every platform except Intel Macs, where `orjson`'s wheel contains the code for both kinds of Mac. On Linux Arm, much of the installed size is empty padding for systems with 64 KB memory pages; it uses disk space, not memory. The table is for CPython 3.15.
@@ -125,7 +124,7 @@ See [docs/benchmarks.md](docs/benchmarks.md) for the benchmark method, fixtures,
 
 ## Where it is slower
 
-These are the cases where `orjson` 3.13.0 is measurably faster on CPython 3.15. Below 1 means `braced` is slower; [docs/benchmarks.md](docs/benchmarks.md) has every document, and Python 3.10.
+These are the cases where `orjson` 3.13.0 is measurably faster on CPython 3.15. Below 1 means `braced` is slower; [docs/benchmarks.md](docs/benchmarks.md) has every document.
 
 | Case | Where | Speed |
 |---|---|--:|
@@ -147,7 +146,7 @@ The first row is a deliberate choice. `orjson` leaves a UTF-8 copy inside each P
 
 ## Safety
 
-Five memory-safety problems in `orjson` 3.13.0 have been published: `CVE-2026-111186`, `CVE-2026-111182`, `CVE-2026-111189`, and the two in CERT/CC note [VU#691395](https://kb.cert.org/vuls/id/691395). `braced` is designed to exclude these classes of bug; [docs/security.md](docs/security.md) explains how for each one and describes the limits of the design.
+For any input and any object, the outcome should be a correct result or a Python exception. [docs/security.md](docs/security.md) explains how `braced` is built for that, and the limits of the design.
 
 - **Confined `unsafe` in `dumps`:** `braced-core`, which holds the serialiser's logic, forbids `unsafe` Rust at compile time. `unsafe` blocks are confined to two other crates: the one that talks to CPython, and the vector instructions. `loads` is written in C.
 - **Compatibility and unit tests:** `orjson`'s own test suite passes (aside from three name checks; see [docs/compatibility.md](docs/compatibility.md)), alongside `braced`'s own unit, differential, and allocation-failure tests.
@@ -160,7 +159,7 @@ See [docs/security.md](docs/security.md) for the threat model, verification deta
 
 **What works**
 
-- CPython 3.10 to 3.15 (64-bit, with the GIL) with no runtime dependencies.
+- CPython 3.11 to 3.15 (64-bit, with the GIL) with no runtime dependencies.
 - Built and tested in CI on Linux (glibc and musl, x86-64 and Arm), macOS (Apple Silicon and Intel) and Windows (x86-64 and Arm).
 - On x86-64, requires a processor with SSE4.2 and POPCNT (the level x86-64-v2); otherwise importing fails with a clear error.
 

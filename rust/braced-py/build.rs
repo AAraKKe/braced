@@ -1,6 +1,6 @@
 //! Ties the crate to one Python version, using its headers.
 //!
-//! 1. Sets `cfg(py311)`, `cfg(py312)`, ... for every version up to the target's.
+//! 1. Sets `cfg(py312)`, `cfg(py313)`, ... for every version after the oldest supported one, up to the target's.
 //! 2. Has the C compiler evaluate every constant that `src/layout.rs` assumes and writes them to
 //!    `layout_c.rs`, which `layout.rs` compares with its own structs at compile time.
 //! 3. Has the C compiler check the declarations in `src/sys.rs`.
@@ -108,33 +108,6 @@ const DICT_CONSTANTS: &[(&str, &str, usize)] = &[
     ),
 ];
 
-/// On 3.10 no installed header describes the tables. This is what the public ones say about the dict itself, and whether
-/// this is a release and a build for which `layout.rs` has the rest. `object/dict310.rs` tests that at import.
-const DICT_310_CONSTANTS: &[(&str, &str, usize)] = &[
-    ("RELEASE", "KNOWN_BUILD && PY_VERSION_HEX >> 16 == 0x030A && (PY_VERSION_HEX & 0xF0) == 0xF0", 1),
-    ("DICT", "sizeof(PyDictObject)", 48),
-    ("DICT_USED", "offsetof(PyDictObject, ma_used)", 16),
-    ("DICT_KEYS", "offsetof(PyDictObject, ma_keys)", 32),
-    ("DICT_VALUES", "offsetof(PyDictObject, ma_values)", 40),
-    (
-        "DICT_FIELD_SIZES",
-        "sizeof(((PyDictObject *)0)->ma_used) << 24 | sizeof(((PyDictObject *)0)->ma_version_tag) << 16 | \
-         sizeof(((PyDictObject *)0)->ma_keys) << 8 | sizeof(((PyDictObject *)0)->ma_values)",
-        0x0808_0808,
-    ),
-    ("HASH", "sizeof(Py_hash_t)", 8),
-];
-const DICT_310_PRELUDE: &str = r#"
-#include <stddef.h>
-#include <stdio.h>
-#include <Python.h>
-#if defined(Py_DEBUG) || defined(Py_REF_DEBUG) || defined(Py_TRACE_REFS) || defined(Py_LIMITED_API) || \
-    defined(PYPY_VERSION) || defined(GRAALVM_PYTHON)
-#define KNOWN_BUILD 0
-#else
-#define KNOWN_BUILD 1
-#endif
-"#;
 /// And the values of a dict that shares its keys.
 const VALUES_CONSTANTS: &[(&str, &str, usize)] = &[
     ("VALUES_CAPACITY", "offsetof(PyDictValues, capacity)", 0),
@@ -183,19 +156,16 @@ const PRELUDE: &str = r#"
 #define MOD_INTERPRETERS_VALUE 0
 #define LONG_TAG_BITS_VALUE 0
 #endif
-#if PY_VERSION_HEX >= 0x030B0000 && PY_VERSION_HEX < 0x030C0000
+#if PY_VERSION_HEX < 0x030C0000
 #define THREAD_RECURSION_VALUE offsetof(PyThreadState, recursion_remaining)
 #define THREAD_RECURSION_SIZE_VALUE sizeof(((PyThreadState *)0)->recursion_remaining)
-#elif PY_VERSION_HEX < 0x030B0000
-#define THREAD_RECURSION_VALUE offsetof(PyThreadState, recursion_depth)
-#define THREAD_RECURSION_SIZE_VALUE sizeof(((PyThreadState *)0)->recursion_depth)
 #else
 #define THREAD_RECURSION_VALUE 0
 #define THREAD_RECURSION_SIZE_VALUE 0
 #endif
 "#;
 
-const OLDEST: u32 = 10;
+const OLDEST: u32 = 11;
 const NEWEST: u32 = 15;
 
 fn main() {
@@ -207,7 +177,7 @@ fn main() {
     println!("cargo::rerun-if-env-changed=BRACED_LINK_ARGS");
     println!("cargo::rerun-if-changed=src/sys.rs");
     println!("cargo::rerun-if-changed=build.rs");
-    for v in OLDEST..=NEWEST {
+    for v in OLDEST + 1..=NEWEST {
         println!("cargo::rustc-check-cfg=cfg(py3{v})");
     }
     // Arguments that differ between Python versions, one per line. In RUSTFLAGS they would make cargo
@@ -265,11 +235,7 @@ fn main() {
         let found = evaluate(&compile, prelude, constants.iter().map(|c| (c.0, c.1)), out, name);
         found.is_some_and(|v| v.iter().copied().eq(constants.iter().map(|c| c.2)))
     };
-    // Key tables have this form since 3.11.
-    let own = match minor {
-        10 => as_expected(DICT_310_PRELUDE, DICT_310_CONSTANTS, "layout_dict"),
-        _ => as_expected(PRIVATE_PRELUDE, DICT_CONSTANTS, "layout_dict"),
-    };
+    let own = as_expected(PRIVATE_PRELUDE, DICT_CONSTANTS, "layout_dict");
     // Until 3.12 the order was in front of the values, and not described in a header.
     let shared = own && minor >= 13 && as_expected(&format!("{PRIVATE_PRELUDE}{VALUES_PRELUDE}"), VALUES_CONSTANTS, "layout_values");
     if own {
@@ -329,8 +295,8 @@ fn evaluate<'a>(
 }
 
 fn set_version(minor: u32) {
-    assert!((OLDEST..=NEWEST).contains(&minor), "unsupported Python 3.{minor}");
-    for v in OLDEST..=minor {
+    assert!((OLDEST..=NEWEST).contains(&minor), "braced supports CPython 3.{OLDEST} to 3.{NEWEST}, not 3.{minor}");
+    for v in OLDEST + 1..=minor {
         println!("cargo::rustc-cfg=py3{v}");
     }
 }
@@ -388,7 +354,6 @@ fn c_type(rust: &str) -> &'static str {
         "Ptr" => "PyObject *",
         "*mut Ptr" => "PyObject **",
         "*mut Type" => "PyTypeObject *",
-        "*mut DictObject" => "PyDictObject *",
         "isize" => "Py_ssize_t",
         "*mut isize" => "Py_ssize_t *",
         "c_int" => "int",

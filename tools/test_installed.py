@@ -33,9 +33,9 @@ def run(*args, **env):
 
 # The fast objects of the newest listed release of each version, which a wheel has to use when it is tested
 # on the release it was built with. Then those that `dumps` reads directly.
-NEWEST = {(3, 10): {"list"}, (3, 11): {"list", "dict"}}
+NEWEST = {(3, 11): {"list", "dict"}}
 ALL = {"list", "dict", "gc"}
-READ = {(3, 10): {"fast_dicts"}, (3, 11): {"fast_dicts"}, (3, 12): {"fast_dicts"}}
+READ = {(3, 11): {"fast_dicts"}, (3, 12): {"fast_dicts"}}
 ALL_READ = {"fast_dicts", "fast_attributes"}
 
 

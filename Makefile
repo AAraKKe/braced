@@ -43,7 +43,7 @@ endif
 
 # The versions that CI installs, for all supported Pythons and platforms: the newest that have been
 # on PyPI for a week. Needs uv.
-LOCK := uv pip compile -q pyproject.toml --universal --python-version 3.10 --generate-hashes --exclude-newer "1 week" --upgrade --custom-compile-command "make locks"
+LOCK := uv pip compile -q pyproject.toml --universal --python-version 3.11 --generate-hashes --exclude-newer "1 week" --upgrade --custom-compile-command "make locks"
 locks:
 	$(LOCK) --group build --only-binary :all: --emit-build-options -o tools/ci/requirements-build.txt
 	$(LOCK) --group test -o tools/ci/requirements-test.txt
