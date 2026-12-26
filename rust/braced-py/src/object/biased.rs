@@ -15,6 +15,11 @@ use core::sync::atomic::{AtomicIsize, AtomicU32, AtomicUsize, Ordering};
 #[cfg(not(miri))]
 #[inline(always)]
 pub fn thread_id() -> usize {
+    #[cfg(not(any(
+        all(target_arch = "aarch64", any(target_vendor = "apple", target_os = "linux", windows)),
+        all(target_arch = "x86_64", any(target_vendor = "apple", target_os = "linux", windows)),
+    )))]
+    compile_error!("braced does not know how free-threaded builds of Python find the id of a thread on this system");
     let id: usize;
     // SAFETY: reads a register, or the field of the thread's storage that has its own address, and nothing else.
     unsafe {
@@ -42,11 +47,12 @@ pub fn thread_id() -> usize {
 /// The count of its owner, and whether that is this thread.
 ///
 /// # Safety
-/// `o` is alive.
+/// `o` is alive throughout `'a`, and the thread is attached as long as it relies on the answer.
 #[inline(always)]
 unsafe fn local<'a>(o: Ptr) -> (&'a AtomicU32, bool) {
     // SAFETY: given, and other threads access both fields as atomics only, too. The answer stays true: only this thread
-    // changes the owner if it is the owner, or CPython while it has stopped all threads, and nobody makes it the owner.
+    // changes the owner if it is the owner, or CPython while it has stopped all threads, which it cannot do to one that
+    // is attached before that waits for something. Nobody makes this thread the owner.
     unsafe {
         let owner = AtomicUsize::from_ptr(&raw mut (*o).owner).load(Ordering::Relaxed);
         (AtomicU32::from_ptr(&raw mut (*o).local), owner == thread_id())
@@ -97,7 +103,7 @@ pub unsafe fn decref_shared(o: Ptr) -> bool {
 /// The references that the owner has counted, for `self_check`. `None` if this thread is not the owner.
 ///
 /// # Safety
-/// `o` is alive.
+/// `o` is alive and the thread is attached.
 pub unsafe fn count(o: *const Object) -> Option<isize> {
     // SAFETY: given.
     let (local, mine) = unsafe { local(o.cast_mut()) };
@@ -158,6 +164,57 @@ mod tests {
             assert_eq!((*o).shared, 3 * N << SHARED_SHIFT, "the bits below the count are CPython's");
             (0..N).for_each(|_| assert!(decref_shared(o)));
             thread::scope(|s| _ = s.spawn(|| (0..3 * N).for_each(|_| sys::Py_DecRef(object()))));
+            sys::Py_DecRef(o);
+        }
+    }
+
+    /// What CPython keeps in the two bits below the shared count stays, and the count can be negative: when other threads
+    /// gave up more references than they took.
+    #[test]
+    fn shared_counts() {
+        const ONE: isize = 1 << SHARED_SHIFT;
+        // SAFETY: an object that only this thread uses, and that is not freed while its counts are changed.
+        unsafe {
+            let o = sys::list(&[]);
+            let (owner, local) = ((*o).owner, (*o).local);
+            // another thread, or nobody, once the counts were added up
+            for (who, own) in [(owner ^ 64, 1), (0, 0)] {
+                for bits in 0..ONE {
+                    for n in [-3, -1, 0, 1, 1000] {
+                        ((*o).owner, (*o).local, (*o).shared) = (who, own, n * ONE | bits);
+                        assert_eq!(count(o), None);
+                        incref(o);
+                        assert_eq!(((*o).owner, (*o).local, (*o).shared), (who, own, (n + 1) * ONE | bits));
+                        assert!(!decref_shared(o), "left to CPython");
+                        assert_eq!(((*o).owner, (*o).local, (*o).shared), (who, own, (n + 1) * ONE | bits));
+                    }
+                }
+            }
+            // the owner does not look at `shared`
+            ((*o).owner, (*o).local, (*o).shared) = (owner, local, -2 * ONE | 2);
+            incref(o);
+            assert!(decref_shared(o) && !decref_shared(o));
+            assert_eq!(((*o).local, (*o).shared), (local, -2 * ONE | 2));
+            (*o).shared = 0;
+            sys::Py_DecRef(o);
+        }
+    }
+
+    /// As in CPython, an object that has been counted up to that number is not counted any more.
+    #[test]
+    fn up_to_immortal() {
+        // SAFETY: as above.
+        unsafe {
+            let o = sys::list(&[]);
+            (*o).local = IMMORTAL_LOCAL - 1;
+            assert!(decref_shared(o));
+            incref(o);
+            incref(o);
+            assert_eq!((*o).local, IMMORTAL_LOCAL);
+            incref(o);
+            assert!(decref_shared(o));
+            assert_eq!(((*o).local, (*o).shared), (IMMORTAL_LOCAL, 0));
+            (*o).local = 1;
             sys::Py_DecRef(o);
         }
     }

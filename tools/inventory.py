@@ -386,6 +386,8 @@ def cpython_section():
             structures.setdefault(m[1], []).append(m[2])
         elif m := re.fullmatch(r"sizeof\((Py\w+)\)", c):
             structures.setdefault(m[1], []).append("")
+        elif m := re.fullmatch(r"BITS\((\w+)\)", c):
+            structures.setdefault("PyASCIIObject", []).append("state." + m[1])
         else:
             other.append(c)
     real = {"LONG_DIGIT_FIELD": "ob_digit", "LONG_TAG_FIELD": "lv_tag"}
@@ -407,7 +409,7 @@ def cpython_section():
         "structures": table(["Structure", "Header", "Feature", "Members", "For"], written),
         "names": table(["Name", "Kind", "CPython", "Used by", "For"], names),
         "releases": f"- on all systems: {'; '.join(everywhere)}\n- on Windows and macOS also: {'; '.join(installers)}",
-        "layouts": table(["Structure", "Offsets compared", "Size compared"], layout)
+        "layouts": table(["Structure", "Places compared", "Size compared"], layout)
         + "\n\nBesides structures, these values are compared: " + ", ".join(f"`{cell(c)}`" for c in other) + ".",
         "dicts": "\n".join(f"- `{c}`" for c in hidden),
         "dicts310": "\n".join(f"- `{c}`" for c in hidden_310),

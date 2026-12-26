@@ -1229,6 +1229,36 @@ fn no_memory_for_a_legacy_string() {
     }
 }
 
+/// The last characters of a string of any length. Without the GIL nothing comes from the header of a short one.
+#[test]
+fn ends_of_strings() {
+    use crate::object::{Gil, Owed, Owned};
+    use braced_core::host::{AsciiStr, Value};
+    let _s = Session::new();
+    let owed = Owed::new();
+    unsafe {
+        let mut gil = Gil::assume(&owed);
+        for n in 0..40 {
+            let text: String = (0..n).map(|i| char::from(b'0' + i as u8)).collect();
+            let o = str(&text);
+            #[cfg(gil_disabled)]
+            {
+                (*o.cast::<crate::layout::Ascii>()).interned = 0xff; // and the hash is -1
+            }
+            let s = Owned::new(o).unwrap();
+            let Value::Ascii(ascii) = s.borrow(&gil).value() else { panic!("{text}") };
+            let mut end = [0; 16];
+            ascii.tail16().store(&mut end);
+            let k = n.min(16);
+            assert_eq!(&end[16 - k..], &text.as_bytes()[n - k..]);
+            if cfg!(gil_disabled) && n <= 8 {
+                assert_eq!(end[..16 - k], [0; 16][k..]);
+            }
+            gil.discard(s);
+        }
+    }
+}
+
 /// A list that is still being filled has null in the places after the last item. Each loop ends there.
 #[test]
 fn rows_with_empty_places() {

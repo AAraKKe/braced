@@ -1,9 +1,8 @@
 //! CPython object layouts, as far as this crate reads them (64-bit builds). `cfg(gil_disabled)`: those of builds without the GIL.
 //!
 //! Nothing here is trusted: build.rs has the C compiler evaluate the same offsets from the real
-//! headers, and the assertions at the end compare them, so a wrong layout does not compile. What C
-//! cannot evaluate at compile time (bit fields) is checked by `object::self_check` when the module
-//! is imported.
+//! headers, and the assertions at the end compare them, so a wrong layout does not compile.
+//! `object::self_check` reads real objects through them when the module is imported.
 use core::ffi::{c_char, c_int, c_ulong, c_void};
 
 #[cfg(not(gil_disabled))]
@@ -99,7 +98,13 @@ pub struct Ascii {
     pub ob: Object,
     pub length: isize,
     pub hash: isize,
-    pub state: u32,
+    /// Whether the string is interned. Never read: other threads can change it at any time.
+    #[cfg(gil_disabled)]
+    pub interned: u8,
+    /// Compilers for Windows give the bits a new word, others put them right behind `interned`.
+    #[cfg(all(gil_disabled, windows))]
+    pub before_state: [u8; 3],
+    pub state: State,
     #[cfg(not(py312))]
     pub wstr: *const c_void,
 }
@@ -349,14 +354,20 @@ pub struct ThreadState {
     pub recursion: c_int,
 }
 
-// Bits of `Ascii::state`; verified at import.
-/// Below are the bits that say whether the string is interned: a byte of its own if threads run in parallel.
-pub const STATE_KIND_SHIFT: u32 = if cfg!(gil_disabled) { 8 } else { 2 };
-pub const STATE_KIND_MASK: u32 = 7;
-pub const STATE_COMPACT: u32 = 1 << (STATE_KIND_SHIFT + 3);
-pub const STATE_ASCII: u32 = 1 << (STATE_KIND_SHIFT + 4);
+/// The part of a string's bit-fields that is read. It does not change once other threads can see the string, except for
+/// `STATE_READY`.
+#[cfg(not(gil_disabled))]
+pub type State = u32;
+#[cfg(gil_disabled)]
+pub type State = u8;
+// Bits of `Ascii::state`.
+/// With the GIL, the two bits below say whether the string is interned.
+pub const STATE_KIND_SHIFT: u32 = if cfg!(gil_disabled) { 0 } else { 2 };
+pub const STATE_KIND_MASK: State = 7;
+pub const STATE_COMPACT: State = 1 << (STATE_KIND_SHIFT + 3);
+pub const STATE_ASCII: State = 1 << (STATE_KIND_SHIFT + 4);
 #[cfg(not(py312))]
-pub const STATE_READY: u32 = 1 << 7;
+pub const STATE_READY: State = 1 << 7;
 
 /// Until 3.12: `Type::version` is valid.
 pub const FLAG_VERSION: c_ulong = 1 << 19;
@@ -444,6 +455,18 @@ mod check {
         offset_of!(Object, shared),
         0x0802_0408,
     ];
+    /// As `BITS` in build.rs: `n` bits of `Ascii::state` from the one that is set in `first` on.
+    const fn bits(first: State, n: usize) -> usize {
+        8 * offset_of!(Ascii, state) + first.trailing_zeros() as usize | n << 16
+    }
+    #[cfg(not(py312))]
+    const READY: usize = bits(STATE_READY, 1);
+    #[cfg(py312)]
+    const READY: usize = 0;
+    #[cfg(not(gil_disabled))]
+    const INTERNED: usize = 0;
+    #[cfg(gil_disabled)]
+    const INTERNED: usize = 8 * offset_of!(Ascii, interned) | 8 << 16;
     macro_rules! same {
         ($($c:ident = $rust:expr;)*) => { $(const _: () = assert!($rust == c::$c, stringify!($c));)* };
     }
@@ -489,7 +512,11 @@ mod check {
         DIGIT_BITS = 30;
         ASCII = size_of::<Ascii>();
         ASCII_LENGTH = offset_of!(Ascii, length);
-        ASCII_STATE = offset_of!(Ascii, state);
+        STATE_KIND = bits(1 << STATE_KIND_SHIFT, 3);
+        STATE_COMPACT = bits(STATE_COMPACT, 1);
+        STATE_ASCII = bits(STATE_ASCII, 1);
+        STATE_READY = READY;
+        STATE_INTERNED = INTERNED;
         UNICODE = size_of::<Unicode>();
         UNICODE_UTF8_LENGTH = offset_of!(Unicode, utf8_length);
         UNICODE_UTF8 = offset_of!(Unicode, utf8);

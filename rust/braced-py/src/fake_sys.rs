@@ -511,7 +511,7 @@ pub unsafe fn str_of(text: &str, ty: *mut Type) -> Ptr {
         let a = o.cast::<Ascii>();
         (&raw mut (*a).length).write(n as isize);
         (&raw mut (*a).hash).write(-1);
-        let mut state = (kind as u32) << STATE_KIND_SHIFT;
+        let mut state = (kind as State) << STATE_KIND_SHIFT;
         state |= if max < 0x80 { STATE_ASCII } else { 0 };
         state |= if compact { STATE_COMPACT } else { 0 };
         #[cfg(not(py312))]
@@ -520,6 +520,8 @@ pub unsafe fn str_of(text: &str, ty: *mut Type) -> Ptr {
             (&raw mut (*a).wstr).write(null());
         }
         (&raw mut (*a).state).write(state);
+        #[cfg(gil_disabled)]
+        (&raw mut (*a).interned).write(0);
         if max >= 0x80 || !compact {
             (&raw mut (*o.cast::<Unicode>()).utf8_length).write(0);
             (&raw mut (*o.cast::<Unicode>()).utf8).write(null());

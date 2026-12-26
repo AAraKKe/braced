@@ -61,12 +61,12 @@ in the script covers them, and the exceptions are in the last table of this sect
 | [`braced-py/object/biased.rs`](../rust/braced-py/src/object/biased.rs) | 5 | 4 | 0 | 0 |
 | [`braced-py/object/dict310.rs`](../rust/braced-py/src/object/dict310.rs) | 7 | 4 | 2 | 0 |
 | [`braced-py/object/numpy.rs`](../rust/braced-py/src/object/numpy.rs) | 21 | 3 | 0 | 0 |
-| [`braced-py/object.rs`](../rust/braced-py/src/object.rs) | 82 | 10 | 2 | 0 |
+| [`braced-py/object.rs`](../rust/braced-py/src/object.rs) | 85 | 13 | 2 | 0 |
 | [`braced-py/once.rs`](../rust/braced-py/src/once.rs) | 2 | 0 | 1 | 0 |
 | [`braced-py/reserve.rs`](../rust/braced-py/src/reserve.rs) | 9 | 4 | 2 | 0 |
 | [`braced-py/stack.rs`](../rust/braced-py/src/stack.rs) | 7 | 0 | 0 | 0 |
 | [`braced-py/sys.rs`](../rust/braced-py/src/sys.rs) | 13 | 8 | 0 | 0 |
-| Total | 233 | 46 | 8 | 3 |
+| Total | 236 | 49 | 8 | 3 |
 
 Files without any: [`braced-core/array.rs`](../rust/braced-core/src/array.rs), [`braced-core/decimals.rs`](../rust/braced-core/src/decimals.rs), [`braced-core/float/direct.rs`](../rust/braced-core/src/float/direct.rs), [`braced-core/float/late.rs`](../rust/braced-core/src/float/late.rs), [`braced-core/float.rs`](../rust/braced-core/src/float.rs), [`braced-core/host.rs`](../rust/braced-core/src/host.rs), [`braced-core/int.rs`](../rust/braced-core/src/int.rs), [`braced-core/lib.rs`](../rust/braced-core/src/lib.rs), [`braced-core/out.rs`](../rust/braced-core/src/out.rs), [`braced-core/string.rs`](../rust/braced-core/src/string.rs), [`braced-core/time.rs`](../rust/braced-core/src/time.rs), [`braced-core/write.rs`](../rust/braced-core/src/write.rs), [`braced-simd/portable.rs`](../rust/braced-simd/src/portable.rs), [`braced-py/dumps.rs`](../rust/braced-py/src/dumps.rs), [`braced-py/hook.rs`](../rust/braced-py/src/hook.rs), [`braced-py/host.rs`](../rust/braced-py/src/host.rs), [`braced-py/layout.rs`](../rust/braced-py/src/layout.rs).
 
@@ -148,14 +148,14 @@ Files without any: [`braced-core/array.rs`](../rust/braced-core/src/array.rs), [
 | Where | What | Relies on |
 | --- | --- | --- |
 | `thread_id` | block | Reads a register, or the field of the thread's storage that has its own address, and nothing else. |
-| `local` | block | Given, and other threads access both fields as atomics only, too. The answer stays true: only this thread changes the owner if it is the owner, or CPython while it has stopped all threads, and nobody makes it the owner. |
+| `local` | block | Given, and other threads access both fields as atomics only, too. The answer stays true: only this thread changes the owner if it is the owner, or CPython while it has stopped all threads, which it cannot do to one that is attached before that waits for something. Nobody makes this thread the owner. |
 | `incref` | block | Given. |
 | `decref_shared` | block | Given: the object is alive as long as the reference is not given away. |
 | `count` | block | Given. |
-| `local` | `fn` | `o` is alive. |
+| `local` | `fn` | `o` is alive throughout `'a`, and the thread is attached as long as it relies on the answer. |
 | `incref` | `fn` | `o` is alive and the thread is attached. |
 | `decref_shared` | `fn` | The thread is attached. The caller gives away a reference to `o` if this returns true. |
-| `count` | `fn` | `o` is alive. |
+| `count` | `fn` | `o` is alive and the thread is attached. |
 
 #### [`braced-py/object/dict310.rs`](../rust/braced-py/src/object/dict310.rs)
 
@@ -212,6 +212,9 @@ Files without any: [`braced-core/array.rs`](../rust/braced-core/src/array.rs), [
 | `incref` | block | Given. |
 | `decref_shared` | block | As in `incref`. |
 | `count` | block | Given, R3. |
+| `load` | block | Given. |
+| `load` | block | Given; aligned, as it is a field. |
+| `load` | block | Given. |
 | `Ref::fetch` | block | Every x86-64 processor has SSE, to which the instruction belongs. It is a hint, which is allowed for any address: it does not fault and has no effect on what the program sees. |
 | `Ref::to_owned` | block | R1: the object is alive and the thread attached. |
 | `Ref::ty` | block | R1, R3. |
@@ -295,8 +298,11 @@ Files without any: [`braced-core/array.rs`](../rust/braced-core/src/array.rs), [
 | `incref` | `fn` | `o` is alive and the thread is attached. |
 | `decref_shared` | `fn` | The thread is attached. The caller gives away a reference to `o` if this returns true. |
 | `count` | `fn` | `o` is alive and the thread is attached. |
+| `load` | `fn` | `p` can be read, and in a build without the GIL nobody writes to it at the same time but with atomic operations. |
+| `load` | `fn` | As declared. |
+| `load` | `fn` | As for [`Field::load`]. |
 | `Ref<'q, Any>::new` | `fn` | `p` is null or points to an object that satisfies R1 for `'q`. |
-| `Ref<'q, host::Dict>::table` | `fn` | `keys` is the table of a dict that stays as it is for `'q`, with keys that are exactly `str`. |
+| `Ref<'q, host::Dict>::table` | `fn` | `keys` is the table of a dict that stays as it is for `'q`, with keys that are exactly `str`. Without the GIL, other dicts can add entries to a table that is shared, so only those that this dict uses may be read. |
 | `Owned<Any>::new` | `fn` | `p` is null or a reference that the caller owns and gives away. |
 | `Args::new` | `fn` | The arguments CPython passed to such a function, which has just been entered. `get` and `name` are not called after the first use of the `Gil` by `&mut`, other than to raise. |
 | `Gil::assume` | `fn` | The thread is attached, and until it returns to Python no Python code runs except through the result. `owed` outlives the result; it may be shared with other `Gil`s, of other threads, too. |
@@ -487,14 +493,14 @@ CPython's installed headers, and [`build.rs`](../rust/braced-py/build.rs) has th
 sizes, which `layout.rs` compares with its own when it is compiled:
 
 <!-- layouts:start -->
-| Structure | Offsets compared | Size compared |
+| Structure | Places compared | Size compared |
 | --- | --- | --- |
 | `PyObject` | `ob_type`, `ob_tid`, `ob_flags`, `ob_ref_local`, `ob_ref_shared` | yes |
 | `PyVarObject` | `ob_size` |  |
 | `PyTypeObject` | `tp_name`, `tp_basicsize`, `tp_flags`, `tp_dict`, `tp_version_tag` |  |
 | `PyFloatObject` | `ob_fval` |  |
 | `PyLongObject` | `ob_digit`, `lv_tag` |  |
-| `PyASCIIObject` | `length`, `state` | yes |
+| `PyASCIIObject` | `length`, `state.kind`, `state.compact`, `state.ascii`, `state.ready`, `state.interned` | yes |
 | `PyCompactUnicodeObject` | `utf8_length`, `utf8` | yes |
 | `PyUnicodeObject` | `data` |  |
 | `PyListObject` | `ob_item` |  |

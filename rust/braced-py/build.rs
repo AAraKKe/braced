@@ -47,8 +47,12 @@ const CONSTANTS: &[(&str, &str)] = &[
     ("DIGIT_SIZE", "sizeof(digit)"),
     ("DIGIT_BITS", "PyLong_SHIFT"),
     ("ASCII_LENGTH", "offsetof(PyASCIIObject, length)"),
-    ("ASCII_STATE", "offsetof(PyASCIIObject, state)"),
     ("ASCII", "sizeof(PyASCIIObject)"),
+    ("STATE_KIND", "BITS(kind)"),
+    ("STATE_COMPACT", "BITS(compact)"),
+    ("STATE_ASCII", "BITS(ascii)"),
+    ("STATE_READY", "STATE_READY_VALUE"),
+    ("STATE_INTERNED", "STATE_INTERNED_VALUE"),
     ("UNICODE_UTF8_LENGTH", "offsetof(PyCompactUnicodeObject, utf8_length)"),
     ("UNICODE_UTF8", "offsetof(PyCompactUnicodeObject, utf8)"),
     ("UNICODE", "sizeof(PyCompactUnicodeObject)"),
@@ -198,6 +202,39 @@ const PRELUDE: &str = r#"
 #define STATICALLY_ALLOCATED_VALUE 0
 #define SHARED_SHIFT_VALUE 0
 #endif
+/* Where a bit-field of a string's state is, which depends on the compiler as well: found by setting it in an object of zeros.
+   The number of its first bit in the object, and above that the number of its bits. */
+static size_t bits_of(const PyASCIIObject *o)
+{
+    size_t first = 0, n = 0;
+    for (size_t i = 8 * sizeof(*o); i-- > 0;)
+        if (((const unsigned char *)o)[i / 8] >> i % 8 & 1) first = i, n++;
+    return first | n << 16;
+}
+#define DEFINE_BITS(field) \
+    static size_t bits_of_##field(void) \
+    { \
+        PyASCIIObject o; \
+        memset(&o, 0, sizeof(o)); \
+        o.state.field = ~0; \
+        return bits_of(&o); \
+    }
+#define BITS(field) bits_of_##field()
+DEFINE_BITS(kind)
+DEFINE_BITS(compact)
+DEFINE_BITS(ascii)
+#if PY_VERSION_HEX < 0x030C0000
+DEFINE_BITS(ready)
+#define STATE_READY_VALUE BITS(ready)
+#else
+#define STATE_READY_VALUE 0
+#endif
+#ifdef Py_GIL_DISABLED
+DEFINE_BITS(interned)
+#define STATE_INTERNED_VALUE BITS(interned)
+#else
+#define STATE_INTERNED_VALUE 0
+#endif
 #if PY_VERSION_HEX >= 0x030C0000
 #define LONG_DIGIT_FIELD long_value.ob_digit
 #define LONG_TAG_FIELD long_value.lv_tag
@@ -254,15 +291,15 @@ fn main() {
     if env::var_os("CARGO_CFG_MIRI").is_some() {
         // The tests run against fake_sys.rs, which uses layout.rs itself.
         println!("cargo::rustc-cfg=dict_entries");
-        return set_version(env::var("BRACED_MIRI_MINOR").map_or(14, |v| v.parse().expect("BRACED_MIRI_MINOR")));
+        let minor = env::var("BRACED_MIRI_MINOR").map_or(14, |v| v.parse().expect("BRACED_MIRI_MINOR"));
+        return set_version(minor, gil_disabled);
     }
 
     let include = env::var("BRACED_PYTHON_INCLUDE").expect("set BRACED_PYTHON_INCLUDE, see rust/build.py");
     let header = fs::read_to_string(format!("{include}/patchlevel.h")).expect("patchlevel.h");
     let minor = header.lines().find_map(|l| l.strip_prefix("#define PY_MINOR_VERSION"));
     let minor = minor.and_then(|v| v.trim().parse().ok()).expect("PY_MINOR_VERSION");
-    set_version(minor);
-    assert!(!gil_disabled || minor >= 14, "braced does not support the free-threaded build of Python 3.{minor}");
+    set_version(minor, gil_disabled);
     let is = |what: &str, value: &str| env::var(format!("CARGO_CFG_TARGET_{what}")).as_deref() == Ok(value);
     if is("OS", "linux") && is("ENV", "gnu") && minor < 14 {
         println!("cargo::rustc-cfg=stop_threads"); // see src/sys.rs
@@ -366,8 +403,9 @@ fn evaluate<'a>(
     Some(values)
 }
 
-fn set_version(minor: u32) {
+fn set_version(minor: u32, gil_disabled: bool) {
     assert!((OLDEST..=NEWEST).contains(&minor), "unsupported Python 3.{minor}");
+    assert!(!gil_disabled || minor >= 14, "braced does not support the free-threaded build of Python 3.{minor}");
     for v in OLDEST..=minor {
         println!("cargo::rustc-cfg=py3{v}");
     }

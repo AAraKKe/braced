@@ -33,7 +33,7 @@ if [ "$1" = miri ]; then
         cargo "+$nightly" miri test
         BRACED_MIRI_MINOR=10 cargo "+$nightly" miri test -p braced-py -- 310 hostile
         export BRACED_MIRI_MINOR=14 BRACED_PYTHON_GIL_DISABLED=1
-        set -- -p braced-py -- biased values moments keys numpy_scalars
+        set -- -p braced-py -- biased values moments keys numpy_scalars ends_of_strings
     fi
     exec cargo "+$nightly" miri test "$@"
 fi

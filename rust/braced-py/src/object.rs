@@ -154,6 +154,46 @@ unsafe fn count(o: *const Object) -> Option<isize> {
     Some(unsafe { (*o).refcnt } & 0xffff_ffff)
 }
 
+/// A type of the fields that CPython writes with atomic operations in builds without the GIL, because threads read them
+/// without a lock. docs/architecture.md lists them.
+trait Field: Copy {
+    /// # Safety
+    /// `p` can be read, and in a build without the GIL nobody writes to it at the same time but with atomic operations.
+    unsafe fn load(p: *const Self) -> Self;
+}
+macro_rules! fields {
+    ($($ty:ty, $atomic:ident;)*) => {$(
+        impl Field for $ty {
+            /// # Safety
+            /// As declared.
+            #[inline(always)]
+            unsafe fn load(p: *const Self) -> Self {
+                #[cfg(not(gil_disabled))]
+                // SAFETY: given.
+                return unsafe { p.read() };
+                // Enough for what the value refers to, such as the text of a string, to be there.
+                #[cfg(gil_disabled)]
+                // SAFETY: given; aligned, as it is a field.
+                return unsafe { core::sync::atomic::$atomic::from_ptr(p.cast_mut().cast()) }
+                    .load(core::sync::atomic::Ordering::Acquire);
+            }
+        }
+    )*};
+}
+fields! {
+    u32, AtomicU32;
+    u64, AtomicU64;
+    isize, AtomicIsize;
+    *const u8, AtomicPtr;
+}
+/// # Safety
+/// As for [`Field::load`].
+#[inline(always)]
+unsafe fn load<T: Field>(p: *const T) -> T {
+    // SAFETY: given.
+    unsafe { T::load(p) }
+}
+
 pub enum Int {}
 
 impl<'q, K> Ref<'q, K> {
@@ -214,7 +254,7 @@ impl<'q> Ref<'q, TypeObject> {
     #[inline(always)]
     fn flags(self) -> c_ulong {
         // SAFETY: R1, R3.
-        unsafe { (*self.cast::<Type>()).flags }
+        unsafe { load(&raw const (*self.cast::<Type>()).flags) }
     }
     /// The type's own namespace. Static builtin types do not have one here since 3.12.
     #[inline(always)]
@@ -229,7 +269,7 @@ impl<'q> Ref<'q, TypeObject> {
             return None; // the number is an old one
         }
         // SAFETY: R1, R3.
-        let version = NonZeroU32::new(unsafe { (*self.cast::<Type>()).version })?;
+        let version = NonZeroU32::new(unsafe { load(&raw const (*self.cast::<Type>()).version) })?;
         Some(TypeVersion { ty: self.0.as_ptr().addr(), version })
     }
 }
@@ -522,7 +562,7 @@ type AsciiHeader = crate::layout::Ascii;
 
 impl<'q> Ref<'q, host::Str> {
     #[inline(always)]
-    fn header(self) -> (u32, usize) {
+    fn header(self) -> (State, usize) {
         let p = self.cast::<AsciiHeader>();
         // SAFETY: R1, R3.
         unsafe { ((*p).state, (*p).length as usize) }
@@ -571,8 +611,9 @@ impl<'q> Ref<'q, host::Str> {
         // of the string's kind and aligned for it, are immutable and come after the header if the
         // string is compact, otherwise at `data`.
         unsafe {
-            if !(*p).utf8.is_null() {
-                return Some(Text::Utf8(slice::from_raw_parts((*p).utf8, (*p).utf8_length as usize)));
+            let utf8 = load(&raw const (*p).utf8);
+            if !utf8.is_null() {
+                return Some(Text::Utf8(slice::from_raw_parts(utf8, (*p).utf8_length as usize)));
             }
             let data = if compact { p.add(1).cast() } else { (*self.cast::<Legacy>()).data };
             assert!(!data.is_null());
@@ -585,6 +626,19 @@ impl<'q> Ref<'q, host::Str> {
             })
         }
     }
+}
+
+/// `tail16` of up to 8 bytes, which reads nothing else.
+#[inline(always)]
+fn tail8(s: &[u8]) -> U8x16 {
+    let n = s.len() as u32;
+    // Two possibly overlapping reads; overlapping bytes are equal, so OR merges them.
+    let v = if let (Some(a), Some(b)) = (s.first_chunk(), s.last_chunk()) {
+        u64::from(u32::from_le_bytes(*a)) | u64::from(u32::from_le_bytes(*b)) << (8 * (n - 4))
+    } else {
+        s.iter().rev().fold(0, |v, &b| v << 8 | u64::from(b))
+    };
+    U8x16::from_halves(0, v.unbounded_shl(64 - 8 * n))
 }
 
 #[inline(always)]
@@ -604,6 +658,9 @@ impl AsciiStr for Ascii<'_> {
     }
     #[inline(always)]
     fn tail16(&self) -> U8x16 {
+        if cfg!(gil_disabled) && self.1 <= 8 {
+            return tail8(self.bytes()); // other threads can write to the header: the hash, and whether the string is interned
+        }
         const { assert!(size_of::<AsciiHeader>() >= 16) };
         // SAFETY: R1, R3: the characters follow a header of at least 16 bytes in the same object.
         // The header may end with padding that nobody has ever written to.
@@ -717,14 +774,15 @@ impl<'q> Ref<'q, host::Dict> {
         }
     }
     /// # Safety
-    /// `keys` is the table of a dict that stays as it is for `'q`, with keys that are exactly `str`.
+    /// `keys` is the table of a dict that stays as it is for `'q`, with keys that are exactly `str`. Without the GIL, other
+    /// dicts can add entries to a table that is shared, so only those that this dict uses may be read.
     #[cfg(py311)]
     #[inline(always)]
     unsafe fn table(keys: *const DictKeys) -> host::Entries<'q, PyHost> {
         // SAFETY: see `entries`.
         unsafe {
             let table = keys.add(1).cast::<u8>().add(1 << (*keys).log2_index_bytes);
-            slice::from_raw_parts(table.cast(), (*keys).entries as usize)
+            slice::from_raw_parts(table.cast(), load(&raw const (*keys).entries) as usize)
         }
     }
     #[inline(always)]
