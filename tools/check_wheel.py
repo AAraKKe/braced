@@ -238,6 +238,10 @@ def problems(path):
     for n in inside:
         if not any(re.fullmatch(f"{name}/{p}", n) for p in expected):
             yield f"unexpected file {n}"
+    for tag in sorted(set(re.findall(r"[-.]macosx_\d+_\d+_(\w+)", os.path.basename(path)))):      # a wheel can have several
+        for n, data in files.items():
+            if n.endswith(".so") and data[:8] != PROCESSORS.get(tag):
+                yield f"{n}: not a module for {tag} alone, which the wheel is for"
     for n, data in files.items():
         if n.endswith((".so", ".pyd")):
             if re.search(rb"/(Users|home|project|work|root)/|[A-Z]:[\\/][\w .-]{2,40}[\\/]", data):
@@ -264,10 +268,6 @@ def problems(path):
                 yield f"{n}: __version__ is not {version}"
     if re.search(r"linux_(x86_64|aarch64)\.whl$", path) and "manylinux" not in path and "musllinux" not in path:
         yield "not a manylinux or musllinux wheel"
-    if tag := re.search(r"macosx_\d+_\d+_(\w+)\.whl$", path):
-        for n, data in files.items():
-            if n.endswith(".so") and data[:8] != PROCESSORS.get(tag[1]):
-                yield f"{n}: not a module for {tag[1]} alone, which the wheel is for"
     # Built on glibc 2.28, but only with symbols that glibc 2.17 has, so that pip installs it there too.
     name = os.path.basename(path)
     if re.search(r"manylinux.*_(x86_64|aarch64)\.whl$", name):

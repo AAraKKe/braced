@@ -234,18 +234,21 @@ def test_functions_of_a_damaged_file():
         list(check_wheel.alignment(table[:36]))
 
 
-@pytest.mark.parametrize("tag, processor, fits", [
-    ("macosx_10_12_x86_64", 7, True), ("macosx_11_0_arm64", 12, True), ("macosx_10_12_x86_64", 12, False),
-    ("macosx_11_0_arm64", 7, False), ("macosx_11_0_universal2", 12, False),
+@pytest.mark.parametrize("tag, processor, problems", [
+    ("macosx_10_12_x86_64", 7, 0), ("macosx_11_0_arm64", 12, 0), ("macosx_10_12_x86_64", 12, 2), ("macosx_11_0_arm64", 7, 2),
+    ("macosx_11_0_universal2", 12, 2), ("macosx_10_12_x86_64.macosx_11_0_x86_64", 7, 0),
+    # No module fits both, whichever comes last.
+    ("macosx_10_15_x86_64.macosx_11_0_arm64", 12, 2), ("macosx_11_0_arm64.macosx_10_15_x86_64", 12, 2),
+    ("macosx_10_15_x86_64.macosx_11_0_arm64", 7, 2),
 ])
-def test_processor_of_a_mac_wheel(tmp_path, tag, processor, fits):
+def test_processor_of_a_mac_wheel(tmp_path, tag, processor, problems):
     path = tmp_path / f"braced-1-cp314-cp314-{tag}.whl"
     with zipfile.ZipFile(path, "w") as z:
         z.writestr("braced-1.dist-info/METADATA", "Name: braced\nVersion: 1\n\n")
         for name in ("_braced", "_dumps_rs"):
             z.writestr(f"braced/{name}.cpython-314-darwin.so", macho_with_functions(range(0x1000, 0x9000, 64), processor))
     found = [p for p in check_wheel.problems(str(path)) if "not a module for" in p]
-    assert len(found) == (0 if fits else 2), found
+    assert len(found) == problems, found
 
 
 def test_alignment_of_this_build():
@@ -259,8 +262,9 @@ def test_alignment_of_this_build():
         pytest.skip("without link-time optimization, the functions of the standard library stay as they were compiled")
     build = needs.rust_build()
     env = build.toolchain_env(os.environ)
-    # Without a rustc the module comes from a wheel, which must have it.
-    if shutil.which("rustc", path=env.get("PATH")) and not build.accepted(env, build.ALIGN_FUNCTIONS):
+    # Without a toolchain the module comes from a wheel, which must have it.
+    toolchain = all(shutil.which(program, path=env.get("PATH")) for program in ("rustc", "cargo"))
+    if toolchain and not build.accepted(env, build.ALIGN_FUNCTIONS):
         pytest.skip("this rustc does not know the option, so rust/build.py leaves it out")
     assert list(check_wheel.alignment(data)) == []
 
