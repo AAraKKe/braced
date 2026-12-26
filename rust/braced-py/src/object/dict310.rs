@@ -95,8 +95,12 @@ enum Stop {
 use Stop::{Differs, Error};
 impl Drop for Made {
     fn drop(&mut self) {
-        // SAFETY: a reference that this owns. Values of this type only exist during `check`, which has the `Gil`.
-        unsafe { Py_DecRef(self.0) }
+        // This can run Python code, which must not happen during a panic (see `hook.rs`). Then the object stays, as do those
+        // in an `Owned`.
+        if !std::thread::panicking() {
+            // SAFETY: a reference that this owns. Values of this type only exist during `check`, which has the `Gil`.
+            unsafe { Py_DecRef(self.0) }
+        }
     }
 }
 

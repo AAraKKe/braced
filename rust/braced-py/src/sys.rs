@@ -11,12 +11,15 @@ use core::ptr::null_mut;
 pub type Ptr = *mut Object;
 /// `PyInterpreterState`, opaque.
 pub enum Interpreter {}
+/// `PyThreadState`, opaque where nothing in it is used.
+#[cfg(py312)]
+pub enum ThreadState {}
 #[allow(non_camel_case_types)]
 pub type PyCapsule_Destructor = Option<unsafe extern "C" fn(Ptr)>;
 pub type ExitFunction = Option<extern "C" fn()>;
 
 pub use declared::*;
-#[cfg_attr(stop_threads, allow(dead_code))] // the functions with variable arguments are declared again below
+#[allow(dead_code)] // with `stop_threads` those with variable arguments, which are declared again below; without, what only it uses
 mod declared {
     use super::*;
 
@@ -128,6 +131,7 @@ mod declared {
         pub fn Py_IsFinalizing() -> c_int;
         #[cfg(not(py313))]
         pub fn _Py_IsFinalizing() -> c_int;
+        pub fn PyGILState_GetThisThreadState() -> *mut ThreadState;
         pub fn Py_AtExit(f: ExitFunction) -> c_int;
         pub fn PyInterpreterState_Main() -> *mut Interpreter;
         pub fn PyInterpreterState_GetDict(interp: *mut Interpreter) -> Ptr;
@@ -147,6 +151,13 @@ mod declared {
 /// Anything else that unwinds the stack, such as a C++ exception that nobody catches, is a bug outside of this module.
 /// Then the thread can have the GIL, and to stop it would block the whole process, so the process is ended, as it would be
 /// without this function. While Python ends the two cases look the same, and the thread stops in both.
+///
+/// The unwinding can take so long, in frames of other libraries, that a program that embeds Python has started it again when
+/// it gets here. That resets the flag which says that Python ends. But CPython also keeps a key of thread-specific data for
+/// the state of each thread. It deletes the key at the end, always before it resets the flag, and makes a new one at the next
+/// start, for which a thread from before has no value. So a thread without a state is one that CPython has ended. The
+/// exception are threads of programs that made the state on another thread: up to 3.11 those have no value either, and
+/// stop in both cases.
 #[cfg(stop_threads)]
 #[inline(always)]
 fn stopping<R>(f: impl FnOnce() -> R) -> R {
@@ -163,8 +174,8 @@ fn stopping<R>(f: impl FnOnce() -> R) -> R {
             // Several times, because since 3.12 CPython decides by two flags, and sets the one that this reads as the second.
             // A signal can cut each of the pauses short, but hardly all of them.
             for _ in 0..100 {
-                // SAFETY: only reads a variable; needs no GIL.
-                if unsafe { Py_IsFinalizing() } != 0 {
+                // SAFETY: only read variables, the second one that of this thread; need no GIL.
+                if unsafe { Py_IsFinalizing() != 0 || PyGILState_GetThisThreadState().is_null() } {
                     loop {
                         pause();
                     }
@@ -314,14 +325,16 @@ pub unsafe fn call_method(o: Ptr, name: Ptr, a: Ptr) -> Ptr {
 pub unsafe fn new_class(name: &core::ffi::CStr) -> Ptr {
     // SAFETY: the variable arguments are objects, then null.
     unsafe {
-        let args = [PyUnicode_InternFromString(name.as_ptr()), PyTuple_New(0), PyDict_New()];
-        let class = match args {
-            [a, b, c] if !a.is_null() && !b.is_null() && !c.is_null() => {
-                stopping(|| PyObject_CallFunctionObjArgs((&raw mut PyType_Type).cast(), a, b, c, null_mut::<Object>()))
-            }
-            _ => null_mut(),
+        // One after the other: with the exception of one that failed, the next must not be called.
+        let name = PyUnicode_InternFromString(name.as_ptr());
+        let bases = if name.is_null() { null_mut() } else { PyTuple_New(0) };
+        let dict = if bases.is_null() { null_mut() } else { PyDict_New() };
+        let class = if dict.is_null() {
+            null_mut()
+        } else {
+            stopping(|| PyObject_CallFunctionObjArgs((&raw mut PyType_Type).cast(), name, bases, dict, null_mut::<Object>()))
         };
-        args.into_iter().filter(|o| !o.is_null()).for_each(|o| Py_DecRef(o));
+        [dict, bases, name].into_iter().filter(|o| !o.is_null()).for_each(|o| Py_DecRef(o));
         class
     }
 }

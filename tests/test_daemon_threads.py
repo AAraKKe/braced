@@ -4,10 +4,12 @@ import platform
 import signal
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
 import braced
+import needs
 from test_dumps_hostile import child_env
 
 START = r"""
@@ -103,8 +105,13 @@ def test_python_ends_during_a_call(script):
         assert (p.returncode, p.stdout, p.stderr) == (0, "end ", "")
 
 
-@pytest.mark.skipif(sys.platform != "linux" or platform.libc_ver()[0] != "glibc" or sys.version_info >= (3, 14),
-                    reason="only builds for glibc and Python before 3.14 stop threads")
+FATAL = "FATAL: braced.dumps: something other than CPython has unwound the stack\n"
+stops_threads = pytest.mark.skipif(
+    sys.platform != "linux" or platform.libc_ver()[0] != "glibc" or sys.version_info >= (3, 14),
+    reason="only builds for glibc and Python before 3.14 stop threads")
+
+
+@stops_threads
 def test_a_thread_that_ends_itself_during_a_call():
     """Python is not ending, so this is a bug of the called code. Stopping the thread could block the others."""
     code = """
@@ -117,4 +124,16 @@ print("went on")
 """
     p = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=120, env=child_env())
     assert (p.returncode, p.stdout) == (-signal.SIGABRT, "")
-    assert p.stderr == "FATAL: braced.dumps: something other than CPython has unwound the stack\n"
+    assert p.stderr == FATAL
+
+
+@stops_threads
+def test_the_process_goes_on_after_the_end_of_python(tmp_path):
+    """The thread stops for good, also if Python has been started again when the unwinding gets to `dumps`."""
+    host = needs.host(needs.ROOT / "tests" / "embed" / "daemon.c", tmp_path / "daemon", "-Wall", "-fexceptions", "-pthread")
+    env = needs.host_env(dict(child_env(), PYTHONPATH=str(Path(braced.__file__).resolve().parent.parent)))
+    for mode, want in (("alone", (0, "alone\n", "")), ("again", (0, "again\n", "")), ("other", (-signal.SIGABRT, "again\n", FATAL))):
+        p = subprocess.run([host, mode], capture_output=True, text=True, timeout=120, env=env)
+        if sys.version_info >= (3, 13) and p.stdout == "the thread waits\n":
+            pytest.skip("this release does not end threads")
+        assert (mode, p.returncode, p.stdout, p.stderr) == (mode, *want)

@@ -550,6 +550,27 @@ fn dict_layout_of_310() {
     }
 }
 
+/// A panic during that test releases nothing, because that could run Python code: `Py_DecRef` looks for it.
+#[cfg(all(dict_entries, not(py311)))]
+#[test]
+#[cfg_attr(miri, ignore)] // which reports what stays
+fn panic_in_the_test_of_310() {
+    use crate::object::{DictLayout, Gil, Owed};
+    let mut s = Session::new();
+    let owed = Owed::new();
+    let mut gil = unsafe { Gil::assume(&owed) };
+    for n in [1, 5, 50, 200] {
+        MEMORY.set(n);
+        PANIC.set(true);
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| DictLayout::check(&mut gil).is_some()));
+        assert!(r.is_err() && !PANIC.get());
+        MEMORY.set(usize::MAX);
+        assert_eq!(DictLayout::check(&mut gil).map(|found| found.is_some()), Some(true));
+    }
+    assert!(alive() > s.0);
+    s.0 = alive();
+}
+
 /// And later each table is looked at before it is used.
 #[cfg(all(dict_entries, not(py311)))]
 #[test]

@@ -45,7 +45,7 @@ State is released when the interpreter ends, so a program that embeds Python can
 again ([`tests/test_loads_reinit.py`](../tests/test_loads_reinit.py),
 [`tests/test_dumps_rs_interpreters.py`](../tests/test_dumps_rs_interpreters.py)). Each module learns of the end
 twice. A capsule in the dict of the interpreter is freed when finalization clears that dict; then the module releases its objects,
-unless a call is running. Python code can reach the dict, always since 3.13; if it removes the capsule before the end, the module goes on, and the
+unless a call or an import is running, which then does it at its end. An import of `_braced` in which this happened fails. Python code can reach the dict, always since 3.13; if it removes the capsule before the end, the module goes on, and the
 objects stay. When the interpreter is gone, a function registered with `Py_AtExit` resets the static variables without
 touching the objects, so nothing of one interpreter is used in the next. Finalizers that run after the release can still call
 `loads`, which then sets up its caches for that call; `dumps` raises `RuntimeError`.
@@ -402,9 +402,12 @@ A daemon thread can be in such code when Python ends. CPython never gives it the
 `pthread_exit`, or, since 3.14 and in later releases of 3.13, lets it wait for ever. In glibc `pthread_exit` unwinds the stack. In
 Rust code destructors would then run without the GIL, and catching this kind of unwinding ends the process. So in builds for
 glibc and Python before 3.14, the functions of CPython that can run Python code are called through wrappers that stop the
-thread for good at that moment (`stopping` in [`sys.rs`](../rust/braced-py/src/sys.rs)). To glibc such a thread has begun to exit: a later
+thread for good at that moment (`stopping` in [`sys.rs`](../rust/braced-py/src/sys.rs)). They also do if a program that embeds Python has
+already started it again by then: a thread of the interpreter before has no thread state any more. To glibc a stopped thread has begun to exit: a later
 `setuid`, for example, does not reach it, unlike a thread that CPython itself lets wait. If anything else unwinds the stack while
-Python is not ending, `dumps` writes a message to stderr after about a second and aborts the process. `loads` needs nothing of the kind,
+Python is not ending, `dumps` writes a message to stderr after about a second and aborts the process. There is one exception: on
+3.10 and 3.11, a thread whose state a program made on another thread looks like one that CPython has ended, so it stops for
+good. If it holds the GIL, all of Python waits for it. `loads` needs nothing of the kind,
 as C has no destructors.
 
 **Without the GIL** none of that would hold. The build of `_dumps_rs` stops for a free-threaded Python, and
