@@ -1,5 +1,6 @@
 /* braced loads: escapes, strict UTF-8 decoding, str construction (see strings.h). */
 #include "strings.h"
+#include "text.h"
 
 #if BR_SSE
 BR_NOINLINE const uint8_t *br_skip_plain_long(const uint8_t *s, const uint8_t *lim)
@@ -100,123 +101,16 @@ static utf8_stats scan_utf8(const uint8_t *s, size_t n)
     return st;
 }
 
-/* Block decoders: decode exactly 8 characters that all have the
- * encoded length of the first one, or none. All or nothing keeps the cursor predictable
- * by branches, which matters more than squeezing partial blocks. 0 means "use the scalar
- * decoder", which is also the only place that reports errors. Blocks are loaded only if
- * they end at or before e and stored only if they end at or before dend. */
-#if BR_NEON
-BR_INLINE int all8(uint8x8_t ok)
-{
-    return vget_lane_u64(vreinterpret_u64_u8(ok), 0) == UINT64_MAX;
-}
-
-/* Returns the number of input bytes consumed, 0 if the block does not qualify. */
-BR_INLINE size_t block_bmp(uint16x8_t *out, const uint8_t *s, const uint8_t *e)
-{
-    const uint8_t b = *s;
-    if (b < 0x80) {
-        if (e - s < 8 || (br_load64(s) & 0x8080808080808080ULL) != 0) {
-            return 0;
-        }
-        *out = vmovl_u8(vld1_u8(s));
-        return 8;
-    }
-    if (b < 0xe0) {
-        if (e - s < 16 || (s[14] & 0xe0) != 0xc0) {
-            return 0;
-        }
-        const uint8x8x2_t v = vld2_u8(s);
-        const uint8x8_t ok = vand_u8( /* lead C2..DF, continuation 80..BF */
-            vcle_u8(vsub_u8(v.val[0], vdup_n_u8(0xc2)), vdup_n_u8(0xdf - 0xc2)),
-            vclt_s8(vreinterpret_s8_u8(v.val[1]), vdup_n_s8(-64)));
-        if (!all8(ok)) {
-            return 0;
-        }
-        *out = vorrq_u16(vshll_n_u8(vand_u8(v.val[0], vdup_n_u8(0x1f)), 6),
-                         vmovl_u8(vand_u8(v.val[1], vdup_n_u8(0x3f))));
-        return 16;
-    }
-    if (b >= 0xf0 || e - s < 24 || (s[21] & 0xf0) != 0xe0) {
-        return 0;
-    }
-    const uint8x8x3_t v = vld3_u8(s);
-    const uint16x8_t cp = vorrq_u16(
-        vorrq_u16(vshlq_n_u16(vmovl_u8(v.val[0]), 12),
-                  vshll_n_u8(vand_u8(v.val[1], vdup_n_u8(0x3f)), 6)),
-        vmovl_u8(vand_u8(v.val[2], vdup_n_u8(0x3f))));
-    uint8x8_t ok = vceq_u8(vand_u8(v.val[0], vdup_n_u8(0xf0)), vdup_n_u8(0xe0));
-    ok = vand_u8(ok, vclt_s8(vreinterpret_s8_u8(v.val[1]), vdup_n_s8(-64)));
-    ok = vand_u8(ok, vclt_s8(vreinterpret_s8_u8(v.val[2]), vdup_n_s8(-64)));
-    /* no overlongs (< U+0800), no surrogates (U+D800..U+DFFF) */
-    const uint16x8_t top = vandq_u16(cp, vdupq_n_u16(0xf800));
-    const uint16x8_t bad = vorrq_u16(vceqq_u16(top, vdupq_n_u16(0)),
-                                     vceqq_u16(top, vdupq_n_u16(0xd800)));
-    if (!all8(vbic_u8(ok, vmovn_u16(bad)))) {
-        return 0;
-    }
-    *out = cp;
-    return 24;
-}
-
-BR_INLINE size_t run_ucs1(Py_UCS1 *d, const Py_UCS1 *dend, const uint8_t **ps, const uint8_t *e)
-{
-    /* Only ASCII runs: accented letters rarely come in groups. */
-    const uint8_t *s = *ps;
-    if (*s >= 0x80 || e - s < 8 || dend - d < 8 ||
-        (br_load64(s) & 0x8080808080808080ULL) != 0) {
-        return 0;
-    }
-    memcpy(d, s, 8);
-    *ps = s + 8;
-    return 8;
-}
-
-BR_INLINE size_t run_ucs2(Py_UCS2 *d, const Py_UCS2 *dend, const uint8_t **ps, const uint8_t *e)
-{
-    uint16x8_t out;
-    size_t used;
-    if (dend - d < 8 || (used = block_bmp(&out, *ps, e)) == 0) {
-        return 0;
-    }
-    vst1q_u16(d, out);
-    *ps += used;
-    return 8;
-}
-
-BR_INLINE size_t run_ucs4(Py_UCS4 *d, const Py_UCS4 *dend, const uint8_t **ps, const uint8_t *e)
-{
-    uint16x8_t out;
-    size_t used;
-    if (dend - d < 8 || (used = block_bmp(&out, *ps, e)) == 0) {
-        return 0;
-    }
-    vst1q_u32(d, vmovl_u16(vget_low_u16(out)));
-    vst1q_u32(d + 4, vmovl_u16(vget_high_u16(out)));
-    *ps += used;
-    return 8;
-}
-#else
-#define run_ucs1(d, dend, ps, e) 0
-#define run_ucs2(d, dend, ps, e) 0
-#define run_ucs4(d, dend, ps, e) 0
-#endif
-
 /* Strict decoder (RFC 3629: no overlongs, surrogates or values past U+10FFFF), one
  * instance per storage width. `cap` is the number of non-continuation bytes in
  * [s, e). Every character written consumes exactly one such byte, so at most `cap`
  * are written whatever the input is; and the caller chose the width from the
  * largest byte, which bounds the largest character. */
-#define DEFINE_DECODER(NAME, TYPE, RUN)                                                \
+#define DEFINE_DECODER(NAME, TYPE)                                                     \
     static int NAME(TYPE *d, size_t cap, const uint8_t *s, const uint8_t *e)           \
     {                                                                                  \
         TYPE *const dend = d + cap;                                                    \
         while (s < e) {                                                                \
-            const size_t k = RUN(d, dend, &s, e);                                      \
-            d += k;                                                                    \
-            if (k != 0) {                                                              \
-                continue;                                                              \
-            }                                                                          \
             const uint32_t b = *s;                                                     \
             if (b < 0x80) {                                                            \
                 BR_CHECK(d < dend);                                                    \
@@ -262,9 +156,9 @@ BR_INLINE size_t run_ucs4(Py_UCS4 *d, const Py_UCS4 *dend, const uint8_t **ps, c
         return 0;                                                                      \
     }
 
-DEFINE_DECODER(decode_ucs1, Py_UCS1, run_ucs1)
-DEFINE_DECODER(decode_ucs2, Py_UCS2, run_ucs2)
-DEFINE_DECODER(decode_ucs4, Py_UCS4, run_ucs4)
+DEFINE_DECODER(decode_ucs1, Py_UCS1)
+DEFINE_DECODER(decode_ucs2, Py_UCS2)
+DEFINE_DECODER(decode_ucs4, Py_UCS4)
 
 PyObject *br_str_from_utf8(br_ctx *c, const uint8_t *s, size_t n, const uint8_t *at)
 {
@@ -285,6 +179,11 @@ PyObject *br_str_from_utf8(br_ctx *c, const uint8_t *s, size_t n, const uint8_t 
     if (st.chars == 0) {
         bad = -1; /* only continuation bytes; u is the shared empty str */
     }
+#if BR_SIMD
+    else if (n > 12) {
+        bad = br_decode_utf8(PyUnicode_DATA(u), PyUnicode_KIND(u), st.chars, s, n, st.max);
+    }
+#endif
     else if (maxchar == 0xff) {
         bad = decode_ucs1(PyUnicode_1BYTE_DATA(u), st.chars, s, s + n);
     }
