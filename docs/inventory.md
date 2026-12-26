@@ -197,7 +197,7 @@ Files without any: [`braced-core/array.rs`](../rust/braced-core/src/array.rs), [
 | `incref` | block | The count is the first word of the object, and only touched under the GIL. |
 | `incref` | block | Given. |
 | `decref_shared` | block | As in `incref`. |
-| `Ref::fetch` | block | A hint, which is allowed for any address. It does not fault and has no effect on what the program sees. |
+| `Ref::fetch` | block | Every x86-64 processor has SSE, to which the instruction belongs. It is a hint, which is allowed for any address: it does not fault and has no effect on what the program sees. |
 | `Ref::to_owned` | block | R1: the object is alive and the thread attached. |
 | `Ref::ty` | block | R1, R3. |
 | `Ref::flags` | block | R1, R3. |
