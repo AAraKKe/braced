@@ -18,7 +18,58 @@ things are equally fast. It means that this measurement cannot tell.
 
 ## What is measured
 
-[`bench/bench.py`](../bench/bench.py) compares JSON libraries, or two builds of braced. orjson is the baseline.
+[`bench/bench.py`](../bench/bench.py) compares JSON libraries, or two builds of braced. orjson is the baseline: it is
+in every run, and the daily comparisons use only it.
+
+### Libraries
+
+With `--libs all`, braced is also compared with these libraries, for `loads` and `dumps`. The settings
+([`libraries.py`](../bench/libraries.py)) make every library do the same work: read `bytes` into plain Python objects, and write compact
+UTF-8 `bytes`, without spaces and without escaping what does not need it.
+
+| Library | `loads` | `dumps` |
+|---|---|---|
+| orjson | `loads` | `dumps` |
+| ssrJSON | `loads` | `dumps_to_bytes` |
+| msgspec | `msgspec.json.Decoder().decode`, without a type | `msgspec.json.Encoder().encode` |
+| jiter | `from_json` | `to_json` |
+| pydantic-core | `from_json` | `SchemaSerializer(any_schema()).to_json` |
+| ujson | `loads` | `dumps(…, ensure_ascii=False, escape_forward_slashes=False).encode()` |
+| python-rapidjson | `loads` | `Encoder(ensure_ascii=False, number_mode=NM_NATIVE)(…).encode()` |
+| simplejson | `JSONDecoder().decode` | `JSONEncoder(ensure_ascii=False, separators=(",", ":")).encode(…).encode()` |
+| Python's `json` | `loads` | `JSONEncoder(ensure_ascii=False, separators=(",", ":")).encode(…).encode()` |
+
+Where a library has both functions and classes, both were measured and the faster one is used. The objects of the classes are created once, before the
+measurement. For very small documents that makes a large difference: `json.dumps` with these arguments creates an encoder in every call. An
+exception is `json.loads`: `JSONDecoder` does not read `bytes`.
+
+The last four write a `str`. A program that stores or sends the result has to encode it, so the `.encode()` is part of the measured time.
+Without `ensure_ascii=False` they escape everything that is not ASCII, which is another output and can be faster; Python's `json` needs less time
+that way for the real documents.
+
+**This comparison covers plain Python objects only,** and some of these libraries are made for more than that:
+
+- msgspec is a library for serialization and validation. It reads JSON directly into predefined types, and its documentation recommends
+  that way of using it for the greatest benefit. It also handles MessagePack, YAML and TOML.
+- pydantic-core does the validation and serialization for pydantic. Its documentation advises using it through pydantic.
+- jiter is the JSON parser of pydantic-core as a package of its own.
+
+A program that validates its data should compare the whole task, not the numbers on this page.
+
+orjson, ssrJSON, msgspec, jiter, pydantic-core and python-rapidjson store the UTF-8 form of a string in the string object. `dumps` serializes the same
+objects again and again, so it shows them at their best for text that is not ASCII; braced does that only
+[on request](compatibility.md#opt_cache_utf8). Fresh objects are measured for orjson and braced only.
+
+The table by document compares braced with all of the libraries at once and names the one that was fastest; "A / B" means A in one job and B in
+another. Its value is that of the fastest library, and each end of the bar is the lowest one that any library has. ▲ therefore means faster than
+every library in every job, and ▼ that in every job some library is faster. With several libraries that are about as fast as braced, chance picks the
+fastest one, so the value is on average a little too low for braced.
+
+If a library cannot handle a document, or its result differs from that of Python's `json`, the tables name the case with the reason. The
+mean of the real documents is only shown if all four were measured. A library without a wheel for a system is not measured there, and the tables say so.
+
+pysimdjson is not in the tables. It is made for reading parts of a document without converting the rest, which this benchmark does
+not measure, and it writes JSON with Python's `json`.
 
 ### Operations
 
@@ -91,11 +142,12 @@ Twenty-six cases with NumPy objects ([`numpy_cases.py`](../bench/numpy_cases.py)
 ## Method
 
 1. **Check.** Each library's results are compared with Python's `json` before anything is timed. A library that
-   gives a wrong result for a document is reported and not timed for it, and the program ends with exit status 1.
-2. **Calibrate.** The number of calls in a batch is chosen for each document and operation so that the fastest
-   library needs about 10 ms, or 4 ms for `dumps_fresh`. Few batches are shorter than that, and the shortest are still more than
-   10,000 times as long as the resolution of the clock. All libraries make the same number of calls, so the loop, the number of objects and the work for the garbage
-   collector are the same for all.
+   gives a wrong result for a document is reported and not timed for it. If it is orjson or braced, the program ends with exit status 1.
+2. **Calibrate.** The number of calls in a batch is chosen for each document and operation so that the faster
+   one of orjson and braced needs about 10 ms, or 4 ms for `dumps_fresh`. Few batches are shorter than that, and the shortest are still more than
+   10,000 times as long as the resolution of the clock. orjson and all builds of braced make the same number of calls, so the loop, the number of objects and the work for the garbage
+   collector are the same for them. Each of the other libraries has its own number, also for about 10 ms: some need many times as long, and
+   a run would take too long. The ratio uses the time of one call.
 3. **Measure.** 12 fresh processes run one after the other. Each measures every case: one batch of each library to warm up, then 5
    rounds in which every library runs one batch. The order of the documents, the order of the libraries in each round, the order
    in which they are loaded and the order in which their objects are created are random and differ between processes.
@@ -111,10 +163,11 @@ Twenty-six cases with NumPy objects ([`numpy_cases.py`](../bench/numpy_cases.py)
 ratio = time of orjson / time of the library
 ```
 
-Above 1 the library is faster than orjson, below 1 it is slower; 2 means half the time.
+Above 1 the library is faster than orjson, below 1 it is slower; 2 means half the time. In the tables for the other libraries, the time of
+the other library takes the place of orjson's: above 1 braced is faster.
 
 - In one process, the ratio of a case is the **median** over the rounds of the ratio of the two batches of the same round. Batches
-  of the same round run right after each other, so a machine that becomes slower for a while affects both. The median ignores
+  of the same round run shortly after each other, so a machine that becomes slower for a while affects both. The median ignores
   rounds in which something interrupted one of them.
 - In one job, it is the geometric mean over the processes.
 - For several jobs, it is the geometric mean over the jobs.
@@ -179,11 +232,18 @@ python -m pip install .
 python bench/bench.py
 ```
 
-`make bench PY=python` does the last three steps, with a development build in `src/` in place of an installed package.
+For the other libraries, install them at the versions of the published tables and add `--libs all`:
+
+```sh
+python -m pip install --group bench
+python bench/bench.py --libs all
+```
+
+`make bench PY=python` does the last three steps of the first block, with a development build in `src/` in place of an installed package.
 
 | Option | Meaning |
 |---|---|
-| `--libs` | libraries to compare, `orjson,braced` by default: modules with the interface of orjson, or `json`, `pydantic_core`, `braced_c` (the C `dumps` of a development build). `NAME=PATH` takes a library from a wheel or a directory. `orjson` must be among them |
+| `--libs` | libraries to compare, `orjson,braced` by default: `all` for every one that is installed, or names: modules with the interface of orjson, those in [`libraries.py`](../bench/libraries.py), `braced_c` (the C `dumps` of a development build). `NAME=PATH` takes orjson or braced from a wheel or a directory. `orjson` must be among them |
 | `--base PATH` | another build of braced to compare with: a wheel, or a directory that contains the package |
 | `--ops` | some of `loads,dumps,dumps_fresh,numpy` |
 | `--filter` | only documents whose name contains this text |
@@ -197,7 +257,7 @@ For useful numbers, close other programs, connect a laptop to power, and do not 
 ### Published results
 
 Every week, the workflow [`packages`](../.github/workflows/packages.yml) builds all wheels, installs them and measures them with Python 3.10 and 3.15 on each Linux (glibc), macOS and Windows
-platform that has a wheel, except that Windows on Arm starts at 3.11. All libraries are always measured in the same job. A run has three jobs for
+platform that has a wheel, except that Windows on Arm starts at 3.11. With 3.15 it measures [the other libraries](#libraries) as well. All libraries are always measured in the same job. A run has three jobs for
 each of them, so its results can be published. To start one by hand:
 
 ```sh
@@ -271,6 +331,12 @@ Some operations are not part of the benchmark, and its results say nothing about
 | `datetime`, `date`, `time` | the type is found by the same checks. The fields are read directly, and the offset of a time zone other than UTC through Python's interface |
 
 `OPT_INDENT_2`, `OPT_NON_STR_KEYS` and `default` callbacks are not part of it either.
+
+## Other JSON libraries
+
+<!-- libraries:start -->
+There is no published measurement yet.
+<!-- libraries:end -->
 
 ## Results
 

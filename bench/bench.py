@@ -3,6 +3,7 @@
 
     python bench/bench.py                              # braced against orjson
     python bench/bench.py --base ../main/src           # and against another build of braced
+    python bench/bench.py --libs all                   # and against every other library that is installed
     python bench/bench.py --libs orjson,braced,json --ops loads --filter twitter --json build/run.json
 
 This process prepares the documents and starts the processes that measure, one after the other. The
@@ -10,8 +11,9 @@ first of them checks every library against Python's `json` and finds out how man
 needs. Each of the others measures all cases and gives one value per case; the error bars come from
 the differences between these processes. docs/benchmarks.md explains the method, stats.py computes.
 
-Every library runs in a slot of its own, as a copy of its files that is loaded separately. orjson and
-braced have a second slot each, the control: a library measured against itself must come out as 1.
+orjson and each build of braced run in slots of their own, as copies of their files that are loaded separately.
+orjson and braced have a second slot each, the control: a library measured against itself must come out as 1.
+The other libraries are in libraries.py.
 
 Needs the documents that tools/fetch_test_data.py downloads.
 """
@@ -35,6 +37,9 @@ import tempfile
 import time
 import zipfile
 
+import libraries
+from stats import OTHERS
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 DATA = os.path.join(HERE, "data")
 
@@ -43,7 +48,7 @@ CANDIDATE = "braced"
 OLD = "base"                # the slot of --base
 CONTROL = " (control)"
 OPS = ("loads", "dumps", "dumps_fresh", "numpy")
-# Time of a batch of the fastest library, in ns; the others make the same number of calls. Building
+# Time of a batch of the faster one of orjson and braced, in ns; the other makes the same number of calls. Building
 # the objects for `dumps_fresh` takes many times longer than the batch itself.
 BATCH_NS = {"loads": 10_000_000, "dumps": 10_000_000, "dumps_fresh": 4_000_000, "numpy": 10_000_000}
 PROCESSES = 12
@@ -214,7 +219,11 @@ def slots(names, base, controls, work):
     out = {}
     for name in names:
         name, _, source = name.partition("=")
-        if name in ("json", "pydantic_core"):
+        if name in OTHERS:
+            if source:
+                sys.exit(f"{name}={source}: only orjson and braced can be taken from a path")
+            if not libraries.installed(name):
+                sys.exit(f"{name} is not installed")
             out[name] = [name, None]
             continue
         package = CANDIDATE if name == "braced_c" else name
@@ -234,11 +243,8 @@ def load(slot, package, folder):
     """(loads, dumps, version, fast objects, OPT_SERIALIZE_NUMPY or None) of one slot.
 
     Two slots can have the same package, so each is imported without the modules of the others."""
-    if package == "json":
-        return json.loads, _json_dumps, platform.python_version(), None, None
     if folder is None:
-        m = importlib.import_module(package)
-        return m.from_json, m.to_json, m.__version__, None, None      # pydantic_core
+        return *libraries.load(package), None, None
 
     def mine():
         return [k for k in sys.modules if k.partition(".")[0] == package]
@@ -262,10 +268,6 @@ def load(slot, package, folder):
 
 
 _KEEP = []      # modules of all slots; a module that goes away clears its state
-
-
-def _json_dumps(obj):
-    return json.dumps(obj, ensure_ascii=False, separators=(",", ":")).encode()
 
 
 # --------------------------------------------------------------------------
@@ -305,7 +307,9 @@ class Slot:
         exec(compile(TIMER, f"<timer of {name}>", "exec"), scope)
         self.repeat, self.repeat_with, self.each = scope["repeat"], scope["repeat_with"], scope["each"]
 
-    def can(self, op):
+    def can(self, op, config):
+        if self.name in OTHERS:
+            return op in ("loads", "dumps")
         return op != "numpy" or self.numpy is not None
 
     def prepare(self, op, raw, shared=None):
@@ -353,10 +357,16 @@ def check(slot, op, raw, array=None, want=None):
     try:
         if op == "numpy":
             return None if slot.dumps(array, option=slot.numpy) == want else f"result differs from {BASELINE}"
+        # `==` alone takes 1 for True and for 1.0.
         obj = json.loads(raw)
         if op == "loads":
-            return None if slot.loads(raw) == obj else "result differs from json"
-        return None if json.loads(slot.dumps(obj)) == obj else "output does not round-trip"
+            got = slot.loads(raw)
+            return None if got == obj and repr(got) == repr(obj) else "result differs from json"
+        out = slot.dumps(obj)
+        got = json.loads(out)
+        if type(out) is not bytes or got != obj or repr(got) != repr(obj):
+            return "output does not round-trip"
+        return None
     except Exception as e:  # noqa: BLE001
         return f"{type(e).__name__}: {e}"
 
@@ -366,7 +376,7 @@ def first_child(config, documents, arrays):
     libs = [Slot(name, *where) for name, where in config["slots"].items()]
     failures, calls, sizes = [], {}, {}
     for op in config["ops"]:
-        able = [s for s in libs if s.can(op)]
+        able = [s for s in libs if s.can(op, config)]
         for doc in names(config, op):
             raw, array, want = documents.get(doc), arrays.get(doc), None
             if op == "numpy":
@@ -377,13 +387,18 @@ def first_child(config, documents, arrays):
             failures += [[name, op, doc, why] for name, why in wrong.items()]
             # Fresh objects are all alive at the same time.
             limit = max(1, min(20_000, (48 << 20) // len(raw))) if op == "dumps_fresh" else 1 << 30
-            times = []
+            times = {}
             for s in able:
                 if s.name not in wrong and not s.name.endswith(CONTROL):
                     s.prepare(op, raw, array)
-                    times.append(calibrate(s, op, raw, limit))
-            if times:
-                calls[f"{op}/{doc}"] = max(1, min(limit, round(BATCH_NS[op] / min(times))))
+                    times[s.name] = calibrate(s, op, raw, limit)
+            # orjson and the builds of braced make the same number of calls. The others can take 40 times as long, so
+            # each of them gets batches of its own length.
+            fastest = min((t for name, t in times.items() if name not in OTHERS), default=None)
+            if fastest:
+                calls[f"{op}/{doc}"] = {
+                    s.name: max(1, min(limit, round(BATCH_NS[op] / (times[s.name] if s.name in OTHERS else fastest))))
+                    for s in able if s.name not in wrong}
     return {"failures": failures, "calls": calls, "sizes": sizes,
             "libs": {s.name: {"version": s.version, "fast_objects": s.fast_objects} for s in libs}}
 
@@ -393,13 +408,12 @@ def measuring_child(config, documents, arrays, number):
     rng = random.Random(f"{config['seed']}/{number}")
     # Which library comes first, in memory and in time, is random everywhere.
     libs = [Slot(name, *where) for name, where in rng.sample(list(config["slots"].items()), len(config["slots"]))]
-    wrong = {tuple(f[:3]) for f in config["failures"]}
     cases = [(op, doc) for op in config["ops"] for doc in names(config, op) if f"{op}/{doc}" in config["calls"]]
     out = {}
     # What an earlier case leaves behind, for example in the caches for keys, differs as well.
     for op, doc in rng.sample(cases, len(cases)):
         n = config["calls"][f"{op}/{doc}"]
-        mine = [s for s in libs if s.can(op) and (s.name, op, doc) not in wrong]
+        mine = [s for s in libs if s.name in n]
         raw = documents.get(doc)
         rng.shuffle(mine)
         # Where objects are in memory matters more than most changes to the code. The first copy fills
@@ -414,9 +428,9 @@ def measuring_child(config, documents, arrays, number):
         for i in range(-1, config["rounds"]):       # round -1 is for warming up
             rng.shuffle(mine)
             for s in mine:
-                t = s.batch(op, n)
+                t = s.batch(op, n[s.name])
                 if i >= 0:
-                    samples[s.name].append(float(f"{t / n:.5g}"))
+                    samples[s.name].append(float(f"{t / n[s.name]:.5g}"))
         out[f"{op}/{doc}"] = samples
         shared = filler = None
         for s in mine:
@@ -455,7 +469,11 @@ def run(args, ops, work):
     for i, raw in enumerate(documents.values()):
         with open(os.path.join(work, f"document{i}"), "wb") as f:
             f.write(raw)
-    config = {"slots": slots(args.libs.split(","), args.base, not args.no_control, work),
+    libs, absent = args.libs.split(","), []
+    if libs == ["all"]:
+        absent = [lib for lib in OTHERS if not libraries.installed(lib)]
+        libs = [BASELINE, CANDIDATE] + [lib for lib in OTHERS if lib not in absent]
+    config = {"slots": slots(libs, args.base, not args.no_control, work),
               "documents": list(documents), "arrays": arrays, "filter": args.filter, "ops": ops, "rounds": args.rounds,
               # A new one for each run. With the same orders in every job, the jobs would repeat each other's bias.
               "seed": args.seed if args.seed is not None else random.SystemRandom().getrandbits(32)}
@@ -478,7 +496,11 @@ def run(args, ops, work):
     print("\r" + " " * 30 + "\r", end="", file=sys.stderr)
     return {
         **machine(), "processes": args.processes, "rounds": args.rounds, "seed": config["seed"],
-        "libs": config["libs"], "failures": config["failures"], "overhead_ns": [p["overhead"] for p in parts],
+        "libs": config["libs"], "absent": absent,
+        # What another library cannot do is a result, and shown as one.
+        "failures": [f for f in config["failures"] if f[0] not in OTHERS],
+        "unable": [f for f in config["failures"] if f[0] in OTHERS],
+        "overhead_ns": [p["overhead"] for p in parts],
         "numpy": sys.modules["numpy"].__version__ if arrays else None,
         "bytes": {**{k: len(raw) for k, raw in documents.items()}, **config["sizes"]},
         # One list per process. A slot that failed has none.
@@ -494,7 +516,8 @@ def main():
         return child(sys.argv[2], int(sys.argv[3]), sys.argv[4])
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--libs", default=f"{BASELINE},{CANDIDATE}",
-                    help="names of libraries; NAME=PATH takes it from a wheel or a directory instead of the installed one")
+                    help="names of libraries, or `all` for every one that is installed; NAME=PATH takes orjson or braced from a "
+                         "wheel or a directory instead of the installed one")
     ap.add_argument("--base", metavar="PATH", help="another build of braced to compare with: a wheel, or a directory with the package")
     ap.add_argument("--ops", default=",".join(OPS))
     ap.add_argument("--filter", default="", help="only documents with this text in their name")
@@ -507,7 +530,7 @@ def main():
     ops = args.ops.split(",")
     if set(ops) - set(OPS):
         ap.error(f"--ops must be some of {','.join(OPS)}")
-    names = [n.partition("=")[0] for n in args.libs.split(",")]
+    names = [BASELINE, CANDIDATE] if args.libs == "all" else [n.partition("=")[0] for n in args.libs.split(",")]
     if BASELINE not in names or args.base and CANDIDATE not in names:
         ap.error(f"--libs must contain {BASELINE}, and {CANDIDATE} for --base")
     if args.processes < 2:

@@ -16,7 +16,7 @@ import sys
 from pathlib import Path
 
 import stats
-from stats import BASELINE, CANDIDATE, CONTROL, FASTER, LEGEND, MARK, MEANS, OLD, OPS, SAME, SLOWER
+from stats import BASELINE, CANDIDATE, CONTROL, FASTER, LEGEND, MARK, MEANS, OLD, OPS, OTHERS, SAME, SLOWER, TITLES
 
 # The two comparisons, as attributes of Machine
 OVER = {"changes": OLD, "ratios": BASELINE}
@@ -64,6 +64,12 @@ class Machine:
         self.problems = mixed(runs) + stats.problems(runs)
         self.ratios = stats.compare(runs, BASELINE, CANDIDATE)
         self.changes = stats.compare(runs, OLD, CANDIDATE) if all(OLD in r["libs"] for r in runs) else {}
+        # braced against every library, for what others than orjson were measured for
+        self.absent = runs[0].get("absent", [])
+        self.unable = [tuple(f) for f in dict.fromkeys(tuple(f) for r in runs for f in r.get("unable", ()))]
+        found = {lib: stats.against(runs, lib) for lib in TITLES if all(lib in r["libs"] for r in runs)}
+        self.library_ops = [op for op in OPS if any(op == o for lib in found if lib in OTHERS for o, _ in found[lib])]
+        self.libraries = {lib: {k: v for k, v in r.items() if k[0] in self.library_ops} for lib, r in found.items()} if self.library_ops else {}
 
 
 def table(header, rows, numbers=0):
@@ -122,6 +128,78 @@ def each(machines, results, op, names=None):
                  [[f"`{d}`"] + [cell(m, d) for m in machines] for d in docs], len(machines))
 
 
+# What the libraries are made for, by their own documentation
+PURPOSE = ("This covers plain Python objects only. msgspec and pydantic-core are made for more than that: reading into predefined types, "
+           "validation, and serializing models. jiter is the JSON parser of pydantic-core as a package of its own.")
+
+
+def by_library(machines, op, names, absent):
+    """One row for each library: how many times as fast braced is with the real documents."""
+    def cell(m, lib):
+        if lib in m.absent:
+            return absent
+        ratio = m.libraries.get(lib, {}).get((op, "real"))
+        return ratio[0].marked() if ratio else "missing"
+    return table(["library", *names], [[TITLES[lib]] + [cell(m, lib) for m in machines] for lib in TITLES], len(machines))
+
+
+def against_fastest(machines, op, names):
+    """One row for each document: braced against all the others at once, and which of them was the fastest in each job."""
+    def cell(m, doc):
+        libs = {lib: r[op, doc][1] for lib, r in m.libraries.items() if (op, doc) in r}
+        if not libs:
+            return "missing"
+        ratio, nearest = stats.against_all(libs)
+        return (f"{ratio.marked()} {joined(TITLES[lib] for lib in nearest)}"
+                + stats.DAGGER * any(stats.harness_matters(run, lib, CANDIDATE, op, doc, ratio) for run, lib in zip(m.runs, nearest)))
+    docs = dict.fromkeys(doc for m in machines for r in m.libraries.values() for o, doc in stats.documents(r) if o == op)
+    return table(["document", *names], [[f"`{d}`"] + [cell(m, d) for m in machines] for d in docs], len(machines))
+
+
+def faster_than_braced(machines, names):
+    rows = []
+    for m, name in zip(machines, names):
+        for op in m.library_ops:
+            always, sometimes = [], []
+            for lib, r in m.libraries.items():
+                for (o, doc), (ratio, jobs) in stats.documents(r).items():
+                    if o == op and ratio.verdict == SLOWER:
+                        always.append(f"{TITLES[lib]} `{doc}` {ratio}")
+                    elif o == op and any(j.verdict == SLOWER for j in jobs):
+                        sometimes.append(f"{TITLES[lib]} `{doc}` {ratio}")
+            rows.append([name, OPS[op], ", ".join(always) or "none", ", ".join(sometimes) or "none"])
+    return table(["machine", "operation", "faster than braced in every job", "only in some of the jobs"], rows)
+
+
+def other_libraries(machines, names=None, absent="not installed"):
+    """`absent`: why a library was not measured."""
+    names = names or [m.name for m in machines]
+    ops = list(dict.fromkeys(op for m in machines for op in m.library_ops))
+    versions = {lib: joined(m.runs[0]["libs"][lib]["version"] for m in machines if lib in m.runs[0]["libs"]) for lib in TITLES}
+    parts = ["### braced against each library (the library = 1, higher is faster)", LEGEND + ". In brackets: the error bar.",
+             f"Python {joined(m.python for m in machines)}. Versions: " + ", ".join(f"{TITLES[lib]} {v}" for lib, v in versions.items() if v) + "."]
+    parts.append("Processors: " + "; ".join(f"{name}: {m.processor}" for m, name in zip(machines, names)) + ".")
+    if any(m.absent for m in machines):
+        parts.append(f"“{absent}”: the library is not measured there.")
+    for op in ops:
+        parts += [f"Geometric mean of the four real documents, `{OPS[op]}`:", by_library(machines, op, names, absent)]
+    parts.append(PURPOSE)
+    if "dumps" in ops:
+        parts.append("`dumps` writes the same objects again and again. Libraries that store the UTF-8 form of strings in the objects profit from "
+                     "that with text that is not ASCII, which three of the four real documents contain; braced does it only on request.")
+    refused = {}
+    for m, name in zip(machines, names):
+        for lib, op, doc, why in m.unable:
+            refused.setdefault((lib, op, doc, why), []).append(name)
+    if refused:
+        parts += ["Documents that a library cannot handle, or for which its result is another one, so that it is not measured with them:",
+                  "\n".join(f"- {TITLES[lib]}, `{op}`, `{doc}`: {why}" + (f" ({', '.join(where)})" if len(where) < len(machines) else "")
+                            for (lib, op, doc, why), where in refused.items())]
+    for op in ops:
+        parts += [f"Each document, `{OPS[op]}`: braced against all of these libraries, with the name of the fastest one (“A / B”: another one in each job):", against_fastest(machines, op, names)]
+    return parts + ["Where another library is faster:", faster_than_braced(machines, names)]
+
+
 def section(machines, results, title):
     parts = [f"### {title}", LEGEND + ". In brackets: the error bar.",
              "Geometric mean of all documents:", means(machines, results, "all"),
@@ -158,6 +236,8 @@ def markdown(machines, absent=()):
     if changed:
         parts += section(changed, "changes", f"This build of {CANDIDATE} against the base build (base = 1, higher is faster)")
     parts += section(machines, "ratios", f"{CANDIDATE} against {BASELINE} ({BASELINE} = 1, higher is faster)")
+    if others := [m for m in machines if m.libraries]:
+        parts += other_libraries(others)
     fewest = min(len(m.runs) for m in machines)
     if fewest == 1:
         parts.append("**One job for a machine is provisional:** about 1 in 20 documents that are equally fast gets a verdict by chance.")
