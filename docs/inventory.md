@@ -307,9 +307,9 @@ Files without any: [`braced-core/array.rs`](../rust/braced-core/src/array.rs), [
 
 | Where | What | Relies on |
 | --- | --- | --- |
-| `Once::get` | block | Nobody writes any more once the state is `SET`. Otherwise this thread has the GIL, `set` runs no Python code, and it writes only if there is no value and hence no reference to one. |
-| `Once::set` | block | Only one thread gets here, and there are no references yet, see `get`. The old value is `None`, so nothing is dropped. |
-| `unsafe impl<T: Send + Sync> Sync for Once<T>` | `impl` | A value is written once, by the thread that has changed the state from `EMPTY`, and read only after that, see `get`. So this gives out shared references to a value that came from any thread, like `OnceLock`. |
+| `Once::get` | block | With `P`, the state is `SET`, and nobody writes any more. Without it there is a GIL, see `new`, and this thread has it, as it has a `Gil`. So nobody writes at the same time, and `set` writes only if there is no value and hence no reference to one. |
+| `Once::set` | block | Only one thread gets here, and there are no references yet, see `get`. The old value is `None`, so nothing is dropped, and no Python code runs. |
+| `unsafe impl<T: Send + Sync, const P: bool> Sync for Once<T, P>` | `impl` | A value is written once, by the thread that has changed the state from `EMPTY`, and read only after that, see `get`. So this gives out shared references to a value that came from any thread, like `OnceLock`. |
 
 #### [`braced-py/reserve.rs`](../rust/braced-py/src/reserve.rs)
 
@@ -383,6 +383,7 @@ Files without any: [`braced-core/array.rs`](../rust/braced-core/src/array.rs), [
 | Function | Why |
 | --- | --- |
 | `settle_all` | is the part of `settle` that takes the references |
+| `Once::set` | writes to a place of its own; nothing is dropped |
 | `give_back` | gives back a reference that is not the last one; `settle` comes before the one that may be |
 | `enter_recursive` | `settle` only before 3.12, where the failure can start the garbage collector, and only if the counter does not show that the call cannot fail; later it runs no Python code |
 | `leave_recursive` | changes a counter |

@@ -557,12 +557,14 @@ fn dict_layout_of_310() {
 fn panic_in_the_test_of_310() {
     use crate::object::{DictLayout, Gil, Owed};
     let mut s = Session::new();
+    let _one = crate::reserve::tests::ONE.lock().unwrap_or_else(|e| e.into_inner());
     let owed = Owed::new();
     let mut gil = unsafe { Gil::assume(&owed) };
     for n in [1, 5, 50, 200] {
         MEMORY.set(n);
         PANIC.set(true);
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| DictLayout::check(&mut gil).is_some()));
+        drop(crate::hook::caught());
         assert!(r.is_err() && !PANIC.get());
         MEMORY.set(usize::MAX);
         assert_eq!(DictLayout::check(&mut gil).map(|found| found.is_some()), Some(true));

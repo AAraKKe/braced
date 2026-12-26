@@ -207,7 +207,7 @@ Four crates separate the logic from the code that touches Python:
 | [`braced-core`](../rust/braced-core) | traversal, options, strings, numbers, dates, output buffer | `#![forbid(unsafe_code)]` |
 | [`braced-tables`](../rust/braced-tables) | constant tables | denied, except for the attribute that places two tables in a section |
 | [`braced-simd`](../rust/braced-simd) | a 16-byte vector type with a safe interface: NEON, SSE4.1 or portable | the code for NEON and SSE4.1, and one block in `lib.rs` |
-| [`braced-py`](../rust/braced-py) | the extension module: everything that touches CPython | in six files |
+| [`braced-py`](../rust/braced-py) | the extension module: everything that touches CPython | in nine files |
 
 ```mermaid
 flowchart TD

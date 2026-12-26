@@ -83,13 +83,13 @@ impl Types {
     }
 
     #[inline]
-    pub fn find<'q>(&self, o: Ref<'q, Any>) -> Found<'q> {
+    pub fn find<'q>(&self, gil: &'q Gil, o: Ref<'q, Any>) -> Found<'q> {
         let ty = o.type_of();
         if ty.flags() & FLAG_HEAPTYPE != 0 {
             return Found::No;
         }
         for slot in &self.0 {
-            match slot.get() {
+            match slot.get(gil) {
                 Some((address, class)) if *address == o.ty().addr() => {
                     return match *class {
                         // R5 for all of them
@@ -108,13 +108,13 @@ impl Types {
 
     /// The value of a scalar of a type that is known.
     #[inline(always)]
-    pub fn scalar(&self, o: Ref<Any>) -> Option<Scalar> {
+    pub fn scalar(&self, gil: &Gil, o: Ref<Any>) -> Option<Scalar> {
         if o.type_of().flags() & FLAG_HEAPTYPE != 0 {
             return None; // made by Python code, like most other types that get here
         }
         let address = o.ty().addr();
         for slot in &self.0 {
-            match slot.get() {
+            match slot.get(gil) {
                 // SAFETY: R5.
                 Some(&(a, Some(Class::Scalar(dtype)))) if a == address => return Some(unsafe { o.scalar(dtype) }),
                 Some(&(a, _)) if a != address => {}
@@ -132,18 +132,21 @@ impl Types {
         let r = Self::matches(gil, &ty, class);
         let address = ty.0.as_ptr().addr();
         gil.discard(ty);
-        let mut v = (address, r?.then_some(class));
-        for slot in &self.0 {
-            // looking at it may have run Python code, and with it a nested `dumps`
-            if slot.get().is_some_and(|known| known.0 == address) {
-                break;
-            }
-            match slot.set(v) {
-                Ok(()) => break,
-                Err(same) => v = same,
-            }
-        }
+        self.note(gil, address, r?.then_some(class));
         Some(())
+    }
+
+    /// Uses the first free place, unless the type has one: looking at it may have run Python code, and with it a nested
+    /// `dumps`, and another thread can note the same type at the same time.
+    fn note(&self, gil: &mut Gil, address: usize, class: Option<Class>) {
+        let mut v = (address, class);
+        for slot in &self.0 {
+            let Err(same) = slot.set(gil, v) else { return };
+            if slot.get(gil).is_some_and(|known| known.0 == address) {
+                return;
+            }
+            v = same;
+        }
     }
 
     /// Whether what `ty` makes has the expected layout.
@@ -465,6 +468,28 @@ impl Elements for Data<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Threads that find the same types at the same time use one place for each.
+    #[test]
+    fn types_noted_by_six_threads() {
+        const TYPES: usize = 5;
+        for _ in 0..if cfg!(miri) { 3 } else { 200 } {
+            let types = Types::new();
+            let start = std::sync::Barrier::new(6);
+            let note = |thread: usize| {
+                let owed = Owed::new();
+                // SAFETY: nothing here touches Python.
+                let gil = &mut unsafe { Gil::assume(&owed) };
+                start.wait();
+                (0..TYPES).for_each(|i| types.note(gil, 8 * (1 + (i + thread) % TYPES), Some(Class::Array)));
+            };
+            let note = &note;
+            std::thread::scope(|s| (0..6).for_each(|i| drop(s.spawn(move || note(i)))));
+            let mut found: Vec<_> = types.0.into_iter().filter_map(Once::into_inner).map(|v| v.0).collect();
+            found.sort();
+            assert_eq!(found, [8, 16, 24, 32, 40]);
+        }
+    }
 
     #[test]
     fn contiguity() {
