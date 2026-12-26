@@ -9,6 +9,7 @@ mod host;
 mod layout;
 mod object;
 mod hook;
+mod once;
 mod reserve;
 mod stack;
 #[cfg(not(test))]

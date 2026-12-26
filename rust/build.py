@@ -105,6 +105,7 @@ def build(dest, env=os.environ):
     """Returns the path of the module in `dest`."""
     env = toolchain_env(env)
     env["BRACED_PYTHON_INCLUDE"] = sysconfig.get_config_var("INCLUDEPY")
+    env["BRACED_PYTHON_GIL_DISABLED"] = str(int(bool(sysconfig.get_config_var("Py_GIL_DISABLED"))))
     if sys.platform.startswith("linux"):
         env["BRACED_LINK_ARGS"] = "\n".join([*env.get("BRACED_LINK_ARGS", "").splitlines(),
                                              *linux_link(env.get("TRIPLE") or "")])

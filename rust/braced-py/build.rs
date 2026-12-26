@@ -1,6 +1,6 @@
 //! Ties the crate to one Python version, using its headers.
 //!
-//! 1. Sets `cfg(py311)`, `cfg(py312)`, ... for every version up to the target's.
+//! 1. Sets `cfg(py311)`, `cfg(py312)`, ... for every version up to the target's. Stops for a build without the GIL.
 //! 2. Has the C compiler evaluate every constant that `src/layout.rs` assumes and writes them to
 //!    `layout_c.rs`, which `layout.rs` compares with its own structs at compile time.
 //! 3. Has the C compiler check the declarations in `src/sys.rs`.
@@ -199,9 +199,10 @@ const OLDEST: u32 = 10;
 const NEWEST: u32 = 15;
 
 fn main() {
-    println!("cargo::rustc-check-cfg=cfg(dict_entries, shared_entries, stop_threads)");
+    println!("cargo::rustc-check-cfg=cfg(dict_entries, gil_disabled, shared_entries, stop_threads)");
     println!("cargo::rerun-if-env-changed=BRACED_PYTHON_INCLUDE");
     println!("cargo::rerun-if-env-changed=BRACED_PYTHON_LIBS");
+    println!("cargo::rerun-if-env-changed=BRACED_PYTHON_GIL_DISABLED");
     println!("cargo::rerun-if-env-changed=BRACED_MIRI_MINOR");
     println!("cargo::rerun-if-env-changed=CC");
     println!("cargo::rerun-if-env-changed=BRACED_LINK_ARGS");
@@ -225,6 +226,11 @@ fn main() {
         return set_version(env::var("BRACED_MIRI_MINOR").map_or(14, |v| v.parse().expect("BRACED_MIRI_MINOR")));
     }
 
+    // Other systems say it in the headers, too, see `PRELUDE`, but not Windows.
+    if env::var("BRACED_PYTHON_GIL_DISABLED").as_deref() == Ok("1") {
+        println!("cargo::rustc-cfg=gil_disabled");
+        panic!("builds without the GIL are not supported");
+    }
     let include = env::var("BRACED_PYTHON_INCLUDE").expect("set BRACED_PYTHON_INCLUDE, see rust/build.py");
     let header = fs::read_to_string(format!("{include}/patchlevel.h")).expect("patchlevel.h");
     let minor = header.lines().find_map(|l| l.strip_prefix("#define PY_MINOR_VERSION"));
@@ -361,7 +367,7 @@ fn declarations() -> String {
                 "Ptr" => format!("PyObject **d{name} = &{name};\n"),
                 _ => panic!("sys.rs: {line}"),
             }
-        } else if let Some(l) = line.strip_prefix("pub fn ") {
+        } else if let Some(l) = line.strip_prefix("pub fn ").or_else(|| line.strip_prefix("pub safe fn ")) {
             let (name, rest) = l.trim_end_matches(';').split_once('(').unwrap();
             let (args, ret) = rest.rsplit_once(')').unwrap();
             let ret = ret.trim().strip_prefix("-> ").map_or("void", c_type);
@@ -392,6 +398,7 @@ fn c_type(rust: &str) -> &'static str {
         "isize" => "Py_ssize_t",
         "*mut isize" => "Py_ssize_t *",
         "c_int" => "int",
+        "c_ulong" => "unsigned long",
         "i64" => "long long",
         "*const c_char" => "const char *",
         "*mut c_char" => "char *",

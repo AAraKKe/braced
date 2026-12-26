@@ -21,7 +21,7 @@
 //! The counter is that of every thread, so while one thread panics, asking on another reads that
 //! thread's storage. That cannot happen here: the module's Rust code runs only with the GIL, and
 //! from the start of a panic until it is caught it runs no Python code and keeps the GIL, so no
-//! other thread runs the module's code meanwhile (see also `hook.rs`). And the standard library's
+//! other thread runs the module's code meanwhile. And the standard library's
 //! thread-local storage must not come from this allocator, or asking would call it again: it is the
 //! system's own on every target that braced is built for.
 //!

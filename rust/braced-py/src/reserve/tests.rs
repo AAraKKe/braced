@@ -3,7 +3,7 @@ use super::*;
 use std::sync::Mutex;
 
 /// The tests use the same blocks, so they run one at a time. So does every test that panics or reads where a panic
-/// happened: the hook keeps one place for the process, and outside of tests the GIL keeps others from changing it.
+/// happened: the places that the hook keeps are those of the process.
 pub static ONE: Mutex<()> = Mutex::new(());
 
 #[test]
@@ -81,6 +81,7 @@ fn only_in_a_panic() {
         let _during = during;
         panic!("for the test");
     }));
+    drop(crate::hook::caught()); // another test can have installed the hook
     assert!(r.is_err());
     let [plain, zeroed, large] = seen.get();
     assert!(block(plain).is_some() && block(zeroed).is_some() && large.is_null(), "{:?}", seen.get());
@@ -111,6 +112,7 @@ fn panicking_while_the_message_is_written() {
         }
     }
     let r = std::panic::catch_unwind(|| panic!("{}", Probe));
+    drop(crate::hook::caught()); // another test can have installed the hook
     assert!(r.is_err());
     assert_eq!(SEEN.load(Ordering::Relaxed), 1);
     assert!(!std::thread::panicking(), "lowered again once the panic is caught");

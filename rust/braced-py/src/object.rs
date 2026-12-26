@@ -30,7 +30,7 @@ pub mod numpy;
 use crate::host::PyHost;
 use crate::layout::*;
 use crate::sys::*;
-use core::cell::{Cell, UnsafeCell};
+use core::cell::Cell;
 use core::ffi::{CStr, c_ulong};
 use core::fmt;
 use core::marker::PhantomData;
@@ -90,36 +90,6 @@ pub struct Owned<K>(NonNull<Object>, PhantomData<K>);
 unsafe impl<K> Send for Owned<K> {}
 // SAFETY: as above.
 unsafe impl<K> Sync for Owned<K> {}
-
-/// A place for something that is looked up once. `std::sync::OnceLock` without the lock: the GIL is
-/// one, and it would be a kilobyte or two of code.
-pub struct Once<T>(UnsafeCell<Option<T>>);
-// SAFETY: every use goes through a `Gil`, which only the attached thread has.
-unsafe impl<T: Send + Sync> Sync for Once<T> {}
-impl<T> Once<T> {
-    pub const fn new() -> Self {
-        Once(UnsafeCell::new(None))
-    }
-    #[inline(always)]
-    pub fn get(&self, _gil: &Gil) -> Option<&T> {
-        // SAFETY: nobody writes at the same time, as that takes a `Gil`, too, and that write is the
-        // only one, so it cannot happen during the lifetime of a reference to a value.
-        unsafe { (*self.0.get()).as_ref() }
-    }
-    /// Gives the value back if there is one already.
-    pub fn set(&self, gil: &mut Gil, v: T) -> Result<(), T> {
-        if self.get(gil).is_some() {
-            return Err(v);
-        }
-        // SAFETY: there is no reference to a value, see `get`, and none to the empty option: it
-        // does not leave `get`. Nothing is dropped, so no other code runs.
-        unsafe { self.0.get().write(Some(v)) };
-        Ok(())
-    }
-    pub fn into_inner(self) -> Option<T> {
-        self.0.into_inner()
-    }
-}
 
 pub type Value<'q> = host::Value<'q, PyHost>;
 

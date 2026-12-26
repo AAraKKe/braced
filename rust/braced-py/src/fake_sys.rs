@@ -1163,6 +1163,11 @@ static FINALIZING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool
 pub unsafe fn Py_IsFinalizing() -> c_int {
     FINALIZING.load(std::sync::atomic::Ordering::Acquire) as c_int
 }
+pub fn PyThread_get_thread_ident() -> core::ffi::c_ulong {
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
+    thread_local!(static MINE: u32 = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+    MINE.with(|&n| 4096 * core::ffi::c_ulong::from(n))
+}
 pub unsafe fn PyInterpreterState_Main() -> *mut Interpreter {
     null_mut()
 }

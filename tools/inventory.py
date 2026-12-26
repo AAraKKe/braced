@@ -23,10 +23,10 @@ MACROS = {"neon.rs": "neon", "sse.rs": "sse", "sys.rs": "stopping"}      # each 
 # Methods of `Gil`, and functions that get one by `&mut`, that use `unsafe` without `settle` in front of it.
 NO_SETTLE = {
     "settle_all": "is the part of `settle` that takes the references",
+    "Once::set": "writes to a place of its own; nothing is dropped",
     "give_back": "gives back a reference that is not the last one; `settle` comes before the one that may be",
     "enter_recursive": "`settle` only before 3.12, where the failure can start the garbage collector, and only if the counter does not show that the call cannot fail; later it runs no Python code",
     "leave_recursive": "changes a counter",
-    "Once::set": "writes to a place of its own; nothing is dropped",
     "self_check": "runs at import, when nothing is owed; frees its objects through `Gil`",
     "register": "`Gil::at_exit`, the only call, does",
     "set_known": "runs at import; only takes back memory of its own",
