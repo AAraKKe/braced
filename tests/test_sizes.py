@@ -56,7 +56,7 @@ def test_layout_of_this_build(path):
         pytest.skip("not ELF or Mach-O")
 
 
-def elf(loads, relro=None, machine=62, now=True, sections=(), eh_frame=None, stack=6, dynamic=()):
+def elf(loads, relro=None, machine=62, now=True, sections=((6, 0x3000, 0x4000),), eh_frame=None, stack=6, dynamic=()):
     """A 64-bit ELF file with program headers and sections: loads are (flags, offset, address, size, alignment),
     sections (flags, offset, size). eh_frame is (whether the program header is there, size of the section), for
     .eh_frame or, on 32-bit Arm, .ARM.exidx. stack: the flags of PT_GNU_STACK. dynamic: more (tag, value).
@@ -65,7 +65,7 @@ def elf(loads, relro=None, machine=62, now=True, sections=(), eh_frame=None, sta
     end would find it within a page."""
     headers = [(1, flags, offset, address, address, size, size, align) for flags, offset, address, size, align in loads]
     if relro:
-        headers.append((0x6474E552, 4, relro[0] - 0x1100, relro[0], relro[0], relro[1] - 0x100, relro[1], 1))
+        headers.append((0x6474E552, 4, relro[0] - 0x1100, relro[0], relro[0], max(relro[1] - 0x100, 0), relro[1], 1))
     if stack is not None:
         headers.append((0x6474E551, stack, 0, 0, 0, 0, 0, 16))
     sections = [(0, flags, offset, size) for flags, offset, size in sections]
@@ -97,7 +97,10 @@ RELRO = (0x9100, 0xF00)
 @pytest.mark.parametrize("change, problem", [
     ({}, None),
     ({"relro": None}, "no RELRO"),
+    ({"relro": (0x9000, 0)}, "no RELRO, or an empty one"),
     ({"relro": (0x9100, 0x700)}, "RELRO ends at 0x9800"),
+    ({"sections": ()}, "no section headers"),
+    ({"sections": ((0, 0, 0), (0, 0x3000, 0x4000), (6, 0x3000, 0))}, "no section headers"),
     ({"now": False}, "bound lazily"),
     ({"loads": [(4, 0, 0, 0x3100, 0x1000), *GOOD[1:]]}, "shares pages"),            # constants on the first page of code
     ({"loads": [GOOD[0], GOOD[1], (6, 0x7800, 0x9800, 0x800, 0x1000)], "relro": (0x9800, 0x800)}, "shares pages"),
@@ -125,6 +128,113 @@ def test_layout_rules(change, problem):
     arguments = {"loads": GOOD, "relro": RELRO, **change}
     found = list(check_wheel.layout(elf(**arguments)))
     assert found == [] if problem is None else any(problem in f for f in found), found
+
+
+def pe(directory, section=b".pdata", size=0x100, stored=0x200, magic=0x20B, signature=b"PE\0\0", count=16,
+       stated=16):
+    """A DLL for 64-bit Windows: the exception directory (address, size), and a section at 0x3000. count: how many
+    directories there are, stated: how many it says there are."""
+    directories = ([(0, 0)] * 3 + [directory] + [(0, 0)] * 12)[:count]
+    optional = struct.pack("<H106xI", magic, stated) + b"".join(struct.pack("<II", *d) for d in directories)
+    head = b"MZ".ljust(0x3C, b"\0") + struct.pack("<I", 0x40) + signature
+    sections = [(b".text", 0x1000, 0x1000, 0x1000), (section, size, 0x3000, stored)]
+    return (head + struct.pack("<HHIIIHH", 0x8664, len(sections), 0, 0, 0, len(optional), 0x2022) + optional
+            + b"".join(struct.pack("<8s4I16x", *s, 0x400) for s in sections))
+
+
+@pytest.mark.parametrize("arguments, good", [
+    ({"directory": (0x3000, 0x100)}, True),
+    ({"directory": (0x3010, 0xC)}, True),
+    ({"directory": (0, 0)}, False),
+    ({"directory": (0x3000, 0)}, False),
+    ({"directory": (0x1000, 0x100)}, False),                                            # in another section
+    ({"directory": (0x2FFC, 0x100)}, False),
+    ({"directory": (0x3010, 0x100)}, False),                                            # beyond its end
+    ({"directory": (0x3000, 0x100), "stored": 0x80}, False),                          # not all of it in the file
+    ({"directory": (0x3000, 0x100), "section": b".none"}, False),
+])
+def test_unwinding_on_windows(arguments, good):
+    found = list(check_wheel.unwinding(pe(**arguments)))
+    assert found == ([] if good else ["no .pdata, or no exception directory in it, so a panic cannot unwind"])
+
+
+@pytest.mark.parametrize("change", [
+    {"magic": 0x10B},                                                                 # 32 bits
+    {"signature": b"NE\0\0"},
+    {"stated": 0},
+    {"stated": 3},
+    {"count": 0},                                                                     # the sections follow at once
+    {"count": 0, "stated": 0},
+])
+def test_unwinding_of_another_kind_of_file(change):
+    """There the exception directory is at another place, or there is none."""
+    module = pe((0x3000, 0x100), **change)
+    assert list(check_wheel.unwinding(module)) == ["not a DLL for 64-bit Windows, so its unwind tables were not found"]
+    with pytest.raises(ValueError):
+        list(check_wheel.imports(module))
+
+
+def test_unwinding_of_a_file_that_ends_early():
+    module = pe((0x3000, 0x100))
+    for length in range(2, len(module) - 16):               # the last 16 bytes of a section header say nothing about its place
+        assert list(check_wheel.unwinding(module[:length])) != []
+
+
+def problems_with(folder, platform, module):
+    """What check_wheel.py says about the C module in a wheel for this platform."""
+    path = folder / f"braced-1-cp314-cp314-{platform}.whl"
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr("braced-1.dist-info/METADATA", "Name: braced\nVersion: 1\n\n")
+        z.writestr("braced/_braced.so", module)
+    return [p for p in check_wheel.problems(str(path)) if p.startswith("braced/_braced.so: ")]
+
+
+@pytest.mark.parametrize("magic, good", [
+    (b"\xcf\xfa\xed\xfe", True),
+    (b"\xca\xfe\xba\xbe", False),                                                       # universal
+    (b"\xca\xfe\xba\xbf", False),
+    (b"\xce\xfa\xed\xfe", False),                                                       # 32 bits
+    (b"\xfe\xed\xfa\xcf", False),                                                       # big-endian
+])
+def test_only_modules_for_one_processor(tmp_path, magic, good):
+    found = problems_with(tmp_path, "macosx_11_0_arm64", magic + b"\x0c\0\0\1" + bytes(24) + b"\0" + b"1\0")
+    assert found == ([] if good else ["braced/_braced.so: not a module for arm64 alone, which the wheel is for",
+                                      "braced/_braced.so: neither ELF nor 64-bit Mach-O for one processor, so it was not checked"])
+
+
+@pytest.mark.parametrize("versions, refused", [
+    ("2.2.5 2.3 2.3.4 2.14 2.17", ""),
+    ("2.17 2.18", "2.18"),
+    ("2.4 2.28", "2.28"),
+    ("2.17.1", "2.17.1"),
+    ("2.34.1", "2.34.1"),
+    ("3.0", "3.0"),
+    ("3.4.5", "3.4.5"),
+    ("2.17 PRIVATE", "PRIVATE"),
+    ("ABI_DT_RELR", "ABI_DT_RELR"),
+    ("2", "2"),
+    ("", ""),
+])
+def test_versions_of_glibc(tmp_path, versions, refused):
+    names = b"\0" + b"".join(b"GLIBC_%s\0" % v.encode() for v in versions.split())
+    platform = "manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64"
+    found = [p for p in problems_with(tmp_path, platform, elf(GOOD, RELRO) + names) if "GLIBC" in p]
+    assert found == ([f"braced/_braced.so: needs GLIBC_{refused}, which glibc 2.17 does not offer"] if refused else [])
+
+
+@pytest.mark.parametrize("platforms, problems", [
+    ("manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64", []),
+    ("musllinux_1_2_aarch64", []),
+    ("manylinux_2_17_i686.manylinux_2_28_x86_64", ["tags for more than one processor"]),
+    ("manylinux_2_28_x86_64.manylinux_2_17_i686", ["tags for more than one processor"]),
+    ("manylinux2014_aarch64.manylinux_2_17_x86_64", ["tags for more than one processor"]),
+    ("manylinux2014_x86_64", ["no tag manylinux_2_17 or older: the wheel would not install on glibc 2.17"]),    # ours have both
+])
+def test_platforms_in_the_name(tmp_path, platforms, problems):
+    path = tmp_path / f"braced-1-cp314-cp314-{platforms}.whl"
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr("braced-1.dist-info/METADATA", "Name: braced\nVersion: 1\n\n")
+    assert [p for p in check_wheel.problems(str(path)) if p.startswith(("tags for", "no tag"))] == problems
 
 
 def elf32(machine, align, relro_end, big=False):
@@ -399,37 +509,15 @@ def test_links_of_the_description():
     tag = f"/AAraKKe/braced/{{}}v{braced.__version__}/"
     for path in found:
         if (needs.ROOT / "docs").is_dir():                  # not in the source distribution
-            assert (needs.ROOT / path).exists(), path
+            assert (needs.ROOT / path).is_dir() if path.endswith("/") else (needs.ROOT / path).is_file(), path
         host, kind = ("raw.githubusercontent.com", "") if path.endswith(".svg") else ("github.com", "tree/" if path.endswith("/") else "blob/")
         assert f"https://{host}{tag.format(kind)}{path}" in p.stdout, path
 
 
-def test_how_the_links_are_made_absolute(tmp_path, monkeypatch):
-    """The function of setup.py, without the rest of that file, which would build the package."""
-    source = (needs.ROOT / "setup.py").read_text(encoding="utf-8")
-    names = {"re": re}
-    exec(source[source.index("def description():"):source.index("\nsetup(")], names)
-    (tmp_path / "pyproject.toml").write_text('[project]\nversion = "1.2.3"\n', encoding="utf-8")
-    code = "`x[0](y)` \n```python\nhandlers[kind](value)\n```\n"
-    (tmp_path / "README.md").write_text(code + "[a](docs/a.md#b) [![b](c.png)](./d/) ![e](/f.svg) [g](#h) [i](https://example.org/)" + code, encoding="utf-8")
-    monkeypatch.chdir(tmp_path)
-    page, raw = "https://github.com/AAraKKe/braced", "https://raw.githubusercontent.com/AAraKKe/braced/v1.2.3"
-    assert names["description"]() == (f"{code}[a]({page}/blob/v1.2.3/docs/a.md#b) [![b]({raw}/c.png)]({page}/tree/v1.2.3/d/) ![e]({raw}/f.svg) "
-                                      f"[g](#h) [i](https://example.org/){code}")
-
-
-@pytest.mark.parametrize("text, problems", [
-    ("[a](https://example.org/a) [b](#b) `x[0](y)`\n\n```python\nhandlers[kind](value)\n```\n", 0),
-    ("[a](docs/a.md)", 1),
-    ("![a](a.png)", 1),
-    ("[a]\n\n[a]: docs/a.md", 1),
-    ("[a]\n\n[a]: https://example.org/a", 0),
-    ("<img src='a.svg'>", 1),
-    ("<img src=a.svg>", 1),
-    ('<source srcset="https://example.org/a.svg, b.svg 2x">', 1),
-])
-def test_links_that_do_not_work_on_pypi(text, problems):
-    assert len(list(check_wheel.relative_links(f"Name: a\nDescription-Content-Type: text/markdown\n\n## A\n\n{text}"))) == problems
+def test_a_link_in_the_description_that_does_not_work_is_found():
+    """tests/test_markdown_links.py has the forms of links."""
+    meta = "Name: a\nDescription-Content-Type: text/markdown\n\n## A\n\n[a](docs/a.md) `x[0](y)`"
+    assert list(check_wheel.relative_links(meta)) == ["the description has the relative link docs/a.md"]
 
 
 def test_a_missing_description_is_found():

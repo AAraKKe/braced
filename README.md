@@ -33,7 +33,7 @@
 
 ## Why braced
 
-`braced` started as an experiment after memory-safety bugs were published in `orjson` 3.13.0 without a fixed release. The goal was to see how much faster and safer an `orjson`-compatible JSON library could be.
+`braced` started as an experiment: how fast, and how safe with hostile input, can a JSON library with the interface of `orjson` be?
 
 It implements `braced.loads` in C and `braced.dumps` in Rust, with the serialiser's core logic written in safe Rust. On CPython 3.15 across four CI machines, `braced` averages **1.52 (1.51–1.53) to 1.74 (1.70–1.80)** times the speed of `orjson` 3.13.0 for `loads` and **1.12 (1.04–1.25) to 1.72 (1.67–1.78)** times for `dumps`, while passing `orjson`'s test suite alongside its own tests.
 
@@ -146,7 +146,7 @@ The first row is a deliberate choice. `orjson` leaves a UTF-8 copy inside each P
 
 ## Safety
 
-Five memory-safety problems in `orjson` 3.13.0 have been published: `CVE-2026-111186`, `CVE-2026-111182`, `CVE-2026-111189`, and the two in CERT/CC note [VU#691395](https://kb.cert.org/vuls/id/691395). `braced` is designed to exclude these classes of bug; [docs/security.md](docs/security.md) explains how for each one and describes the limits of the design.
+For any input and any object, the outcome should be a correct result or a Python exception. [docs/security.md](docs/security.md) explains how `braced` is built for that, and the limits of the design.
 
 - **Confined `unsafe` in `dumps`:** `braced-core`, which holds the serialiser's logic, forbids `unsafe` Rust at compile time. `unsafe` blocks are confined to two other crates: the one that talks to CPython, and the vector instructions. `loads` is written in C.
 - **Compatibility and unit tests:** `orjson`'s own test suite passes (aside from three name checks; see [docs/compatibility.md](docs/compatibility.md)), alongside `braced`'s own unit, differential, and allocation-failure tests.

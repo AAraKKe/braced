@@ -31,26 +31,21 @@ Not covered:
   that. `loads` never returns such objects; they matter if an attacker can decide how the application connects its objects.
 - What the data means. Duplicate keys, for example, are accepted and the last one wins, as in Python's `json`.
 
-## Published orjson advisories
+## Kinds of bug that the design excludes
 
-braced has the same interface as orjson, so the advisories published for orjson 3.13.0 and earlier are the
-first classes of bug it has to exclude.
+These are the ones that are most likely in a fast JSON library. Each has a mechanism against it, and tests.
 
-| Advisory | Class of bug |
-|---|---|
-| [CVE-2026-111186](https://nvd.nist.gov/vuln/detail/CVE-2026-111186) | Heap buffer overflow in `dumps`: lists that mix strings and numbers |
-| CVE-2026-120505 ([VU#691395](https://kb.cert.org/vuls/id/691395)) | Out-of-bounds heap write in `dumps`: closing brackets of nested arrays |
-| CVE-2026-120506 ([VU#691395](https://kb.cert.org/vuls/id/691395)) | Out-of-bounds heap write in `dumps`: NumPy `float64` arrays |
-| [CVE-2026-111182](https://nvd.nist.gov/vuln/detail/CVE-2026-111182) | Key substitution in `loads`: cached keys compared by hash only |
-| [CVE-2026-111189](https://nvd.nist.gov/vuln/detail/CVE-2026-111189) | Use-after-free read in `loads`: released `memoryview` |
+| | Kind of bug | Against it |
+|---|---|---|
+| `dumps` | A write beyond the end of the output buffer | every token checks its own space, in code without `unsafe` |
+| `loads` | One key taken for another | a cache hit compares length and bytes, not only a hash |
+| `loads` | A read of memory that was freed | the input is held through CPython's buffer protocol, and copied where it could change |
+| `dumps` | Use of an object that a callback has freed | the compiler rejects a borrowed reference after code that can run Python |
 
-The numbers 120505 and 120506 are used here as in the CERT/CC note. The published CVE record of 120506
-describes the nested-array case. Both classes are covered below.
+### Writes beyond the output buffer
 
-### Writes beyond the output buffer (111186, 120505, 120506)
-
-In these bugs, space reserved for several tokens is used up by earlier ones, or the reservation is too small
-for one token, and a later write is not checked.
+Fast serializers reserve space for several tokens at a time. That goes wrong if an earlier token uses up what was meant for a
+later one, or if the reservation is too small for a token, and the write is not checked again.
 
 - The output code is in `braced-core`, which is compiled with `#![forbid(unsafe_code)]`. It can only write
   through slices, which carry their length.
@@ -70,7 +65,7 @@ for one token, and a later write is not checked.
 - The elements of NumPy arrays are written by the same code in the same way: each number, date or group of four bools
   asks for the space that it needs at most.
 
-### Key confusion (111182)
+### Key confusion
 
 `loads` caches keys and short strings across calls. The hash only selects a slot. A hit requires equal length
 and equal bytes, compared with a copy of the key in the cache entry. Predicted keys (shapes) are compared byte
@@ -79,7 +74,7 @@ by byte as well. A collision leads to a cache miss.
 The tests do not depend on finding collisions: they build a variant of the module in which every string has
 the same hash ([`test_loads_keycache.py`](../tests/security/test_loads_keycache.py)).
 
-### Reading freed memory (111189)
+### Reading freed memory
 
 `loads` never takes a pointer out of a `memoryview` object. It asks for the buffer through CPython's buffer
 protocol, which refuses a released view; the caller gets a `JSONDecodeError`. While the buffer is held, its
@@ -160,11 +155,11 @@ The compiler does not check the memory safety of `unsafe` Rust, so its amount an
 
 | Crate | Code lines | `unsafe` blocks | Lines in them | Used for |
 |---|---|---|---|---|
-| `braced-core` | 4145 | 0 | 0 | forbidden by the compiler |
+| `braced-core` | 4153 | 0 | 0 | forbidden by the compiler |
 | `braced-tables` | 654 | 0 | 0 | two `unsafe` attributes that place constant tables |
 | `braced-simd` | 718 | 66 | 179 | NEON and SSE instructions |
 | `braced-py` | 3702 | 153 | 402 | CPython: 83 in `object.rs`, 21 in `lib.rs`, 11 in `sys.rs`, 7 in `stack.rs`; NumPy: 22 in `object/numpy.rs`; the allocator: 9 in `reserve.rs` |
-| Total | 9219 | 219 | 581 | |
+| Total | 9227 | 219 | 581 | |
 
 There are also 35 `unsafe fn` and 6 `unsafe impl`. The numbers describe the current source; run the script for
 those of another version. The invariants that the blocks rely on are listed at the top of
