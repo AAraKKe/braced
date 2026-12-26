@@ -172,13 +172,19 @@ def test_one_special_float_among_others(special, option):
 @pytest.mark.parametrize("option", [0, OPT_INDENT_2])
 @pytest.mark.parametrize("special", [math.nan, -math.inf, 5e-324, -1.7976931348623157e308])
 def test_special_floats_where_the_output_grows(special, option):
-    """The first segment of the output has 16 KB, and it moves when it grows. Every place of a block comes to stand there."""
-    for shift in range(66):
-        array = np.full(5000, 0.5)
-        array[shift::67] = special
-        array[999::1000] = special              # the last ones of the rows
-        for a in (array, array.reshape(5, 1000)):
-            assert dumps(["x" * shift, a], option).decode() == text_of(["x" * shift, a.tolist()], option), shift
+    """The first segment of the output has 16 KB, and it moves when it grows. It ends at every place around the special number,
+    and the number is at every place of a block of 64; at the end of an array, too."""
+    line = len(text_of([0.5, 0.5], option)) - len(text_of([0.5], option))
+    last = 16 * 1024 // line
+    for index in range(last - 90, last - 26):
+        array = np.full(last + 70, 0.5)
+        array[index] = special
+        for arrays in ([array], [array[:index + 1], array[index + 1:]]):
+            text = text_of(["", *arrays], option)
+            before = text.index(number_alone(repr(special)))
+            for free in range(80):
+                fill = "x" * (16 * 1024 - free - before)
+                assert dumps([fill, *arrays], option).decode() == text.replace('""', f'"{fill}"', 1), (index, free)
 
 
 @pytest.mark.parametrize("dtype", FLOATS)

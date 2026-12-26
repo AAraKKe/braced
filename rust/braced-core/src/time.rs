@@ -56,6 +56,8 @@ pub enum Unit {
     Milli,
     Micro,
     Nano,
+    /// Nanoseconds in multiples above 1, which are converted in another way. Only [`Ticks`] has it.
+    Nanos,
     Pico,
     Femto,
     Atto,
@@ -76,7 +78,7 @@ impl Unit {
             Unit::Second => "seconds",
             Unit::Milli => "milliseconds",
             Unit::Micro => "microseconds",
-            Unit::Nano => "nanoseconds",
+            Unit::Nano | Unit::Nanos => "nanoseconds",
             Unit::Pico => "picoseconds",
             Unit::Femto => "femtoseconds",
             Unit::Atto => "attoseconds",
@@ -103,6 +105,9 @@ const DAY: i64 = 86_400;
 /// From 0000-01-01T00:00:00 to 1970, in seconds.
 const YEAR_0: i64 = 62_167_219_200;
 
+/// 9999-12-31T23:59:59, in seconds from 1970.
+const LAST: i64 = 253_402_300_799;
+
 /// Whole seconds and microseconds of `v`, of which `PARTS` are a second.
 #[inline(always)]
 fn split<const PARTS: u64>(v: u64) -> (u64, u32) {
@@ -112,20 +117,37 @@ fn split<const PARTS: u64>(v: u64) -> (u64, u32) {
 impl Ticks {
     /// `None` for units that are not supported, and for multiples below 1.
     pub fn new(unit: Unit, multiple: i32) -> Option<Self> {
-        const LAST: i64 = 253_402_300_799; // 9999-12-31T23:59:59
-        // in `i128`, because the whole range in nanoseconds does not fit into 64 bits
-        let (min, max): (i128, i128) = match (unit, unit.seconds()) {
-            (Unit::Year, _) => (-1970, 9999 - 1970),
-            (Unit::Month, _) => (-1970 * 12, (9999 - 1970) * 12 + 11),
-            (_, Some(s)) => ((-YEAR_0 / s).into(), (LAST / s).into()),
-            _ => {
-                let parts = unit.parts()? as i128;
-                (-YEAR_0 as i128 * parts, LAST as i128 * parts + parts - 1)
-            }
+        let (min, max) = match unit {
+            Unit::Year => (-1970, 9999 - 1970),
+            Unit::Month => (-1970 * 12, (9999 - 1970) * 12 + 11),
+            Unit::Nano if multiple > 1 => return Some(Self::nanoseconds(multiple as i64)),
+            _ => match unit.seconds() {
+                Some(s) => (-YEAR_0 / s, LAST / s),
+                None => {
+                    let parts = unit.parts()?;
+                    ((-YEAR_0).saturating_mul(parts), LAST.saturating_mul(parts).saturating_add(parts - 1))
+                }
+            },
         };
+        let ticks = Ticks { unit, multiple: 1, min: min.max(-i64::MAX), max };
+        if multiple == 1 {
+            return Some(ticks);         // without the divisions, which can be noticed with single values
+        }
+        let multiple = multiple as i64;
         // division rounds towards 0, which is towards the inside
-        let fit = |v: i128| (v / multiple as i128).clamp(-i64::MAX as i128, i64::MAX as i128) as i64;
-        (multiple > 0).then(|| Ticks { unit, multiple: multiple as i64, min: fit(min), max: fit(max) })
+        (multiple > 0).then(|| Ticks { multiple, min: ticks.min / multiple, max: max / multiple, ..ticks })
+    }
+
+    /// For multiples above 1, which reach further than 64 bits of single nanoseconds.
+    #[inline(always)]
+    fn nanoseconds(multiple: i64) -> Self {
+        // `(1000 * micros + more) / multiple`, rounded down, or the largest `i64` if that is less. The remainder is below
+        // 2^31, so its product fits. (In `i128` this would be a call, which makes single values of the other units slower.)
+        let fit = |micros: i64, more: i64| {
+            (micros / multiple).saturating_mul(1000).saturating_add((micros % multiple * 1000 + more) / multiple)
+        };
+        let (min, max) = (-fit(YEAR_0 * 1_000_000, 0), fit(LAST * 1_000_000 + 999_999, 999));
+        Ticks { unit: Unit::Nanos, multiple, min, max }
     }
 
     #[inline(always)]
@@ -139,7 +161,7 @@ impl Ticks {
         if !self.contains(v) {
             return None;
         }
-        // Within the limits of a multiple of 1, except for nanoseconds, which have an arm of their own for the others.
+        // The product is within the limits of a multiple of 1, except in the arm of `Nanos`, which starts from `ticks`.
         let ticks = v;
         let v = v.wrapping_mul(self.multiple);
         let (seconds, micros) = match self.unit {
@@ -151,7 +173,7 @@ impl Ticks {
             // one arm each, so that the divisions are by constants, and of unsigned numbers, which is quicker
             Unit::Milli => split::<1000>((v + 1000 * YEAR_0) as u64),
             Unit::Micro => split::<1_000_000>((v + 1_000_000 * YEAR_0) as u64),
-            Unit::Nano if self.multiple != 1 => {
+            Unit::Nanos => {
                 // `ticks * multiple / 1000`, rounded down, without a product that needs more than 64 bits
                 let (thousands, rest) = (ticks.div_euclid(1000), ticks.rem_euclid(1000));
                 let micros = thousands * self.multiple + rest * self.multiple / 1000;
