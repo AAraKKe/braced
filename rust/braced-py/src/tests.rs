@@ -38,7 +38,7 @@ unsafe fn import() {
 struct Session(isize, [isize; 4], #[allow(dead_code)] MutexGuard<'static, ()>);
 fn counts() -> [isize; 4] {
     // SAFETY: only the one `Session` uses the fake interpreter.
-    unsafe { [_Py_NoneStruct.refcnt, _Py_TrueStruct.refcnt, _Py_FalseStruct.refcnt, Utc.refcnt] }
+    unsafe { [&raw mut _Py_NoneStruct, &raw mut _Py_TrueStruct, &raw mut _Py_FalseStruct, &raw mut Utc].map(|o| count(o)) }
 }
 impl Session {
     fn new() -> Self {
@@ -799,7 +799,7 @@ fn owed_references() {
             for option in [flag::SORT_KEYS, flag::NON_STR_KEYS, 0] {
                 assert_eq!(dumps(o, None, option).unwrap().len(), 60 * (LONG + 15) + 110 + 1);
                 for (k, v) in &entries {
-                    assert_eq!([(**k).refcnt, (**v).refcnt], [2 + shared as isize; 2]);
+                    assert_eq!([count(*k), count(*v)], [2 + shared as isize; 2]);
                 }
             }
             others.iter().for_each(|&o| Py_DecRef(o));
@@ -887,7 +887,7 @@ fn recursion_limit_with_owed_references() {
                         seen.set(seen.get() + 1);
                         let failing = 16 * (left as usize + 1) - 1;
                         for &c in &chain[1..failing] {
-                            assert_eq!((*c).refcnt, 2, "an open container without a reference of its own");
+                            assert_eq!(count(c), 2, "an open container without a reference of its own");
                         }
                         // from the outside in: each open one loses the reference that its parent had, and those
                         // below them go away
@@ -902,7 +902,7 @@ fn recursion_limit_with_owed_references() {
                         // the call that enters container 16 * n - 1, inside container 16 * n - 2
                         let n = (depth - start + 1) as usize;
                         let near = limit - depth <= 64;
-                        assert_eq!((*chain[16 * n - 2]).refcnt, 1 + near as isize, "{containers} {last} {left} {n}");
+                        assert_eq!(count(chain[16 * n - 2]), 1 + near as isize, "{containers} {last} {left} {n}");
                         let c = if near { &t } else { &w };
                         c.set(c.get() + 1);
                     }))
@@ -1182,6 +1182,67 @@ fn no_memory_for_a_legacy_string() {
             (*old.cast::<crate::layout::Ascii>()).state &= !crate::layout::STATE_READY;
             let part = list(&[list(&[int(1), old, int(2)]), str("last")]);
             assert_eq!(dumps_without_memory(part, collector, 0, false), (Err("MemoryError".into()), 0));
+        }
+    }
+}
+
+/// Without the GIL, the number of entries in a table that dicts share says nothing about the keys that one of them uses:
+/// another thread may just have added one that it already uses.
+#[cfg(gil_disabled)]
+#[test]
+fn shared_keys_without_their_number() {
+    use crate::layout::DictObject;
+    let _s = Session::new();
+    share_keys(true);
+    unsafe {
+        let o = dict(&[(str("a"), int(1)), (str("b"), list(&[int(2)])), (str("c"), int(3))]);
+        let keys = (*o.cast::<DictObject>()).keys.cast_mut();
+        let entries = (*keys).entries;
+        for n in [entries, 0, 1, entries + 1, 1 << 40] {
+            (*keys).entries = n;
+            assert_eq!(dumps(o, None, 0).unwrap(), r#"{"a":1,"b":[2],"c":3}"#);
+        }
+        (*keys).entries = entries;
+        Py_DecRef(o);
+    }
+    share_keys(false);
+}
+
+/// With the headers that this was compiled with, `dumps` reads dicts directly. Otherwise build.rs only warns, and
+/// neither the build nor another test would fail. On 32-bit systems it always leaves them to CPython.
+#[cfg(target_pointer_width = "64")]
+#[test]
+fn dicts_are_known() {
+    const { assert!(crate::layout::DICT_ENTRIES, "dicts") };
+    const { assert!(crate::layout::SHARED_ENTRIES || cfg!(not(py313)), "dicts that share their keys") };
+}
+
+/// The last characters of a string of any length. Without the GIL nothing comes from the header of a short one.
+#[test]
+fn ends_of_strings() {
+    use crate::object::{Gil, Owed, Owned};
+    use braced_core::host::{AsciiStr, Value};
+    let _s = Session::new();
+    let owed = Owed::new();
+    unsafe {
+        let mut gil = Gil::assume(&owed);
+        for n in 0..40 {
+            let text: String = (0..n).map(|i| char::from(b'0' + i as u8)).collect();
+            let o = str(&text);
+            #[cfg(gil_disabled)]
+            {
+                (*o.cast::<crate::layout::Ascii>()).interned = 0xff; // and the hash is -1
+            }
+            let s = Owned::new(o).unwrap();
+            let Value::Ascii(ascii) = s.borrow(&gil).value() else { panic!("{text}") };
+            let mut end = [0; 16];
+            ascii.tail16().store(&mut end);
+            let k = n.min(16);
+            assert_eq!(&end[16 - k..], &text.as_bytes()[n - k..]);
+            if cfg!(gil_disabled) && n <= 8 {
+                assert_eq!(end[..16 - k], [0; 16][k..]);
+            }
+            gil.discard(s);
         }
     }
 }

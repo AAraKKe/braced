@@ -202,7 +202,7 @@ const PROBE: i64 = 77;
 impl<'q> Ref<'q, TypeObject> {
     /// That of a type that has yet to be verified.
     fn class(self) -> Option<Class> {
-        // SAFETY: R1, R3; the name is a NUL-terminated string that lives as long as the type.
+        // SAFETY: R1, R3; the name is a NUL-terminated string that stays during 'q, see `Ref::type_name`.
         let (name, size) = unsafe { (CStr::from_ptr((*self.cast::<Type>()).name), (*self.cast::<Type>()).basicsize) };
         Class::named(name.to_bytes()).filter(|c| usize::try_from(size).is_ok_and(|size| c.fits(size)))
     }

@@ -211,7 +211,7 @@ Four crates separate the logic from the code that touches Python:
 | [`braced-core`](../rust/braced-core) | traversal, options, strings, numbers, dates, output buffer | `#![forbid(unsafe_code)]` |
 | [`braced-tables`](../rust/braced-tables) | constant tables | denied, except for the attribute that places two tables in a section |
 | [`braced-simd`](../rust/braced-simd) | a 16-byte vector type with a safe interface: NEON, SSE4.1 or portable | the code for NEON and SSE4.1, and one block in `lib.rs` |
-| [`braced-py`](../rust/braced-py) | the extension module: everything that touches CPython | in eight files |
+| [`braced-py`](../rust/braced-py) | the extension module: everything that touches CPython | in nine files |
 
 ```mermaid
 flowchart TD
@@ -322,8 +322,9 @@ for this layout would almost double the code for arrays. NumPy's structures, whi
 
 `braced-py` reads a number of CPython structures. [`build.rs`](../rust/braced-py/build.rs) has the C compiler
 evaluate the same offsets from the headers of the target Python, and the build fails if they differ from
-[`layout.rs`](../rust/braced-py/src/layout.rs). The C compiler checks the declared functions as well. What it
-cannot evaluate is compared at import, and a difference raises `ImportError`.
+[`layout.rs`](../rust/braced-py/src/layout.rs). For a bit-field, a C function sets it and looks which bits of the object
+changed. The C compiler checks the declared functions as well. In addition, a few objects are read at import, and a difference
+raises `ImportError`.
 
 The tables with the entries of dicts are the only private structures among them. `PyDict_Next`, the exported function
 for reading it, costs more than writing a short key. So entries are read directly if the table is of the kind for
@@ -410,7 +411,39 @@ On 32-bit Arm the functions of CPython have no unwind tables, unless it was buil
 to the module, and the thread is gone without having run anything there.
 
 **Without the GIL** none of that would hold. The build of `_dumps_rs` stops for a free-threaded Python, and
-subinterpreters are refused at import, also those that share the GIL of the main one.
+subinterpreters are refused at import, also those that share the GIL of the main one. The source already has the structures and
+the reference counts of free-threaded builds of 3.14 and 3.15 ([`biased.rs`](../rust/braced-py/src/object/biased.rs)), and the unit tests of the
+crate run with them, but no module can be built from it yet.
+
+In such a build another thread can change an object while `dumps` reads it. What `dumps` reads falls into three groups. For
+the third it will have to lock containers, which it does not do yet:
+
+| How it is read | What |
+|---|---|
+| Without a lock, as it does not change while a thread that is attached to the interpreter reads it | the type of an object; all of an `int`, `float`, `bytes`, `date`, `time`, `datetime` and `timedelta`; the items of a tuple; the length, kind and characters of a string; the kind and size of a key table; of a type its name, the size of its instances and the address of its namespace; members and their descriptions in types |
+| With an atomic operation | the flags and the version of a type; the UTF-8 form of a string, which appears later; the owner and the counts of references |
+| Only inside of a critical section | of a list, its length and items; of a dict, the number of items, the key table and its entries, the values and their order. The object to lock is the list or the dict itself, also for the `__dict__` of an instance whose attributes are stored in the instance. For what is stored in `__slots__`, and to get the `__dict__`, it is the instance |
+
+What this relies on in CPython, in all releases of 3.14 and 3.15 unless stated otherwise:
+
+- **The type of an object and the name of a type** are changed while all other threads are stopped, or nobody else has a reference to the object (`object_set_class` and
+  `type_set_name` in `Objects/typeobject.c`), except that 3.14.0 changes the name without that. So a module for free-threaded
+  Python will have to refuse 3.14.0. The size of its instances and its namespace are set when a type is made (`type_new_alloc`,
+  `PyType_Ready`). The contents of the namespace are only read through functions of CPython.
+- **The UTF-8 form of a string**: `unicode_fill_utf8` in `Objects/unicodeobject.c` stores the length and then, with release, the
+  address. Whoever sees the address, read with acquire, sees the length and the text. Neither changes after that.
+- **The entries of a key table that dicts share**: `insert_split_key` in `Objects/dictobject.c` stores the key and then, without
+  an order between the two, the number of entries. So the number does not say which keys a reader can see, and it is not used. A dict's own
+  order of its values names only keys that were there before the dict used them. `dumps` reads those, and
+  has no reference to any other entry of the table. All values of a dict are set when they are allocated (`new_dict_with_shared_keys`,
+  `_PyObject_InitInlineValues`).
+- **The attributes of an instance**: `_PyObject_StoreInstanceAttribute` locks the instance as long as its `__dict__` has not been
+  asked for, and from then on the dict, also if the values are still in the instance. `PyMember_SetOne` in
+  `Python/structmember.c` locks the instance.
+
+Two fields next to these are written at any time and never read: the hash of a string, and whether it is interned. So the
+characters of a string of up to 8 bytes are loaded without the bytes in front of them, unlike in builds with the GIL. For the
+data of a NumPy array there is no lock; how `dumps` will read it is not decided.
 
 ## Build variants
 

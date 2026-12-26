@@ -5,7 +5,7 @@ use crate::layout::{DICT_ENTRIES, DictEntry};
 use crate::once::Once;
 use crate::stack;
 use crate::object::numpy::{Data, Found, Types};
-use crate::object::{Ascii, BytesMemory, DateTimeTypes, DictLayout, Exc, Gil, Member, Moment, NoMemory, Owned, RecursionCounter, Ref, Subclass, TypeVersion};
+use crate::object::{Ascii, BytesMemory, DateTimeTypes, DictLayout, Exc, Gil, Member, Moment, NoMemory, Owned, RecursionCounter, Ref, SharedEntries, Subclass, TypeVersion};
 use core::ffi::CStr;
 use core::fmt::{self, Write};
 use braced_core::flag;
@@ -523,6 +523,7 @@ impl Host for PyHost {
         Self: 'q;
     type Held<K> = Owned<K>;
     type Entry<'q> = DictEntry<Option<Ref<'q, Any>>>;
+    type SharedEntries<'q> = SharedEntries<'q>;
     type Ascii<'q>
         = Ascii<'q>
     where
@@ -594,11 +595,15 @@ impl Host for PyHost {
         entry.item
     }
     #[inline(always)]
+    fn shared_next<'q>(entries: &Self::SharedEntries<'q>, pos: &mut DictPos) -> Option<(Ref<'q, Any>, Ref<'q, Any>)> {
+        entries.next(pos)
+    }
+    #[inline(always)]
     fn fetch(r: Ref<'_, Any>) {
         r.fetch()
     }
     #[inline(always)]
-    fn dict_shared<'q>(&'q self, dict: &'q Owned<Dict>) -> Option<host::Shared<'q, Self>> {
+    fn dict_shared<'q>(&'q self, dict: &'q Owned<Dict>) -> Option<SharedEntries<'q>> {
         dict.borrow(&self.gil).shared(self.known.dict_layout.as_ref()?)
     }
     #[inline(always)]
