@@ -1386,3 +1386,18 @@ fn numpy_arrays_change() {
         }
     }
 }
+
+/// The entry that is fetched ahead is 12 places further. Under Miri for x86-64 this runs the instruction.
+#[test]
+fn dicts_with_entries_to_fetch_ahead() {
+    let _s = Session::new();
+    unsafe {
+        for n in [11, 12, 13, 14, 40] {
+            let entries: Vec<_> = (0..n).map(|i| (str(&format!("k{i}")), if i % 2 == 0 { int(i) } else { list(&[none()]) })).collect();
+            let text = |i: i128| format!("\"k{i}\":{}", if i % 2 == 0 { i.to_string() } else { "[null]".into() });
+            let o = dict(&entries);
+            assert_eq!(dumps(o, None, 0).unwrap(), format!("{{{}}}", (0..n).map(text).collect::<Vec<_>>().join(",")));
+            Py_DecRef(o);
+        }
+    }
+}

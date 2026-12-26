@@ -175,7 +175,8 @@ impl<'q, K> Ref<'q, K> {
         #[cfg(target_arch = "x86_64")]
         for offset in [8, 40] {
             use core::arch::x86_64::{_mm_prefetch, _MM_HINT_T0};
-            // SAFETY: a hint, which is allowed for any address. It does not fault and has no effect on what the program sees.
+            // SAFETY: every x86-64 processor has SSE, to which the instruction belongs. It is a hint, which is allowed for any
+            // address: it does not fault and has no effect on what the program sees.
             unsafe { _mm_prefetch::<_MM_HINT_T0>(self.cast::<i8>().wrapping_add(offset)) };
         }
     }
