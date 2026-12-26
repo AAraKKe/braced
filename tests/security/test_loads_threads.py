@@ -12,8 +12,9 @@ from pathlib import Path
 
 import pytest
 
+import children
 from test_loads_common import SANITIZER
-from test_loads_keycache import build_variant, run_variant
+from test_loads_keycache import build_variant, run_code
 
 import braced
 
@@ -90,13 +91,13 @@ def value(r, depth=0):
 """
 
 
-def child(code, lib=None, **env):
+def child(code, lib=None, limit=children.LIMIT, **env):
     lib = lib or str(Path(braced.__file__).resolve().parent.parent)
     start = START.replace("FREE_THREADED", str(FREE_THREADED)).replace("SECONDS", str(SECONDS))
     start += "STOPPING = %r\n" % ("threads-stopping" in lib)
     if FREE_THREADED:
         env["PYTHON_GIL"] = "0"         # also for a build with the C dumps, which asks for the GIL
-    return run_variant(lib, ["-c", start + code], **env)
+    return run_code(lib, start + code, limit, **env)
 
 
 @pytest.fixture(scope="module", params=VARIANTS)
@@ -352,23 +353,22 @@ run(*[parse] * (N - 1), fork)
 
 def test_threads_that_never_end(lib):
     """Daemon threads are in the middle of a parse, or of an import, when Python ends."""
-    for _ in range(5):
-        out = child("""
+    code = """
 from importlib.machinery import ExtensionFileLoader
 from importlib.util import module_from_spec, spec_from_file_location
 raw = json.dumps([value(random.Random(i), 0) for i in range(200)]).encode()
 path = braced._braced.__file__
-class Late:
-    def __del__(self, loads=braced.loads, write=os.write, str=str): write(1, str(loads(b'{"late":[1,{"a":2}]}')).encode())
+def late(loads=braced.loads): return loads(b'{"late":[1,{"a":2}]}')
+class Later:        # when the modules are cleared
+    def __del__(self, late=late, write=os.write, str=str): write(1, b" and later " + str(late()).encode())
+sys.later = Later()
 def parse():
     while True: braced.loads(raw)
 def load():
     while True: module_from_spec(spec_from_file_location("braced._braced", path, loader=ExtensionFileLoader("braced._braced", path)))
 for i in range(N): threading.Thread(target=load if i % 4 == 0 else parse, daemon=True).start()
-sys.late = Late()
-time.sleep(0.05)
-""", lib)
-        assert out == "{'late': [1, {'a': 2}]}"
+""" + children.END
+    children.end_with_threads(lambda: child(code, lib, 60), "{'late': [1, {'a': 2}]} and later {'late': [1, {'a': 2}]}")
 
 
 def test_import_in_several_threads(lib):
@@ -424,7 +424,7 @@ for m in got:
 """ % (package, sysconfig.get_config_var("EXT_SUFFIX"))
     env = {"PYTHON_GIL": "0"} if FREE_THREADED else {}
     for _ in range(10):
-        run_variant(package, ["-c", code], **env)
+        run_code(package, code, **env)
 
 
 @pytest.mark.skipif(not FREE_THREADED, reason="with the GIL, other threads can only run between two calls")
@@ -463,7 +463,7 @@ print(found[0])
 """
     found = 0
     for i in range(100):
-        found += int(run_variant(package, ["-c", code], PYTHON_GIL="0"))
+        found += int(run_code(package, code, PYTHON_GIL="0"))
         if i >= 9 and (found > 5 or "threads-stopping" not in package):
             break
     else:

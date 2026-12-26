@@ -9,12 +9,12 @@ that each of the longer ones takes.
 
 import os
 import shutil
-import subprocess
 import sys
 from pathlib import Path
 
 import pytest
 
+import children
 import needs
 from test_dumps_hostile import child_env
 from test_loads_common import SANITIZER
@@ -104,13 +104,12 @@ def containers(x, found):
 """
 
 
-def child(code, timeout=300, **env):
+def child(code, limit=children.LIMIT, **env):
     lib = str(Path(braced.__file__).resolve().parent.parent)
     start = TOOLS.replace("FREE_THREADED", str(needs.FREE_THREADED)).replace("SECONDS", str(SECONDS))
     if needs.FREE_THREADED:
         env["PYTHON_GIL"] = "0"         # also for a build with the C dumps, which asks for the GIL
-    p = subprocess.run([sys.executable, "-c", start + code], capture_output=True, text=True, timeout=timeout,
-                       env=dict(child_env(), PYTHONPATH=os.pathsep.join((lib, str(needs.ROOT / "tests"))), **env))
+    p = children.run(start + code, dict(child_env(), PYTHONPATH=os.pathsep.join((lib, str(needs.ROOT / "tests"))), **env), limit)
     detail = f"exit status {p.returncode}\n{p.stdout[-2000:]}\n{p.stderr[-4000:]}"
     assert not needs.memory_fault(p.returncode), "memory fault: " + detail
     assert p.returncode == 0 and "Sanitizer" not in p.stderr, detail
@@ -434,8 +433,7 @@ run(*[dump] * (N - 1), fork)
 
 def test_threads_that_never_end():
     """Daemon threads are in the middle of a call when Python ends."""
-    for _ in range(5):
-        assert child("""
+    code = """
 shared = [tree(random.Random(i)) for i in range(100)]
 class X: pass
 def dump():
@@ -446,9 +444,9 @@ def change():
     while True: change_list(shared, r)
 for _ in range(N - 1): threading.Thread(target=dump, daemon=True).start()
 threading.Thread(target=change, daemon=True).start()
-time.sleep(0.05)
-print("end")
-""") == "end\n"
+def late(dumps=braced.dumps): return dumps({"late": [1, {"a": 2}]}).decode()
+""" + children.END
+    children.end_with_threads(lambda: child(code, 60), '{"late":[1,{"a":2}]}')
 
 
 def test_import_in_several_threads():
