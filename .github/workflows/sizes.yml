@@ -1,4 +1,4 @@
-# Size of every wheel of this run next to orjson's wheel for the same Python and platform.
+# Size of every wheel of this run, and whether it is within its limit in tools/size_budget.toml.
 # Called by ci.yml, packages.yml and release.yml.
 name: sizes
 

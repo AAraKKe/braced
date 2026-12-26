@@ -188,7 +188,7 @@ def main():
     ap.add_argument("--no-budget", action="store_true")
     ap.add_argument("--new-budget", type=Path)
     args = ap.parse_args()
-    name = args.other and args.other.split("==")[0]
+    name = args.other.split("==")[0] if args.other else None
     text = BUDGET.read_text(encoding="utf-8")
     if args.no_budget and not args.new_budget:
         budget = {}
