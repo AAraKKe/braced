@@ -205,9 +205,14 @@ jobs:
           sh /src/tools/ci/oldest_rust_musl.sh
 
   miri:
-    # Looks for undefined behaviour in the unsafe Rust code.
+    # Looks for undefined behaviour in the unsafe Rust code. The parts are in rust/test.sh.
+    name: miri ${{ matrix.part }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ["14", "11", "14t"]
     env:
       BRACED_MIRI_TOOLCHAIN: nightly-2026-12-11
     steps:
@@ -219,6 +224,8 @@ jobs:
           python-version: "3.14"
       - run: rustup toolchain install "$BRACED_MIRI_TOOLCHAIN" --profile minimal --component miri,rust-src
       - name: Unit tests of the crates under Miri
+        env:
+          BRACED_MIRI_PARTS: ${{ matrix.part }}
         run: make test-rust PY=python ARGS=miri
 
   sanitizers:
