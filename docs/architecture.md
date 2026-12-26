@@ -148,6 +148,9 @@ last time, including its closing quote, and skips the general path if the bytes 
 has a known sequence, its dict can be built from a prepared key table. Documents without repeated structure
 switch this off for themselves, and integers that do not repeat do the same for their cache. See [`shape.h`](../csrc/loads/shape.h).
 
+The caches, the shapes and the stack that is [kept for the next call](#memory-and-threads) are one struct, `br_state` in
+[`state.h`](../csrc/loads/state.h), and the parser gets a pointer to it. There is one such struct in the module.
+
 The caches live as long as the interpreter, and so do the keys and short strings in them. The same holds for the stack
 of finished values, up to 1 MiB: allocating it for each call can cost as much as the parsing.
 
@@ -159,7 +162,7 @@ depends on CPython's private structures is in [`fastobj.c`](../csrc/loads/fastob
 
 | Feature | What it does | CPython |
 |---|---|---|
-| `list` | fills the item array of a new list | 3.10 and later |
+| `list` | fills the item array of a new list | 3.11 and later |
 | `dict` | builds a dict from a prepared key table | 3.11 and later |
 | `gc` | hands new containers to the garbage collector's next generation when a collection is due anyway | 3.12, 3.13, 3.14.5 and later, 3.15 |
 
@@ -191,7 +194,7 @@ braced._braced.fast_objects_off   # the others, with the reason
 Two environment variables, read at import, change the decision:
 
 - `BRACED_SAFE_OBJECTS=1` turns all three features off, and with them the
-  [direct reading of dicts](#checking-cpythons-layouts) in `dumps`, also on 3.10. It wins over the other one.
+  [direct reading of dicts](#checking-cpythons-layouts) in `dumps`. It wins over the other one.
 - `BRACED_UNTESTED_OBJECTS=1` drops condition 2 for final releases of a listed minor version. It is meant for
   testing a new release ([procedure](building.md#listing-a-new-cpython-release-as-tested)).
 
@@ -227,8 +230,7 @@ flowchart TD
    arrays have files of their own next to it.
 4. Whenever it needs something from an object, it asks the `Host`, which `braced-py` implements in
    [`host.rs`](../rust/braced-py/src/host.rs) with the `unsafe` code of [`object.rs`](../rust/braced-py/src/object.rs) and, for arrays,
-   [`object/numpy.rs`](../rust/braced-py/src/object/numpy.rs). For dicts on Python 3.10 there is
-   [`object/dict310.rs`](../rust/braced-py/src/object/dict310.rs).
+   [`object/numpy.rs`](../rust/braced-py/src/object/numpy.rs).
 5. `dumps` makes a `bytes` object of the output, or in `report` an exception of the error.
 
 ### The `Host` trait
@@ -286,7 +288,7 @@ it. That needs a list as the first item, empty or with a number at both ends, an
 lists or dicts. Then it takes no reference of its own and is not counted for this call, only for the limit of 254 levels.)
 Before Python 3.12, when that call fails it makes the
 `RecursionError` at once, and making it can start the garbage collector, which runs Python code. So the references are
-taken before the call if it can fail. On 3.10 and 3.11 `dumps` reads the counter that the call compares with the limit,
+taken before the call if it can fail. On 3.11 `dumps` reads the counter that the call compares with the limit,
 in the thread state, and takes them only within 64 levels of the limit. Otherwise it would take them at every 16th level,
 which makes deeply nested documents slower. The counter is read only on the tested releases (or with
 `BRACED_UNTESTED_OBJECTS=1`), and only if a test at import shows that it moves as expected. Otherwise the references are always taken. Since 3.12 the collector does
@@ -324,21 +326,13 @@ keys that are exactly `str` and if the feature `dict` of [`loads`](#fast-objects
 same tests and switches. In addition, both ways are compared on one dict at import. `braced._dumps_rs.fast_dicts` says
 whether this is on. All other dicts are read with `PyDict_Next`.
 
-On Python 3.10 the entries are read directly as well, from tables for keys of any type. There `loads` has no such feature,
-and CPython's headers do not describe the table. So braced has a declaration of its own, and a more thorough test at import,
-which goes through tables of all sizes up to 65536 ([details](inventory.md#python-310)). It takes about 0.1 ms.
-
 The entries lie side by side, but the keys and values anywhere in memory. On x86-64, where `dumps` reads the entries directly, it
 therefore asks the processor to fetch the key and the value of the entry 12 places ahead while it writes one. That is a hint and
 reads nothing. It helps with dicts that are too large for the caches, such as `wide_dict` in the [benchmarks](benchmarks.md). It is
 not done for dicts that share their keys, nor on AArch64, where there was no measurable difference.
 
 Python code can run while a value nested in a dict is written, so each time the loop comes back to the dict it checks the
-table again, as on later versions. On 3.10 that check is longer. In documents in which every dict holds a container, it
-costs about 25 instructions per dict on a Neoverse-N2. In the benchmark `deep_nesting`, `dumps` is about 5 % slower on
-Linux x86-64 (AMD EPYC 9V45 and 9V74, Xeon 6975P-C) than when it reads such dicts with `PyDict_Next`. The check could be
-skipped when no Python code has run, but that would depend on how references are taken on the way down. Before 3.12 it
-would also apply only to the innermost 16 levels, so the check stays.
+table again.
 
 The instances of a class usually share the table with their keys, and each has only an array of values and the order in
 which they were added. Since 3.13 these are read directly, too, with a second comparison at import, and
@@ -356,9 +350,6 @@ the type or of one of its bases changes, or the bases themselves, and does not g
 that runs in the middle of a call cannot make an answer wrong. The metaclass is tested each time, because the number stays
 the same when it changes. What belongs to an instance is never remembered, nor is the content of `__dataclass_fields__`.
 Neither are subclasses of `str`, `int`, `list` and `dict`: whether they count as dataclasses depends on the options.
-
-Python 3.10 starts again at the first number after 2<sup>32</sup> of them. That many changes do not happen between two
-objects of one call in practice: they would take minutes.
 
 ### Depth, stack and panics
 
@@ -406,7 +397,7 @@ thread for good at that moment (`stopping` in [`sys.rs`](../rust/braced-py/src/s
 already started it again by then: a thread of the interpreter before has no thread state any more. To glibc a stopped thread has begun to exit: a later
 `setuid`, for example, does not reach it, unlike a thread that CPython itself lets wait. If anything else unwinds the stack while
 Python is not ending, `dumps` writes a message to stderr after about a second and aborts the process. There is one exception: on
-3.10 and 3.11, a thread whose state a program made on another thread looks like one that CPython has ended, so it stops for
+3.11, a thread whose state a program made on another thread looks like one that CPython has ended, so it stops for
 good. If it holds the GIL, all of Python waits for it. `loads` needs nothing of the kind,
 as C has no destructors.
 
