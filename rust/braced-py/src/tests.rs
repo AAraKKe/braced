@@ -504,133 +504,7 @@ fn hostile_callbacks((share, share_new): (bool, bool)) {
     }
 }
 
-/// On 3.10, the test at import has to find every way in which tables may differ, without reading anything that is not
-/// there (Miri checks that), and to accept those of CPython.
-#[cfg(all(dict_entries, not(py311)))]
-#[test]
-fn dict_layout_of_310() {
-    use crate::object::{DictLayout, Gil, Owed};
-    use Change::*;
-    let _s = Session::new();
-    let owed = Owed::new();
-    unsafe {
-        let mut gil = Gil::assume(&owed);
-        // Whether the layout was found, or `None` if the test ended with `MemoryError`.
-        let mut check = |change, memory| {
-            CHANGE.set(change);
-            MEMORY.set(memory);
-            let alive_before = alive();
-            let size = PyDict_Type.basicsize;
-            PyDict_Type.basicsize += 8 * (change == LargerDict) as isize;
-            let r = DictLayout::check(&mut gil);
-            PyDict_Type.basicsize = size;
-            let error = take_error();
-            assert_eq!(alive(), alive_before, "leaked by the test of {change:?}");
-            assert_eq!(error.as_deref(), r.is_none().then_some("MemoryError"));
-            CHANGE.set(Nothing);
-            MEMORY.set(usize::MAX);
-            r.map(|found| found.is_some())
-        };
-        assert_eq!(check(Nothing, usize::MAX), Some(true));
-        for change in [
-            FieldMore, FieldLess, SizeAndCountSwapped, Log2Size, WideIndices, WideIndicesFrom32768, HashLast, ValueFirst,
-            NoHash, NoHashFrom(256), NoHashFrom(1024), NoHashFrom(65536), MoreRoom, OtherHash, OtherHashEverywhere, NoUsable, LargerDict,
-            DeletedKeepKey, Backwards, OneLookup, NoLookup, Shared, OwnEmpty, EmptyWithoutValues, InstancesAreNotSplit,
-            NoInstanceDict,
-        ] {
-            assert_eq!(check(change, usize::MAX), Some(false), "{change:?} was not found");
-        }
-        // No memory for one of the objects: `MemoryError`, unless a call that can run Python code failed, whose
-        // exception counts as a difference.
-        let step = if cfg!(miri) { 97 } else { 1 };
-        let short: Vec<_> = (0..).step_by(step).map(|n| check(Nothing, n)).take_while(|&r| r != Some(true)).collect();
-        assert!(short.len() * step > 200, "{}", short.len() * step);
-        // Under Miri only some of the points are tried.
-        assert!(short.contains(&None) && (cfg!(miri) || short.contains(&Some(false))), "{short:?}");
-    }
-}
-
-/// A panic during that test releases nothing, because that could run Python code: `Py_DecRef` looks for it.
-#[cfg(all(dict_entries, not(py311)))]
-#[test]
-#[cfg_attr(miri, ignore)] // which reports what stays
-fn panic_in_the_test_of_310() {
-    use crate::object::{DictLayout, Gil, Owed};
-    let mut s = Session::new();
-    let _one = crate::reserve::tests::ONE.lock().unwrap_or_else(|e| e.into_inner());
-    let owed = Owed::new();
-    let mut gil = unsafe { Gil::assume(&owed) };
-    for n in [1, 5, 50, 200] {
-        MEMORY.set(n);
-        PANIC.set(true);
-        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| DictLayout::check(&mut gil).is_some()));
-        drop(crate::hook::caught());
-        assert!(r.is_err() && !PANIC.get());
-        MEMORY.set(usize::MAX);
-        assert_eq!(DictLayout::check(&mut gil).map(|found| found.is_some()), Some(true));
-    }
-    assert!(alive() > s.0);
-    s.0 = alive();
-}
-
-/// And later each table is looked at before it is used.
-#[cfg(all(dict_entries, not(py311)))]
-#[test]
-fn tables_of_310_that_make_no_sense() {
-    use crate::layout::{DictKeys, DictObject};
-    use crate::object::{DictLayout, Gil, Owed, Owned};
-    let _s = Session::new();
-    let owed = Owed::new();
-    unsafe {
-        let mut gil = Gil::assume(&owed);
-        let layout = DictLayout::check(&mut gil).unwrap().unwrap();
-        let d = Owned::new(dict(&[(str("a"), int(1)), (int(2), str("c")), (str("d"), none())])).unwrap();
-        let o = d.borrow(&gil).as_dict().unwrap();
-        assert_eq!(o.entries(&layout).unwrap().len(), 4);
-        let keys = (*d.borrow(&gil).address().cast::<DictObject>()).keys.cast_mut();
-        let good = keys.read();
-        let wrong = [
-            DictKeys { refcnt: 2, ..good },
-            DictKeys { refcnt: 0, ..good },
-            DictKeys { refcnt: -1, ..good },
-            DictKeys { size: 0, ..good },
-            DictKeys { size: -8, ..good },
-            DictKeys { size: isize::MIN, ..good },
-            DictKeys { size: 4, ..good },
-            DictKeys { size: 12, ..good },
-            DictKeys { size: 1 << 31, ..good },
-            DictKeys { lookup: core::ptr::null(), ..good },
-            DictKeys { lookup: (&raw const good).cast(), ..good },
-            DictKeys { usable: -1, ..good },
-            DictKeys { usable: good.usable + 1, ..good },
-            DictKeys { entries: -1, ..good },
-            DictKeys { entries: 2, ..good }, // fewer than there are items
-            DictKeys { entries: 6, ..good },
-        ];
-        for (i, w) in wrong.into_iter().enumerate() {
-            keys.write(w);
-            assert!(o.entries(&layout).is_none(), "{i}");
-        }
-        keys.write(good);
-        let head = d.borrow(&gil).address().cast::<DictObject>();
-        let used = (*head).used;
-        for wrong in [-1, isize::MIN, 5] {
-            (*head).used = wrong;
-            assert!(o.entries(&layout).is_none(), "{wrong}");
-        }
-        (*head).used = used;
-        let table = core::mem::replace(&mut (*head).keys, core::ptr::null());
-        assert!(o.entries(&layout).is_none());
-        (*head).keys = table;
-        keys.write(DictKeys { usable: 0, ..good }); // as after `popitem`
-        assert_eq!(o.entries(&layout).unwrap().len(), 4);
-        keys.write(good);
-        gil.discard(d);
-    }
-}
-
 /// Dicts are only read directly if `_braced` says so, and if that finds what the exported function does.
-#[cfg(py311)]
 #[test]
 fn dict_layout() {
     use crate::layout::{DICT_ENTRIES, DictObject, SHARED_ENTRIES};
@@ -847,6 +721,44 @@ fn owed_references() {
                 Py_DecRef(f);
             }
         }
+        // lists with a dict as their only item, which are written along with it: with the lists alone emptied, the
+        // open dicts lose the reference that kept them alive
+        let steps: &[usize] = if cfg!(miri) { &[2, 9] } else { &[1, 2, 7, 8, 9, 50, 125] };
+        for (steps, dicts, shared) in steps
+            .iter()
+            .flat_map(|&n| [(n, false, false), (n, false, true), (n, true, false), (n, true, true)])
+        {
+            let mut open = Vec::new();
+            let mut o = list(&[int(1), other(), str("gone")]);
+            open.push(o);
+            share_keys(shared);
+            for _ in 0..steps {
+                let d = dict(&[(str("k"), o), (str("l"), str("after"))]);
+                o = list(&[d]);
+                open.extend([d, o]);
+            }
+            share_keys(false);
+            let f = function(move |_| {
+                for &o in open.iter().rev() {
+                    if (*o).ty != &raw mut PyDict_Type {
+                        list_clear(o);
+                    } else if dicts {
+                        dict_set(o, &[]);
+                    }
+                }
+                none()
+            });
+            match dumps(o, Some(f), 0) {
+                Ok(s) => {
+                    assert!(!dicts);
+                    let want = "[{\"k\":".repeat(steps) + "[1,null]" + &",\"l\":\"after\"}]".repeat(steps);
+                    assert_eq!(s, want);
+                }
+                Err(e) => assert!(dicts && e == "dictionary changed size during iteration", "{e}"),
+            }
+            Py_DecRef(o);
+            Py_DecRef(f);
+        }
         // the same list is open 100 times when `default` empties it
         let root = list(&[]);
         let calls = Rc::new(std::cell::Cell::new(0));
@@ -927,8 +839,14 @@ fn recursion_limit_with_owed_references() {
         set_recursion_limit(limit);
         let ran = Rc::new(Cell::new(0));
         let (taken, owed) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
-        let sizes = [15, 16, 17, 31, 32, 33, 47, 48, 49];
-        for (containers, last) in sizes.into_iter().flat_map(|n| [(n, "[1,\"gone\"]"), (n, "[1,2]"), (n, "[1,\"gone\",2]")]) {
+        let sizes: &[usize] = if cfg!(miri) { &[16, 17, 18, 33] } else { &[15, 16, 17, 18, 31, 32, 33, 47, 48, 49] };
+        // `alone`: each list has only the dict in it, and one function writes both. The call that can fail first is for
+        // the dict of such a pair if `n` is odd, and for the list if it is even; with 16 for the innermost list.
+        let cases = sizes.iter().flat_map(|&n| {
+            let last = ["[1,\"gone\"]", "[1,2]", "[1,\"gone\",2]"];
+            [(n, last[0], false), (n, last[1], false), (n, last[2], false), (n, last[0], true), (n, last[2], true)]
+        });
+        for (containers, last, alone) in cases.filter(|&(n, _, alone)| !cfg!(miri) || !alone || (16..=18).contains(&n)) {
             let numbers = last == "[1,2]";
             // levels left before the call fails: around the limit, and around the margin of 64
             for left in [0, 1, 2, 3, 63, 64, 65, 66] {
@@ -941,8 +859,13 @@ fn recursion_limit_with_owed_references() {
                 };
                 open.push(o);
                 for i in 1..containers {
-                    let after = str(&format!("after {i}"));
-                    o = if i % 2 == 0 { dict(&[(str("k"), o), (str("l"), after)]) } else { list(&[o, after]) };
+                    let after = || str(&format!("after {i}"));
+                    o = match (i % 2, alone) {
+                        (0, false) => dict(&[(str("k"), o), (str("l"), after())]),
+                        (_, false) => list(&[o, after()]),
+                        (1, true) => dict(&[(str("k"), o), (str("l"), after())]),
+                        (_, true) => list(&[o]),
+                    };
                     open.push(o);
                 }
                 open.reverse(); // from the root
@@ -1016,6 +939,32 @@ fn recursive_calls_are_paired() {
                 assert_eq!(recursion_depth(), start, "{containers} {text}");
                 Py_DecRef(o);
             }
+        }
+        // A list and the only dict in it are written by one function, and count as two.
+        let steps: &[usize] = if cfg!(miri) { &[7, 8] } else { &[1, 7, 8, 9, 15, 16, 17] };
+        for (steps, in_list, shared) in
+            steps.iter().flat_map(|&n| [(n, false, false), (n, false, true), (n, true, false), (n, true, true)])
+        {
+            share_keys(shared);
+            let last = if in_list { list(&[str("a"), int(1)]) } else { dict(&[(str("a"), int(1))]) };
+            let text = if in_list { "[\"a\",1]" } else { "{\"a\":1}" };
+            let o = (0..steps).fold(last, |o, _| list(&[dict(&[(str("k"), o)])]));
+            share_keys(false);
+            for around in [0, 1] {
+                let o = if around == 1 { list(&[own(o), int(7)]) } else { own(o) };
+                let calls = Rc::new(Cell::new(0));
+                let seen = calls.clone();
+                ON_RECURSION_CALL.with_borrow_mut(|f| *f = Some(Rc::new(move |_| seen.set(seen.get() + 1))));
+                let start = recursion_depth();
+                let got = dumps(o, None, 0).unwrap();
+                ON_RECURSION_CALL.with_borrow_mut(|f| *f = None);
+                let inner = format!("{}{text}{}", "[{\"k\":".repeat(steps), "}]".repeat(steps));
+                assert_eq!(got, if around == 1 { format!("[{inner},7]") } else { inner });
+                assert_eq!(calls.get(), (around + 2 * steps + 1) / 16, "{steps} {in_list} {shared} {around}");
+                assert_eq!(recursion_depth(), start, "{steps} {in_list} {shared} {around}");
+                Py_DecRef(o);
+            }
+            Py_DecRef(o);
         }
     }
 }
@@ -1253,7 +1202,6 @@ fn shared_keys_without_their_number() {
 
 /// With the headers that this was compiled with, `dumps` reads dicts directly. Otherwise build.rs only warns, and
 /// neither the build nor another test would fail.
-#[cfg(py311)]
 #[test]
 fn dicts_are_known() {
     const { assert!(crate::layout::DICT_ENTRIES, "dicts") };

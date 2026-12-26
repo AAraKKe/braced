@@ -151,8 +151,6 @@ thread_local! {
     pub static ON_CACHE: RefCell<Option<Rc<dyn Fn() -> bool>>> = const { RefCell::new(None) };
     /// `_braced.fast_objects`
     pub static FAST: RefCell<Vec<&'static str>> = RefCell::new(vec!["list", "dict", "gc"]);
-    /// `_braced.layouts_allowed`
-    pub static LAYOUTS_ALLOWED: Cell<bool> = const { Cell::new(true) };
     /// Called when a data type has its attribute `str` read.
     pub static ON_DTYPE: RefCell<Option<Rc<dyn Fn()>>> = const { RefCell::new(None) };
     static ALIVE: RefCell<isize> = const { RefCell::new(0) };
@@ -216,22 +214,13 @@ struct FullDict {
     /// What `PyDict_Next` sees, with nulls where an entry was deleted. The key table has the same.
     entries: Vec<(Ptr, Ptr)>,
 }
-/// The tables of 3.10 and the functions with which `object/dict310.rs` tests them.
-#[cfg(not(py311))]
-#[path = "fake_dict310.rs"]
-mod dict310;
-#[cfg(not(py311))]
-pub use dict310::*;
 /// Number of bytes of the hash table, which nobody reads. In CPython it depends on the number of entries, too.
-#[cfg(py311)]
 fn index_bytes(entries: usize) -> usize {
     8 << (entries % 3)
 }
-#[cfg(py311)]
 fn table_layout(entries: usize) -> Layout {
     Layout::from_size_align(size_of::<DictKeys>() + index_bytes(entries) + 16 * entries, 8).unwrap()
 }
-#[cfg(py311)]
 unsafe fn free_table(keys: *const DictKeys) {
     unsafe { dealloc(keys.cast_mut().cast(), table_layout((*keys).entries as usize)) }
 }
@@ -257,10 +246,6 @@ fn values_layout(capacity: usize) -> Layout {
     Layout::from_size_align(size_of::<DictValues>() + 9 * capacity - 8, 8).unwrap()
 }
 unsafe fn separate_values(entries: &[(Ptr, Ptr)]) -> *const DictValues {
-    #[cfg(not(py311))]
-    if entries.is_empty() {
-        return empty_values();
-    }
     if !is_split(entries) {
         return null();
     }
@@ -283,10 +268,6 @@ unsafe fn separate_values(entries: &[(Ptr, Ptr)]) -> *const DictValues {
 }
 unsafe fn free_values(v: *const DictValues) {
     unsafe {
-        #[cfg(not(py311))]
-        if v == empty_values() {
-            return;
-        }
         if !v.is_null() {
             dealloc(v.cast_mut().cast(), values_layout((*v).capacity as usize));
         }
@@ -294,7 +275,6 @@ unsafe fn free_values(v: *const DictValues) {
 }
 /// A table for `entries`, as long as it says and not a byte longer. In dicts of two entries and more, one has
 /// been deleted.
-#[cfg(py311)]
 unsafe fn dict_table(entries: &[(Ptr, Ptr)]) -> (*const DictKeys, Vec<(Ptr, Ptr)>) {
     let mut all = entries.to_vec();
     if is_split(entries) {
@@ -964,10 +944,6 @@ pub unsafe fn call_method(o: Ptr, name: Ptr, a: Ptr) -> Ptr {
             (true, "__array_struct__") => return array_struct(o),
             _ => {}
         }
-        #[cfg(not(py311))]
-        if (*o).ty == &raw mut PyDict_Type {
-            return dict_method(o, &text(name));
-        }
         if (*o).ty == &raw mut DtypeType && text(name) == "str" {
             let r = str(&(*o.cast::<FullDescr>()).text);
             if let Some(f) = ON_DTYPE.with_borrow(Option::clone) {
@@ -1010,7 +986,6 @@ pub unsafe fn PyImport_ImportModule(name: *const c_char) -> Ptr {
                     ("JSONEncodeError", encode_error),
                     ("Fragment", object(&raw mut FragmentType)),
                     ("fast_objects", Rc::new(|_| tuple(&FAST.with_borrow(|f| f.iter().map(|s| str(s)).collect::<Vec<_>>())))),
-                    ("layouts_allowed", Rc::new(|_| if LAYOUTS_ALLOWED.get() { &raw mut _Py_TrueStruct } else { &raw mut _Py_FalseStruct })),
                     ("__dict__", Rc::new(|_| dict(&[(str("a"), str("b")), (str("c"), int(1))]))),
                     ("__spec__", Rc::new(|_| instance(&raw mut OtherType, &[("__dict__", Rc::new(|_| attributes()))]))),
                 ],
@@ -1048,8 +1023,7 @@ unsafe fn datetime_capi() -> Ptr {
 
 thread_local! {
     // at depth 0 with the limit 1000
-    static THREAD: UnsafeCell<ThreadState> =
-        const { UnsafeCell::new(ThreadState { before: [null(); 4], recursion: if cfg!(py311) { 1000 } else { 0 } }) };
+    static THREAD: UnsafeCell<ThreadState> = const { UnsafeCell::new(ThreadState { before: [null(); 4], recursion: 1000 }) };
     /// `sys.getrecursionlimit()`
     pub static RECURSION_LIMIT: Cell<c_int> = const { Cell::new(1000) };
     /// Called when `Py_EnterRecursiveCall` fails, as if making the exception had started the garbage collector.
@@ -1059,9 +1033,8 @@ thread_local! {
 }
 /// Sets the depth of Python code in the thread, from which `Py_EnterRecursiveCall` counts.
 pub fn set_recursion_depth(depth: c_int) {
-    // As CPython: 3.10 counts the depth, 3.11 what is left of the limit.
-    let v = if cfg!(py311) { RECURSION_LIMIT.get() - depth } else { depth };
-    THREAD.with(|t| unsafe { (*t.get()).recursion = v });
+    // As CPython 3.11, which counts what is left of the limit.
+    THREAD.with(|t| unsafe { (*t.get()).recursion = RECURSION_LIMIT.get() - depth });
 }
 /// `sys.setrecursionlimit`, which keeps the depth.
 pub fn set_recursion_limit(limit: c_int) {
@@ -1070,18 +1043,13 @@ pub fn set_recursion_limit(limit: c_int) {
     set_recursion_depth(depth);
 }
 pub fn recursion_depth() -> c_int {
-    let v = THREAD.with(|t| unsafe { (*t.get()).recursion });
-    if cfg!(py311) { RECURSION_LIMIT.get() - v } else { v }
+    RECURSION_LIMIT.get() - THREAD.with(|t| unsafe { (*t.get()).recursion })
 }
 #[cfg(not(py312))]
 pub unsafe fn PyThreadState_Get() -> *mut ThreadState {
     THREAD.with(UnsafeCell::get)
 }
-#[cfg(not(py312))]
-pub unsafe fn Py_GetRecursionLimit() -> c_int {
-    RECURSION_LIMIT.get()
-}
-/// As in CPython 3.10 and 3.11; since 3.12 nothing happens here that could run Python code.
+/// As in CPython 3.11; since 3.12 nothing happens here that could run Python code.
 pub unsafe fn Py_EnterRecursiveCall(_: *const c_char) -> c_int {
     if let Some(f) = ON_RECURSION_CALL.with_borrow(Option::clone) {
         f(recursion_depth())
@@ -1119,7 +1087,7 @@ pub unsafe fn PyGC_Disable() -> c_int {
 pub unsafe fn PyGC_Enable() -> c_int {
     COLLECTOR.replace(true) as c_int
 }
-/// As in CPython 3.10 and 3.11; since 3.12 making an exception runs no Python code.
+/// As in CPython 3.11; since 3.12 making an exception runs no Python code.
 fn no_memory() {
     if cfg!(not(py312)) && COLLECTOR.get() {
         if let Some(f) = ON_NO_MEMORY.with_borrow(Option::clone) {
