@@ -125,14 +125,12 @@ class _SampleValueEnum(enum.Enum):
     OTHER = _SampleEnum.B
 
 
-if sys.version_info >= (3, 11):
-    class _SampleStrEnum2(enum.StrEnum):
-        K = "key"
-        E = "é"
+class _SampleStrEnum2(enum.StrEnum):
+    K = "key"
+    E = "é"
 
-    _STR_ENUMS: list[Any] = [_SampleStrEnum.FOO, _SampleStrEnum2.K, _SampleStrEnum2.E]
-else:
-    _STR_ENUMS = [_SampleStrEnum.FOO, _SampleStrEnum.BAR]
+
+_STR_ENUMS: list[Any] = [_SampleStrEnum.FOO, _SampleStrEnum2.K, _SampleStrEnum2.E]
 
 _ENUM_MEMBERS: list[Any] = [*_SampleEnum, *_SampleIntEnum, *_SampleStrEnum, *_SampleFlag, *_SampleIntFlag,
                             _SampleFlag.R | _SampleFlag.X, _SampleIntFlag.R | _SampleIntFlag.W, *_SampleFloatEnum,

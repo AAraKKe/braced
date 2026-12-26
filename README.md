@@ -13,7 +13,7 @@
 <p align="center">
   <a href="https://github.com/AAraKKe/braced/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/AAraKKe/braced/actions/workflows/ci.yml/badge.svg"></a>
   <a href="LICENSE"><img alt="MIT Licence" src="https://img.shields.io/badge/license-MIT-blue"></a>
-  <a href="#status"><img alt="Python 3.10 to 3.15" src="https://img.shields.io/badge/python-3.10--3.15-blue"></a>
+  <a href="#status"><img alt="Python 3.11 to 3.15" src="https://img.shields.io/badge/python-3.11--3.15-blue"></a>
 </p>
 
 > [!WARNING]
@@ -160,7 +160,7 @@ See [docs/security.md](docs/security.md) for the threat model, verification deta
 
 **What works**
 
-- CPython 3.10 to 3.15 (64-bit, with the GIL) with no runtime dependencies.
+- CPython 3.11 to 3.15 (64-bit, with the GIL) with no runtime dependencies.
 - Built and tested in CI on Linux (glibc and musl, x86-64 and Arm), macOS (Apple Silicon and Intel) and Windows (x86-64 and Arm).
 - On x86-64, requires a processor with SSE4.2 and POPCNT (the level x86-64-v2); otherwise importing fails with a clear error.
 

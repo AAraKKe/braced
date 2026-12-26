@@ -4,6 +4,9 @@
 
 #define PY_SSIZE_T_CLEAN
 #include <Python.h>
+#if PY_VERSION_HEX < 0x030B0000
+#error "braced needs CPython 3.11 or newer"
+#endif
 #if defined(_MSC_VER) && !defined(__clang__)
 #error "on Windows, braced is compiled with clang-cl, see docs/building.md"
 #endif

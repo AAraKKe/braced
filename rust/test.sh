@@ -2,7 +2,7 @@
 # Rust tests: rust/test.sh [cargo arguments], or rust/test.sh miri [cargo arguments].
 # PY selects the Python whose layouts are used, python3 by default. Miri (needs a nightly toolchain with
 # the component miri) runs no C code and takes the minor version in BRACED_MIRI_MINOR. Without that and without
-# arguments it runs everything for 14, and then what concerns the dicts of 10, which have another layout.
+# arguments it runs everything for 14, and then for 11 the tests of what differs before 3.12.
 # BRACED_MIRI_TOOLCHAIN names another toolchain for it than `nightly`.
 set -e
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -28,8 +28,8 @@ if [ "$1" = miri ]; then
     [ -d "$MIRI_SYSROOT" ] || cargo "+$nightly" miri setup
     if [ $# = 0 ] && [ -z "${BRACED_MIRI_MINOR:-}" ]; then
         cargo "+$nightly" miri test
-        export BRACED_MIRI_MINOR=10
-        set -- -p braced-py -- 310 hostile
+        export BRACED_MIRI_MINOR=11
+        set -- -p braced-py -- hostile no_memory owed recursi
     fi
     exec cargo "+$nightly" miri test "$@"
 fi
