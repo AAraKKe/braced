@@ -146,8 +146,8 @@ number.
 ## Where `unsafe` is
 
 [inventory.md](inventory.md) lists every block with the reason why it is sound, and is generated from the source. It counts each use
-of the macros `neon!` and `sse!` as a block, as does the following table. The table also counts one block of a test in
-`object/numpy.rs`, and leaves out the block and the `unsafe fn` in the macro `stopping!` of `sys.rs`, which makes a wrapper for each function of
+of the macros `neon!` and `sse!` as a block, as does the following table. The table also counts two blocks of tests in
+`object/numpy.rs` and two in `once.rs`, and leaves out the block and the `unsafe fn` in the macro `stopping!` of `sys.rs`, which makes a wrapper for each function of
 CPython that can run Python code.
 
 The compiler does not check the memory safety of `unsafe` Rust, so its amount and place matter. Counted with
@@ -158,8 +158,8 @@ The compiler does not check the memory safety of `unsafe` Rust, so its amount an
 | `braced-core` | 4292 | 0 | 0 | forbidden by the compiler |
 | `braced-tables` | 654 | 0 | 0 | two `unsafe` attributes that place constant tables |
 | `braced-simd` | 731 | 68 | 181 | NEON and SSE instructions |
-| `braced-py` | 3708 | 154 | 404 | CPython: 84 in `object.rs`, 21 in `lib.rs`, 11 in `sys.rs`, 7 in `stack.rs`; NumPy: 22 in `object/numpy.rs`; the allocator: 9 in `reserve.rs` |
-| Total | 9385 | 222 | 585 | |
+| `braced-py` | 3854 | 157 | 407 | CPython: 82 in `object.rs`, 21 in `lib.rs`, 11 in `sys.rs`, 7 in `stack.rs`, 4 in `once.rs`; NumPy: 23 in `object/numpy.rs`; the allocator: 9 in `reserve.rs` |
+| Total | 9531 | 225 | 588 | |
 
 There are also 35 `unsafe fn` and 6 `unsafe impl`. The numbers describe the current source; run the script for
 those of another version. The invariants that the blocks rely on are listed at the top of

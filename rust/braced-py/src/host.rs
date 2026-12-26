@@ -2,9 +2,10 @@
 #![forbid(unsafe_code)]
 use crate::dumps::{Local, TOO_DEEP};
 use crate::layout::{DICT_ENTRIES, DictEntry};
+use crate::once::Once;
 use crate::stack;
 use crate::object::numpy::{Data, Found, Types};
-use crate::object::{Ascii, BytesMemory, DateTimeTypes, DictLayout, Exc, Gil, Member, Moment, NoMemory, Once, Owned, RecursionCounter, Ref, Subclass, TypeVersion};
+use crate::object::{Ascii, BytesMemory, DateTimeTypes, DictLayout, Exc, Gil, Member, Moment, NoMemory, Owned, RecursionCounter, Ref, Subclass, TypeVersion};
 use core::ffi::CStr;
 use core::fmt::{self, Write};
 use braced_core::flag;
