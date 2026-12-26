@@ -117,8 +117,19 @@ enum Nested<H: Host> {
 }
 
 enum Sequence<'a, H: Host> {
-    List(&'a H::Held<host::List>),
+    List(&'a H::Locked<host::List>),
     Tuple(&'a H::Held<host::Tuple>),
+}
+
+/// What [`State::locked_row`] wrote.
+#[derive(PartialEq)]
+enum Row {
+    /// All of a row, which has only numbers.
+    Numbers,
+    /// All of it, and not all are numbers.
+    Mixed,
+    /// Nothing, as it does not begin with a number.
+    Other,
 }
 
 enum Key<H: Host> {
@@ -520,6 +531,7 @@ impl<'b, H: Host> State<'b, '_, H> {
     fn descend<const FAST: bool, const LOOK: bool>(&mut self, free: Free<'b>, v: Nested<H>, pre: u8) -> Step<'b> {
         match v {
             Nested::List(h) => {
+                let h = self.host.lock(h);
                 let r = if FAST {
                     if LOOK && self.starts_with_container(&h) {
                         self.list_of_containers(free, &h, pre)
@@ -531,10 +543,11 @@ impl<'b, H: Host> State<'b, '_, H> {
                 } else {
                     self.sequence(free, Sequence::List(&h), pre)
                 };
-                self.host.release(h);
+                self.host.unlock(h);
                 r
             }
             Nested::Dict(h) => {
+                let h = self.host.lock(h);
                 let r = if self.sink.flags & (flag::SORT_KEYS | flag::NON_STR_KEYS) != 0 {
                     self.dict_by_entries(free, &h, pre)
                 } else if FAST && self.host.dict_shared(&h).is_some() {
@@ -542,7 +555,7 @@ impl<'b, H: Host> State<'b, '_, H> {
                 } else {
                     self.dict::<FAST, ANY_DICT>(free, &h, pre)
                 };
-                self.host.release(h);
+                self.host.unlock(h);
                 r
             }
             v => self.rare(free, v, pre),
@@ -553,6 +566,10 @@ impl<'b, H: Host> State<'b, '_, H> {
     #[inline(never)]
     fn release<K>(&mut self, h: H::Held<K>) {
         self.host.release(h)
+    }
+    #[inline(never)]
+    fn unlock<K: host::Container>(&mut self, c: H::Locked<K>) {
+        self.host.unlock(c)
     }
 
     /// What is not worth a place in each loop.
@@ -675,7 +692,7 @@ impl<'b, H: Host> State<'b, '_, H> {
     fn fast_list<const REST: bool>(
         &mut self,
         mut free: Free<'b>,
-        list: &H::Held<host::List>,
+        list: &H::Locked<host::List>,
         pre: u8,
     ) -> Step<'b> {
         let (n, mut c, mut i);
@@ -735,7 +752,7 @@ impl<'b, H: Host> State<'b, '_, H> {
 
     /// The item of a list that has no other, if [`State::dict_in_list`] can write both.
     #[inline(always)]
-    fn only_dict(&self, list: &H::Held<host::List>) -> Option<H::Held<host::Dict>> {
+    fn only_dict(&self, list: &H::Locked<host::List>) -> Option<H::Held<host::Dict>> {
         let &[Some(item)] = self.host.list_items(list) else { return None };
         if self.sink.flags & (flag::SORT_KEYS | flag::NON_STR_KEYS) != 0 {
             return None;
@@ -747,7 +764,7 @@ impl<'b, H: Host> State<'b, '_, H> {
     }
 
     #[inline(always)]
-    fn starts_with_container(&self, list: &H::Held<host::List>) -> bool {
+    fn starts_with_container(&self, list: &H::Locked<host::List>) -> bool {
         match self.host.list_items(list) {
             &[Some(item), ..] => self.host.container(item).is_some(),
             _ => false,
@@ -756,7 +773,7 @@ impl<'b, H: Host> State<'b, '_, H> {
 
     /// Not for lists of fewer than four items: the test would cost coordinates more than others could gain.
     #[inline(always)]
-    fn starts_with_constant(&self, list: &H::Held<host::List>) -> bool {
+    fn starts_with_constant(&self, list: &H::Locked<host::List>) -> bool {
         match self.host.list_items(list) {
             &[Some(item), _, _, _, ..] => self.host.as_const(item).is_some(),
             _ => false,
@@ -766,7 +783,7 @@ impl<'b, H: Host> State<'b, '_, H> {
     /// [`State::fast_list`] for lists of `None`, `True` and `False`. Which one it is cannot be predicted, so nothing
     /// here branches on it. At the first item of another kind the other function goes on.
     #[inline(never)]
-    fn list_of_constants(&mut self, mut free: Free<'b>, list: &H::Held<host::List>, pre: u8) -> Step<'b> {
+    fn list_of_constants(&mut self, mut free: Free<'b>, list: &H::Locked<host::List>, pre: u8) -> Step<'b> {
         let n = self.host.list_len(list);
         self.enter()?;
         free = self.sink.byte(free, pre)?;
@@ -799,7 +816,7 @@ impl<'b, H: Host> State<'b, '_, H> {
     /// call: a frame more for each level of nesting. For the same reason the loops begin the list themselves, in
     /// [`State::open`].
     #[inline(never)]
-    fn list_of_containers(&mut self, free: Free<'b>, list: &H::Held<host::List>, pre: u8) -> Step<'b> {
+    fn list_of_containers(&mut self, free: Free<'b>, list: &H::Locked<host::List>, pre: u8) -> Step<'b> {
         let n = self.host.list_len(list);
         self.rest = (n, NOT_OPEN);
         let next = if n == 1 { Self::list_of_one } else if self.starts_with_row(list) { Self::rows } else { Self::containers };
@@ -808,7 +825,7 @@ impl<'b, H: Host> State<'b, '_, H> {
 
     /// The same for a list for which [`State::list_of_one`] has no faster way.
     #[inline(always)]
-    fn lists(&mut self, free: Free<'b>, list: &H::Held<host::List>, pre: u8) -> Step<'b> {
+    fn lists(&mut self, free: Free<'b>, list: &H::Locked<host::List>, pre: u8) -> Step<'b> {
         self.rest = (self.host.list_len(list), NOT_OPEN);
         let next = if self.starts_with_row(list) { Self::rows } else { Self::containers };
         next(self, free, list, pre)
@@ -828,9 +845,12 @@ impl<'b, H: Host> State<'b, '_, H> {
 
     /// Whether the first item is a list that is empty, or begins and ends with a number.
     #[inline(always)]
-    fn starts_with_row(&self, list: &H::Held<host::List>) -> bool {
+    fn starts_with_row(&self, list: &H::Locked<host::List>) -> bool {
         let &[Some(item), ..] = self.host.list_items(list) else { return false };
         let Some(row) = self.host.as_list(item) else { return false };
+        if H::PARALLEL {
+            return true; // to look, it would have to be locked; `rows` finds out itself
+        }
         let row = self.host.items(row);
         if row.is_empty() {
             return true;
@@ -849,7 +869,7 @@ impl<'b, H: Host> State<'b, '_, H> {
     /// The first item of another kind ends this. The rest of its row and the rows after it are written as in other
     /// documents. A separate loop, because in that of [`State::containers`] the tests slowed down all other lists.
     #[inline(never)]
-    fn rows(&mut self, free: Free<'b>, list: &H::Held<host::List>, c: u8) -> Step<'b> {
+    fn rows(&mut self, free: Free<'b>, list: &H::Locked<host::List>, c: u8) -> Step<'b> {
         let (mut free, mut c, n, mut i) = self.open(free, c)?;
         // At the limit, the general function reports the error.
         while self.sink.depth < MAX_DEPTH {
@@ -867,6 +887,18 @@ impl<'b, H: Host> State<'b, '_, H> {
                 }
                 _ => break,
             };
+            if H::PARALLEL {
+                let went;
+                let row = self.host.hold(r);
+                (free, went) = self.locked_row(free, row, c)?;
+                if went != Row::Other {
+                    (c, i) = (b',', i + 1);
+                }
+                if went != Row::Numbers {
+                    break;
+                }
+                continue;
+            }
             let row = self.host.items(r);
             let mut end = 0;
             free = Self::numbers(&self.host, &mut self.sink, free, row, c, &mut end)?;
@@ -879,13 +911,35 @@ impl<'b, H: Host> State<'b, '_, H> {
                 continue;
             }
             let h = self.host.hold(r);
+            let h = self.host.lock(h);
             let r = self.rest_of_list(free, &h, end);
-            self.host.release(h);
+            self.host.unlock(h);
             free = r?;
             break;
         }
         self.rest = (n, i);
         self.containers(free, list, c)
+    }
+
+    /// Writes a row for [`State::rows`] if threads run in parallel. Then it has to be locked, which takes a reference, and
+    /// may have changed since `rows` saw it.
+    #[inline(never)]
+    fn locked_row(&mut self, free: Free<'b>, row: H::Held<host::List>, pre: u8) -> Result<(Free<'b>, Row), Fail> {
+        let row = self.host.lock(row);
+        let items = self.host.list_items(&row);
+        let (n, mut end) = (items.len(), 0);
+        let r = if n == 0 {
+            self.sink.empty(free, pre, *b"[]").map(|free| (free, Row::Numbers))
+        } else {
+            match Self::numbers(self.host, &mut self.sink, free, items, pre, &mut end) {
+                Ok(free) if end == 0 => Ok((free, Row::Other)),
+                Ok(free) if end == n => self.sink.byte(free, b']').map(|free| (free, Row::Numbers)),
+                Ok(free) => self.rest_of_list(free, &row, end).map(|free| (free, Row::Mixed)),
+                Err(e) => Err(e),
+            }
+        };
+        self.host.unlock(row);
+        r
     }
 
     /// Writes `pre`, the bracket and the items of `row` up to the first that is not a number. `end` is the index of that
@@ -940,7 +994,7 @@ impl<'b, H: Host> State<'b, '_, H> {
 
     /// The items of an open list from the one at `i` on, and its end.
     #[inline(never)]
-    fn rest_of_list(&mut self, free: Free<'b>, list: &H::Held<host::List>, i: usize) -> Step<'b> {
+    fn rest_of_list(&mut self, free: Free<'b>, list: &H::Locked<host::List>, i: usize) -> Step<'b> {
         self.enter()?;
         self.rest = (self.host.list_len(list), i);
         self.fast_list::<true>(free, list, b',')
@@ -948,7 +1002,7 @@ impl<'b, H: Host> State<'b, '_, H> {
 
     /// A list that has nothing but containers, up to the first other item. `State::rest` says where to go on.
     #[inline(never)]
-    fn containers(&mut self, free: Free<'b>, list: &H::Held<host::List>, c: u8) -> Step<'b> {
+    fn containers(&mut self, free: Free<'b>, list: &H::Locked<host::List>, c: u8) -> Step<'b> {
         let (mut free, mut c, n, mut i) = self.open(free, c)?;
         loop {
             let items = self.host.list_items(list);
@@ -987,11 +1041,12 @@ impl<'b, H: Host> State<'b, '_, H> {
     /// A list with one item, which is a container. If that is a dict, one call writes both, see
     /// [`State::dict_in_list`]. Out of line, so that the loops that test for it are compiled as without it.
     #[inline(never)]
-    fn list_of_one(&mut self, free: Free<'b>, list: &H::Held<host::List>, pre: u8) -> Step<'b> {
+    fn list_of_one(&mut self, free: Free<'b>, list: &H::Locked<host::List>, pre: u8) -> Step<'b> {
         let Some(only) = self.only_dict(list) else { return self.lists(free, list, pre) };
+        let only = self.host.lock(only);
         // Attributes of an object have a faster loop, which does not exist for a list and its dict together.
         if self.host.dict_shared(&only).is_some() {
-            self.release(only);
+            self.unlock(only);
             return self.fast_list::<false>(free, list, pre);
         }
         self.dict_in_list(free, only, pre)
@@ -1000,9 +1055,9 @@ impl<'b, H: Host> State<'b, '_, H> {
     /// Writes a list with `dict` as its only item, and gives up the reference. As that happens here, the callers can jump
     /// to this function and take no part of the stack, and two levels of nesting take one call.
     #[inline(never)]
-    fn dict_in_list(&mut self, free: Free<'b>, dict: H::Held<host::Dict>, pre: u8) -> Step<'b> {
+    fn dict_in_list(&mut self, free: Free<'b>, dict: H::Locked<host::Dict>, pre: u8) -> Step<'b> {
         let r = self.write_dict::<true, ANY_DICT, true>(free, &dict, pre);
-        self.host.release(dict);
+        self.host.unlock(dict);
         r
     }
 
@@ -1041,7 +1096,7 @@ impl<'b, H: Host> State<'b, '_, H> {
 
     /// [`State::write_dict`] without a list around the dict.
     #[inline(never)]
-    fn dict<const FAST: bool, const WHICH: u8>(&mut self, free: Free<'b>, dict: &H::Held<host::Dict>, pre: u8) -> Step<'b> {
+    fn dict<const FAST: bool, const WHICH: u8>(&mut self, free: Free<'b>, dict: &H::Locked<host::Dict>, pre: u8) -> Step<'b> {
         self.write_dict::<FAST, WHICH, false>(free, dict, pre)
     }
 
@@ -1058,7 +1113,7 @@ impl<'b, H: Host> State<'b, '_, H> {
     fn write_dict<const FAST: bool, const WHICH: u8, const IN_LIST: bool>(
         &mut self,
         mut free: Free<'b>,
-        dict: &H::Held<host::Dict>,
+        dict: &H::Locked<host::Dict>,
         mut pre: u8,
     ) -> Step<'b> {
         const { assert!(FAST || !IN_LIST) };
@@ -1133,7 +1188,7 @@ impl<'b, H: Host> State<'b, '_, H> {
      * first, with references of their own, so that the dict does not matter afterwards. */
 
     /// Pushes the entries of `dict`; keys other than strings are an error unless `any_key`.
-    fn copy_entries(&mut self, dict: &H::Held<host::Dict>, any_key: bool) -> Result<(), Fail> {
+    fn copy_entries(&mut self, dict: &H::Locked<host::Dict>, any_key: bool) -> Result<(), Fail> {
         let host = &*self.host;
         let n = host.dict_len(dict);
         self.entries.try_reserve(n).map_err(|_| Fail)?;
@@ -1152,7 +1207,7 @@ impl<'b, H: Host> State<'b, '_, H> {
     }
 
     #[inline(never)]
-    fn dict_by_entries(&mut self, mut free: Free<'b>, dict: &H::Held<host::Dict>, pre: u8) -> Step<'b> {
+    fn dict_by_entries(&mut self, mut free: Free<'b>, dict: &H::Locked<host::Dict>, pre: u8) -> Step<'b> {
         self.enter()?;
         if self.host.dict_len(dict) == 0 {
             self.leave();
@@ -1545,17 +1600,19 @@ impl<'b, H: Host> State<'b, '_, H> {
         let fields = self.host.fields(obj);
         match self.sink.check(fields)? {
             Fields::Instance(dict) => {
+                let dict = self.host.lock(dict);
                 let r = if self.sink.flags & SLOW == 0 {
                     self.dict::<true, CLASS>(free, &dict, pre)
                 } else {
                     self.dict::<false, CLASS>(free, &dict, pre)
                 };
-                self.release(dict);
+                self.unlock(dict);
                 r
             }
             Fields::Class(dict) => {
+                let dict = self.host.lock(dict);
                 let r = self.class_fields(free, obj, &dict, pre);
-                self.release(dict);
+                self.unlock(dict);
                 r
             }
         }
@@ -1565,7 +1622,7 @@ impl<'b, H: Host> State<'b, '_, H> {
         &mut self,
         mut free: Free<'b>,
         obj: &H::Held<Any>,
-        fields: &H::Held<host::Dict>,
+        fields: &H::Locked<host::Dict>,
         pre: u8,
     ) -> Step<'b> {
         self.enter()?;
@@ -1622,7 +1679,7 @@ const NOT_OPEN: usize = usize::MAX;
 
 /// What [`next_entry`] reads, as it is now. At most one of the two is there.
 #[inline(always)]
-fn entries<'q, H: Host, const WHICH: u8>(host: &'q H, dict: &'q H::Held<host::Dict>) -> Entries<'q, H> {
+fn entries<'q, H: Host, const WHICH: u8>(host: &'q H, dict: &'q H::Locked<host::Dict>) -> Entries<'q, H> {
     (host.dict_entries(dict), if WHICH == ANY_DICT { None } else { host.dict_shared(dict) })
 }
 
@@ -1636,7 +1693,7 @@ const FETCH_AHEAD: usize = if cfg!(target_arch = "x86_64") { 12 } else { 0 };
 #[allow(clippy::type_complexity)]
 fn next_entry<'q, H: Host>(
     host: &'q H,
-    dict: &'q H::Held<host::Dict>,
+    dict: &'q H::Locked<host::Dict>,
     entries: &Entries<'q, H>,
     pos: &mut DictPos,
 ) -> Option<(H::Ref<'q, Any>, H::Ref<'q, Any>)> {

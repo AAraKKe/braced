@@ -136,7 +136,8 @@ callbacks. There the miniature version also makes tables that differ from CPytho
 97th in turn under Miri and each of them without it. The test at import has to notice each of them, without reading anything outside the table.
 
 A third run has the structures of a free-threaded Python 3.14, for the tests about its reference counts, in which several threads
-count at the same time, and some of those that read each kind of object. `BRACED_MIRI_GIL_DISABLED=1 BRACED_MIRI_MINOR=14` selects
+count at the same time, and some of those that read each kind of object. In one of them, simulated other threads change containers whenever `dumps`
+would wait for a lock. `BRACED_MIRI_GIL_DISABLED=1 BRACED_MIRI_MINOR=14` selects
 them for all tests.
 
 ### Sanitizers
