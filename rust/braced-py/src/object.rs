@@ -169,6 +169,17 @@ unsafe fn decref_shared(o: Ptr) -> bool {
 pub enum Int {}
 
 impl<'q, K> Ref<'q, K> {
+    /// Asks the processor to fetch the start of the object: its type, and what follows the length of a string. Reads nothing.
+    #[inline(always)]
+    pub fn fetch(self) {
+        #[cfg(target_arch = "x86_64")]
+        for offset in [8, 40] {
+            use core::arch::x86_64::{_mm_prefetch, _MM_HINT_T0};
+            // SAFETY: every x86-64 processor has SSE, to which the instruction belongs. It is a hint, which is allowed for any
+            // address: it does not fault and has no effect on what the program sees.
+            unsafe { _mm_prefetch::<_MM_HINT_T0>(self.cast::<i8>().wrapping_add(offset)) };
+        }
+    }
     #[inline(always)]
     fn cast<T>(self) -> *const T {
         self.0.as_ptr().cast_const().cast()
