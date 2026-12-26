@@ -842,3 +842,27 @@ def test_machines_are_those_of_the_matrix():
         f"{system}-{processor}" for system in ("manylinux", "musllinux") for processor in ("x86_64", "aarch64")} | {
         "manylinux-i686", "manylinux-armv7l"} | {
         f"{system}-{processor}" for system in ("macos", "windows") for processor in ("x86_64", "arm64")}
+
+
+@pytest.mark.parametrize("machine, processors, tested", [
+    ("x86_64", ["x86_64", "x86_64"], "x86_64"),
+    ("x86_64", ["i686", "i686"], "i686"),
+    ("x86_64", ["i686", "x86_64"], "x86_64"),       # one for i686 does not take the place of the machine's own
+    ("x86_64", ["x86_64", "i686"], "x86_64"),
+    ("aarch64", ["x86_64", "aarch64"], "aarch64"),
+    ("aarch64", ["x86_64"], None),
+    ("x86_64", [], None),
+])
+def test_wheels_that_are_tested_on_an_old_glibc(monkeypatch, machine, processors, tested):
+    old = load(needs.ROOT / "tools" / "ci" / "test_old_glibc.py")
+    commands = []
+    monkeypatch.setattr(old.platform, "machine", lambda: machine)
+    monkeypatch.setattr(old.subprocess, "call", lambda command: commands.append(command) or 0)
+    wheels = [f"braced-1-cp31{i}-cp31{i}-manylinux2014_{p}.manylinux_2_17_{p}.whl" for i, p in enumerate(processors)]
+    with pytest.raises(SystemExit) as end:
+        old.outside([str(needs.ROOT / "wheelhouse" / w) for w in wheels])
+    if tested is None:
+        assert end.value.code == f"no wheel for glibc 2.17 on {machine}" and not commands
+    else:
+        assert end.value.code == 0 and old.IMAGES[tested] in commands[0]
+        assert commands[0][-processors.count(tested):] == [f"wheelhouse/{w}" for w in wheels if w.endswith(f"_{tested}.whl")]
