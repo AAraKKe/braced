@@ -942,13 +942,14 @@ fn recursion_limit_with_owed_references() {
         set_recursion_limit(limit);
         let ran = Rc::new(Cell::new(0));
         let (taken, owed) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
-        let sizes = [15, 16, 17, 31, 32, 33, 47, 48, 49];
-        // `alone`: each list has only the dict in it, and one function writes both
+        let sizes = [15, 16, 17, 18, 31, 32, 33, 47, 48, 49];
+        // `alone`: each list has only the dict in it, and one function writes both. The call that can fail first is for
+        // the dict of such a pair if `n` is odd, and for the list if it is even; with 16 for the innermost list.
         let cases = sizes.into_iter().flat_map(|n| {
             let last = ["[1,\"gone\"]", "[1,2]", "[1,\"gone\",2]"];
             [(n, last[0], false), (n, last[1], false), (n, last[2], false), (n, last[0], true), (n, last[2], true)]
         });
-        for (containers, last, alone) in cases.filter(|&(n, _, alone)| !cfg!(miri) || !alone || n == 16 || n == 17) {
+        for (containers, last, alone) in cases.filter(|&(n, _, alone)| !cfg!(miri) || !alone || (16..=18).contains(&n)) {
             let numbers = last == "[1,2]";
             // levels left before the call fails: around the limit, and around the margin of 64
             for left in [0, 1, 2, 3, 63, 64, 65, 66] {

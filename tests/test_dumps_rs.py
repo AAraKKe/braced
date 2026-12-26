@@ -251,7 +251,8 @@ class Attributes:
 
 def test_lists_of_one_container():
     """With a dict, they are written along with it. They count as a level of their own."""
-    items = [{}, {"b": 1}, {"b": [{}]}, {"b": [{"c": [{"d": None}]}], "e": [{"f": 1}, 2]}, {"b": [{"c": 1}, {"d": 2}]}]
+    items = [{}, {"b": 1}, {"b": [{}]}, {"b": [{"c": [{"d": None}]}], "e": [{"f": 1}, 2]}, {"b": [{"c": 1}, {"d": 2}]},
+             {"_a": 1}, {"_a": [{"_b": None, "c": 2}], "d": 3}]  # only fields of dataclasses are left out for the underscore
     for option in (0, braced.OPT_NON_STR_KEYS, braced.OPT_SORT_KEYS, braced.OPT_INDENT_2):
         style = {"indent": 2} if option == braced.OPT_INDENT_2 else {"separators": (",", ":")}
         for doc in items:

@@ -243,7 +243,7 @@ for trigger in TRIGGERS:
     for option in (0, OPT_INDENT_2, OPT_SORT_KEYS, OPT_NON_STR_KEYS):
         for at in (0, 2, 5):
             for m in range(12):
-                for which in range(3):
+                for which in range(4):
                     o = []
                     def act():
                         if o and type(o[0]) is cls and "a" in vars(o[0]): changes(o)[m]()
@@ -254,10 +254,11 @@ for trigger in TRIGGERS:
                     for i, n in enumerate(NAMES): setattr(x, n, t if i == at else n * 30)
                     if at == 2:  # now a new attribute ends the sharing
                         for i in range(40): setattr(cls(), "full%d" % i, 1)
-                    root = vars(x) if which == 0 else x if which == 1 else [x, [x, vars(x)], {"k": [vars(x)]}]
+                    if which == 3: vars(x)[1] = 2; del vars(x)[1]  # a dict of its own, which is written with its list
+                    root = vars(x) if which == 0 else x if which == 1 else [{"k": [vars(x)]}, x, [x, vars(x)]]
                     o[:] = [x]
-                    if which == 2:  # the list with only a dict in it, that dict and its instance get all references back
-                        only, attributes = root[2]["k"], root[2]["k"][0]
+                    if which >= 2:  # the first callback runs inside the list with only a dict; all references are given back
+                        only, attributes = root[0]["k"], root[0]["k"][0]
                         def references():
                             dicts = getrefcount(attributes) - (vars(x) is attributes)
                             return getrefcount(only), dicts, getrefcount(x) - sum(i is x for i in o)
@@ -267,9 +268,9 @@ for trigger in TRIGGERS:
                         checked += 1
                         del only, attributes, references
                     del t, x  # if only the dict is written, the list has the last reference to the instance
-                    if which != 2: outcome(root, option=option, **kwargs)
+                    if which < 2: outcome(root, option=option, **kwargs)
                     count += 1
-assert count == len(TRIGGERS) * 4 * 3 * 12 * 3 == checked * 3
+assert count == len(TRIGGERS) * 4 * 3 * 12 * 4 == checked * 2
 """,
     "every_callback_mutates_as_a_key": """
 for trigger in TRIGGERS:
