@@ -9,6 +9,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 PY="${PY:-python3}"
 export BRACED_PYTHON_LIBS="$("$PY" -c 'import os, sys; sys.stdout.write(os.path.join(sys.base_exec_prefix, "libs"))')"  # for Windows
 export BRACED_PYTHON_INCLUDE="$("$PY" -c 'import sys, sysconfig; sys.stdout.write(sysconfig.get_config_var("INCLUDEPY"))')"
+export BRACED_PYTHON_GIL_DISABLED="$("$PY" -c 'import sys, sysconfig; sys.stdout.write(str(int(bool(sysconfig.get_config_var("Py_GIL_DISABLED")))))')"
 case "$(uname -s)" in     # the compiler that setup.py uses, which may not be on the PATH
     MINGW* | MSYS* | CYGWIN*) CC="$("$PY" -c 'import sys; sys.path.insert(0, sys.argv[1]); import build; sys.stdout.write(build.clang_cl())' "$ROOT/rust")"; export CC ;;
 esac

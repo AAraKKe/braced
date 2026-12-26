@@ -174,7 +174,8 @@ calls it, and so does `make rust`. It reads:
 | `TRIPLE`, `RUSTFLAGS`, `CARGO_ARGS` | passed on to cargo |
 
 `rust/build.py` passes the directory of Python's headers to the crate's build script in `BRACED_PYTHON_INCLUDE` and, for
-Windows, that of `python3XX.lib` in `BRACED_PYTHON_LIBS`. To run `cargo` by hand, set them. On Windows also set `CC` if
+Windows, that of `python3XX.lib` in `BRACED_PYTHON_LIBS`. `BRACED_PYTHON_GIL_DISABLED` is 1 for a free-threaded Python, for which the
+build stops. To run `cargo` by hand, set them. On Windows also set `CC` if
 `clang-cl` is not on the `PATH`.
 
 If the directory `.rust/` exists in the repository, the scripts use the Rust toolchain in it instead of the one on the

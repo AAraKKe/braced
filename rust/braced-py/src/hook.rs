@@ -6,7 +6,8 @@
 //! Each thread that panics uses one of [`PLACES`] from the hook until the wrapper has caught the panic. If more
 //! do at the same moment, the messages of the others do not say where it was. One place for each thread is
 //! enough: a panic inside a callback of `dumps` is caught by the wrapper of the inner call before the outer call
-//! goes on. A `thread_local!` would need memory.
+//! goes on. A `thread_local!` would need memory. If the process forks while another thread panics, the place of that
+//! thread stays taken in the child: the message of a later panic can then lack the file and line.
 #![forbid(unsafe_code)]
 use core::fmt::{self, Write};
 use core::sync::atomic::{AtomicU8, AtomicU32, AtomicUsize, Ordering};
@@ -36,8 +37,9 @@ fn slot_of(thread: usize) -> Option<&'static Slot> {
 
 #[inline(never)]
 pub fn hook(info: &std::panic::PanicHookInfo<'_>) {
-    if let Some(at) = info.location() {
-        keep(this_thread(), at.file(), at.line());
+    match info.location() {
+        Some(at) => keep(this_thread(), at.file(), at.line()),
+        None => drop(caught()), // the place of an earlier panic, such as one that this happened during, is not that of this one
     }
 }
 
@@ -75,9 +77,9 @@ fn caught_on(thread: usize) -> Option<Place> {
     (length > 0).then_some(place)
 }
 
-/// Never 0.
+/// A number that no other thread has as long as this one runs. CPython never uses 0.
 fn this_thread() -> usize {
-    crate::sys::PyThread_get_thread_ident() as usize | 1 // a pointer, or a multiple of 4 on Windows, so no two become equal
+    crate::sys::PyThread_get_thread_ident() as usize
 }
 
 pub struct Place {
@@ -165,6 +167,30 @@ mod tests {
         assert_eq!(line(103), Some(2));
         assert_eq!(line(200 + PLACES.len()), None, "there was no room");
         (1..PLACES.len()).for_each(|i| assert_eq!(line(200 + i), Some(i as u32 - 1)));
+        assert!(PLACES.iter().all(|s| s.thread.load(Ordering::Relaxed) == 0));
+    }
+
+    /// As many as there are places find their own, and the others none.
+    #[test]
+    fn six_threads() {
+        let _one = crate::reserve::tests::ONE.lock().unwrap_or_else(|e| e.into_inner());
+        let all = std::sync::Barrier::new(6);
+        let panic = &|i: u32| {
+            keep(this_thread(), "a.rs", i);
+            all.wait();
+            let place = caught();
+            assert!(place.as_ref().is_none_or(|p| p.line == i && &p.name[..p.length] == b"a.rs"));
+            assert!(caught().is_none());
+            all.wait();
+            place.is_some()
+        };
+        for _ in 0..if cfg!(miri) { 3 } else { 100 } {
+            let found = std::thread::scope(|s| {
+                let threads: Vec<_> = (0..6).map(|i| s.spawn(move || panic(i))).collect();
+                threads.into_iter().map(|t| t.join().unwrap()).filter(|&found| found).count()
+            });
+            assert_eq!(found, PLACES.len());
+        }
         assert!(PLACES.iter().all(|s| s.thread.load(Ordering::Relaxed) == 0));
     }
 }
