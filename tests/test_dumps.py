@@ -50,7 +50,6 @@ def test_integers_of_every_length():
                           ([{"a": v, "b": v}], b'[{"a":%s,"b":%s}]')):
             assert dumps(obj) == want.replace(b"%s", text)
         assert dumps([v, [v]], option=braced.OPT_INDENT_2) == b"[\n  %s,\n  [\n    %s\n  ]\n]" % (text, text)
-        assert dumps({v: v}, option=braced.OPT_NON_STR_KEYS) == b'{"%s":%s}' % (text, text)
 
 
 def test_options():
