@@ -50,6 +50,19 @@ def both(o, option=0):
     return out
 
 
+def indented(o, option=0):
+    """The output with OPT_INDENT_2. It has the same values as the one without, laid out like lists of them."""
+    out = dumps(o, option | OPT_INDENT_2)
+    assert out == braced.dumps(braced.loads(dumps(o, option)), option=OPT_INDENT_2)
+    return out
+
+
+def nested(o, depth):
+    for _ in range(depth):
+        o = [1, o, 2]
+    return o
+
+
 def error(o, option=0, **kw):
     with pytest.raises(braced.JSONEncodeError) as e:
         dumps(o, option, **kw)
@@ -205,7 +218,10 @@ def test_bool():
         a = np.arange(n) % 3 == 1
         assert both(a) == json.dumps(a.tolist(), separators=(",", ":")).encode()
     # anything but 0 is true
-    assert both(np.frombuffer(bytes([0, 1, 2, 128, 255]), bool)) == b"[false,true,true,true,true]"
+    a = np.frombuffer(bytes([0, 1, 2, 128, 255]), bool)
+    assert both(a) == b"[false,true,true,true,true]"
+    assert both(a, OPT_INDENT_2) == b"[\n  false,\n  true,\n  true,\n  true,\n  true\n]"
+    assert json.loads(both(np.arange(256, dtype="u1").view(bool), OPT_INDENT_2)) == [False] + [True] * 255
 
 
 def test_names_for_c_types():
@@ -247,6 +263,7 @@ def test_datetime_units(unit):
     assert braced.loads(dumps(a)) == want
     assert braced.loads(dumps(list(a))) == want
     assert braced.loads(dumps(a, OPT_NAIVE_UTC | OPT_UTC_Z)) == [w + "Z" for w in want]
+    assert braced.loads(indented(a.reshape(-1, 2))) == [want[i:i + 2] for i in range(0, len(want), 2)]
 
 
 def test_datetime_options():
@@ -259,13 +276,14 @@ def test_datetime_options():
     ]:
         assert both(v, option) == b'"%s%s"' % (text, want)
         assert both(np.array([v, v]), option) == b'["%s%s","%s%s"]' % (text, want, text, want)
+        assert both(np.array([v, v]), option | OPT_INDENT_2) == b'[\n  "%s%s",\n  "%s%s"\n]' % (text, want, text, want)
 
 
 def test_datetime_multiples():
     """datetime64[7D] counts weeks."""
     for unit, n in [("7D", 3), ("25s", 100), ("15m", -7), ("2Y", 10), ("3M", -5), ("100ns", 12345), ("10ms", -1)]:
         a = np.array([0, n], "i8").astype(f"M8[{unit}]")
-        assert braced.loads(dumps(a)) == [isoformat(v) for v in a]
+        assert braced.loads(dumps(a)) == braced.loads(indented(a)) == [isoformat(v) for v in a]
         assert braced.loads(dumps(list(a))) == [isoformat(v) for v in a]
 
 
@@ -287,12 +305,12 @@ def test_datetime_multiples_of_nanoseconds(multiple):
         else:
             want.append((epoch + datetime.timedelta(microseconds=micros)).isoformat())
     a = np.array(ticks, "i8").view(f"M8[{multiple}ns]")
-    assert braced.loads(dumps(a)) == want
+    assert braced.loads(dumps(a)) == braced.loads(indented(a)) == want
     assert braced.loads(dumps(list(a))) == want
     for v in (low - 1, high + 1):
         if -2**63 < v < 2**63:
             a = np.array([v], "i8").view(f"M8[{multiple}ns]")
-            assert error(a) == error(a[0]) == f"unrepresentable numpy.datetime64: {v} times {multiple} nanoseconds"
+            assert error(a) == error(a, OPT_INDENT_2) == error(a[0]) == f"unrepresentable numpy.datetime64: {v} times {multiple} nanoseconds"
 
 
 def test_datetime_limits():
@@ -311,8 +329,8 @@ def test_datetime_limits():
         (np.datetime64("NaT", "s"), "unrepresentable numpy.datetime64: -9223372036854775808 seconds"),
         (np.datetime64("NaT"), "unsupported numpy.datetime64 unit: NaT"),
     ]:
-        for o in (v, np.array([v]), np.array([v] * 100), {"a": [v]}):
-            assert error(o) == message
+        for o in (v, np.array([v]), np.array([v] * 100), {"a": [v]}, nested(np.array([v]), 20)):
+            assert error(o) == error(o, OPT_INDENT_2) == message
             with pytest.raises(orjson.JSONEncodeError) as e:
                 orjson.dumps(o, option=NUMPY)
             assert str(e.value) == message
@@ -322,7 +340,10 @@ def test_datetime_limits():
         for ticks in (-2**63, -2**63 + 1, 2**63 - 1):  # the first one is NaT
             if unit == "ns" and ticks != -2**63:
                 continue  # representable
-            assert error(np.array([ticks]).astype(f"M8[{unit}]")).startswith(f"unrepresentable numpy.datetime64: {ticks} ")
+            a = np.array([0] * 70 + [ticks]).astype(f"M8[{unit}]")
+            for o in (a, a[-1:]):
+                assert error(o) == error(o, OPT_INDENT_2)
+                assert error(o).startswith(f"unrepresentable numpy.datetime64: {ticks} ")
 
 
 def test_datetime_errors_do_not_go_to_default():
@@ -496,6 +517,12 @@ def test_strict_integer():
             assert error(np.array([1] * 100 + [limit + 1], t), option) == "Integer exceeds 53-bit range"
     assert dumps(np.int64(-limit), strict) == b"-%d" % limit
     assert error(np.int64(-limit - 1), strict) == error(np.array([-(2**63)]), strict) == "Integer exceeds 53-bit range"
+    # only integers have the limit, not the bits of other numbers
+    for a in (np.array([1.0, -1e300, math.nan]), np.array([-1.5, 1e30], "f4"), np.array([-1.5, 65504], "f2"),
+              np.array(["2021-01-01", "1969-12-31"], "M8[ns]"), np.array([True, False])):
+        for option in (0, OPT_INDENT_2):
+            assert both(a, option | strict) == dumps(a, option)
+    assert both(np.array([-limit, limit]), strict | OPT_INDENT_2) == b"[\n  -%d,\n  %d\n]" % (limit, limit)
 
 
 def test_depth():
@@ -681,12 +708,65 @@ def test_indentation_of_nested_arrays():
     """Lines that begin with few and with many spaces, which are written differently."""
     for depth in (0, 1, 13, 14, 15, 16, 17, 40, 250):
         for shape in ((3,), (2, 2), (1, 2, 1), (2, 0), (2, 1, 0, 3)):
-            for dtype in ("i8", "u8", "f4", "f8", "bool", "M8[s]"):
-                o = np.ones(shape, dtype)
-                for _ in range(depth):
-                    o = [1, o, 2]
+            for dtype in ("bool", *INTS, *FLOATS, "M8[s]"):
+                o = nested(np.ones(shape, dtype), depth)
                 both(o, OPT_INDENT_2)
                 both(o)
+
+
+VALUES = {"b": [False, True], "i": [0, -1, 9, -10, 99], "u": [0, 1, 9, 10, 99],
+          "f": [0.0, -0.0, 0.1, -1.5, math.nan, math.inf, -math.inf, 65504], "M": [0, -1, 1, 951_782_400, -62_167_219_200]}
+
+
+@pytest.mark.parametrize("dtype", ["bool", *INTS, *FLOATS, "M8[s]"])
+def test_indentation_of_many_values(dtype):
+    """More elements than are read at a time, of all kinds, in lines that begin with few and with many spaces."""
+    kind = np.dtype(dtype).kind
+    values = VALUES[kind]
+    if kind in "iu":
+        limits = np.iinfo(dtype)
+        values = [*values, limits.min, limits.max, limits.max // 2 + 1, limits.max // 10**3]
+    elif dtype == "float64":
+        values = [*values, -1.7976931348623157e308, 5e-324, 1 / 3, 1e16]
+    values = np.array(values, "i8" if kind == "M" else dtype).astype(dtype)
+    for shape in ((200,), (64,), (65,), (3, 43), (129, 1), (2, 3, 32)):
+        a = np.resize(values, shape)
+        for depth in (0, 1, 13, 14, 15, 16, 17, 18, 40):
+            out = both(nested(a, depth), OPT_INDENT_2)
+            if dtype not in ("float16", "float32"):         # whose texts can differ from those of Python's float
+                assert out == indented(nested(a, depth))
+
+
+def test_indentation_of_floats_with_few_decimals():
+    """Rows of eight and more have a loop of their own if a block begins with such a number, up to the first other one."""
+    a = np.round(np.random.default_rng(5).normal(scale=1000, size=150), 2)
+    for shape in ((8,), (17,), (150,), (3, 40), (15, 10)):
+        n = math.prod(shape)
+        for at in {None, 1, 7, 16, 64, n - 1} - set(range(n, 200)):
+            b = a[:n].copy()
+            if at is not None:
+                b[at] = 1 / 3
+            for depth in (0, 1, 14, 15, 16, 17, 40):
+                o = nested(b.reshape(shape), depth)
+                assert both(o, OPT_INDENT_2) == indented(o)
+
+
+# With nine elements, floats with few decimals and large integers are written by their own loops.
+@pytest.mark.parametrize("dtype, value", [("float64", -1.7976931348623157e308), ("float64", 0.5), ("float64", -12345678.654321),
+                                          ("float32", math.nan), ("int64", -2**63), ("uint64", 2**64 - 1), ("int64", -7),
+                                          ("uint8", 7), ("bool", False), ("M8[us]", 1)])
+def test_indentation_where_the_output_grows(dtype, value):
+    """The first segment of the output has 16 KB. It ends at each place of the first three lines of an array, whose elements are
+    written with their indentation if that has up to 32 spaces: in 16 levels."""
+    a = np.array([value] * 9, "i8" if dtype[0] == "M" else dtype).astype(dtype)
+    for depth in (1, 14, 15, 16, 17, 30):
+        o = nested(["", a], depth - 1)
+        text = braced.dumps(braced.loads(dumps(o)), option=OPT_INDENT_2)
+        before = text.index(b'""') + 2
+        for free in range(3 * (2 * depth + 40)):
+            fill = b"x" * (16 * 1024 - free - before)
+            o = nested([fill.decode(), a], depth - 1)
+            assert dumps(o, OPT_INDENT_2) == text.replace(b'""', b'"%s"' % fill, 1), (depth, free)
 
 
 def test_arrays_without_elements():

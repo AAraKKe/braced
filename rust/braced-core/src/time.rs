@@ -156,7 +156,7 @@ impl Ticks {
     }
 
     /// `None` if out of range. Parts of a microsecond are dropped.
-    #[inline]
+    #[inline(always)]
     pub fn moment(&self, v: i64) -> Option<(Date, Time)> {
         if !self.contains(v) {
             return None;
