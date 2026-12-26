@@ -79,8 +79,8 @@ the same hash ([`test_loads_keycache.py`](../tests/security/test_loads_keycache.
 `loads` never takes a pointer out of a `memoryview` object. It asks for the buffer through CPython's buffer
 protocol, which refuses a released view; the caller gets a `JSONDecodeError`. While the buffer is held, its
 owner cannot free or resize it. The contents are then copied, so a change by another thread during the parse
-has no effect on the parser. In a free-threaded build it can change what is copied while it is copied, except for a
-`bytearray`, which has a lock. The parser accepts any bytes, so the outcome is a result or a `JSONDecodeError`.
+has no effect on the parser. In a free-threaded build it can change what is copied while it is copied, except by the
+methods of a `bytearray`, which take its lock. The parser accepts any bytes, so the outcome is a result or a `JSONDecodeError`.
 
 ## Objects that change during `dumps`
 

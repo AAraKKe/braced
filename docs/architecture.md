@@ -431,17 +431,20 @@ works like this there:
 - **Locks of objects.** A thread that waits for something gives up the lock of an object that it has
   ([critical sections](https://docs.python.org/3/c-api/init.html#python-critical-section-api)). So between
   `BR_BEGIN_SECTION` and `BR_END_SECTION` nothing is allocated, released or called that could wait.
-- **Input.** A `bytearray` is copied with its lock, so the copy has the contents from before or after a change by another
-  thread. A `memoryview`, an `array` or an `mmap` has no such lock, and the copy can be a mixture. That gives another
-  result or a `JSONDecodeError`, and nothing worse, because only the copy is parsed.
+- **Input.** A `bytearray` is copied with its lock, so the copy has the contents from before or after a call of one of its
+  methods in another thread. Writing through a `memoryview` of it does not take that lock, and other objects with a buffer,
+  such as an `array` or an `mmap`, have none. Then the copy can be a mixture. That gives another result or a
+  `JSONDecodeError`, and nothing worse, because only the copy is parsed.
 - **Dicts from a template** get a key table of their own. Sharing the table, as the instances of a class do, would need a
   counter and a lock for it.
 - **The end of Python.** A daemon thread can be in the middle of a call. What is in the pool is released, and a state that
   is still in use is left alone.
 - **A forked child** has only the thread that forked. It finds the pool without what other threads had taken.
 - **The import** can run in several threads at the same time. What belongs to the process is made completely before one
-  atomic operation makes it visible, or under one lock, which is never held while Python code can run. The first import
-  decides about the [fast objects](#fast-objects) for all.
+  atomic operation makes it visible, or under one lock, which is never held while Python code can run, and which
+  no import takes once all of that is made. The first import decides about the [fast objects](#fast-objects) for all.
+- **A fork during the first import** in another thread leaves a child that cannot import braced: it waits for ever. That is so
+  for every module, as the thread that has the lock of the module in `importlib` is not there any more.
 
 `dumps` reads objects that other threads can change at the same time. In a build with the GIL it owes references and locks
 nothing. Without the GIL:

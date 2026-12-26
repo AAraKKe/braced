@@ -83,8 +83,12 @@ static const PyTypeObject pristine_fragment_type = FRAGMENT_TYPE; /* as it is be
 
 /* ---- end of the interpreter --------------------------------------------- */
 
-static int registered = 0;   /* forget() will be called; only with import_lock */
-static int capsule_made = 0; /* release() will be called; only with import_lock */
+/* Set once, by SET and with import_lock. IS_SET needs no lock, so an import that finds all of them set takes none. */
+#define IS_SET(flag) __atomic_load_n(&(flag), __ATOMIC_ACQUIRE)
+#define SET(flag) __atomic_store_n(&(flag), 1, __ATOMIC_RELEASE)
+static int registered = 0;   /* forget() will be called */
+static int capsule_made = 0; /* release() will be called; not without `registered` */
+static int fragment_ready = 0;
 static int released = 0;     /* between release() and forget(); then there is only one thread */
 
 /* Called by CPython when the interpreter is gone, and nothing can prevent that. If there still is an object that is
@@ -94,7 +98,7 @@ static void forget(void)
     br_loads_forget();
     br_JSONEncodeError = br_JSONDecodeError = NULL;
     br_Fragment_Type = pristine_fragment_type;
-    registered = capsule_made = released = 0;
+    registered = capsule_made = fragment_ready = released = 0;
 #ifdef Py_GIL_DISABLED
     import_lock = (PyMutex){0};
 #endif
@@ -128,9 +132,12 @@ static void release(PyObject *capsule)
 static int register_end(void)
 {
     PyObject *dict = NULL;
+    if (IS_SET(capsule_made)) {
+        return 0;
+    }
     const int locked = lock_import();
     if (!registered && Py_AtExit(forget) == 0) {
-        registered = 1;
+        SET(registered);
     }
     const int will_forget = registered, will_release = capsule_made;
     if (will_forget && !will_release) {
@@ -156,7 +163,7 @@ static int register_end(void)
     Py_XDECREF(capsule);
     if (r == 0) {
         const int again = lock_import();
-        capsule_made = 1;
+        SET(capsule_made);
         unlock_import(again);
     }
     return r;
@@ -165,8 +172,14 @@ static int register_end(void)
 /* Not PyType_Ready alone: it changes the flags of the type before it takes a lock of its own. */
 static int make_fragment_type(void)
 {
+    if (IS_SET(fragment_ready)) {
+        return 0;
+    }
     const int locked = lock_import();
     const int r = PyType_Ready(&br_Fragment_Type);
+    if (r == 0) {
+        SET(fragment_ready);
+    }
     unlock_import(locked);
     return r;
 }
