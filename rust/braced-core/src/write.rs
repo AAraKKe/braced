@@ -733,7 +733,7 @@ impl<'b, H: Host> State<'b, '_, H> {
         }
     }
 
-    /// The item of a list that has no other, if [`State::dict`] can write it with the list.
+    /// The item of a list that has no other, if [`State::dict_in_list`] can write both.
     #[inline(always)]
     fn only_dict(&self, list: &H::Held<host::List>) -> Option<H::Held<host::Dict>> {
         let &[Some(item)] = self.host.list_items(list) else { return None };
@@ -984,12 +984,12 @@ impl<'b, H: Host> State<'b, '_, H> {
         }
     }
 
-    /// A list with one item, which is a container. A dict alone is written with the list around it, see
-    /// [`State::dict`]. Out of line, so that the loops that test for it are compiled as without it.
+    /// A list with one item, which is a container. If that is a dict, one call writes both, see
+    /// [`State::dict_in_list`]. Out of line, so that the loops that test for it are compiled as without it.
     #[inline(never)]
     fn list_of_one(&mut self, free: Free<'b>, list: &H::Held<host::List>, pre: u8) -> Step<'b> {
         let Some(only) = self.only_dict(list) else { return self.lists(free, list, pre) };
-        // Attributes of an object have a faster loop, which exists only for a dict alone.
+        // Attributes of an object have a faster loop, which does not exist for a list and its dict together.
         if self.host.dict_shared(&only).is_some() {
             self.release(only);
             return self.fast_list::<false>(free, list, pre);
@@ -1039,7 +1039,7 @@ impl<'b, H: Host> State<'b, '_, H> {
         self.sink.close(free, c, b']')
     }
 
-    /// [`State::write_dict`] for a dict alone.
+    /// [`State::write_dict`] without a list around the dict.
     #[inline(never)]
     fn dict<const FAST: bool, const WHICH: u8>(&mut self, free: Free<'b>, dict: &H::Held<host::Dict>, pre: u8) -> Step<'b> {
         self.write_dict::<FAST, WHICH, false>(free, dict, pre)

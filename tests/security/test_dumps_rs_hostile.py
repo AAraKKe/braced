@@ -237,7 +237,8 @@ def changes(o):
     def drop_and_clear(): d = vars(o[0]); o.clear(); d.clear()
     return (delete, reorder, replace_all, same_size, add, many, other_instances, general, new_dict, drop_dict,
             drop_instance, drop_and_clear)
-count = 0
+from sys import getrefcount
+count = checked = 0
 for trigger in TRIGGERS:
     for option in (0, OPT_INDENT_2, OPT_SORT_KEYS, OPT_NON_STR_KEYS):
         for at in (0, 2, 5):
@@ -253,12 +254,22 @@ for trigger in TRIGGERS:
                     for i, n in enumerate(NAMES): setattr(x, n, t if i == at else n * 30)
                     if at == 2:  # now a new attribute ends the sharing
                         for i in range(40): setattr(cls(), "full%d" % i, 1)
-                    root = vars(x) if which == 0 else x if which == 1 else [x, [x, vars(x)], [vars(x)]]
+                    root = vars(x) if which == 0 else x if which == 1 else [x, [x, vars(x)], {"k": [vars(x)]}]
                     o[:] = [x]
+                    if which == 2:  # the list with only a dict in it, that dict and its instance get all references back
+                        only, attributes = root[2]["k"], root[2]["k"][0]
+                        def references():
+                            dicts = getrefcount(attributes) - (vars(x) is attributes)
+                            return getrefcount(only), dicts, getrefcount(x) - sum(i is x for i in o)
+                        before = references()
+                        outcome(root, option=option, **kwargs)
+                        assert references() == before, (trigger, option, at, m)
+                        checked += 1
+                        del only, attributes, references
                     del t, x  # if only the dict is written, the list has the last reference to the instance
-                    outcome(root, option=option, **kwargs)
+                    if which != 2: outcome(root, option=option, **kwargs)
                     count += 1
-assert count == len(TRIGGERS) * 4 * 3 * 12 * 3
+assert count == len(TRIGGERS) * 4 * 3 * 12 * 3 == checked * 3
 """,
     "every_callback_mutates_as_a_key": """
 for trigger in TRIGGERS:
@@ -866,14 +877,17 @@ class L(list): pass
 @dataclasses.dataclass
 class C: a: object
 class Again: pass
+class Instance:
+    def __init__(self, d): self.k = d
 CACHE = OPT_CACHE_UTF8
 shapes = [(lambda d: [d], 0), (lambda d: (d,), 0), (lambda d: {"k": d}, 0), (lambda d: {"k": d}, OPT_SORT_KEYS | OPT_INDENT_2),
-          (lambda d: {5: d}, OPT_NON_STR_KEYS), (lambda d: L([d]), 0), (C, 0), (lambda d: {"\u65e5": d}, CACHE)]
+          (lambda d: {5: d}, OPT_NON_STR_KEYS), (lambda d: L([d]), 0), (C, 0), (lambda d: {"\u65e5": d}, CACHE),
+          (lambda d: [{"k": d}], 0), (lambda d: [vars(Instance(d))], 0)]  # these two add two levels
 docs = []
 for make, option in shapes:
     for leaf in (["leaf", 1.5, 2**63, NOON, uuid.UUID(int=0)], [Again()]):
         d = leaf
-        for _ in range(253): d = make(d)
+        for _ in range(253 // (2 if type(make(0)) is list and type(make(0)[0]) is dict else 1)): d = make(d)
         docs.append((d, option, leaf))
 done = {True: 0, False: 0}
 def work(d, option):

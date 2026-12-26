@@ -275,11 +275,15 @@ def test_lists_of_one_container():
         text = dumps(inner)
         levels = max(itertools.accumulate((c in b"[{") - (c in b"]}") for c in text))
         for depth in range(248 - levels, 260 - levels):
-            for pattern in ("[{", "{[", "[", "[[{", "[[[{", "{[[[["):
-                doc, want, containers = inner, text, [inner]
+            for pattern in ("[{", "{[", "[", "[[{", "[[[{", "{[[[[", "[S", "S[", "[S[{", "[[S", "S"):
+                doc, want, containers, instances = inner, text, [inner], []
                 for i in range(depth):
-                    if pattern[i % len(pattern)] == "[":
+                    kind = pattern[i % len(pattern)]
+                    if kind == "[":
                         doc, want = [doc], b"[" + want + b"]"
+                    elif kind == "S":  # the dict of an instance, which shares its keys with those of others
+                        instances.append(Attributes(doc))
+                        doc, want = vars(instances[-1]), b'{"a":1,"n":' + want + b"}"
                     else:
                         doc, want = {"a": doc, "n": 1}, b'{"a":' + want + b',"n":1}'
                     containers.append(doc)
