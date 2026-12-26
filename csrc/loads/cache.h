@@ -5,8 +5,7 @@
  * the same hash. Entries own a reference to their str. Lookups return NEW references, so evicting
  * an entry can never invalidate a key the parser still holds.
  *
- * The caches are process-global and protected by the GIL. Free-threaded builds of CPython are
- * not supported. */
+ * Every function gets the caches as an argument, see state.h. */
 #ifndef BRACED_CACHE_H
 #define BRACED_CACHE_H
 
@@ -37,15 +36,16 @@ typedef struct {
     uint32_t tag;
 } br_val_entry;
 
-/* One extra key slot: the predecessor of the first key of a document. */
-extern br_key_entry br_keys[BR_KEY_SLOTS + 1];
-extern br_val_entry br_vals[BR_VAL_SLOTS];
-extern uint64_t br_seed;
+typedef struct br_cache {
+    uint64_t seed;                       /* set by br_cache_init, the same for the whole life of the interpreter */
+    BR_LINE_ALIGNED br_val_entry vals[BR_VAL_SLOTS];
+    BR_LINE_ALIGNED br_key_entry keys[BR_KEY_SLOTS + 1]; /* one extra: the predecessor of the first key of a document */
+} br_cache;
+
 extern const uint64_t br_head_mask[17][2];
 
-int br_cache_init(void);
-void br_cache_release(void); /* back to the state before br_cache_init */
-void br_cache_forget(void);  /* the same after the end of the interpreter, which has taken the objects along */
+int br_cache_init(br_cache *cache);
+void br_cache_release(br_cache *cache); /* leaves pointers to what it has released, see state.h */
 
 BR_INLINE br_head br_load_head(const uint8_t *s, size_t n)
 {
@@ -54,13 +54,13 @@ BR_INLINE br_head br_load_head(const uint8_t *s, size_t n)
     return h;
 }
 
-BR_INLINE uint64_t br_mix(br_head h, size_t n)
+BR_INLINE uint64_t br_mix(uint64_t seed, br_head h, size_t n)
 {
 #ifdef BRACED_TEST_HASH
-    (void)h; (void)n;
+    (void)seed; (void)h; (void)n;
     return BRACED_TEST_HASH; /* test builds: every string lands in the same slot */
 #else
-    uint64_t x = (h.a ^ br_seed) * 0x9e3779b97f4a7c15ULL;
+    uint64_t x = (h.a ^ seed) * 0x9e3779b97f4a7c15ULL;
     x ^= x >> 32;
     x = (x ^ h.b ^ ((uint64_t)n << 56)) * 0xd6e8feb86659fd93ULL;
     return x ^ x >> 32;
@@ -105,9 +105,9 @@ BR_INLINE int br_key_matches(const br_key_entry *e, const uint8_t *s)
  * it (consumed), else NULL for ASCII keys. Returns a new reference. */
 PyObject *br_key_insert(br_key_entry *e, const uint8_t *s, size_t n, PyObject *str);
 
-BR_INLINE size_t br_key_slot(const uint8_t *s, size_t n)
+BR_INLINE size_t br_key_slot(uint64_t seed, const uint8_t *s, size_t n)
 {
-    uint64_t x = br_mix(br_load_head(s, n), n);
+    uint64_t x = br_mix(seed, br_load_head(s, n), n);
 #ifndef BRACED_TEST_HASH
     if (n > 16) {
         /* Overlapping reads cover the rest; all inside [s, s + n). */
@@ -123,9 +123,9 @@ BR_INLINE size_t br_key_slot(const uint8_t *s, size_t n)
 }
 
 /* Key lookup by bytes. Needs BR_KEY_MAX readable bytes at s even if n is smaller. */
-BR_INLINE PyObject *br_key_get(const uint8_t *s, size_t n, br_key_entry **pe)
+BR_INLINE PyObject *br_key_get(br_cache *cache, const uint8_t *s, size_t n, br_key_entry **pe)
 {
-    br_key_entry *e = &br_keys[br_key_slot(s, n)];
+    br_key_entry *e = &cache->keys[br_key_slot(cache->seed, s, n)];
     *pe = e;
     if (BR_LIKELY(e->len == n)) {
         const br_head h = br_load_head(s, n);
@@ -140,12 +140,12 @@ BR_INLINE PyObject *br_key_get(const uint8_t *s, size_t n, br_key_entry **pe)
 /* ASCII string value of n bytes, 1 <= n <= BR_VAL_MAX. A str is only cached the second
  * time its slot sees the same tag, so unique strings cost one tag write, no refcounts.
  * Needs 16 readable bytes at s. */
-BR_INLINE PyObject *br_val_get(const uint8_t *s, size_t n)
+BR_INLINE PyObject *br_val_get(br_cache *cache, const uint8_t *s, size_t n)
 {
     const br_head h = br_load_head(s, n);
-    const uint64_t x = br_mix(h, n);
+    const uint64_t x = br_mix(cache->seed, h, n);
     const uint32_t tag = (uint32_t)(x >> 32) | 1;
-    br_val_entry *e = &br_vals[x & (BR_VAL_SLOTS - 1)];
+    br_val_entry *e = &cache->vals[x & (BR_VAL_SLOTS - 1)];
     if (((e->a ^ h.a) | (e->b ^ h.b) | (e->len ^ n)) == 0) { /* len is 0 when str is NULL */
         return Py_NewRef(e->str);
     }

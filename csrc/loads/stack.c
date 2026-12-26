@@ -7,68 +7,54 @@
  * parser: some documents took 7 % longer on Windows with a Cobalt 200. */
 #include "stack.h"
 
-/* Both blocks below are changed with the GIL held, by one call at a time. */
+/* What the parser keeps for the next document is changed with the GIL held, by one call at a time. */
 #ifdef Py_GIL_DISABLED
 #error "builds without the GIL are not supported"
 #endif
 
 #define SPARE_MAX ((size_t)1 << 20)
 
-typedef struct {
-    void *at; /* or NULL */
-    size_t size;
-} block;
-
-static block spare;  /* in use by nobody */
-static block latest; /* in use: the one that br_stack_realloc returned last */
-
 /* A call that runs inside another one, from a finalizer, finds no spare block and allocates its own. The size
  * of the outer one's block is then forgotten, so that one is neither kept nor known to be large enough. */
-__attribute__((noinline)) void *br_stack_realloc(void *at, size_t size)
+__attribute__((noinline)) void *br_stack_realloc(br_stacks *stacks, void *at, size_t size)
 {
     void *new;
     if (at == NULL) {
-        if (spare.at != NULL && spare.size >= size) {
-            latest = spare;
-            spare = (block){NULL, 0};
-            return latest.at;
+        if (stacks->spare.at != NULL && stacks->spare.size >= size) {
+            stacks->latest = stacks->spare;
+            stacks->spare = (br_block){NULL, 0};
+            return stacks->latest.at;
         }
     }
-    else if (at == latest.at && latest.size >= size) {
+    else if (at == stacks->latest.at && stacks->latest.size >= size) {
         return at; /* it was a spare one, which can be larger than it had to be */
     }
     new = PyMem_Realloc(at, size);
     if (new != NULL) {
-        latest = (block){new, size};
+        stacks->latest = (br_block){new, size};
     }
     return new;
 }
 
 /* Keeps the larger one of this block and the spare one. */
-__attribute__((noinline)) void br_stack_free(void *at)
+__attribute__((noinline)) void br_stack_free(br_stacks *stacks, void *at)
 {
-    if (at != NULL && at == latest.at) {
-        if (latest.size <= SPARE_MAX && latest.size > spare.size) {
-            at = spare.at;
-            spare = latest;
+    if (at != NULL && at == stacks->latest.at) {
+        if (stacks->latest.size <= SPARE_MAX && stacks->latest.size > stacks->spare.size) {
+            at = stacks->spare.at;
+            stacks->spare = stacks->latest;
         }
-        latest = (block){NULL, 0}; /* the address can come back with another size */
+        stacks->latest = (br_block){NULL, 0}; /* the address can come back with another size */
     }
     PyMem_Free(at);
 }
 
-void br_stack_forget(void)
+void br_stack_release(br_stacks *stacks)
 {
-    spare = latest = (block){NULL, 0};
-}
-
-void br_stack_release(void)
-{
-    PyMem_Free(spare.at);
-    br_stack_forget();
+    PyMem_Free(stacks->spare.at);
 }
 
 #ifdef _WIN32
-__attribute__((used)) void *(*br_stack_realloc_at)(void *block, size_t size) = br_stack_realloc;
-__attribute__((used)) void (*br_stack_free_at)(void *block) = br_stack_free;
+__attribute__((used)) void *(*br_stack_realloc_at)(br_stacks *stacks, void *block, size_t size) = br_stack_realloc;
+__attribute__((used)) void (*br_stack_free_at)(br_stacks *stacks, void *block) = br_stack_free;
 #endif

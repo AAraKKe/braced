@@ -17,11 +17,6 @@
 
 /* Ints in [0, BR_SMALL_INTS) are preallocated and shared. */
 #define BR_SMALL_INTS 1024
-extern PyObject *br_small_ints[BR_SMALL_INTS];
-
-int br_number_init(void);
-void br_number_release(void); /* back to the state before br_number_init */
-void br_number_forget(void);  /* the same after the end of the interpreter */
 
 /* Other ints of at most 32 bits plus sign go through a direct-mapped cache, because ids and
  * references to them repeat. A hit compares the value; an int is only kept the second time
@@ -29,7 +24,19 @@ void br_number_forget(void);  /* the same after the end of the interpreter */
  * document bypasses the cache. Bound: BR_INT_SLOTS ints of 32 bytes. */
 #define BR_INT_SLOTS 2048
 #define BR_INT_CREDIT 256
+typedef struct {
+    int64_t value;
+    PyObject *obj; /* owned; NULL = value was seen once (or never, for the initial 0) */
+} br_int_entry;
 PyObject *br_int_get(br_ctx *c, int64_t v);
+
+typedef struct br_ints {
+    BR_LINE_ALIGNED PyObject *small[BR_SMALL_INTS];
+    BR_LINE_ALIGNED br_int_entry seen[BR_INT_SLOTS];
+} br_ints;
+
+int br_ints_init(br_ints *ints);
+void br_ints_release(br_ints *ints); /* leaves pointers to what it has released, see state.h */
 
 extern const uint64_t br_pow10_u64[17];
 
@@ -263,7 +270,7 @@ br_digits br_long_digits(const uint8_t *s, uint64_t v, uint64_t w);
 
 /* Parse the number at p, whose first byte is '-' or a digit. Returns a new reference
  * and stores the end of the number in *pp; on failure returns NULL with c->err set.
- * *small says whether the number is one of br_small_ints. It is a constant on each path,
+ * *small says whether the number is one of br_ints.small. It is a constant on each path,
  * so a test of it after the call costs other numbers nothing.
  *
  * Budget: sign, 19 digits, '.' and a 16-byte block that starts at most 19 digits in:
@@ -366,7 +373,7 @@ BR_INLINE PyObject *br_number(br_ctx *c, const uint8_t *p, const uint8_t **pp, i
             return PyLong_FromLongLong(-(long long)w);
         }
         *small = 1;
-        return Py_NewRef(br_small_ints[w]);
+        return Py_NewRef(c->ints->small[w]);
     }
     if (w >> 32 == 0 && BR_LIKELY(c->int_credit > 0)) {
         return br_int_get(c, neg ? -(int64_t)w : (int64_t)w);
