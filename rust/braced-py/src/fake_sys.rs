@@ -706,6 +706,7 @@ pub unsafe fn Py_IncRef(o: Ptr) {
 }
 
 pub unsafe fn Py_DecRef(o: Ptr) {
+    assert!(!std::thread::panicking(), "can run Python code, and is called during a panic");
     unsafe {
         (*o).refcnt -= ((*o).refcnt < IMMORTAL) as isize;
         if (*o).refcnt > 0 {

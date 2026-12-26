@@ -438,9 +438,10 @@ systems it does so for Python 3.10 and 3.11, the versions on which the list matt
 The release that a wheel is built with must be listed for its system as well: otherwise every fast path is off in that wheel,
 wherever it is installed. `braced._braced.built_with` and `built_with_tested_release` say which release that was and whether it
 is listed. `tools/test_installed.py --wheel`, which CI runs on every wheel, fails if it is not, and if the wheel lacks a fast
-object that later releases of its version have: one built with Python 3.14.4 has no `gc`. Wheels for 32-bit systems have no
-fast objects on any release, and the check requires that none is on there. The release they are built with must be listed for
-Python 3.10 and 3.11, where `dumps` [reads a counter](architecture.md#owed-references) of the thread state.
+object that later releases of its version have: one built with Python 3.14.4 has no `gc`. That includes the dicts that `dumps`
+reads directly (`fast_dicts` and `fast_attributes` of `braced._dumps_rs`). Wheels for 32-bit systems have no fast objects on any
+release, and the check requires that none is on there. The release they are built with must be listed for Python 3.10 and
+3.11, where `dumps` [reads a counter](architecture.md#owed-references) of the thread state.
 
 ### A new minor version
 

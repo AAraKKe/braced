@@ -33,9 +33,17 @@ def run(*args, **env):
 
 
 # The fast objects of the newest listed release of each version, which a wheel has to use when it is tested
-# on the release it was built with.
+# on the release it was built with. Then those that `dumps` reads directly.
 NEWEST = {(3, 10): {"list"}, (3, 11): {"list", "dict"}}
 ALL = {"list", "dict", "gc"}
+READ = {(3, 10): {"fast_dicts"}, (3, 11): {"fast_dicts"}, (3, 12): {"fast_dicts"}}
+ALL_READ = {"fast_dicts", "fast_attributes"}
+
+
+def lacking(version, core, dumps):
+    """What a wheel for this version of Python should use, but does not."""
+    objects = NEWEST.get(version, ALL) - set(core.fast_objects)
+    return sorted(objects) + sorted(name for name in READ.get(version, ALL_READ) if getattr(dumps, name) is not True)
 
 
 def main():
@@ -47,6 +55,7 @@ def main():
     core = braced._braced
     print(f"{where.parent}\n{platform.platform()} {platform.machine()}, Python {sys.version}\n"
           f"fast objects {core.fast_objects}, off {dict(core.fast_objects_off)}\n"
+          f"dumps: fast_dicts {braced._dumps_rs.fast_dicts}, fast_attributes {braced._dumps_rs.fast_attributes}\n"
           f"built with {core.built_with:#010x}, listed as tested: {core.built_with_tested_release}", flush=True)
     # `make test` covers the tests that rebuild the C module. Here they would take most of the time.
     os.environ["BRACED_INSTALLED_ONLY"] = "1"
@@ -60,7 +69,7 @@ def main():
         both = [str(p.relative_to(ROOT)) for name in ("loads", "dumps") for p in sorted(ROOT.glob(f"tests/**/test_{name}*.py"))]
         failed |= run(*tests, *both, BRACED_UNTESTED_OBJECTS="1")
     failed |= run("tools/run_orjson_suite.py", "-q")
-    missing = sorted(NEWEST.get(sys.version_info[:2], ALL) - set(core.fast_objects))
+    missing = lacking(sys.version_info[:2], core, braced._dumps_rs)
     if is_32bit:
         missing = []
         if core.fast_objects:       # their layouts are those of 64-bit systems
@@ -73,7 +82,7 @@ def main():
               "(docs/building.md) or build with a listed one.", flush=True)
     elif wheel and missing:
         failed = True
-        print(f"This wheel does not use the fast objects {missing}, which later releases of Python "
+        print(f"This wheel does not use {missing}, which later releases of Python "
               f"{sys.version_info.major}.{sys.version_info.minor} have. Build it with one of those.", flush=True)
     sys.exit(failed)
 

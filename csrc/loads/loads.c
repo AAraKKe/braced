@@ -80,7 +80,7 @@ static BR_COLD PyObject *raise_decode_from_pending(const char *msg)
 }
 
 static int live = 0;    /* between br_loads_init and the end of the interpreter: the static caches exist and stay */
-static int running = 0; /* parses in progress: before 3.12 one can start a collection and with it another */
+static int running = 0; /* parses and imports in progress: before 3.12 one can start a collection and with it another */
 
 /* Build the error for a failed parse of buf. src is the input if it was a str. */
 static BR_COLD PyObject *raise_parse_error(const uint8_t *buf, size_t len, PyObject *src,
@@ -121,7 +121,7 @@ static int start(void)
     return br_number_init() < 0 || br_cache_init() < 0 ? -1 : 0;
 }
 
-/* Let go of everything held in static variables and reset them all, or have the last parse in progress do it. */
+/* Let go of everything held in static variables and reset them all, or have the last parse or import in progress do it. */
 void br_loads_release(void)
 {
     live = 0;
@@ -146,6 +146,19 @@ void br_loads_forget(void)
     running = 0; /* one can have been left in the middle, by a thread that CPython has stopped */
 }
 
+void br_loads_enter(void)
+{
+    running++;
+}
+
+void br_loads_leave(void)
+{
+    running--;
+    if (BR_UNLIKELY(!live)) {
+        br_loads_release();
+    }
+}
+
 /* A finalizer that runs after the caches were released calls loads(): they are set up for
  * this one document, so that nothing outlives the interpreter. */
 static BR_COLD PyObject *parse_late(const uint8_t *buf, size_t len, br_err *err, size_t *pos)
@@ -156,7 +169,7 @@ static BR_COLD PyObject *parse_late(const uint8_t *buf, size_t len, br_err *err,
 static PyObject *parse(const uint8_t *buf, size_t len, br_err *err, size_t *pos)
 {
     PyObject *result;
-    running++;
+    br_loads_enter();
     if (BR_LIKELY(live)) {
         const int gc = br_fast_gc && len >= GC_MIN_LEN;
         const int credit = br_shape_enter();
@@ -172,10 +185,7 @@ static PyObject *parse(const uint8_t *buf, size_t len, br_err *err, size_t *pos)
     else {
         result = parse_late(buf, len, err, pos);
     }
-    running--;
-    if (BR_UNLIKELY(!live)) {
-        br_loads_release();
-    }
+    br_loads_leave();
     return result;
 }
 

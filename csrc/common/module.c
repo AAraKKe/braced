@@ -76,7 +76,8 @@ static void release(PyObject *capsule)
     if (!Py_IsFinalizing()) {
         return;
     }
-    /* A finalizer can have done it, too, even in the middle of a call of loads; br_loads_release allows for that. */
+    /* A finalizer can have done it, too, even in the middle of a call of loads or of an import; br_loads_release allows
+     * for that. */
     br_loads_release();
     if (!released) {
         PyObject *encode = br_JSONEncodeError, *decode = br_JSONDecodeError;
@@ -191,18 +192,16 @@ static int make_exception(PyObject **at, const char *name, PyObject *base)
     return 0;
 }
 
-/* Called by create_module only. */
-static __attribute__((noinline)) PyObject *make_module(void)
+#define TOO_LATE "braced cannot be imported at the end of the interpreter"
+
+/* A module with everything in it, for make_module. */
+static PyObject *new_module(void)
 {
     PyObject *m = PyModule_New("braced._braced");
     if (m == NULL) {
         return NULL;
     }
     if (PyModule_AddStringConstant(m, "__version__", BRACED_VERSION) < 0) {
-        goto fail;
-    }
-    if (released) {
-        PyErr_SetString(PyExc_ImportError, "braced cannot be imported at the end of the interpreter");
         goto fail;
     }
     if (register_end() < 0) {
@@ -270,8 +269,29 @@ fail:
     return NULL;
 }
 
+/* Called by create_module only, once the processor is known to be a supported one. */
+static __attribute__((noinline)) PyObject *make_module(void)
+{
+    if (released) {
+        PyErr_SetString(PyExc_ImportError, TOO_LATE);
+        return NULL;
+    }
+    br_loads_enter();
+    PyObject *m = new_module();
+    if (m != NULL && released) {
+        Py_CLEAR(m);
+        PyErr_SetString(PyExc_ImportError, TOO_LATE);
+    }
+    br_loads_leave();
+    return m;
+}
+
 /* The only way to get a module object, called in the interpreter that does the import. Does
  * everything, so that there never is a module that is not completely set up.
+ *
+ * Much of it can run Python code, which can take the capsule of register_end out of its dict. If Python is ending, that
+ * calls release(). So the import counts as a call, during which nothing that it uses is released, and `released` is
+ * looked at again at its end. Then the module has the wrong classes, and nobody gets it.
  *
  * Other interpreters than the main one are refused. The caches and classes of this module are
  * shared by the whole process, and an interpreter that runs a method of json.JSONDecodeError,
