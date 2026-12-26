@@ -24,7 +24,7 @@ IMAGES = {
     "aarch64": "quay.io/pypa/manylinux2014_aarch64@sha256:0cc97fd7dd03b7cc3165d195da5740db842514d4759238b9c33bafefd27529f5",
 }
 # Locked test packages without a wheel for glibc 2.17, by CPython.
-ABSENT = {"cp310": {"pandas"}, **{f"cp31{n}": {"numpy", "pandas"} for n in range(1, 5)}, "cp315": {"numpy", "orjson", "pandas"}}
+ABSENT = {**{f"cp31{n}": {"numpy", "pandas"} for n in range(1, 5)}, "cp315": {"numpy", "orjson", "pandas"}}
 ROOT = Path(__file__).resolve().parents[2]
 
 
