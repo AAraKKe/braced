@@ -9,6 +9,7 @@ Environment variables:
 import dataclasses
 import datetime
 import enum
+import functools
 import json
 import math
 import os
@@ -131,6 +132,55 @@ def test_special_floats_at_every_place_of_a_row(dtype):
                 b"[\n" + b",\n".join(b"  [\n    " + b",\n    ".join(row) + b"\n  ]" for row in rows) + b"\n]"
 
 
+def text_of(o, option, depth=0):
+    """What `dumps` should write, put together from the texts of the numbers alone; those are the subject of other tests."""
+    if isinstance(o, np.ndarray):
+        o = o.tolist()
+    if not isinstance(o, list):
+        return dumps(o).decode() if isinstance(o, str) else number_alone(repr(o))
+    items = [text_of(v, option, depth + 1) for v in o]
+    if not option:
+        return f"[{','.join(items)}]"
+    line = "\n" + "  " * depth
+    return f"[{line}  {f',{line}  '.join(items)}{line}]"
+
+
+@functools.lru_cache(None)
+def number_alone(text):
+    if text.lstrip("-").isdigit():
+        return text
+    v = float(text)
+    out = dumps(v)
+    assert out == b"null" if not math.isfinite(v) else float(out) == v
+    return out.decode()
+
+
+@pytest.mark.parametrize("option", [0, OPT_INDENT_2])
+@pytest.mark.parametrize("special", [math.nan, math.inf, -math.inf, 5e-324, 1.7976931348623157e308,
+                                     0.30000000000000004, 1e16, -1e-7])
+def test_one_special_float_among_others(special, option):
+    """At every index around the lengths of the blocks, also at the end of a row, among short numbers and long ones."""
+    for others in (0.5, 1234.5678901234):
+        array = np.full(65, others)
+        for index in range(65):
+            array[index] = special
+            for a in (*(array.reshape(-1, columns) for columns in (65, 13, 5, 1)), array[:index + 1], array[:index + 2], array):
+                assert dumps(a, option).decode() == text_of(a, option), (index, a.shape)
+            array[index] = others
+
+
+@pytest.mark.parametrize("option", [0, OPT_INDENT_2])
+@pytest.mark.parametrize("special", [math.nan, -math.inf, 5e-324, -1.7976931348623157e308])
+def test_special_floats_where_the_output_grows(special, option):
+    """The first segment of the output has 16 KB, and it moves when it grows. Every place of a block comes to stand there."""
+    for shift in range(66):
+        array = np.full(5000, 0.5)
+        array[shift::67] = special
+        array[999::1000] = special              # the last ones of the rows
+        for a in (array, array.reshape(5, 1000)):
+            assert dumps(["x" * shift, a], option).decode() == text_of(["x" * shift, a.tolist()], option), shift
+
+
 @pytest.mark.parametrize("dtype", FLOATS)
 def test_floats_at_the_end_of_the_output_segment(dtype):
     """Every write checks its space: the first segment has 16 KB."""
@@ -211,6 +261,32 @@ def test_datetime_multiples():
         a = np.array([0, n], "i8").astype(f"M8[{unit}]")
         assert braced.loads(dumps(a)) == [isoformat(v) for v in a]
         assert braced.loads(dumps(list(a))) == [isoformat(v) for v in a]
+
+
+@pytest.mark.parametrize("multiple", [2, 3, 6, 7, 27, 28, 999, 1000, 1001, 10**6 + 1, 2**31 - 1])
+def test_datetime_multiples_of_nanoseconds(multiple):
+    """The dates from year 0 to 9999 take more than 64 bits in nanoseconds, but multiples of them can count that far."""
+    epoch = datetime.datetime(1970, 1, 1)
+    second = 10**9
+    first, last = -62_167_219_200 * second, 253_402_300_800 * second - 1
+    low, high = max(-(-first // multiple), -2**63 + 1), min(last // multiple, 2**63 - 1)
+    rng = np.random.default_rng(SEED)
+    ticks = [low, low + 1, high - 1, high, -1, 0, 1, *(v // multiple + d for v in (-2**63, 2**63) for d in (-1, 0, 1)),
+             *map(int, rng.integers(low, high, 300, endpoint=True))]
+    want = []
+    for v in ticks:
+        micros = v * multiple // 1000
+        if micros < -62_135_596_800 * 10**6:        # year 0, which Python's datetime does not have; 400 years are 146097 days
+            want.append("0000" + (epoch + datetime.timedelta(146_097, microseconds=micros)).isoformat()[4:])
+        else:
+            want.append((epoch + datetime.timedelta(microseconds=micros)).isoformat())
+    a = np.array(ticks, "i8").view(f"M8[{multiple}ns]")
+    assert braced.loads(dumps(a)) == want
+    assert braced.loads(dumps(list(a))) == want
+    for v in (low - 1, high + 1):
+        if -2**63 < v < 2**63:
+            a = np.array([v], "i8").view(f"M8[{multiple}ns]")
+            assert error(a) == error(a[0]) == f"unrepresentable numpy.datetime64: {v} times {multiple} nanoseconds"
 
 
 def test_datetime_limits():
@@ -505,6 +581,30 @@ def test_strict_integer_in_large_blocks(dtype):
                 bad = array.copy()
                 bad[i] = limit + 1
                 assert "53-bit" in error(bad.reshape(shape), braced.OPT_STRICT_INTEGER)
+
+
+@pytest.mark.parametrize("dtype", ["i8", "u8"])
+@pytest.mark.parametrize("option", [0, OPT_INDENT_2])
+def test_largest_integers_in_arrays_of_every_small_size(dtype, option):
+    """Up to 8 numbers and more, also inside of many dimensions that have one element."""
+    info = np.iinfo(dtype)
+    edges = [info.min, info.max, 10**16 - 1, 10**16, 2**53 - 1, 2**53]
+    if dtype == "i8":
+        edges += [-(10**16 - 1), -(10**16), -(2**53 - 1), -(2**53)]
+    for size in (*range(1, 11), 63, 64, 65):
+        for others in (7, 10**12):
+            for place in {*range(min(size, 10)), size - 1}:
+                for edge in edges:
+                    flat = np.full(size, others, dtype)
+                    flat[place] = edge
+                    for shape in ((size,), (1,) * 7 + (size,), (1,) * 8 + (size,), (1,) * 12 + (size, 1), (size,) + (1,) * 9):
+                        array = flat.reshape(shape)
+                        want = text_of(array, option).encode()
+                        assert dumps(array, option) == want, (shape, place, edge)
+                        if abs(edge) < 2**53:
+                            assert dumps(array, option | braced.OPT_STRICT_INTEGER) == want
+                        else:
+                            assert "53-bit" in error(array, option | braced.OPT_STRICT_INTEGER)
 
 
 def test_tables_with_large_and_small_columns():
