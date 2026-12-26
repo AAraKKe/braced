@@ -148,6 +148,9 @@ last time, including its closing quote, and skips the general path if the bytes 
 has a known sequence, its dict can be built from a prepared key table. Documents without repeated structure
 switch this off for themselves, and integers that do not repeat do the same for their cache. See [`shape.h`](../csrc/loads/shape.h).
 
+The caches, the shapes and the stack that is [kept for the next call](#memory-and-threads) are one struct, `br_state` in
+[`state.h`](../csrc/loads/state.h), and the parser gets a pointer to it. There is one such struct in the module.
+
 The caches live as long as the interpreter, and so do the keys and short strings in them. The same holds for the stack
 of finished values, up to 1 MiB: allocating it for each call can cost as much as the parsing.
 
@@ -161,13 +164,14 @@ depends on CPython's private structures is in [`fastobj.c`](../csrc/loads/fastob
 |---|---|---|
 | `list` | fills the item array of a new list | 3.11 and later |
 | `dict` | builds a dict from a prepared key table | 3.11 and later |
-| `gc` | hands new containers to the garbage collector's next generation when a collection is due anyway | 3.12, 3.13, 3.14.5 and later, 3.15 |
+| `gc` | hands new containers to the garbage collector's next generation when a collection is due anyway | 3.12, 3.13, 3.14.5 and later, 3.15, with the GIL |
 
 A feature is active only if all of these hold:
 
-1. It was compiled in: a listed minor version, 64-bit, not a debug or free-threaded build.
+1. It was compiled in: a listed minor version, 64-bit, not a debug build.
 2. Both the release braced was built with and the release it runs on are in `BR_TESTED_RELEASES` in
-   [`fastobj.h`](../csrc/loads/fastobj.h). Pre-releases never are.
+   [`fastobj.h`](../csrc/loads/fastobj.h). Pre-releases never are. Free-threaded builds have other structures and a list of
+   their own, `BR_TESTED_FREE_THREADED`.
 3. A self-test at import passes. It first only reads objects that CPython made and compares them with the
    expected layout; after that it builds some and compares those.
 
@@ -237,7 +241,7 @@ flowchart TD
 
 - `Ref<'q, K>` is a borrowed reference. It is cheap, and it exists only while the host is borrowed shared.
 - `Held<K>` owns a reference and can be kept.
-- `Locked<K>` borrows the `Held<K>` of a list or dict that was given to `Host::lock`. Only through it can the contents be read.
+- `Locked<K>` borrows the `Held<K>` of a list or dict that was given to `Host::locked`. Only through it can the contents be read.
 
 ### The rule for references
 
@@ -258,12 +262,13 @@ again after it. Documentation tests with `compile_fail` keep this rule from bein
 The traversal also re-reads the length of a list after each callback. A list that shrank ends early, and one that grew
 is written up to its original length. A dict whose size changed raises `RuntimeError`, as iteration in Python does.
 
-`Host::lock` and `Host::unlock` are there for a Python without the GIL, in which other threads can change a container while
-`dumps` waits for its lock. They follow the same rule: both take the host by `&mut`, and the containers around are looked up
+`Host::locked` is there for a Python without the GIL, in which other threads can change a container while
+`dumps` waits for its lock. It locks a container, runs a closure and unlocks the container, however the closure ends, so no code can forget that.
+It follows the same rule: it takes the host by `&mut`, and the containers around are looked up
 again afterwards. Only the container that was locked last may be read, as Python can give up the other locks when it waits. The
-compiler checks this, too: `Host::lock` takes an `Around`, a value without contents that borrows the container around, so that one
-cannot be read before the inner one is unlocked. Debug builds also count the locks, to find one that was not given back. With the
-GIL, locking does nothing. Without it, a row of numbers in a list of rows, which is otherwise read without a
+compiler checks this, too: `Host::locked` takes an `Around`, a value without contents that borrows the container around, so that one
+cannot be read before the inner one is unlocked. With the
+GIL, there is nothing to lock, and the closure is part of the function around it. Without it, a row of numbers in a list of rows, which is otherwise read without a
 reference of its own, has to be locked like any other list (`Host::PARALLEL`).
 
 ### Output buffer
@@ -388,7 +393,7 @@ request, such as one for the output, fails in the ordinary way.
   end; another call that starts in the meantime, from a callback or on another thread, finds none and allocates its own.
 - After a Rust panic, the references that the call held are not given back. The objects stay in memory.
 
-**Threads.** Neither function releases the GIL, so a long document blocks other threads while it is processed. They can run
+**Threads**, in a build with the GIL. Neither function releases the GIL, so a long document blocks other threads while it is processed. They can run
 when a call executes Python code: in `dumps` for example a `default` function or a finalizer, in `loads` the methods
 `__buffer__` and `__release_buffer__` of an input object, the creation of an exception, and, before Python 3.12, finalizers when
 an allocation starts the garbage collector. Caches and other static variables are changed only with the GIL, and `loads` and `dumps` can be called again from
@@ -407,13 +412,69 @@ Python is not ending, `dumps` writes a message to stderr after about a second an
 good. If it holds the GIL, all of Python waits for it. `loads` needs nothing of the kind,
 as C has no destructors.
 
-**Without the GIL** none of that would hold. The build of `_dumps_rs` stops for a free-threaded Python, and
-subinterpreters are refused at import, also those that share the GIL of the main one. The source already has the structures and
-the reference counts of free-threaded builds of 3.14 and 3.15 ([`biased.rs`](../rust/braced-py/src/object/biased.rs)), and the unit tests of the
-crate run with them, but no module can be built from it yet.
+### Without the GIL
 
-In such a build another thread can change an object while `dumps` reads it. What `dumps` reads falls into three groups. For
-the third it will have to lock containers; `Host::lock` is the place for that and does nothing yet:
+Support for free-threaded builds of CPython is experimental. braced can be built for 3.14.1 and later, and for 3.15. It does not switch
+the GIL on. The build stops for 3.13, and the import refuses 3.14.0. Subinterpreters are refused, as everywhere. `loads`
+works like this there:
+
+- **Caches.** Everything that a call changes is in one struct, `br_state` in [`state.h`](../csrc/loads/state.h). With the
+  GIL there is one. Without it a call takes one from a pool of 64 ([`pool.c`](../csrc/loads/pool.c)) and puts it back at its
+  end. Taking is an atomic exchange with `NULL`, so no other call can have the same one, and nobody waits. A call that finds
+  none makes a new one, which is freed later if the pool is full. A thread begins to look at a place that depends on its
+  identifier, so it usually gets the one that it had before.
+- **Containers.** `gc.get_objects()` gives other threads every list and dict as soon as it exists. For that CPython stops
+  all threads, each at a place where it waits or runs bytecode. So `loads` first allocates the memory for the contents of a
+  container and fills it, then creates the container, and then only sets its fields. An allocation in between could wait,
+  because a program can replace the allocators of CPython. For the same reason containers are not made before their children
+  there, as they are with the GIL.
+- **Locks of objects.** A thread that waits for something gives up the lock of an object that it has
+  ([critical sections](https://docs.python.org/3/c-api/init.html#python-critical-section-api)). So between
+  `BR_BEGIN_SECTION` and `BR_END_SECTION` nothing is allocated, released or called that could wait.
+- **Input.** A `bytearray` is copied with its lock, so the copy has the contents from before or after a call of one of its
+  methods in another thread. Writing through a `memoryview` of it does not take that lock, and other objects with a buffer,
+  such as an `array` or an `mmap`, have none. Then the copy can be a mixture. That gives another result or a
+  `JSONDecodeError`, and nothing worse, because only the copy is parsed.
+- **Dicts from a template** get a key table of their own. Sharing the table, as the instances of a class do, would need a
+  counter and a lock for it.
+- **The end of Python.** A daemon thread can be in the middle of a call. What is in the pool is released, and a state that
+  is still in use is left alone.
+- **A forked child** has only the thread that forked. It finds the pool without what other threads had taken.
+- **The import** can run in several threads at the same time. What belongs to the process is made completely before one
+  atomic operation makes it visible, or under one lock, which is never held while Python code can run, and which
+  no import takes once all of that is made. The first import decides about the [fast objects](#fast-objects) for all.
+- **A fork during the first import** in another thread leaves a child that cannot import braced: it waits for ever. That is so
+  for every module, as the thread that has the lock of the module in `importlib` is not there any more.
+
+`dumps` reads objects that other threads can change at the same time. In a build with the GIL it owes references and locks
+nothing. Without the GIL:
+
+- **References** are taken, and never owed. The counts have an owner, who changes his part without an atomic operation
+  ([`biased.rs`](../rust/braced-py/src/object/biased.rs)). What a locked container holds is alive as long as the lock is held, so for a string or a
+  number in it no reference is taken.
+- **Locks.** A list or dict is read inside of a critical section, CPython's way to lock an object, and `Host::locked`
+  is the only place that begins and ends one. For a container in a container there are two, and so on. A critical section is not a lock that is held to its end. As soon as the
+  thread waits, for another lock, for the collector or in Python code, CPython gives up all locks of the thread. When it goes
+  on, only that of the innermost container is there again. That is why threads that lock the same containers in a different
+  order cannot wait for each other for ever.
+- **After each wait** everything about the outer containers can have changed. The rule that is there for callbacks covers that, too: whatever can wait
+  takes the `Host` by `&mut`, so nothing that was read from a container can be used afterwards. The place in a list is a number that is compared with
+  the length again, and for a dict the table is compared.
+- **What is written** is, for each container, what was in it at one moment or another. If nobody changes a document, the output is
+  the same as with the GIL. If the number of keys of a dict changes while something in it is written, `dumps` raises `RuntimeError`, as an iteration
+  in Python does. With the GIL that takes a callback; without it, another thread is enough.
+- **Output memory** is allocated while containers are locked, so the allocation must not wait. CPython's allocator and `tracemalloc` do
+  not, and neither does an allocation that fails: CPython takes the lock for its spare `MemoryError` objects without giving up others
+  (`get_memory_error` in `Objects/exceptions.c`). An allocator that a program has set with `PyMem_SetAllocator` must not detach the
+  thread state while it waits. CPython relies on the same when a list or dict grows. Nothing else is allocated by CPython while
+  something that was read from a container is still in use.
+- **Memory** that calls leave for later ones, the output buffer and the estimate of its size, is in a pool of 64 places
+  ([`pool.rs`](../rust/braced-py/src/pool.rs)), as in `loads`. What CPython notes about a lock is on the stack, as with its own macros.
+- **NumPy arrays** are refused, and go to `default` if there is one. NumPy changes an array without a lock. An exported buffer does not
+  prevent that either: `resize(refcheck=False)` frees the memory, and a new shape the old one. NumPy's documentation
+  warns that this can crash the interpreter. Scalars never change, so they are written.
+
+What `dumps` reads falls into three groups:
 
 | How it is read | What |
 |---|---|
@@ -424,8 +485,8 @@ the third it will have to lock containers; `Host::lock` is the place for that an
 What this relies on in CPython, in all releases of 3.14 and 3.15 unless stated otherwise:
 
 - **The type of an object and the name of a type** are changed while all other threads are stopped, or nobody else has a reference to the object (`object_set_class` and
-  `type_set_name` in `Objects/typeobject.c`), except that 3.14.0 changes the name without that. So a module for free-threaded
-  Python will have to refuse 3.14.0. The size of its instances and its namespace are set when a type is made (`type_new_alloc`,
+  `type_set_name` in `Objects/typeobject.c`), except that 3.14.0 changes the name without that. That is why the import
+  refuses 3.14.0. The size of its instances and its namespace are set when a type is made (`type_new_alloc`,
   `PyType_Ready`). The contents of the namespace are only read through functions of CPython.
 - **The UTF-8 form of a string**: `unicode_fill_utf8` in `Objects/unicodeobject.c` stores the length and then, with release, the
   address. Whoever sees the address, read with acquire, sees the length and the text. Neither changes after that.
@@ -439,8 +500,8 @@ What this relies on in CPython, in all releases of 3.14 and 3.15 unless stated o
   `Python/structmember.c` locks the instance.
 
 Two fields next to these are written at any time and never read: the hash of a string, and whether it is interned. So the
-characters of a string of up to 8 bytes are loaded without the bytes in front of them, unlike in builds with the GIL. For the
-data of a NumPy array there is no lock; how `dumps` will read it is not decided.
+characters of a short string are loaded with at most 7 of the bytes in front of them, in two parts, where a build with the GIL loads 16 bytes at once
+(`tail_from` in `braced-simd`).
 
 ## Build variants
 

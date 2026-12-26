@@ -264,6 +264,7 @@ for trigger in TRIGGERS:
                             return getrefcount(only), dicts, getrefcount(x) - sum(i is x for i in o)
                         before = references()
                         outcome(root, option=option, **kwargs)
+                        if FREE_THREADED and references() != before: gc.collect()  # CPython defers the release of a replaced `__dict__` there
                         assert references() == before, (trigger, option, at, m)
                         checked += 1
                         del only, attributes, references

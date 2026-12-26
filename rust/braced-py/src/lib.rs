@@ -3,9 +3,6 @@
 // A build that does not read the tables of dicts does not need the functions that test them.
 #![cfg_attr(not(dict_entries), allow(dead_code))]
 
-#[cfg(all(gil_disabled, not(test)))]
-compile_error!("builds without the GIL are not supported");
-
 mod dumps;
 mod host;
 #[allow(dead_code)]
@@ -13,6 +10,8 @@ mod layout;
 mod object;
 mod hook;
 mod once;
+#[cfg(gil_disabled)]
+mod pool;
 mod reserve;
 mod stack;
 #[cfg(not(test))]
@@ -30,8 +29,10 @@ unsafe extern "C" {}
 use core::cell::UnsafeCell;
 use core::ptr::null_mut;
 use host::{Known, PyHost};
+#[cfg(gil_disabled)]
+use layout::{GIL_NOT_USED, MOD_GIL};
 use layout::{METH_FASTCALL_KEYWORDS, MOD_CREATE, MOD_INTERPRETERS, MethodDef, ModuleDef, Object, Slot};
-use object::{Args, Exc, Gil, Owed, Owned, into_raw};
+use object::{Args, Exc, Gil, Owned, Room, into_raw};
 use braced_core::host::Any;
 use braced_core::boxed;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -47,10 +48,42 @@ static KNOWN: AtomicPtr<Known> = AtomicPtr::new(null_mut());
 static REGISTERED: AtomicBool = AtomicBool::new(false);
 
 /// How many calls are running.
+#[cfg(not(gil_disabled))]
 static RUNNING: AtomicUsize = AtomicUsize::new(0);
+/// The same as a sum of several numbers, so that threads do not have to wait for each other's.
+#[cfg(gil_disabled)]
+static RUNNING: pool::Numbers = pool::Numbers::new();
 
+fn running() -> impl Iterator<Item = &'static AtomicUsize> {
+    #[cfg(not(gil_disabled))]
+    return [&RUNNING].into_iter();
+    #[cfg(gil_disabled)]
+    RUNNING.all()
+}
+
+/// One of [`RUNNING`].
+#[cfg(gil_disabled)]
+struct Running(&'static AtomicUsize);
+#[cfg(gil_disabled)]
+impl Running {
+    #[inline(always)]
+    fn new() -> Self {
+        let mine = RUNNING.mine();
+        mine.fetch_add(1, Ordering::Relaxed);
+        Self(mine)
+    }
+}
+#[cfg(gil_disabled)]
+impl Drop for Running {
+    #[inline(always)]
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
 /// One of [`RUNNING`]. Changed under the GIL only.
+#[cfg(not(gil_disabled))]
 struct Running;
+#[cfg(not(gil_disabled))]
 impl Running {
     #[inline(always)]
     fn new() -> Self {
@@ -58,6 +91,7 @@ impl Running {
         Self
     }
 }
+#[cfg(not(gil_disabled))]
 impl Drop for Running {
     #[inline(always)]
     fn drop(&mut self) {
@@ -115,8 +149,12 @@ unsafe fn guarded(
             unsafe { raise(Exc::Runtime, "braced.dumps called after the end of the interpreter") };
             return None;
         };
+        #[cfg(not(gil_disabled))]
+        let room = &known.local.room;
+        #[cfg(gil_disabled)]
+        let room = &Room::new();
         // SAFETY: given, so CPython calls this with the thread attached and a matching set of arguments.
-        let (gil, args) = unsafe { (Gil::assume(&known.local.owed), Args::new(args, nargs, kwnames)) };
+        let (gil, args) = unsafe { (Gil::assume(room), Args::new(args, nargs, kwnames)) };
         let mut host = PyHost::new(gil, known);
         call(&mut host, &args, known)
     }, || {
@@ -146,9 +184,9 @@ unsafe fn internal_error(what: &str) {
 #[cold]
 #[inline(never)]
 unsafe fn raise(exc: Exc, text: &str) {
-    let owed = Owed::new();
+    let room = Room::new();
     // SAFETY: given.
-    let mut gil = unsafe { Gil::assume(&owed) };
+    let mut gil = unsafe { Gil::assume(&room) };
     let cause = gil.take_error();
     gil.raise(exc, text, cause);
 }
@@ -175,8 +213,10 @@ static METHODS: Static<[MethodDef; 3]> = Static(UnsafeCell::new([
     MethodDef { name: core::ptr::null(), func: None, flags: 0, doc: core::ptr::null() },
 ]));
 
-static SLOTS: Static<[Slot; 3]> = Static(UnsafeCell::new([
+static SLOTS: Static<[Slot; if cfg!(gil_disabled) { 4 } else { 3 }]> = Static(UnsafeCell::new([
     Slot { slot: MOD_CREATE, value: create as *const c_void },
+    #[cfg(gil_disabled)]
+    Slot { slot: MOD_GIL, value: core::ptr::without_provenance(GIL_NOT_USED) },
     // refused by CPython itself then; before 3.12 this is the end of the list
     Slot { slot: MOD_INTERPRETERS, value: core::ptr::null() },
     Slot { slot: 0, value: core::ptr::null() },
@@ -235,9 +275,9 @@ fn catching<R>(f: impl FnOnce() -> R, on_panic: impl FnOnce() -> R) -> R {
 /// # Safety
 /// As `create`.
 unsafe fn create_module() -> Ptr {
-    let owed = Owed::new();
+    let room = Room::new();
     // SAFETY: CPython calls this with the thread attached.
-    let mut gil = unsafe { Gil::assume(&owed) };
+    let mut gil = unsafe { Gil::assume(&room) };
     if gil.in_subinterpreter() {
         gil.raise(Exc::Import, "braced does not support subinterpreters", None);
         return null_mut();
@@ -343,7 +383,7 @@ fn register(gil: &mut Gil) -> bool {
 /// The thread is attached.
 unsafe extern "C" fn release_known(_: Ptr) {
     // SAFETY: attached, as this function requires.
-    if unsafe { sys::Py_IsFinalizing() } == 0 || RUNNING.load(Ordering::Relaxed) != 0 {
+    if unsafe { sys::Py_IsFinalizing() } == 0 || running().any(|n| n.load(Ordering::Relaxed) != 0) {
         return;
     }
     // A panic here leaves the objects in memory, which is safe.
@@ -357,7 +397,7 @@ unsafe extern "C" fn release_known(_: Ptr) {
 /// by a thread that CPython has stopped.
 extern "C" fn forget() {
     KNOWN.store(null_mut(), Ordering::Release);
-    RUNNING.store(0, Ordering::Relaxed);
+    running().for_each(|n| n.store(0, Ordering::Relaxed));
     REGISTERED.store(false, Ordering::Relaxed);
 }
 
@@ -367,9 +407,9 @@ unsafe fn release(known: *mut Known) {
     if known.is_null() {
         return;
     }
-    let owed = Owed::new();
+    let room = Room::new();
     // SAFETY: attached, as this function requires.
-    let mut gil = unsafe { Gil::assume(&owed) };
+    let mut gil = unsafe { Gil::assume(&room) };
     // SAFETY: from `Box::into_raw`, and nobody uses it or will, see `KNOWN`.
     unsafe { Box::from_raw(known) }.release(&mut gil);
 }

@@ -20,6 +20,9 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
+FREE_THREADED = bool(sysconfig.get_config_var("Py_GIL_DISABLED"))
+# Has CPython take everything from malloc. A free-threaded Python does not know that setting.
+FROM_MALLOC = {} if FREE_THREADED else {"PYTHONMALLOC": "malloc"}
 REQUIRE_ALL = os.environ.get("BRACED_REQUIRE_ALL", "") not in ("", "0")
 
 

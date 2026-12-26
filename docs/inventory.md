@@ -31,8 +31,8 @@ Most reasons name an invariant. They are defined at the top of [`object.rs`](../
 
 | | Invariant | Kept by |
 |---|---|---|
-| R1 | A `Ref<'q, K>` points to an object of kind `K` that stays alive for `'q`, and no Python code runs during `'q` | the borrow checker: a `Ref` borrows the `Gil`, and whatever can run Python code takes the `Gil` by `&mut` |
-| R2 | An `Owned<K>` stands for one reference to an object of kind `K`, taken or owed | its constructor, which is `unsafe`, and the methods that use up the handle |
+| R1 | A `Ref<'q, K>` points to an object of kind `K` that stays alive for `'q`, and no Python code runs during `'q` | the borrow checker: a `Ref` borrows the `Gil`, and whatever can run Python code takes the `Gil` by `&mut`. Without the GIL, `Host::lock` as well: what is in a list or dict is only borrowed while that is locked, and only the lock of the innermost one is sure to be held |
+| R2 | An `Owned<K>` stands for one reference to an object of kind `K`, taken or owed (with the GIL only) | its constructor, which is `unsafe`, and the methods that use up the handle |
 | R3 | Structures have the layout in [`layout.rs`](../rust/braced-py/src/layout.rs) | the comparison with Python's headers in the build, and `self_check` at import |
 | R4 | An object with an owed reference is alive | `Gil::settle`, which comes before everything that could end its life |
 | R5 | The types that are taken for NumPy's are NumPy's, with the layouts in `layout.rs` | `Types::find` and `Types::verify`, [described here](security.md#numpy-arrays) |
@@ -54,18 +54,19 @@ in the script covers them, and the exceptions are in the last table of this sect
 | --- | --: | --: | --: | --: |
 | [`braced-tables/lib.rs`](../rust/braced-tables/src/lib.rs) | 0 | 0 | 0 | 1 |
 | [`braced-tables/pow10.rs`](../rust/braced-tables/src/pow10.rs) | 0 | 0 | 0 | 1 |
-| [`braced-simd/lib.rs`](../rust/braced-simd/src/lib.rs) | 1 | 1 | 0 | 0 |
-| [`braced-simd/neon.rs`](../rust/braced-simd/src/neon.rs) | 32 | 1 | 0 | 0 |
-| [`braced-simd/sse.rs`](../rust/braced-simd/src/sse.rs) | 33 | 1 | 0 | 0 |
+| [`braced-simd/lib.rs`](../rust/braced-simd/src/lib.rs) | 2 | 2 | 0 | 0 |
+| [`braced-simd/neon.rs`](../rust/braced-simd/src/neon.rs) | 33 | 2 | 0 | 0 |
+| [`braced-simd/sse.rs`](../rust/braced-simd/src/sse.rs) | 34 | 2 | 0 | 0 |
 | [`braced-py/lib.rs`](../rust/braced-py/src/lib.rs) | 21 | 10 | 1 | 1 |
 | [`braced-py/object/biased.rs`](../rust/braced-py/src/object/biased.rs) | 5 | 4 | 0 | 0 |
 | [`braced-py/object/numpy.rs`](../rust/braced-py/src/object/numpy.rs) | 21 | 3 | 0 | 0 |
-| [`braced-py/object.rs`](../rust/braced-py/src/object.rs) | 87 | 14 | 2 | 0 |
+| [`braced-py/object.rs`](../rust/braced-py/src/object.rs) | 90 | 14 | 2 | 0 |
 | [`braced-py/once.rs`](../rust/braced-py/src/once.rs) | 2 | 0 | 1 | 0 |
+| [`braced-py/pool.rs`](../rust/braced-py/src/pool.rs) | 2 | 0 | 1 | 0 |
 | [`braced-py/reserve.rs`](../rust/braced-py/src/reserve.rs) | 9 | 4 | 2 | 0 |
 | [`braced-py/stack.rs`](../rust/braced-py/src/stack.rs) | 7 | 0 | 0 | 0 |
 | [`braced-py/sys.rs`](../rust/braced-py/src/sys.rs) | 12 | 7 | 0 | 0 |
-| Total | 230 | 45 | 6 | 3 |
+| Total | 238 | 48 | 7 | 3 |
 
 Files without any: [`braced-core/array.rs`](../rust/braced-core/src/array.rs), [`braced-core/decimals.rs`](../rust/braced-core/src/decimals.rs), [`braced-core/float/direct.rs`](../rust/braced-core/src/float/direct.rs), [`braced-core/float/late.rs`](../rust/braced-core/src/float/late.rs), [`braced-core/float.rs`](../rust/braced-core/src/float.rs), [`braced-core/host.rs`](../rust/braced-core/src/host.rs), [`braced-core/int.rs`](../rust/braced-core/src/int.rs), [`braced-core/lib.rs`](../rust/braced-core/src/lib.rs), [`braced-core/out.rs`](../rust/braced-core/src/out.rs), [`braced-core/string.rs`](../rust/braced-core/src/string.rs), [`braced-core/time.rs`](../rust/braced-core/src/time.rs), [`braced-core/write.rs`](../rust/braced-core/src/write.rs), [`braced-simd/portable.rs`](../rust/braced-simd/src/portable.rs), [`braced-py/dumps.rs`](../rust/braced-py/src/dumps.rs), [`braced-py/hook.rs`](../rust/braced-py/src/hook.rs), [`braced-py/host.rs`](../rust/braced-py/src/host.rs), [`braced-py/layout.rs`](../rust/braced-py/src/layout.rs).
 
@@ -86,7 +87,9 @@ Files without any: [`braced-core/array.rs`](../rust/braced-core/src/array.rs), [
 | Where | What | Relies on |
 | --- | --- | --- |
 | `portable_tail` | block | Given. This reads nothing but the `n` bytes. |
+| `portable_tail_from` | block | Given. This reads nothing but the `n` bytes. |
 | `portable_tail` | `fn` | The `n` bytes are initialised, and the 16 bytes before `end` belong to one live object. |
+| `portable_tail_from` | `fn` | The `n` bytes, or one if there are none, are initialised, and they and the 7 bytes in front of them belong to one live object. |
 
 #### [`braced-simd/neon.rs`](../rust/braced-simd/src/neon.rs)
 
@@ -94,7 +97,9 @@ Files without any: [`braced-core/array.rs`](../rust/braced-core/src/array.rs), [
 | --- | --- | --- |
 | `neon!` (the macro, 31 uses) | block | This module is compiled only when NEON is part of the target's baseline. Loads/stores: the pointer is derived from a reference to an array of the full width. |
 | `tail` | block | The bytes are readable. The compiler does not look into the instruction, so that its result is whatever is in memory, where an ordinary load of uninitialised bytes is undefined behaviour. `options` describes a plain load. |
+| `tail_from` | block | Both begin at `start - 7` or later and end at the last byte or before. The compiler does not look into the instructions, as in `tail`. |
 | `tail` | `fn` | The 16 bytes before `end` belong to one live object. Some may be uninitialised, like padding. |
+| `tail_from` | `fn` | The `n <= 16` bytes from `start`, or one if there are none, and the 7 bytes in front of them belong to one live object. Those 7 may be uninitialised, like padding. |
 
 #### [`braced-simd/sse.rs`](../rust/braced-simd/src/sse.rs)
 
@@ -102,7 +107,9 @@ Files without any: [`braced-core/array.rs`](../rust/braced-core/src/array.rs), [
 | --- | --- | --- |
 | `sse!` (the macro, 32 uses) | block | This module is compiled only when SSE4.1 is part of the target's baseline. Loads/stores: the pointer is derived from a reference to an array of the full width, and the instructions have no alignment requirement. |
 | `tail` | block | The bytes are readable. The compiler does not look into the instruction, so that its result is whatever is in memory, where an ordinary load of uninitialised bytes is undefined behaviour. `options` describes a plain load. |
+| `tail_from` | block | Both begin at `start - 7` or later and end at the last byte or before. The compiler does not look into the instructions, as in `tail`. |
 | `tail` | `fn` | The 16 bytes before `end` belong to one live object. Some may be uninitialised, like padding. |
+| `tail_from` | `fn` | The `n <= 16` bytes from `start`, or one if there are none, and the 7 bytes in front of them belong to one live object. Those 7 may be uninitialised, like padding. |
 
 #### [`braced-py/lib.rs`](../rust/braced-py/src/lib.rs)
 
@@ -189,6 +196,8 @@ Files without any: [`braced-core/array.rs`](../rust/braced-core/src/array.rs), [
 
 | Where | What | Relies on |
 | --- | --- | --- |
+| `Locking::new` | block | Attached, R2. The memory stays where it is during 'a, and nothing else uses it. No `Ref` exists because the `Gil` is borrowed mutably. |
+| `Locking::drop` | block | Attached. `new` has begun this section, and those that were begun after it have ended, because each ends in the call of `Gil::locked` in which it began. `Owned` has no destructor, so the reference is still there after a panic, too. No `Ref` exists because `f` in `Gil::locked` had the `Gil` by `&mut`, and is over. |
 | `incref` | block | The count is the first word of the object, and only touched under the GIL. |
 | `incref` | block | Given. |
 | `decref_shared` | block | As in `incref`. |
@@ -203,7 +212,7 @@ Files without any: [`braced-core/array.rs`](../rust/braced-core/src/array.rs), [
 | `Ref::dict` | block | R1, R3: null or a dict that lives as long as the type. |
 | `Ref::version` | block | R1, R3. |
 | `Ref<'q, Any>::member` | block | R1, R3. The definition lives as long as the type to which it belongs, which the descriptor keeps alive. That this is `self` means that `self` is a type. |
-| `Ref<'q, Any>::get` | block | R1. `m.version` contains the type, which `m` keeps alive, so `self` is an instance of it, and all its instances have a reference or null at this offset. Only Python code can change it. |
+| `Ref<'q, Any>::has` | block | R1. `m.version` contains the type, which `m` keeps alive, so `self` is an instance of it, and all its instances have a reference or null at this offset. Without the GIL another thread can replace it, with an atomic operation (`PyMember_SetOne`), and release the object. So it is only compared: `v` is alive, and nothing else is there. |
 | `Ref<'q, Any>::value` | block | R1, R3, and the type was just checked. |
 | `Ref<'q, Any>::as_float` | block | R1, R3, and the type was just checked. |
 | `Ref<'q, Any>::as_bytes` | block | R1, R3, and the type was just checked: `size` immutable bytes follow the header. |
@@ -217,6 +226,7 @@ Files without any: [`braced-core/array.rs`](../rust/braced-core/src/array.rs), [
 | `Ref<'q, host::Str>::text` | block | R1, R3: `utf8`, when set, points to `utf8_length` bytes that the string owns; once set it is never replaced or freed before the string. The characters, `length` units of the string's kind and aligned for it, are immutable and come after the header if the string is compact, otherwise at `data`. |
 | `bytes_of` | block | R1, R3: a compact ASCII string has `length` immutable bytes after the header. |
 | `Ascii::tail16` | block | R1, R3: the characters follow a header of at least 16 bytes in the same object. The header may end with padding that nobody has ever written to. |
+| `Ascii::tail16` | block | The same, and the characters end with a zero. |
 | `Ref<'q, host::List>::len` | block | R1, R3. The list need not be locked: without the GIL, other threads change the length with atomic operations. |
 | `Ref<'q, host::List>::get` | block | R1, R3: `items` has `size` entries, each null or a reference owned by the list, and the list cannot change during 'q. |
 | `Ref<'q, host::List>::items` | block | As above. `items` can be null if there are none, which a slice must not be. `Ref` is transparent around a `NonNull`, for which `None` is null. |
@@ -289,9 +299,9 @@ Files without any: [`braced-core/array.rs`](../rust/braced-core/src/array.rs), [
 | `Ref<'q, host::Dict>::first` | `fn` | `keys` is the table of a dict that stays alive for `'q`, with keys that are exactly `str`. |
 | `Owned<Any>::new` | `fn` | `p` is null or a reference that the caller owns and gives away. |
 | `Args::new` | `fn` | The arguments CPython passed to such a function, which has just been entered. `get` and `name` are not called after the first use of the `Gil` by `&mut`, other than to raise. |
-| `Gil::assume` | `fn` | The thread is attached, and until it returns to Python no Python code runs except through the result. `owed` outlives the result; it may be shared with other `Gil`s, of other threads, too. |
+| `Gil::assume` | `fn` | The thread is attached, and until it returns to Python no Python code runs except through the result. `room` outlives the result. With the GIL it may be shared with other `Gil`s, of other threads, too; without it, it is not used. |
 | `Gil::at_exit` | `fn` | `f` can be called with the thread attached and any pointer. |
-| `attempt` | `fn` | The thread is attached. There is no current exception. `f` does not panic, and all it does is to call a function of CPython that can neither release the GIL nor run Python code, except through the garbage collector, and that sets an exception of a built-in type if the result is `None`. |
+| `attempt` | `fn` | The thread is attached. There is no current exception. `f` does not panic, and all it does is to call a function of CPython that can neither release the GIL, wait, nor run Python code, except through the garbage collector, and that sets an exception of a built-in type if the result is `None`. |
 
 #### [`braced-py/once.rs`](../rust/braced-py/src/once.rs)
 
@@ -300,6 +310,14 @@ Files without any: [`braced-core/array.rs`](../rust/braced-core/src/array.rs), [
 | `Once::get` | block | With `P`, the state is `SET`, and nobody writes any more. Without it there is a GIL, see `new`, and this thread has it, as it has a `Gil`. So nobody writes at the same time, and `set` writes only if there is no value and hence no reference to one. |
 | `Once::set` | block | Only one thread gets here, and there are no references yet, see `get`. The old value is `None`, so nothing is dropped, and no Python code runs. |
 | `unsafe impl<T: Send + Sync, const P: bool> Sync for Once<T, P>` | `impl` | A value is written once, by the thread that has changed the state from `EMPTY`, and read only after that, see `get`. So this gives out shared references to a value that came from any thread, like `OnceLock`. |
+
+#### [`braced-py/pool.rs`](../rust/braced-py/src/pool.rs)
+
+| Where | What | Relies on |
+| --- | --- | --- |
+| `Pool::take` | block | Only this thread, see `begin`. |
+| `Pool::give` | block | Only this thread, see `begin`. |
+| `unsafe impl<T: Send> Sync for Pool<T>` | `impl` | A value is only touched by the thread that has changed the state to `BUSY`, and it moves between threads. |
 
 #### [`braced-py/reserve.rs`](../rust/braced-py/src/reserve.rs)
 
@@ -361,7 +379,7 @@ Files without any: [`braced-core/array.rs`](../rust/braced-core/src/array.rs), [
 | `has_attr` | `fn` | Attached thread, valid objects. |
 | `take_raised` | `fn` | Attached thread. |
 | `set_raised` | `fn` | Attached thread; `e` is an exception instance, and the caller gives away a reference to it. |
-| `(module)` | `extern` | Declares 72 functions and objects of CPython; `build.rs` has the C compiler compare them with `Python.h` |
+| `(module)` | `extern` | Declares 74 functions and objects of CPython; `build.rs` has the C compiler compare them with `Python.h` |
 | `drop in stopping` | `extern` | Declares `pause`, `usleep`, `write` |
 | `stopping!` | `extern` | Declares `$name` |
 | `(module)` | `extern` | Declares `PyObject_CallFunctionObjArgs`, `PyObject_CallMethodObjArgs` |
@@ -378,6 +396,7 @@ Files without any: [`braced-core/array.rs`](../rust/braced-core/src/array.rs), [
 | `self_check` | runs at import, when nothing is owed; frees its objects through `Gil` |
 | `register` | `Gil::at_exit`, the only call, does |
 | `set_known` | runs at import; only takes back memory of its own |
+| `Locking::new` | exists without the GIL only, where nothing is ever owed |
 | `Types::matches` | only reads the fields of the object that it made; all calls go through methods of `Gil` |
 <!-- unsafe:end -->
 
@@ -396,6 +415,7 @@ and `gc`.
 | `PyListObject` | `cpython/listobject.h` | `list` | `ob_item`, `allocated` | to give a new list its items |
 | `PyDictObject` | `cpython/dictobject.h` | `dict` | `ma_keys`, `ma_values`, `ma_used` | to give a new dict its keys and values |
 | `PyDictKeysObject` | `internal/pycore_dict.h` | `dict` | `dk_refcnt`, `dk_version`, `dk_kind`, `dk_log2_size`, `dk_log2_index_bytes`, `dk_nentries`, `dk_usable` | to copy the key table that CPython made for a sequence of keys, and share or copy it again for each dict |
+| `PyDictKeysObject` | `internal/pycore_dict.h` | `dict`, without the GIL | `dk_mutex` | to give a copy a lock that nobody holds |
 | `PyDictUnicodeEntry` | `internal/pycore_dict.h` | `dict` | `me_key`, `me_value` | the entries of these tables |
 | `PyDictValues` | `internal/pycore_dict.h` | `dict`, 3.13 and later | `capacity`, `size`, `embedded`, `valid`, `values` | the values of a dict that shares its key table, and the order of insertion behind them |
 | `PyInterpreterState` | `internal/pycore_interp.h`; from 3.14 `pycore_interp_structs.h` | `gc` | `gc` | to find the state of the collector |
@@ -410,8 +430,8 @@ of a stable interface. The guards are the same for all:
 
 | When | Guard |
 |---|---|
-| Compilation | The declarations come from the headers of the Python that braced is built for; none is copied. |
-| | The minor version must be on a list for each feature (`BR_WHITELIST` in [`fastobj.h`](../csrc/loads/fastobj.h)). Free-threaded, debug and 32-bit builds, PyPy and GraalPy are excluded. |
+| Compilation | The declarations come from the headers of the Python that braced is built for. The only copy is `br_list_array`, for builds without the GIL: the number in front of the items of a list, for which there is no header (`_PyListArray` in `Objects/listobject.c`). |
+| | The minor version must be on a list for each feature (`BR_WHITELIST` in [`fastobj.h`](../csrc/loads/fastobj.h)). Debug and 32-bit builds, PyPy and GraalPy are excluded. Without the GIL, `gc` is, too. |
 | Import | The running Python must have the minor version of the build, and both releases must be listed below. |
 | | `test_list`, `test_dict` and `test_gc` compare the members in use with objects that CPython made, reading only. After that they build objects and compare those. The exception is `dk_version`: it is set to 0 in copies of a key table, and not compared. |
 | | `gc` is also off on 3.14.0 to 3.14.4, which have another collector, even if the build is for a later 3.14. |
@@ -422,6 +442,7 @@ The releases in question (`BR_TESTED_RELEASES`):
 <!-- releases:start -->
 - on all systems: 3.11.15 to 3.11.18; 3.12.13 to 3.12.16; 3.13.14 to 3.13.18; 3.14.4 to 3.14.11; 3.15.2, 3.15.3
 - on Windows and macOS also: 3.11.9; 3.12.10
+- without the GIL (`BR_TESTED_FREE_THREADED`): 3.14.11; 3.15.3
 <!-- releases:end -->
 
 How a release gets onto the list is described in [building.md](building.md#listing-a-new-cpython-release-as-tested).
@@ -498,7 +519,7 @@ sizes, which `layout.rs` compares with its own when it is compiled:
 | `PyModuleDef_Slot` | `value` | yes |
 | `PyThreadState` | `recursion_remaining` |  |
 
-Besides structures, these values are compared: `sizeof(void *)`, `SIZE(ob_tid) << 24 \| SIZE(ob_flags) << 16 \| SIZE(ob_ref_local) << 8 \| SIZE(ob_ref_shared)`, `_Py_IMMORTAL_REFCNT_LOCAL`, `_Py_STATICALLY_ALLOCATED_FLAG`, `_Py_REF_SHARED_SHIFT`, `sizeof(((PyTypeObject *)0)->tp_flags)`, `sizeof(((PyTypeObject *)0)->tp_version_tag)`, `Py_TPFLAGS_VALID_VERSION_TAG`, `Py_TPFLAGS_HEAPTYPE`, `Py_TPFLAGS_LONG_SUBCLASS`, `Py_TPFLAGS_LIST_SUBCLASS`, `Py_TPFLAGS_UNICODE_SUBCLASS`, `Py_TPFLAGS_DICT_SUBCLASS`, `_PyLong_NON_SIZE_BITS \| _PyLong_SIGN_MASK << 8`, `sizeof(digit)`, `PyLong_SHIFT`, `sizeof(((PyASCIIObject *)0)->hash)`, `sizeof(((struct PyMemberDef *)0)->type)`, `sizeof(((struct PyMemberDef *)0)->flags)`, `T_OBJECT_EX`, `sizeof(long double) == sizeof(double) && LDBL_MANT_DIG == DBL_MANT_DIG`, `METH_FASTCALL \| METH_KEYWORDS`, `Py_mod_create`, `Py_mod_multiple_interpreters + (size_t)Py_MOD_MULTIPLE_INTERPRETERS_NOT_SUPPORTED`, `sizeof(((PyThreadState *)0)->recursion_remaining)`.
+Besides structures, these values are compared: `sizeof(void *)`, `SIZE(ob_tid) << 24 \| SIZE(ob_flags) << 16 \| SIZE(ob_ref_local) << 8 \| SIZE(ob_ref_shared)`, `_Py_IMMORTAL_REFCNT_LOCAL`, `_Py_STATICALLY_ALLOCATED_FLAG`, `_Py_REF_SHARED_SHIFT`, `sizeof(((PyTypeObject *)0)->tp_flags)`, `sizeof(((PyTypeObject *)0)->tp_version_tag)`, `Py_TPFLAGS_VALID_VERSION_TAG`, `Py_TPFLAGS_HEAPTYPE`, `Py_TPFLAGS_LONG_SUBCLASS`, `Py_TPFLAGS_LIST_SUBCLASS`, `Py_TPFLAGS_UNICODE_SUBCLASS`, `Py_TPFLAGS_DICT_SUBCLASS`, `_PyLong_NON_SIZE_BITS \| _PyLong_SIGN_MASK << 8`, `sizeof(digit)`, `PyLong_SHIFT`, `sizeof(((PyASCIIObject *)0)->hash)`, `sizeof(((struct PyMemberDef *)0)->type)`, `sizeof(((struct PyMemberDef *)0)->flags)`, `T_OBJECT_EX`, `sizeof(long double) == sizeof(double) && LDBL_MANT_DIG == DBL_MANT_DIG`, `METH_FASTCALL \| METH_KEYWORDS`, `Py_mod_create`, `Py_mod_multiple_interpreters + (size_t)Py_MOD_MULTIPLE_INTERPRETERS_NOT_SUPPORTED`, `Py_mod_gil \| (size_t)Py_MOD_GIL_NOT_USED << 16`, `sizeof(PyCriticalSection) \| _Alignof(PyCriticalSection) << 16`, `sizeof(((PyThreadState *)0)->recursion_remaining)`.
 <!-- layouts:end -->
 
 `lv_tag` is the number of digits and the sign of an `int` since Python 3.12; before, `ob_size` is compared in its place. The

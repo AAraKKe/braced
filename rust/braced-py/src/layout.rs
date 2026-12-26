@@ -329,6 +329,10 @@ pub struct Slot {
     pub slot: c_int,
     pub value: *const c_void,
 }
+/// `PyCriticalSection`: memory that CPython needs for as long as a container is locked. Only CPython looks into it.
+#[cfg(gil_disabled)]
+#[repr(C)]
+pub struct Section([usize; 2]);
 /// The start of `PyThreadState` on 3.11, up to the counter of `Py_EnterRecursiveCall`: the levels left, which it counts
 /// down. Only read; see `Gil::enter_recursive`.
 #[repr(C)]
@@ -364,6 +368,9 @@ pub const METH_FASTCALL_KEYWORDS: c_int = 0x80 | 0x02;
 pub const MOD_CREATE: c_int = if cfg!(py315) { 84 } else { 1 };
 /// With the value null: main interpreter only.
 pub const MOD_INTERPRETERS: c_int = if cfg!(py315) { 86 } else if cfg!(py312) { 3 } else { 0 };
+/// With the value [`GIL_NOT_USED`]: importing the module does not switch the GIL on.
+pub const MOD_GIL: c_int = if cfg!(py315) { 87 } else { 4 };
+pub const GIL_NOT_USED: usize = 1;
 
 #[cfg(not(miri))]
 #[deny(dead_code)] // every constant that build.rs produces has to be compared
@@ -433,6 +440,10 @@ mod check {
     const INTERNED: usize = 0;
     #[cfg(gil_disabled)]
     const INTERNED: usize = 8 * offset_of!(Ascii, interned) | 8 << 16;
+    #[cfg(not(gil_disabled))]
+    const SECTION: usize = 0;
+    #[cfg(gil_disabled)]
+    const SECTION: usize = size_of::<Section>() | align_of::<Section>() << 16;
     macro_rules! same {
         ($($c:ident = $rust:expr;)*) => { $(const _: () = assert!($rust == c::$c, stringify!($c));)* };
     }
@@ -519,6 +530,8 @@ mod check {
         SLOT_VALUE = offset_of!(Slot, value);
         MOD_CREATE = MOD_CREATE as usize;
         MOD_INTERPRETERS = MOD_INTERPRETERS as usize;
+        MOD_GIL = if cfg!(gil_disabled) { MOD_GIL as usize | GIL_NOT_USED << 16 } else { 0 };
+        SECTION = SECTION;
         THREAD_RECURSION = if cfg!(py312) { 0 } else { offset_of!(ThreadState, recursion) };
         THREAD_RECURSION_SIZE = if cfg!(py312) { 0 } else { size_of::<c_int>() };
     }

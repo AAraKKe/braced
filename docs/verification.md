@@ -40,7 +40,7 @@ platforms every week, and [`release.yml`](../.github/workflows/release.yml) for 
 | Rust unit tests, with the Rust of the machine and with 1.89, the oldest supported | 3.14 | 3.14 | 3.14 | 3.14 | |
 | Tests of panics, with a module built by Rust 1.89 | 3.14 | 3.14 | | | |
 | Tests, with a module built by Rust 1.89 | | 3.14, musl | | | |
-| Miri | | layouts of 3.14; some tests with those of 3.11 and of 3.14 without the GIL | | | |
+| Miri | | layouts of 3.14, with the GIL; those of `braced-py` also without it, and some with the layouts of 3.11 | | | |
 | Sanitizers: tests and 60 seconds of fuzzing | 3.14 | 3.14 | | | |
 | Valgrind | 3.14 | 3.14 | | | |
 | Fuzzing, 2 minutes | 3.14 | 3.14 | 3.14 | 3.14 | |
@@ -134,10 +134,8 @@ limits of the system are not asked for. The random tests of numbers have far few
 A second run has the layouts of Python 3.11, for the tests about hostile callbacks, the recursion limit and allocations that fail:
 before 3.12, making an exception can start the garbage collector, and strings can have an older form.
 
-A third run has the structures of a free-threaded Python 3.14, for the tests about its reference counts, in which several threads
-count at the same time, and some of those that read each kind of object. In one of them, simulated other threads change containers whenever `dumps`
-would wait for a lock. `BRACED_MIRI_GIL_DISABLED=1 BRACED_MIRI_MINOR=14` selects
-them for all tests.
+A third run has the structures of a free-threaded Python 3.14. In some of the tests several threads count references at the
+same time, and in one of them simulated other threads change containers whenever `dumps` would wait for a lock.
 
 ### Sanitizers
 
@@ -235,8 +233,9 @@ A dry run from a branch does everything except the checks of the tag and the ste
 - **The released Rust module under Valgrind.** The default build runs there. The [small build](building.md#small-build) of the
   wheels has the same code with another build of Rust's standard library; the tests run on it, Valgrind and the fuzzing harness
   do not.
-- **Data races.** ThreadSanitizer is not used. The GIL protects all shared state; tests with several threads exist, but they
-  can only find a race that happens.
+- **Data races.** ThreadSanitizer is not used. With the GIL, it protects all shared state. For builds without it there are
+  tests with several threads ([`test_loads_threads.py`](../tests/security/test_loads_threads.py),
+  [`test_dumps_threads.py`](../tests/security/test_dumps_threads.py)), but they can only find a race that happens.
 - **Timing.** Neither module tries to take the same time for all inputs, and nothing measures it.
 - **Code coverage** is not measured.
 - **Reproducible builds.** CI does not build twice and compare. [releases.md](releases.md#how-reproducible-the-build-is) has the result of

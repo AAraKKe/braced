@@ -159,4 +159,15 @@ fn tails() {
             assert_eq!(a(x)[16 - n..], b(y)[16 - n..]);
         }
     }
+    // An object of its own for each length, so that tools which know its limits notice a read beyond them.
+    for n in 0..=16 {
+        let object: Box<[u8]> = (0..7 + n.max(1) as u8).collect();
+        // SAFETY: the bytes and the 7 in front of them are the object.
+        let (x, y) = unsafe {
+            let start = object.as_ptr().add(7);
+            (braced_simd::tail_from(start, n), braced_simd::portable_tail_from(start, n))
+        };
+        assert_eq!(a(x)[16 - n..], object[7..7 + n]);
+        assert_eq!(b(y)[16 - n..], object[7..7 + n]);
+    }
 }

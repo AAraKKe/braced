@@ -18,6 +18,7 @@ lib = ctypes.PyDLL(%r)
 lib.oom_call.restype = ctypes.py_object
 lib.oom_call.argtypes = [ctypes.py_object, ctypes.py_object, ctypes.py_object, ctypes.c_long,
                          ctypes.c_int]
+lib.oom_prepare()
 class Y: pass
 def default(o): return {"d": ["x" * 2000, 1.5]}
 def bad_default(o): raise ValueError
@@ -430,5 +431,4 @@ def test_malloc_failures(name, tmp_path):
     body = {"calls": BODY, "first": setup + FIRST, "threads": setup + MORE, "import": setup + IMPORT}[name]
     prelude = "import sys\n" if name == "import" else PRELUDE
     # Freed memory is overwritten, on macOS and with glibc.
-    run(body % library, prelude=prelude, PYTHONMALLOC="malloc", MallocScribble="1", MALLOC_PERTURB_="85",
-        **needs.preload(library))
+    run(body % library, prelude=prelude, MallocScribble="1", MALLOC_PERTURB_="85", **needs.FROM_MALLOC, **needs.preload(library))

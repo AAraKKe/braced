@@ -4,21 +4,31 @@
  *
  * With FAIL_MALLOC it wraps malloc, calloc and realloc of the whole process instead, for the thread
  * that makes the call. That reaches what does not use CPython's allocators: Rust, and the C library
- * itself. Not for Windows. It has to be preloaded, and PYTHONMALLOC=malloc sends CPython there, too. */
+ * itself. Not for Windows. It has to be preloaded, and PYTHONMALLOC=malloc sends CPython there, too. Free-threaded Python
+ * has no such setting, its objects always come from its own allocator: there, both ways are used together. */
 #define PY_SSIZE_T_CLEAN
 #define _GNU_SOURCE
 #include <Python.h>
 #ifdef FAIL_MALLOC
 #include <dlfcn.h>
 #include <errno.h>
-#include <pthread.h>
+#endif
 
-static pthread_t caller; /* while countdown >= 0 */
+#if !defined(FAIL_MALLOC) || defined(Py_GIL_DISABLED)
+#define DOMAINS
+#ifdef FAIL_MALLOC
+enum { FIRST = 1 }; /* the raw domain is malloc */
 #else
-
+enum { FIRST = 0 };
+#endif
+static int installed;
 static PyMemAllocatorEx orig[3];
 static const PyMemAllocatorDomain domains[3] = {PYMEM_DOMAIN_RAW, PYMEM_DOMAIN_MEM,
                                                 PYMEM_DOMAIN_OBJ};
+#endif
+#if defined(FAIL_MALLOC) || defined(Py_GIL_DISABLED)
+#define ONE_THREAD
+static unsigned long caller; /* while countdown >= 0 */
 #endif
 static long countdown = -1; /* < 0: disarmed; 0: failing */
 static int single;
@@ -39,8 +49,8 @@ static size_t least; /* smaller requests are not counted and do not fail */
 static int fail_now(size_t n)
 {
     if (countdown < 0 || n < least) return 0;
-#ifdef FAIL_MALLOC
-    if (!pthread_equal(caller, pthread_self())) return 0;
+#ifdef ONE_THREAD
+    if (caller != PyThread_get_thread_ident()) return 0;
 #endif
     if (countdown > 0) {
         countdown--;
@@ -105,11 +115,17 @@ Py_EXPORTED_SYMBOL void *aligned_alloc(size_t align, size_t n)
     return fail_now(n) ? NULL : REAL(void *(*)(size_t, size_t), aligned_alloc)(align, n);
 }
 #endif
-#else
+#endif
+
+#ifdef DOMAINS
 static void requested(const PyMemAllocatorEx *a)
 {
+#ifndef FAIL_MALLOC
     /* The first domain is also used without the GIL. */
     if (strict == 2 && !tolerant && a != &orig[0] && PyErr_Occurred() != NULL) late++;
+#else
+    (void)a;
+#endif
 }
 static void *h_malloc(void *ctx, size_t n)
 {
@@ -167,6 +183,28 @@ Py_EXPORTED_SYMBOL PyObject *oom_new_exception(PyObject *base)
 }
 #endif
 
+#ifdef DOMAINS
+static void install(void)
+{
+    if (installed) return;
+    installed = 1;
+    for (int i = FIRST; i < 3; i++) {
+        PyMemAllocatorEx h = {&orig[i], h_malloc, h_calloc, h_realloc, h_free};
+        PyMem_GetAllocator(domains[i], &orig[i]);
+        PyMem_SetAllocator(domains[i], &h);
+    }
+}
+#endif
+
+/* Without the GIL, the allocators cannot be replaced while other threads use them. So they are replaced once and stay, and if
+ * there will be threads this has to be called before. */
+Py_EXPORTED_SYMBOL void oom_prepare(void)
+{
+#if defined(DOMAINS) && defined(Py_GIL_DISABLED)
+    install();
+#endif
+}
+
 /* Call f(*args, **kwargs) with the k-th allocation failing. `how` is a sum of ONCE, or else all from there on
  * fail, and one of these, for a collection that has become due while the garbage collector was off: COLLECT turns it
  * on right before the call, and COLLECT_THEN when the allocation fails, so that nothing starts it before.
@@ -177,14 +215,11 @@ Py_EXPORTED_SYMBOL PyObject *oom_new_exception(PyObject *base)
 enum { ONCE = 1, COLLECT = 2, COLLECT_THEN = 4, STRICT = 8 };
 Py_EXPORTED_SYMBOL PyObject *oom_call(PyObject *f, PyObject *args, PyObject *kwargs, long k, int how)
 {
-#ifdef FAIL_MALLOC
-    caller = pthread_self();
-#else
-    for (int i = 0; i < 3; i++) {
-        PyMemAllocatorEx h = {&orig[i], h_malloc, h_calloc, h_realloc, h_free};
-        PyMem_GetAllocator(domains[i], &orig[i]);
-        PyMem_SetAllocator(domains[i], &h);
-    }
+#ifdef ONE_THREAD
+    caller = PyThread_get_thread_ident();
+#endif
+#ifdef DOMAINS
+    install();
 #endif
     failures = late = 0;
 #ifndef FAIL_MALLOC
@@ -203,9 +238,12 @@ Py_EXPORTED_SYMBOL PyObject *oom_call(PyObject *f, PyObject *args, PyObject *kwa
     for (int n = 0; n < 4 + LENGTHS; n++) {
         for (int i = 0; i < KEPT; i++) Py_CLEAR(kept[n][i]);
     }
-    for (int i = 0; i < 3; i++) {
+#endif
+#if defined(DOMAINS) && !defined(Py_GIL_DISABLED)
+    for (int i = FIRST; i < 3; i++) {
         PyMem_SetAllocator(domains[i], &orig[i]);
     }
+    installed = 0;
 #endif
     PyObject *exc = NULL;
     if (r == NULL) {

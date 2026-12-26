@@ -4,12 +4,12 @@ use crate::dumps::{Local, TOO_DEEP};
 use crate::layout::{DICT_ENTRIES, DictEntry};
 use crate::once::Once;
 use crate::stack;
-use crate::object::numpy::{Data, Found, Types};
+use crate::object::numpy::{ARRAYS, Data, Found, Types};
 use crate::object::{Ascii, BytesMemory, DateTimeTypes, DictLayout, Exc, Gil, Member, Moment, NoMemory, Owned, RecursionCounter, Ref, SharedEntries, Subclass, TypeVersion};
 use core::ffi::CStr;
 use core::fmt::{self, Write};
 use braced_core::flag;
-use braced_core::host::{self, Any, Around, Array, ArrayView, Container, Dict, DictPos, Dtype, Fields, Host, Kind, List, Locked, Refusal, Scalar, Str, Text};
+use braced_core::host::{self, Any, Around, Array, ArrayView, Container, Dict, DictPos, Dtype, Fields, HasHost, Host, Kind, List, Locked, Refusal, Scalar, Str, Text};
 use braced_core::host::{Numpy, Tuple, Units};
 use braced_core::time::Unit;
 
@@ -216,7 +216,7 @@ impl Known {
         if !failed {
             gil.clear_error();
         }
-        let layout = DictLayout::check(fast.borrow(gil), dict.borrow(gil), attributes.as_ref().map(|d| d.borrow(gil)));
+        let layout = DictLayout::check(gil, &fast, &dict, attributes.as_ref());
         discard_all(gil, [Some(fast), Some(dict), spec, attributes].into_iter().flatten());
         if failed { None } else { Some(layout) }
     }
@@ -297,7 +297,7 @@ pub struct PyHost {
     /// What `fields` found out about the types of this call. Most instances in a document are of the same few
     /// types, and then need few lookups. Filled in by the first one, because most calls have none.
     classes: Option<[Option<(TypeVersion, Class)>; CLASSES]>,
-    /// How many containers are locked, to check that each is unlocked before those around it are read.
+    /// How many containers are locked, to check that only the last one is read.
     #[cfg(debug_assertions)]
     locked: usize,
 }
@@ -648,6 +648,9 @@ impl Host for PyHost {
         self.known.numpy.scalar(&self.gil, r)
     }
     fn array<'q>(&'q self, array: &'q Owned<Array>, dtype: Option<&Owned<Any>>) -> Result<ArrayView<'q, Self>, Refusal> {
+        if !ARRAYS {
+            return Err(Refusal::Unprotected);
+        }
         let r = array.borrow(&self.gil);
         let view = r.view()?;
         // `dtype` is kept alive, so it is not another one at the same address
@@ -661,25 +664,24 @@ impl Host for PyHost {
     }
 
     #[inline(always)]
-    fn lock<'a, K: Container>(&mut self, h: &'a Owned<K>, around: Around<'a>) -> Locked<'a, Self, K> {
-        self.gil.wait();
+    fn locked<O: HasHost<Host = Self>, K: Container, R>(
+        owner: &mut O,
+        h: &Owned<K>,
+        around: Around<'_>,
+        f: impl FnOnce(&mut O, Locked<'_, Self, K>) -> R,
+    ) -> R {
+        let number = 0;
+        #[cfg(debug_assertions)]
+        let number = {
+            owner.host().locked += 1;
+            number + owner.host().locked
+        };
+        let r = Gil::locked(owner, |o| &mut o.host().gil, h, #[inline(always)] |o| f(o, Locked::new(h, around, number)));
         #[cfg(debug_assertions)]
         {
-            self.locked += 1;
-            return Locked::new(h, around, self.locked);
+            owner.host().locked -= 1;
         }
-        #[cfg(not(debug_assertions))]
-        Locked::new(h, around, 0)
-    }
-    #[inline(always)]
-    fn unlock<K: Container>(&mut self, c: Locked<'_, Self, K>) {
-        #[cfg(debug_assertions)]
-        {
-            debug_assert_eq!(c.number(), self.locked, "not the container that was locked last");
-            self.locked -= 1;
-        }
-        let _ = c;
-        self.gil.wait()
+        r
     }
     #[inline(always)]
     fn release<K>(&mut self, h: Owned<K>) {
@@ -762,7 +764,7 @@ impl Host for PyHost {
             Found::No | Found::New(_) => return Ok(Numpy::No),
         };
         // Arrays that are refused are found out again when they are to be written.
-        if !matches!(array.view(), Ok(v) if v.dtype == Dtype::Moment) {
+        if !ARRAYS || !matches!(array.view(), Ok(v) if v.dtype == Dtype::Moment) {
             return Ok(Numpy::Array(self.gil.hold(array), None));
         }
         // The fields with the units differ between NumPy 1 and 2. The text is the same.
@@ -887,9 +889,9 @@ impl Host for PyHost {
             Some(types) => types,
             None => self.field_types(obj)?,
         };
-        let kind = types.kind.as_ref().and_then(|m| field.borrow(&self.gil).get(m));
-        let regular = match kind {
-            Some(kind) => kind.is(&types.regular),
+        let regular = types.kind.as_ref().and_then(|m| field.borrow(&self.gil).has(m, &types.regular));
+        let regular = match regular {
+            Some(regular) => regular,
             None => {
                 let kind = self.gil.get_attr(field, &known.names.field_type);
                 let Some(kind) = kind else { return Err(self.unsupported(obj)) };

@@ -97,6 +97,8 @@ const CONSTANTS: &[(&str, &str)] = &[
     ("SLOT_VALUE", "offsetof(PyModuleDef_Slot, value)"),
     ("MOD_CREATE", "Py_mod_create"),
     ("MOD_INTERPRETERS", "MOD_INTERPRETERS_VALUE"),
+    ("MOD_GIL", "MOD_GIL_VALUE"),
+    ("SECTION", "SECTION_VALUE"),
     ("THREAD_RECURSION", "THREAD_RECURSION_VALUE"),
     ("THREAD_RECURSION_SIZE", "THREAD_RECURSION_SIZE_VALUE"),
 ];
@@ -167,6 +169,8 @@ const PRELUDE: &str = r#"
 #define IMMORTAL_LOCAL_VALUE _Py_IMMORTAL_REFCNT_LOCAL
 #define STATICALLY_ALLOCATED_VALUE _Py_STATICALLY_ALLOCATED_FLAG
 #define SHARED_SHIFT_VALUE _Py_REF_SHARED_SHIFT
+#define MOD_GIL_VALUE (Py_mod_gil | (size_t)Py_MOD_GIL_NOT_USED << 16)
+#define SECTION_VALUE (sizeof(PyCriticalSection) | _Alignof(PyCriticalSection) << 16)
 #else
 #define OBJECT_OWNER_VALUE 0
 #define OBJECT_FLAGS_VALUE 0
@@ -176,6 +180,8 @@ const PRELUDE: &str = r#"
 #define IMMORTAL_LOCAL_VALUE 0
 #define STATICALLY_ALLOCATED_VALUE 0
 #define SHARED_SHIFT_VALUE 0
+#define MOD_GIL_VALUE 0
+#define SECTION_VALUE 0
 #endif
 /* Where a bit-field of a string's state is, which depends on the compiler as well: found by setting it in an object of zeros.
    The number of its first bit in the object, and above that the number of its bits. */
@@ -380,7 +386,7 @@ fn set_version(minor: u32, gil_disabled: bool) {
 }
 
 /// C statements that only compile if the `extern` block of `sys.rs` matches the headers. An item
-/// under `#[cfg(py3xx)]` or `#[cfg(not(py3xx))]` is checked for those versions only.
+/// under `#[cfg(py3xx)]`, `#[cfg(not(py3xx))]` or `#[cfg(gil_disabled)]` is checked for those versions only.
 fn declarations() -> String {
     let rust = fs::read_to_string("src/sys.rs").unwrap();
     let block = rust.split_once("unsafe extern \"C\" {").expect("extern block").1.split_once("\n    }").unwrap().0;
@@ -388,6 +394,10 @@ fn declarations() -> String {
     let mut c = String::from("void check(void) {\n");
     let mut guard = None;
     for line in block.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with("//")) {
+        if line == "#[cfg(gil_disabled)]" {
+            guard = Some("#ifdef Py_GIL_DISABLED\n".into());
+            continue;
+        }
         if let Some(cfg) = line.strip_prefix("#[cfg(").and_then(|l| l.strip_suffix(")]")) {
             let (op, v) = match cfg.strip_prefix("not(") {
                 Some(v) => ("<", v.trim_end_matches(')')),
@@ -445,6 +455,7 @@ fn c_type(rust: &str) -> &'static str {
         "*mut Interpreter" => "PyInterpreterState *",
         "*mut ThreadState" => "PyThreadState *",
         "*mut ModuleDef" => "PyModuleDef *",
+        "*mut Section" => "PyCriticalSection *",
         _ => panic!("sys.rs: no C type for {rust}"),
     }
 }

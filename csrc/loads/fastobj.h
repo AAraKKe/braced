@@ -25,7 +25,7 @@
 
 #include "reader.h"
 
-#if defined(BRACED_NO_FAST_OBJECTS) || defined(Py_GIL_DISABLED) || defined(Py_DEBUG) || \
+#if defined(BRACED_NO_FAST_OBJECTS) || defined(Py_DEBUG) || \
     defined(Py_REF_DEBUG) || defined(Py_TRACE_REFS) || defined(Py_LIMITED_API) || \
     defined(PYPY_VERSION) || defined(GRAALVM_PYTHON) || SIZEOF_VOID_P != 8
 #define BR_WHITELIST(first, end) 0
@@ -45,6 +45,13 @@
     {0x030C0AF0, 0x030C0AF0}, /* 3.12.10 */
 #else
 #define BR_TESTED_INSTALLERS
+#endif
+/* Builds without the GIL have other structs, and are tested on their own. */
+#define BR_TESTED_FREE_THREADED                                                        \
+    {0x030E0BF0, 0x030E0BF0}, /* 3.14.11 */                                            \
+    {0x030F03F0, 0x030F03F0}, /* 3.15.3 */
+#if defined(Py_GIL_DISABLED) && !defined(BR_TESTED_RELEASES)
+#define BR_TESTED_RELEASES BR_TESTED_FREE_THREADED
 #endif
 #ifndef BR_TESTED_RELEASES
 #define BR_TESTED_RELEASES                                                             \
@@ -72,8 +79,10 @@
 #endif
 
 /* GC hand-off: needs collections that never start inside a parse (3.12) and the
- * generational collector, which 3.14.0 to 3.14.4 replaced by an incremental one. */
-#if (BR_WHITELIST(0x030C0000, 0x030E0000) || BR_WHITELIST(0x030E0500, 0x030F0000) || \
+ * generational collector, which 3.14.0 to 3.14.4 replaced by an incremental one. Builds without the GIL
+ * have another one, without lists of objects. */
+#if !defined(Py_GIL_DISABLED) && \
+    (BR_WHITELIST(0x030C0000, 0x030E0000) || BR_WHITELIST(0x030E0500, 0x030F0000) || \
      BR_WHITELIST(0x030F00F0, 0x03100000)) && \
     __has_include("internal/pycore_gc.h") && __has_include("internal/pycore_interp.h")
 #define BR_FAST_GC 1
@@ -83,13 +92,18 @@
 
 /* ---- which features are on; written once, at import ----------------------- */
 
+#ifdef Py_GIL_DISABLED
+typedef _Atomic int br_flag; /* one thread can import the module while others parse */
+#else
+typedef int br_flag;
+#endif
 #if BR_FAST_LIST
-extern int br_fast_list;
+extern br_flag br_fast_list;
 #else
 #define br_fast_list 0
 #endif
 #if BR_FAST_DICT
-extern int br_fast_dict;
+extern br_flag br_fast_dict;
 #else
 #define br_fast_dict 0
 #endif
@@ -99,8 +113,9 @@ extern int br_fast_gc;
 #define br_fast_gc 0
 #endif
 
-/* Run the self-tests and switch on what passes. *on is a new tuple with the names of the
- * active features, *off a new read-only mapping of the other names to the reason. Returns 0,
+/* Run the self-tests and switch on what passes. Without the GIL only the first import does: what it finds is valid until
+ * the interpreter ends, because the tests look into objects that other threads can change and make fail. *on is a new
+ * tuple with the names of the active features, *off a new read-only mapping of the other names to the reason. Returns 0,
  * or -1 with an exception set (out of memory only). */
 int br_fastobj_init(PyObject **on, PyObject **off);
 /* Whether the release this was built with is listed for this system: 1 or 0, or -1 if no feature is compiled in. A
@@ -111,6 +126,15 @@ void br_fastobj_forget(void);  /* the same after the end of the interpreter */
 
 /* ---- lists ---------------------------------------------------------------- */
 
+#ifdef Py_GIL_DISABLED
+/* A new list of v[0..n), n >= 1, or NULL with MemoryError set. Takes over the references on success. Other
+ * threads can find the list as soon as it exists, see parser.c, but only when it is complete. */
+#if BR_FAST_LIST
+PyObject *br_list_new(PyObject *const *v, Py_ssize_t n);
+#else
+BR_INLINE PyObject *br_list_new(PyObject *const *v, Py_ssize_t n) { return NULL; }
+#endif
+#else
 /* Make l, an empty list from PyList_New(0), hold v[0..n), n >= 1. Takes over the
  * references on success (0); on failure returns -1 with MemoryError set.
  *
@@ -121,6 +145,7 @@ void br_fastobj_forget(void);  /* the same after the end of the interpreter */
 int br_list_fill(PyObject *l, PyObject *const *v, Py_ssize_t n);
 #else
 BR_INLINE int br_list_fill(PyObject *l, PyObject *const *v, Py_ssize_t n) { return -1; }
+#endif
 #endif
 
 /* ---- dicts ---------------------------------------------------------------- */
@@ -138,14 +163,25 @@ typedef struct {
 /* Make a template from d, a dict that CPython just filled with the n distinct str keys k[i]. Leaves
  * t->keys NULL when that is not possible, which is not an error (no exception is set). That includes
  * a dict that has other keys, too, or another order or table: before 3.12 code that the garbage collector
- * calls can find and change it before it is filled. */
+ * calls can find and change it before it is filled, and without the GIL other threads can. */
 void br_template_make(br_template *t, PyObject *d, PyObject *const *k, Py_ssize_t n);
 void br_template_clear(br_template *t);
+#endif
+#ifdef Py_GIL_DISABLED
+/* A new dict with the keys of t and the values v[0..t->n). Same contract as br_list_new. */
+#if BR_FAST_DICT
+PyObject *br_dict_new(const br_template *t, PyObject *const *v);
+#else
+BR_INLINE PyObject *br_dict_new(const br_template *t, PyObject *const *v) { return NULL; }
+#endif
+#else
 /* Make d, an empty dict from PyDict_New(), hold the keys of t with the values v[0..t->n). Same
  * contract as br_list_fill. Does not start GC tracking. */
+#if BR_FAST_DICT
 int br_dict_fill(PyObject *d, const br_template *t, PyObject *const *v);
 #else
 BR_INLINE int br_dict_fill(PyObject *d, const br_template *t, PyObject *const *v) { return -1; }
+#endif
 #endif
 
 /* ---- garbage collector ---------------------------------------------------- */

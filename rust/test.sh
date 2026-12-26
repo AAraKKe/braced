@@ -2,8 +2,8 @@
 # Rust tests: rust/test.sh [cargo arguments], or rust/test.sh miri [cargo arguments].
 # PY selects the Python whose layouts are used, python3 by default. Miri (needs a nightly toolchain with
 # the component miri) runs no C code and takes the minor version in BRACED_MIRI_MINOR. Without that and without
-# arguments it runs everything for 14, then for 11 the tests of what differs before 3.12, and then what concerns the
-# reference counts and objects of 14 without the GIL, which BRACED_MIRI_GIL_DISABLED=1 selects.
+# arguments it runs three parts, or those that BRACED_MIRI_PARTS names: `14` is everything for 3.14, `11` the tests of what
+# differs before 3.12, and `14t` the tests of braced-py for 3.14 without the GIL, which BRACED_MIRI_GIL_DISABLED=1 selects.
 # BRACED_MIRI_TOOLCHAIN names another toolchain for it than `nightly`.
 set -e
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -30,10 +30,15 @@ if [ "$1" = miri ]; then
     export BRACED_PYTHON_GIL_DISABLED="${BRACED_MIRI_GIL_DISABLED:-0}"
     [ -d "$MIRI_SYSROOT" ] || cargo "+$nightly" miri setup
     if [ $# = 0 ] && [ -z "${BRACED_MIRI_MINOR:-}" ]; then
-        cargo "+$nightly" miri test
-        BRACED_MIRI_MINOR=11 cargo "+$nightly" miri test -p braced-py -- class_changes hostile no_memory owed recursi values
-        export BRACED_MIRI_MINOR=14 BRACED_PYTHON_GIL_DISABLED=1
-        set -- -p braced-py -- biased values moments keys numpy_scalars ends_of_strings shared_keys changes_by_other_threads
+        for part in ${BRACED_MIRI_PARTS:-14 11 14t}; do
+            case "$part" in
+                14) cargo "+$nightly" miri test ;;
+                11) BRACED_MIRI_MINOR=11 cargo "+$nightly" miri test -p braced-py -- class_changes hostile no_memory owed recursi values ;;
+                14t) BRACED_PYTHON_GIL_DISABLED=1 cargo "+$nightly" miri test -p braced-py ;;
+                *) echo "BRACED_MIRI_PARTS: unknown part $part" >&2; exit 2 ;;
+            esac
+        done
+        exit
     fi
     exec cargo "+$nightly" miri test "$@"
 fi

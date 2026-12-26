@@ -153,7 +153,12 @@ static int run(int cycle, int full, int without)
     return PyRun_SimpleString(line) != 0 || PyRun_SimpleString(script) != 0;
 }
 
-/* A new legacy subinterpreter must not get the module. */
+/* A new legacy subinterpreter must not get the module. Without the GIL, CPython refuses it before the module can. */
+#ifdef Py_GIL_DISABLED
+#define REFUSAL "module braced._braced does not support loading in subinterpreters"
+#else
+#define REFUSAL "braced does not support subinterpreters"
+#endif
 static int refused_in_subinterpreter(void)
 {
     PyThreadState *main_state = PyThreadState_Get();
@@ -164,7 +169,7 @@ static int refused_in_subinterpreter(void)
     int r = PyRun_SimpleString(
         "for _ in range(2):\n"
         "    try: import braced\n"
-        "    except ImportError as e: assert str(e) == 'braced does not support subinterpreters', e\n"
+        "    except ImportError as e: assert str(e) == '" REFUSAL "', e\n"
         "    else: raise AssertionError('not refused')\n"
         "import json; assert json.loads('[1]') == [1]\n");
     Py_EndInterpreter(other);

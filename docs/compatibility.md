@@ -160,6 +160,8 @@ size, arrays of it are supported, and scalars go to `default`.
 - **Arrays without elements** are written as the lists that they correspond to. One whose empty brackets would
   take more than 64 MiB is an error: an array of shape `(10**9, 0)` has no data but a text of 3 GB.
 
+On [free-threaded builds](#platforms), all arrays go to `default`.
+
 NumPy is not a dependency. braced never imports it, and recognizes its types when it meets them.
 
 ## Differences
@@ -200,13 +202,19 @@ braced is an early version. This is what it is built for and tested on.
 
 | | Works | Does not work |
 |---|---|---|
-| Python | CPython 3.11 to 3.15 with the GIL | free-threaded builds (rejected at build time), PyPy, GraalPy; CPython 3.10, for which braced 0.0.2 is the last version |
+| Python | CPython 3.11 to 3.15; experimental: free-threaded builds of 3.14.1 and later, and of 3.15 | free-threaded builds of 3.13 and 3.14.0, PyPy, GraalPy; CPython 3.10, for which braced 0.0.2 is the last version |
 | Interpreters | the main interpreter, also after the host has ended and restarted Python | subinterpreters: the import raises `ImportError` |
-| Wheels | Linux (glibc 2.17 and musl 1.2), macOS and Windows, each for x86-64 and 64-bit Arm | |
+| Wheels | Linux (glibc 2.17 and musl 1.2), macOS and Windows, each for x86-64 and 64-bit Arm | free-threaded builds: `pip` builds braced from source |
 | Word size | 64-bit | 32-bit |
 
-Free-threaded builds and subinterpreters are excluded because caches and exception classes are shared by the
-whole process and protected by the GIL.
+Subinterpreters are excluded because caches and exception classes are shared by the whole process.
+
+On free-threaded builds `loads` and `dumps` run in several threads at the same time, and importing braced leaves the GIL off. Two
+things are different there:
+
+- `dumps` raises `RuntimeError` if another thread adds or removes keys of a dict while it writes something in that dict. Other changes by other
+  threads end up in the output or not. Each container is written as it was at one moment or another.
+- NumPy arrays are an error, or go to `default`. `default=lambda o: o.tolist()` writes them. NumPy's scalars work.
 
 CPython patch releases that braced does not list as tested work, more slowly: unless both the release that braced was
 built with and the one it runs on are listed, `loads` builds lists and dicts, and `dumps` reads the entries of dicts, through
@@ -229,7 +237,9 @@ The tests are not part of this repository. CI runs the suite on each supported P
 wheel.
 
 The script leaves out three tests that compare a name with the string `orjson`: `test_dumps_module_str` and
-`test_loads_module_str` in `test_api.py`, and `test_fragment_repr` in `test_fragment.py`.
+`test_loads_module_str` in `test_api.py`, and `test_fragment_repr` in `test_fragment.py`. On free-threaded Python it also
+leaves out the tests that write NumPy arrays, and two that expect `loads` to refuse a `memoryview` and a `BytesIO` buffer
+there; braced accepts both.
 
 **12 tests are skipped** by conditions in the suite itself (4 on Python 3.15), when all packages of the dependency group
 `test` are installed:
