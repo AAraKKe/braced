@@ -226,7 +226,7 @@ def results(folder, machines=MACHINES, jobs=3, sizes=8, last=lambda r: r, **kw):
     wheels = ["win_arm64", "win_amd64", "macosx_11_0_arm64", "macosx_11_0_x86_64", "manylinux_2_28_aarch64", "manylinux_2_28_x86_64",
               "musllinux_1_2_aarch64", "musllinux_1_2_x86_64"][:sizes]
     one = {"compressed": 1000, "installed": 2000}
-    (folder / "sizes.json").write_text(json.dumps([{"ours": {"file": f"braced-1-cp315-cp315-{w}.whl", **one}, "other": one} for w in wheels]))
+    (folder / "sizes.json").write_text(json.dumps([{"ours": {"file": f"braced-1-cp315-cp315-{w}.whl", **one}, "other": None} for w in wheels]))
 
 
 @pytest.mark.parametrize("change, message", [
@@ -262,6 +262,7 @@ def test_publish(tmp_path, monkeypatch):
     publish.main(tmp_path)
     text = readme.read_text(encoding="utf-8")
     assert "old" not in text and text.startswith("Text.\n") and text.endswith("More.\n")
+    assert "| Alpine Linux, Arm | 1 KB | 2 KB |" in text
     assert text.count("| macOS, Intel |") == text.count("| Windows, Arm |") == 3 and "missing" not in text
     assert text.count("–") == 2 * 6 * 3       # an error bar for each mean, machine and operation
     assert "`made_up_14`" in page.read_text(encoding="utf-8") and "`np_25`" in page.read_text(encoding="utf-8")
