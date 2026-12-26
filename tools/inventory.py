@@ -45,6 +45,7 @@ STRUCTURES = (
     ("PyDictKeysObject", "internal/pycore_dict.h", "`dict`",
      "dk_refcnt dk_version dk_kind dk_log2_size dk_log2_index_bytes dk_nentries dk_usable",
      "to copy the key table that CPython made for a sequence of keys, and share or copy it again for each dict"),
+    ("PyDictKeysObject", "internal/pycore_dict.h", "`dict`, without the GIL", "dk_mutex", "to give a copy a lock that nobody holds"),
     ("PyDictUnicodeEntry", "internal/pycore_dict.h", "`dict`", "me_key me_value", "the entries of these tables"),
     ("PyDictValues", "internal/pycore_dict.h", "`dict`, 3.13 and later", "capacity size embedded valid values",
      "the values of a dict that shares its key table, and the order of insertion behind them"),
@@ -397,14 +398,21 @@ def cpython_section():
     hidden = [re.sub(r"\\\n\s*", "", c) for c in private_constants]
     if len(hidden) != len(re.findall(r"^    \(", build, re.M)) - len(constants):
         raise Problem("constants in build.rs that tools/inventory.py cannot read")
-    releases = re.findall(r"\{0x[0-9A-F]+, 0x[0-9A-F]+\},\s*/\* (.+?) \*/", read(ROOT / "csrc/loads/fastobj.h"))
-    installers, everywhere = [r for r in releases if " to " not in r and "," not in r], [r for r in releases if " to " in r or "," in r]
+    header = read(ROOT / "csrc/loads/fastobj.h")
+    releases = {}
+    for name in ("BR_TESTED_RELEASES", "BR_TESTED_INSTALLERS", "BR_TESTED_FREE_THREADED"):
+        lists = re.findall(rf"#define {name}\b((?:.*\\\n)+.*)", header)
+        found = [r for text in lists for r in re.findall(r"\{0x[0-9A-F]+, 0x[0-9A-F]+\},\s*/\* (.+?) \*/", text)]
+        assert found, name
+        releases[name] = "; ".join(found)
     written = [[f"`{name}`", re.sub(r"[\w/]+\.h", r"`\g<0>`", header), feature,
                 ", ".join(f"`{m}`" for m in members.split()) or "none", what] for name, header, feature, members, what in STRUCTURES]
     return {
         "structures": table(["Structure", "Header", "Feature", "Members", "For"], written),
         "names": table(["Name", "Kind", "CPython", "Used by", "For"], names),
-        "releases": f"- on all systems: {'; '.join(everywhere)}\n- on Windows and macOS also: {'; '.join(installers)}",
+        "releases": f"- on all systems: {releases['BR_TESTED_RELEASES']}\n"
+                    f"- on Windows and macOS also: {releases['BR_TESTED_INSTALLERS']}\n"
+                    f"- without the GIL (`BR_TESTED_FREE_THREADED`): {releases['BR_TESTED_FREE_THREADED']}",
         "layouts": table(["Structure", "Places compared", "Size compared"], layout)
         + "\n\nBesides structures, these values are compared: " + ", ".join(f"`{cell(c)}`" for c in other) + ".",
         "dicts": "\n".join(f"- `{c}`" for c in hidden),

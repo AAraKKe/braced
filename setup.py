@@ -53,6 +53,8 @@ c_dumps = env.get("BRACED_C_DUMPS") == "1"
 rust = env.get("BRACED_NO_RUST") != "1"
 if not (rust or c_dumps):
     raise SystemExit("BRACED_NO_RUST=1 needs BRACED_C_DUMPS=1: there would be no dumps at all")
+if sysconfig.get_config_var("Py_GIL_DISABLED") and sys.maxsize < 2**32:
+    raise SystemExit("braced supports free-threaded builds of Python on 64-bit systems only")
 
 
 class RustExtension(Extension):

@@ -7,11 +7,6 @@
  * parser: some documents took 7 % longer on Windows with a Cobalt 200. */
 #include "stack.h"
 
-/* What the parser keeps for the next document is changed with the GIL held, by one call at a time. */
-#ifdef Py_GIL_DISABLED
-#error "builds without the GIL are not supported"
-#endif
-
 #define SPARE_MAX ((size_t)1 << 20)
 
 /* A call that runs inside another one, from a finalizer, finds no spare block and allocates its own. The size
