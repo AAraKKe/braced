@@ -40,7 +40,7 @@ platforms every week, and [`release.yml`](../.github/workflows/release.yml) for 
 | Rust unit tests, with the Rust of the machine and with 1.89, the oldest supported | 3.14 | 3.14 | 3.14 | 3.14 | |
 | Tests of panics, with a module built by Rust 1.89 | 3.14 | 3.14 | | | |
 | Tests, with a module built by Rust 1.89 | | 3.14, musl | | | |
-| Miri | | layouts of 3.14; tables of dicts of 3.10 | | | |
+| Miri | | layouts of 3.14; tables of dicts of 3.10; reference counts of 3.14 without the GIL | | | |
 | Sanitizers: tests and 60 seconds of fuzzing | 3.14 | 3.14 | | | |
 | Valgrind | 3.14 | 3.14 | | | |
 | Fuzzing, 2 minutes | 3.14 | 3.14 | 3.14 | 3.14 | |
@@ -135,6 +135,10 @@ A second run has the layouts of Python 3.10, for the tests about [its dicts](inv
 callbacks. There the miniature version also makes tables that differ from CPython's in one point each, and allocations fail, every
 97th in turn under Miri and each of them without it. The test at import has to notice each of them, without reading anything outside the table.
 
+A third run has the structures of a free-threaded Python 3.14, for the tests about its reference counts, in which several threads
+count at the same time, and some of those that read each kind of object. `BRACED_MIRI_GIL_DISABLED=1 BRACED_MIRI_MINOR=14` selects
+them for all tests.
+
 ### Sanitizers
 
 AddressSanitizer and UndefinedBehaviorSanitizer, with the whole test suite and the fuzzing harness. They find accesses
@@ -224,7 +228,7 @@ A dry run from a branch does everything except the checks of the tag and the ste
 - **`loads` under sanitizers or Valgrind on Windows.** The build refuses sanitizers there.
 - **musl beyond the wheels.** Only the tests run there, on 64-bit Arm with Python 3.14 and a module built by Rust 1.89.
 - **Sanitizers, Valgrind, Miri, fuzzing and slow tests on Python versions other than 3.14.** The other versions have the normal
-  tests, and Miri runs a few with the layouts of 3.10. `BRACED_MIRI_MINOR` selects another version for Miri by hand.
+  tests, and Miri runs a few with the layouts of 3.10 and of 3.14 without the GIL. `BRACED_MIRI_MINOR` selects another version for Miri by hand.
 - **Other systems and processors.** The portable code that they would use is tested on the processors above: for `loads` by a
   variant without SIMD, for `dumps` by Miri. Nothing runs on a big-endian machine, on a BSD, or on an x86-64 processor
   without SSE4.2, where the import is refused.

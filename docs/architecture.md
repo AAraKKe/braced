@@ -410,7 +410,9 @@ good. If it holds the GIL, all of Python waits for it. `loads` needs nothing of 
 as C has no destructors.
 
 **Without the GIL** none of that would hold. The build of `_dumps_rs` stops for a free-threaded Python, and
-subinterpreters are refused at import, also those that share the GIL of the main one.
+subinterpreters are refused at import, also those that share the GIL of the main one. The source already has the structures and
+the reference counts of free-threaded builds of 3.14 and 3.15 ([`biased.rs`](../rust/braced-py/src/object/biased.rs)), and the unit tests of the
+crate run with them, but no module can be built from it yet.
 
 ## Build variants
 

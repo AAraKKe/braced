@@ -877,7 +877,7 @@ fn owed_references() {
             for option in [flag::SORT_KEYS, flag::NON_STR_KEYS, 0] {
                 assert_eq!(dumps(o, None, option).unwrap().len(), 60 * (LONG + 15) + 110 + 1);
                 for (k, v) in &entries {
-                    assert_eq!([(**k).refcnt, (**v).refcnt], [2 + shared as isize; 2]);
+                    assert_eq!([count(*k), count(*v)], [2 + shared as isize; 2]);
                 }
             }
             others.iter().for_each(|&o| Py_DecRef(o));
@@ -954,7 +954,7 @@ fn recursion_limit_with_owed_references() {
                         seen.set(seen.get() + 1);
                         let failing = 16 * (left as usize + 1) - 1;
                         for &c in &chain[1..failing] {
-                            assert_eq!((*c).refcnt, 2, "an open container without a reference of its own");
+                            assert_eq!(count(c), 2, "an open container without a reference of its own");
                         }
                         // from the outside in: each open one loses the reference that its parent had, and those
                         // below them go away
@@ -969,7 +969,7 @@ fn recursion_limit_with_owed_references() {
                         // the call that enters container 16 * n - 1, inside container 16 * n - 2
                         let n = (depth - start + 1) as usize;
                         let near = limit - depth <= 64;
-                        assert_eq!((*chain[16 * n - 2]).refcnt, 1 + near as isize, "{containers} {last} {left} {n}");
+                        assert_eq!(count(chain[16 * n - 2]), 1 + near as isize, "{containers} {last} {left} {n}");
                         let c = if near { &t } else { &w };
                         c.set(c.get() + 1);
                     }))

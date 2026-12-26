@@ -1,7 +1,7 @@
 //! A place for something that is looked up once, on whichever thread comes first.
 //!
-//! In the module, only a thread with the GIL gets here, so whether there is a value says whether it can be read. Looking at
-//! the state as well made `dumps` 2 % slower for `UUID`s and members of enums. The tests have no GIL and look at it.
+//! In a build with the GIL, only a thread that has it gets here, so whether there is a value says whether it can be read.
+//! Looking at the state as well made `dumps` 2 % slower for `UUID`s and members of enums. The tests have no GIL and look at it.
 use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicU8, Ordering};
 
@@ -11,7 +11,7 @@ pub struct Once<T> {
     value: UnsafeCell<Option<T>>,
 }
 /// Whether threads can be in here at the same time.
-const PARALLEL: bool = cfg!(test);
+const PARALLEL: bool = cfg!(any(test, gil_disabled));
 
 const EMPTY: u8 = 0;
 /// A thread is about to write the value.

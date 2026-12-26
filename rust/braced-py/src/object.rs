@@ -23,6 +23,8 @@
 //!
 //! From R1: list items, dict entries and string buffers reached from a `Ref<'q, _>` stay put and
 //! alive for `'q`, because only Python code could change or free them.
+#[cfg(gil_disabled)]
+pub mod biased;
 #[cfg(all(dict_entries, not(py311)))]
 mod dict310;
 pub mod numpy;
@@ -35,9 +37,13 @@ use core::ffi::{CStr, c_ulong};
 use core::fmt;
 use core::marker::PhantomData;
 use core::mem::ManuallyDrop;
+#[cfg(target_arch = "x86_64")]
+use core::mem::offset_of;
 use core::num::NonZeroU32;
 use core::ops::{Deref, DerefMut};
 use core::ptr::{NonNull, null, null_mut};
+#[cfg(gil_disabled)]
+use biased::{count, decref_shared, incref};
 use core::slice;
 use braced_core::{Memory, U8x16, tail};
 use braced_core::host::{self, Any, AsciiStr, DictPos, Number, Text, Zone};
@@ -97,6 +103,7 @@ pub type Value<'q> = host::Value<'q, PyHost>;
 ///
 /// # Safety
 /// `o` is alive and the thread is attached.
+#[cfg(not(gil_disabled))]
 #[inline(always)]
 unsafe fn incref(o: Ptr) {
     if cfg!(target_endian = "little") {
@@ -120,6 +127,7 @@ unsafe fn incref(o: Ptr) {
 ///
 /// # Safety
 /// The thread is attached. The caller gives away a reference to `o` if this returns true.
+#[cfg(not(gil_disabled))]
 #[inline(always)]
 unsafe fn decref_shared(o: Ptr) -> bool {
     if cfg!(target_endian = "little") {
@@ -136,6 +144,16 @@ unsafe fn decref_shared(o: Ptr) -> bool {
     false
 }
 
+/// The number of references, for `self_check`.
+///
+/// # Safety
+/// `o` is alive and the thread is attached.
+#[cfg(not(gil_disabled))]
+unsafe fn count(o: *const Object) -> Option<isize> {
+    // SAFETY: given, R3.
+    Some(unsafe { (*o).refcnt } & 0xffff_ffff)
+}
+
 pub enum Int {}
 
 impl<'q, K> Ref<'q, K> {
@@ -143,7 +161,7 @@ impl<'q, K> Ref<'q, K> {
     #[inline(always)]
     pub fn fetch(self) {
         #[cfg(target_arch = "x86_64")]
-        for offset in [8, 40] {
+        for offset in [offset_of!(Object, ty), offset_of!(Object, ty) + 32] {
             use core::arch::x86_64::{_mm_prefetch, _MM_HINT_T0};
             // SAFETY: every x86-64 processor has SSE, to which the instruction belongs. It is a hint, which is allowed for any
             // address: it does not fault and has no effect on what the program sees.
@@ -1543,14 +1561,14 @@ pub fn self_check(gil: &mut Gil) -> Result<(), &'static str> {
     }
     let o = gil.bytes(b"refcount").ok_or("out of memory")?;
     let count = |o: &Owned<Any>| {
-        // SAFETY: R2, R3.
-        unsafe { (*o.0.as_ptr()).refcnt & 0xffff_ffff }
+        // SAFETY: R2, attached.
+        unsafe { count(o.0.as_ptr()) }
     };
     let before = count(&o);
     let second = o.borrow(gil).to_owned();
     let during = count(&o);
     gil.release(second);
-    let ok = (before, during, count(&o)) == (1, 2, 1);
+    let ok = (before, during, count(&o)) == (Some(1), Some(2), Some(1));
     gil.release(o);
     if ok { Ok(()) } else { Err("reference count") }
 }

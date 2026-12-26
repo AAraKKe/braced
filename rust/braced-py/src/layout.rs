@@ -1,4 +1,4 @@
-//! CPython object layouts, as far as this crate reads them (64-bit builds with the GIL).
+//! CPython object layouts, as far as this crate reads them (64-bit builds). `cfg(gil_disabled)`: those of builds without the GIL.
 //!
 //! Nothing here is trusted: build.rs has the C compiler evaluate the same offsets from the real
 //! headers, and the assertions at the end compare them, so a wrong layout does not compile. What C
@@ -6,11 +6,43 @@
 //! is imported.
 use core::ffi::{c_char, c_int, c_ulong, c_void};
 
+#[cfg(not(gil_disabled))]
 #[repr(C)]
 pub struct Object {
     pub refcnt: isize,
     pub ty: *mut Type,
 }
+/// See `object/biased.rs` for the counts.
+#[cfg(gil_disabled)]
+#[repr(C)]
+pub struct Object {
+    /// The thread that the object belongs to, or 0.
+    pub owner: usize,
+    pub flags: u16,
+    pub mutex: u8,
+    pub gc_bits: u8,
+    pub local: u32,
+    /// The count is above the two lowest bits, which say who adds up the counts.
+    pub shared: isize,
+    pub ty: *mut Type,
+}
+impl Object {
+    /// The head of an object that is not on the heap, like `PyObject_HEAD_INIT`.
+    #[cfg(not(gil_disabled))]
+    pub const fn fixed(ty: *mut Type) -> Self {
+        Object { refcnt: 1, ty }
+    }
+    #[cfg(gil_disabled)]
+    pub const fn fixed(ty: *mut Type) -> Self {
+        Object { owner: 0, flags: STATICALLY_ALLOCATED, mutex: 0, gc_bits: 0, local: IMMORTAL_LOCAL, shared: 0, ty }
+    }
+}
+/// `Object::local` of an object that lives as long as the interpreter.
+pub const IMMORTAL_LOCAL: u32 = u32::MAX;
+/// In `Object::flags`.
+pub const STATICALLY_ALLOCATED: u16 = 4;
+/// Where the count in `Object::shared` begins.
+pub const SHARED_SHIFT: u32 = 2;
 #[repr(C)]
 pub struct Var {
     pub ob: Object,
@@ -115,6 +147,8 @@ pub struct DictKeys {
     pub log2_size: u8,
     pub log2_index_bytes: u8,
     pub kind: u8,
+    #[cfg(gil_disabled)]
+    pub mutex: u8,
     pub version: u32,
     pub usable: isize,
     pub entries: isize,
@@ -316,10 +350,11 @@ pub struct ThreadState {
 }
 
 // Bits of `Ascii::state`; verified at import.
-pub const STATE_KIND_SHIFT: u32 = 2;
+/// Below are the bits that say whether the string is interned: a byte of its own if threads run in parallel.
+pub const STATE_KIND_SHIFT: u32 = if cfg!(gil_disabled) { 8 } else { 2 };
 pub const STATE_KIND_MASK: u32 = 7;
-pub const STATE_COMPACT: u32 = 1 << 5;
-pub const STATE_ASCII: u32 = 1 << 6;
+pub const STATE_COMPACT: u32 = 1 << (STATE_KIND_SHIFT + 3);
+pub const STATE_ASCII: u32 = 1 << (STATE_KIND_SHIFT + 4);
 #[cfg(not(py312))]
 pub const STATE_READY: u32 = 1 << 7;
 
@@ -368,8 +403,8 @@ mod check {
         use core::mem::{offset_of, size_of};
         include!(concat!(env!("OUT_DIR"), "/layout_dict.rs"));
         const _: () = assert!(
-            offset_of!(DictObject, keys) == DICT_KEYS
-                && offset_of!(DictObject, values) == DICT_VALUES
+            offset_of!(DictObject, keys) == size_of::<Object>() + DICT_KEYS
+                && offset_of!(DictObject, values) == size_of::<Object>() + DICT_VALUES
                 && size_of::<DictKeys>() == KEYS
                 && KEYS == KEYS_INDICES
                 && offset_of!(DictKeys, log2_index_bytes) == KEYS_LOG2_INDEX_BYTES
@@ -398,6 +433,17 @@ mod check {
                 && VALUES_FIELD_SIZES == 0x0101
         );
     }
+    /// The fields that only builds without the GIL have, and their sizes.
+    #[cfg(not(gil_disabled))]
+    const COUNTS: [usize; 5] = [0; 5];
+    #[cfg(gil_disabled)]
+    const COUNTS: [usize; 5] = [
+        offset_of!(Object, owner),
+        offset_of!(Object, flags),
+        offset_of!(Object, local),
+        offset_of!(Object, shared),
+        0x0802_0408,
+    ];
     macro_rules! same {
         ($($c:ident = $rust:expr;)*) => { $(const _: () = assert!($rust == c::$c, stringify!($c));)* };
     }
@@ -405,6 +451,14 @@ mod check {
         POINTER = 8;
         OBJECT = size_of::<Object>();
         OBJECT_TYPE = offset_of!(Object, ty);
+        OBJECT_OWNER = COUNTS[0];
+        OBJECT_FLAGS = COUNTS[1];
+        OBJECT_LOCAL = COUNTS[2];
+        OBJECT_SHARED = COUNTS[3];
+        OBJECT_FIELD_SIZES = COUNTS[4];
+        IMMORTAL_LOCAL = if cfg!(gil_disabled) { IMMORTAL_LOCAL as usize } else { 0 };
+        STATICALLY_ALLOCATED = if cfg!(gil_disabled) { STATICALLY_ALLOCATED as usize } else { 0 };
+        SHARED_SHIFT = if cfg!(gil_disabled) { SHARED_SHIFT as usize } else { 0 };
         VAR_SIZE = offset_of!(Var, size);
         TYPE_NAME = offset_of!(Type, name);
         TYPE_BASICSIZE = offset_of!(Type, basicsize);

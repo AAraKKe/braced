@@ -88,6 +88,9 @@ PRIVATE_RUST = {
 PRIVATE_BUILD = {
     "_PyLong_NON_SIZE_BITS": ("constant", "3.12 and later", "compared with the one that `dumps` uses, see below"),
     "_PyLong_SIGN_MASK": ("constant", "3.12 and later", "the same"),
+    "_Py_IMMORTAL_REFCNT_LOCAL": ("constant", "3.14 and later without the GIL", "the same"),
+    "_Py_STATICALLY_ALLOCATED_FLAG": ("constant", "3.14 and later without the GIL", "the same"),
+    "_Py_REF_SHARED_SHIFT": ("constant", "3.14 and later without the GIL", "the same"),
     "DICT_KEYS_UNICODE": ("constant", "3.11 and later", "the same"),
     "DICT_KEYS_SPLIT": ("constant", "3.13 and later", "the same"),
     "get_insertion_order_array": ("inline function", "3.13 and later", "to compare where `dumps` looks for the order of a dict that shares its keys"),
