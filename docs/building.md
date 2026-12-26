@@ -248,8 +248,8 @@ python tools/sections.py src/braced/_dumps_rs*                                # 
 
 Most of a wheel is code. What it contains beyond orjson's: two modules instead of one, each with its own headers, tables
 and page alignment; the unwind tables and landing pads that turn a panic into an exception (on musl also the unwinder,
-about 30 KB); code compiled separately for each NumPy element type and for output with and without indentation; and on Linux the
-alignment of segments that [the compiler options](#compiler-options) describe.
+about 30 KB); code compiled separately for each NumPy element type; and on Linux the alignment of segments that
+[the compiler options](#compiler-options) describe.
 
 On Intel Macs braced's wheel is the smaller one only because orjson's contains the code for both kinds of Mac.
 
