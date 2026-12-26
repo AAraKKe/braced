@@ -1,5 +1,5 @@
 """The layout of the compiled modules, tools/sections.py, tools/size_report.py and the checks of
-tools/check_wheel.py that look at it, and the description of the package."""
+tools/check_wheel.py that look at it, how the wheels are compressed, and the description of the package."""
 
 import os
 import re
@@ -8,6 +8,7 @@ import struct
 import subprocess
 import sys
 import zipfile
+import zlib
 
 import needs
 import pytest
@@ -17,13 +18,14 @@ import braced
 
 if not (needs.ROOT / "tools" / "sections.py").is_file():
     pytest.skip("the source distribution has no tools", allow_module_level=True)
-sys.path.insert(0, str(needs.ROOT / "tools"))
+sys.path[:0] = TOOLS = [str(needs.ROOT / "tools"), str(needs.ROOT / "tools" / "ci")]
 try:
     import check_wheel
+    import recompress_wheel
     import sections
     import size_report
 finally:
-    sys.path.remove(str(needs.ROOT / "tools"))
+    del sys.path[:len(TOOLS)]
 
 MODULES = [m.__file__ for m in (braced._braced, getattr(braced, "_dumps_rs", None)) if m is not None]
 
@@ -337,6 +339,45 @@ def test_budget(tmp_path):
     compressed, limit = new["limits"]["musllinux-aarch64"]["cp313"]
     assert arm["installed"] + wide <= limit < arm["installed"] + wide + 1000       # the margin of the platform
     assert arm["compressed"] + current["margin"]["compressed"] <= compressed < arm["compressed"] + current["margin"]["compressed"] + 1000
+
+
+def deflate(data):                                        # Zopfli is only installed where wheels are built
+    packer = zlib.compressobj(9, zlib.DEFLATED, -15)
+    return packer.compress(data) + packer.flush()
+
+
+@pytest.mark.parametrize("in_place", [False, True])
+def test_a_wheel_is_compressed_again(tmp_path, in_place):
+    files = {"braced/a.so": (b"\x7fELF" + bytes(range(256)) * 50, 0o755, 3), "braced/py.typed": (b"", 0o644, 3),
+             "braced/short": (b"ab", 0o600, 0), "braced-1.dist-info/RECORD": (b"a.so,sha256=0,1\n" * 99, 0o664, 3)}
+    for folder in ("old", "new"):
+        (tmp_path / folder).mkdir()
+    path = tmp_path / "old" / "braced-1-py3-none-any.whl"
+    with zipfile.ZipFile(path, "w") as z:                  # not compressed
+        for name, (data, mode, system) in files.items():
+            info = zipfile.ZipInfo(name, (2026, 12, 31, 23, 59, 58))
+            info.external_attr, info.create_system = mode << 16, system
+            z.writestr(info, data)
+    size, dest = path.stat().st_size, path.parent if in_place else tmp_path / "new"
+    recompress_wheel.recompress(path, dest, deflate)
+    assert [p.name for p in dest.iterdir()] == [path.name]
+    assert (dest / path.name).stat().st_size < size / 5
+    with zipfile.ZipFile(dest / path.name) as z:
+        assert z.testzip() is None
+        assert {i.filename: (z.read(i), i.external_attr >> 16, i.create_system) for i in z.infolist()} == files
+        assert z.namelist() == list(files)
+        assert {i.date_time for i in z.infolist()} == {(2026, 12, 31, 23, 59, 58)}
+        assert [i.compress_type for i in z.infolist()] == [8, 0, 0, 8]     # what does not get smaller is stored
+
+
+def test_a_wheel_that_changes_is_refused(tmp_path):
+    path = tmp_path / "braced-1-py3-none-any.whl"
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr("braced/a.so", bytes(1000))
+    before = path.read_bytes()
+    with pytest.raises(zipfile.BadZipFile):
+        recompress_wheel.recompress(path, tmp_path, lambda data: deflate(data[:-1] + b"x"))
+    assert path.read_bytes() == before
 
 
 @pytest.mark.parametrize("budget, problem", [

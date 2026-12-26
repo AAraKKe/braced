@@ -225,9 +225,11 @@ structures that it does not cover. After the build,
 CI builds and tests them with the exact versions of `setuptools`, `pytest` and the other Python packages in
 `tools/ci/requirements-*.txt`. How a release is made from these wheels, and how to verify one, is in [releases.md](releases.md).
 
-On musl, the functions that unwind a Rust panic are linked statically, so that the wheel needs no `libgcc_s`. On Windows the
-wheel is compressed again, at deflate's highest level, by [`recompress_wheel.py`](../tools/ci/recompress_wheel.py): Python
-3.14 and later for Windows use zlib-ng, whose default level makes the modules in the wheel about 3 % larger.
+On musl, the functions that unwind a Rust panic are linked statically, so that the wheel needs no `libgcc_s`.
+
+After the usual repair, [`recompress_wheel.py`](../tools/ci/recompress_wheel.py) compresses each wheel again with
+[Zopfli](https://github.com/google/zopfli), before the tests run with it. The result is an ordinary zip file with the same
+files, about 5 % smaller to download; what is installed does not change. A wheel that you build with pip does not get this step.
 
 ### Size
 
@@ -326,7 +328,7 @@ To build a module again from the same source, use the same of each of these:
 | Crates of Rust's standard library, for the small build | by the lock file in the source of that version of Rust, with checksums |
 | Python | by cibuildwheel for the wheels. Its headers decide about [fast objects](#cpython-releases) |
 | System libraries | the Linux image; on macOS and Windows the SDK of GitHub's machines, not pinned |
-| `setuptools` | pinned with checksums for the released wheels in [`requirements-build.txt`](../tools/ci/requirements-build.txt); otherwise only the lower limit in `pyproject.toml` |
+| `setuptools`, `zopfli` | pinned with checksums for the released wheels in [`requirements-build.txt`](../tools/ci/requirements-build.txt); otherwise only the lower limit for `setuptools` in `pyproject.toml` |
 | Dates of the files in the wheel | `SOURCE_DATE_EPOCH`; `wheels.yml` sets it to the time of the commit |
 
 The path of the Rust toolchain is replaced in the Rust module (`--remap-path-prefix`), unless it contains a space, and the files of

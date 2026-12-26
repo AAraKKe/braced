@@ -52,7 +52,8 @@ test = [
 ]
 # What CI builds the wheels and the sdist with. maturin: builds orjson for the tests where it has no wheel.
 # CI installs these groups from the locks in tools/ci/ (`make locks`).
-build = ["build", "setuptools>=77", "maturin"]
+# zopfli: compresses the wheels, tools/ci/recompress_wheel.py.
+build = ["build", "setuptools>=77", "maturin", "zopfli"]
 # For the tests with NumPy 1.
 numpy1 = ["numpy<2"]
 # For the changelog: `python tools/release.py prepare`, and the workflow `changelog`, which also runs the
@@ -103,6 +104,13 @@ before-build = 'python -m pip install --force-reinstall --require-hashes -r "{pr
 before-test = 'python -m pip install --force-reinstall --build-constraint "{project}/tools/ci/requirements-build.txt" --require-hashes -r "{project}/tools/ci/requirements-test.txt"'
 test-command = 'python "{project}/tools/test_installed.py" --wheel'
 
+# The usual commands of cibuildwheel for macOS and Linux, and then each wheel is compressed again.
+[tool.cibuildwheel.macos]
+repair-wheel-command = [
+    'delocate-wheel --require-archs {delocate_archs} -w "{dest_dir}" -v "{wheel}"',
+    'python "{project}/tools/ci/recompress_wheel.py" "{dest_dir}"/*.whl "{dest_dir}"',
+]
+
 # Rust supports Intel Macs from macOS 10.12; these two Pythons would ask for 10.9. Newer ones ask
 # for more than 10.12 themselves.
 [[tool.cibuildwheel.overrides]]
@@ -111,11 +119,14 @@ inherit.environment = "append"
 environment = { MACOSX_DEPLOYMENT_TARGET = "10.12" }
 
 [tool.cibuildwheel.windows]
-# The modules need no libraries but Python's and those of the system; tools/check_wheel.py checks it. The
-# wheel is only compressed again: Python 3.14 and later compress it less than earlier ones do.
+# The modules need no libraries but Python's and those of the system; tools/check_wheel.py checks it.
 repair-wheel-command = 'python "{project}/tools/ci/recompress_wheel.py" "{wheel}" "{dest_dir}"'
 
 [tool.cibuildwheel.linux]
+repair-wheel-command = [
+    'auditwheel repair -w "{dest_dir}" "{wheel}"',
+    'python "{project}/tools/ci/recompress_wheel.py" "{dest_dir}"/*.whl "{dest_dir}"',
+]
 manylinux-x86_64-image = "manylinux_2_28"
 manylinux-aarch64-image = "manylinux_2_28"
 musllinux-x86_64-image = "musllinux_1_2"
