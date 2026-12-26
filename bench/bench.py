@@ -490,26 +490,25 @@ def run(args, ops, work):
 
 
 def lab():
-    """Lab: hardware counters first, then the benchmark of nested documents alone."""
+    """Lab: where branches are mispredicted, and nothing else."""
     import glob
-    counters = os.path.join(HERE, "perf_lab.py")
-    dirs = []
-    base = sys.argv[sys.argv.index("--base") + 1] if "--base" in sys.argv else None
-    for wheel in glob.glob(base) if base else []:
-        dirs.append(tempfile.mkdtemp(prefix="braced-base-"))
-        with zipfile.ZipFile(wheel) as z:
-            z.extractall(dirs[-1])
-    for _ in range(2):
-        subprocess.call([sys.executable, counters, "--label", "head"])
-        for where in dirs:
-            subprocess.call([sys.executable, counters, "--label", "base", "--only", "braced", "--path", where], cwd=where)
+    if platform.machine() == "aarch64":
+        where = os.path.join(HERE, "where.py")
+        base = sys.argv[sys.argv.index("--base") + 1] if "--base" in sys.argv else None
+        subprocess.call([sys.executable, where, "head"])
+        for wheel in glob.glob(base) if base else []:
+            d = tempfile.mkdtemp(prefix="braced-base-")
+            with zipfile.ZipFile(wheel) as z:
+                z.extractall(d)
+            subprocess.call([sys.executable, where, "base", d], cwd=d)
+        subprocess.call([sys.executable, where, "head"])
 
 
 def main():
     if sys.argv[1:2] == ["--child"]:
         return child(sys.argv[2], int(sys.argv[3]), sys.argv[4])
     lab()
-    sys.argv += ["--ops", "dumps,dumps_fresh", "--filter", "deep_nesting"]
+    sys.argv += ["--ops", "dumps", "--filter", "deep_nesting"]
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--libs", default=f"{BASELINE},{CANDIDATE}",
                     help="names of libraries; NAME=PATH takes it from a wheel or a directory instead of the installed one")
