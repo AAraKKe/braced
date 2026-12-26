@@ -5,6 +5,70 @@
  * branch depends on the text, so a mix of scripts, spaces and punctuation costs the same as a single script. */
 #include "text.h"
 
+/* Strict decoder (RFC 3629: no overlongs, surrogates or values past U+10FFFF), one
+ * instance per storage width. `cap` is the number of non-continuation bytes in
+ * [s, e). Every character written consumes exactly one such byte, so at most `cap`
+ * are written whatever the input is; and the caller chose the width from the
+ * largest byte, which bounds the largest character. */
+#define DEFINE_DECODER(NAME, TYPE)                                                     \
+    static int NAME(TYPE *d, size_t cap, const uint8_t *s, const uint8_t *e)           \
+    {                                                                                  \
+        TYPE *const dend = d + cap;                                                    \
+        while (s < e) {                                                                \
+            const uint32_t b = *s;                                                     \
+            if (b < 0x80) {                                                            \
+                BR_CHECK(d < dend);                                                    \
+                *d++ = (TYPE)b;                                                        \
+                s++;                                                                   \
+            }                                                                          \
+            else if (b < 0xe0) {                                                       \
+                if (b < 0xc2 || e - s < 2 || (s[1] & 0xc0) != 0x80) {                  \
+                    return -1;                                                         \
+                }                                                                      \
+                BR_CHECK(d < dend);                                                    \
+                *d++ = (TYPE)((b & 0x1f) << 6 | (s[1] & 0x3fu));                       \
+                s += 2;                                                                \
+            }                                                                          \
+            else if (b < 0xf0) {                                                       \
+                if (e - s < 3 || (s[1] & 0xc0) != 0x80 || (s[2] & 0xc0) != 0x80) {     \
+                    return -1;                                                         \
+                }                                                                      \
+                uint32_t cp = (b & 0xf) << 12 | (s[1] & 0x3fu) << 6 | (s[2] & 0x3fu);  \
+                if (cp < 0x800 || (cp & 0xf800) == 0xd800) {                           \
+                    return -1;                                                         \
+                }                                                                      \
+                BR_CHECK(d < dend);                                                    \
+                *d++ = (TYPE)cp;                                                       \
+                s += 3;                                                                \
+            }                                                                          \
+            else {                                                                     \
+                if (b > 0xf4 || e - s < 4 || (s[1] & 0xc0) != 0x80 ||                  \
+                    (s[2] & 0xc0) != 0x80 || (s[3] & 0xc0) != 0x80) {                  \
+                    return -1;                                                         \
+                }                                                                      \
+                uint32_t cp = (b & 7) << 18 | (s[1] & 0x3fu) << 12 |                   \
+                              (s[2] & 0x3fu) << 6 | (s[3] & 0x3fu);                    \
+                if (cp < 0x10000 || cp > 0x10ffff) {                                   \
+                    return -1;                                                         \
+                }                                                                      \
+                BR_CHECK(d < dend);                                                    \
+                *d++ = (TYPE)cp;                                                       \
+                s += 4;                                                                \
+            }                                                                          \
+        }                                                                              \
+        (void)dend;                                                                    \
+        return 0;                                                                      \
+    }
+
+DEFINE_DECODER(decode_ucs1, uint8_t)
+DEFINE_DECODER(decode_ucs2, uint16_t)
+DEFINE_DECODER(decode_ucs4, uint32_t)
+
+static int scalar(void *d, int width, size_t cap, const uint8_t *s, const uint8_t *e)
+{
+    return width == 1 ? decode_ucs1(d, cap, s, e) : width == 2 ? decode_ucs2(d, cap, s, e) : decode_ucs4(d, cap, s, e);
+}
+
 #if BR_NEON
 #define TARGET
 typedef uint8x16_t vec;
@@ -389,12 +453,18 @@ int br_decode_utf8(void *out, int width, size_t cap, const uint8_t *s, size_t n,
     }
     cap -= (size_t)(d - (uint8_t *)out) / (size_t)width;
     n = (size_t)(e - s);
-    if (n == 0) {
-        return 0;
+    if (n <= 12) {      /* faster than setting up the general code */
+        return scalar(d, width, cap, s, e);
     }
     return width == 1 ? decode_latin1(d, cap, s, n)
          : max < 0xe0 ? decode_2bytes(d, cap, s, n)
          : width == 2 ? decode_bmp(d, cap, s, n)
          : decode_all(d, cap, s, n);
+}
+#else
+int br_decode_utf8(void *d, int width, size_t cap, const uint8_t *s, size_t n, uint8_t max)
+{
+    (void)max;
+    return scalar(d, width, cap, s, s + n);
 }
 #endif

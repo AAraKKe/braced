@@ -101,65 +101,6 @@ static utf8_stats scan_utf8(const uint8_t *s, size_t n)
     return st;
 }
 
-/* Strict decoder (RFC 3629: no overlongs, surrogates or values past U+10FFFF), one
- * instance per storage width. `cap` is the number of non-continuation bytes in
- * [s, e). Every character written consumes exactly one such byte, so at most `cap`
- * are written whatever the input is; and the caller chose the width from the
- * largest byte, which bounds the largest character. */
-#define DEFINE_DECODER(NAME, TYPE)                                                     \
-    static int NAME(TYPE *d, size_t cap, const uint8_t *s, const uint8_t *e)           \
-    {                                                                                  \
-        TYPE *const dend = d + cap;                                                    \
-        while (s < e) {                                                                \
-            const uint32_t b = *s;                                                     \
-            if (b < 0x80) {                                                            \
-                BR_CHECK(d < dend);                                                    \
-                *d++ = (TYPE)b;                                                        \
-                s++;                                                                   \
-            }                                                                          \
-            else if (b < 0xe0) {                                                       \
-                if (b < 0xc2 || e - s < 2 || (s[1] & 0xc0) != 0x80) {                  \
-                    return -1;                                                         \
-                }                                                                      \
-                BR_CHECK(d < dend);                                                    \
-                *d++ = (TYPE)((b & 0x1f) << 6 | (s[1] & 0x3fu));                       \
-                s += 2;                                                                \
-            }                                                                          \
-            else if (b < 0xf0) {                                                       \
-                if (e - s < 3 || (s[1] & 0xc0) != 0x80 || (s[2] & 0xc0) != 0x80) {     \
-                    return -1;                                                         \
-                }                                                                      \
-                uint32_t cp = (b & 0xf) << 12 | (s[1] & 0x3fu) << 6 | (s[2] & 0x3fu);  \
-                if (cp < 0x800 || (cp & 0xf800) == 0xd800) {                           \
-                    return -1;                                                         \
-                }                                                                      \
-                BR_CHECK(d < dend);                                                    \
-                *d++ = (TYPE)cp;                                                       \
-                s += 3;                                                                \
-            }                                                                          \
-            else {                                                                     \
-                if (b > 0xf4 || e - s < 4 || (s[1] & 0xc0) != 0x80 ||                  \
-                    (s[2] & 0xc0) != 0x80 || (s[3] & 0xc0) != 0x80) {                  \
-                    return -1;                                                         \
-                }                                                                      \
-                uint32_t cp = (b & 7) << 18 | (s[1] & 0x3fu) << 12 |                   \
-                              (s[2] & 0x3fu) << 6 | (s[3] & 0x3fu);                    \
-                if (cp < 0x10000 || cp > 0x10ffff) {                                   \
-                    return -1;                                                         \
-                }                                                                      \
-                BR_CHECK(d < dend);                                                    \
-                *d++ = (TYPE)cp;                                                       \
-                s += 4;                                                                \
-            }                                                                          \
-        }                                                                              \
-        (void)dend;                                                                    \
-        return 0;                                                                      \
-    }
-
-DEFINE_DECODER(decode_ucs1, Py_UCS1)
-DEFINE_DECODER(decode_ucs2, Py_UCS2)
-DEFINE_DECODER(decode_ucs4, Py_UCS4)
-
 PyObject *br_str_from_utf8(br_ctx *c, const uint8_t *s, size_t n, const uint8_t *at)
 {
     if (n == 0) {
@@ -179,19 +120,8 @@ PyObject *br_str_from_utf8(br_ctx *c, const uint8_t *s, size_t n, const uint8_t 
     if (st.chars == 0) {
         bad = -1; /* only continuation bytes; u is the shared empty str */
     }
-#if BR_SIMD
-    else if (n > 12) {
-        bad = br_decode_utf8(PyUnicode_DATA(u), PyUnicode_KIND(u), st.chars, s, n, st.max);
-    }
-#endif
-    else if (maxchar == 0xff) {
-        bad = decode_ucs1(PyUnicode_1BYTE_DATA(u), st.chars, s, s + n);
-    }
-    else if (maxchar == 0xffff) {
-        bad = decode_ucs2(PyUnicode_2BYTE_DATA(u), st.chars, s, s + n);
-    }
     else {
-        bad = decode_ucs4(PyUnicode_4BYTE_DATA(u), st.chars, s, s + n);
+        bad = br_decode_utf8(PyUnicode_DATA(u), PyUnicode_KIND(u), st.chars, s, n, st.max);
     }
     if (BR_UNLIKELY(bad)) {
         Py_DECREF(u);
