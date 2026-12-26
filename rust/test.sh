@@ -41,7 +41,7 @@ if [ "$1" = miri ]; then
         case "$target" in i?86-* | arm*) ;; *)
             cargo "+$nightly" miri test ${target:+--target "$target"} "$@"
             export BRACED_MIRI_MINOR=14 BRACED_PYTHON_GIL_DISABLED=1
-            set -- -p braced-py -- biased values moments keys numpy_scalars ends_of_strings shared_keys ;;
+            set -- -p braced-py -- biased values moments keys numpy_scalars ends_of_strings shared_keys changes_by_other_threads ;;
         esac
     fi
     exec cargo "+$nightly" miri test ${target:+--target "$target"} "$@"

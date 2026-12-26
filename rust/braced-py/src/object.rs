@@ -679,8 +679,8 @@ impl AsciiStr for Ascii<'_> {
 impl<'q> Ref<'q, host::List> {
     #[inline(always)]
     pub fn len(self) -> usize {
-        // SAFETY: R1, R3.
-        unsafe { (*self.cast::<Var>()).size as usize }
+        // SAFETY: R1, R3. The list need not be locked: without the GIL, other threads change the length with atomic operations.
+        unsafe { load(&raw const (*self.cast::<Var>()).size) as usize }
     }
     #[inline(always)]
     pub fn get(self, i: usize) -> Option<Ref<'q, Any>> {
@@ -751,8 +751,8 @@ impl<'q> SharedEntries<'q> {
 impl<'q> Ref<'q, host::Dict> {
     #[inline(always)]
     pub fn len(self) -> usize {
-        // SAFETY: R1, R3.
-        unsafe { (*self.cast::<DictObject>()).used as usize }
+        // SAFETY: R1, R3. As for lists: the dict need not be locked.
+        unsafe { load(&raw const (*self.cast::<DictObject>()).used) as usize }
     }
     /// The entries as they are stored, so `None` where one was deleted. The positions are those of
     /// [`Self::next`]. Only for the usual kind of dict: with keys of its own that are exactly `str`.
@@ -1091,6 +1091,17 @@ impl Gil {
             let Some(slot) = self.slot(i) else { break };
             // SAFETY: R4.
             unsafe { incref(slot.get()) }
+        }
+    }
+
+    /// Where a build without the GIL will wait for the lock of a container, and let other threads run. So far such builds
+    /// exist only as unit tests, in which other threads seem to change containers meanwhile.
+    #[inline(always)]
+    pub fn wait(&mut self) {
+        #[cfg(all(gil_disabled, test))]
+        {
+            self.settle();
+            other_threads();
         }
     }
 

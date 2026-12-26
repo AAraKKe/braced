@@ -512,6 +512,211 @@ fn hostile_callbacks((share, share_new): (bool, bool)) {
     }
 }
 
+/// Whether this is one JSON value, up to the end.
+#[cfg(gil_disabled)]
+fn is_json(s: &str) -> bool {
+    fn value(s: &[u8]) -> Option<&[u8]> {
+        let s = s.trim_ascii_start();
+        let (&first, rest) = s.split_first()?;
+        let end = match first {
+            b'[' => b']',
+            b'{' => b'}',
+            b'"' => return rest.split_at_checked(rest.iter().position(|&c| c == b'"')? + 1).map(|r| r.1),
+            _ => {
+                let n = s.iter().take_while(|c| c.is_ascii_alphanumeric() || b"+-.".contains(c)).count();
+                return (n > 0).then(|| &s[n..]);
+            }
+        };
+        let mut s = rest.trim_ascii_start();
+        if s.first() == Some(&end) {
+            return Some(&s[1..]);
+        }
+        loop {
+            if end == b'}' {
+                s = value(s.trim_ascii_start().strip_prefix(b"\"").map(|_| s)?)?.trim_ascii_start().strip_prefix(b":")?;
+            }
+            s = value(s)?.trim_ascii_start();
+            let (&c, rest) = s.split_first()?;
+            s = rest;
+            if c != b',' {
+                return (c == end).then_some(s);
+            }
+        }
+    }
+    value(s.as_bytes()).is_some_and(|rest| rest.trim_ascii().is_empty())
+}
+
+/// Without the GIL, other threads can change every container while `dumps` waits for the lock of one: the one that it
+/// wants, those around it, and those that it has not seen yet.
+#[cfg(gil_disabled)]
+#[test]
+fn changes_by_other_threads() {
+    use crate::layout::ListObject;
+    /// The container at `path`, by positions in lists, or null if there is none any more. A dict ends the path.
+    unsafe fn at(mut o: Ptr, path: &[usize]) -> Ptr {
+        unsafe {
+            for &i in path {
+                if (*o).ty != &raw mut PyList_Type || i >= (*o.cast::<ListObject>()).ob.size as usize {
+                    return null_mut();
+                }
+                o = *(*o.cast::<ListObject>()).items.add(i);
+            }
+            o
+        }
+    }
+    let _s = Session::new();
+    unsafe {
+        let ints = |v: &[i128]| list(&v.iter().map(|&i| int(i)).collect::<Vec<_>>());
+        let one = |k: &str, v: Ptr| dict(&[(str(k), v)]);
+        // With the dict that a dataclass is written from, its own or that of its class. Nothing in the document leads there.
+        const FROM: &[usize] = &[usize::MAX];
+        dataclass_type(false);
+        let plain = |f: &dyn Fn() -> Ptr| (f(), null_mut());
+        let documents: [&dyn Fn() -> (Ptr, Ptr); 8] = [
+            &|| plain(&|| list(&[ints(&[1, 2]), ints(&[3]), ints(&[]), ints(&[4, 5, 6])])),
+            &|| plain(&|| list(&[list(&[int(1), str("a"), int(2)]), ints(&[3]), list(&[float(0.5), list(&[]), none()])])),
+            &|| plain(&|| list(&[list(&[one("a", ints(&[1]))]), one("b", one("c", ints(&[2, 3])))])),
+            &|| plain(&|| list(&[list(&[list(&[ints(&[1])])]), list(&[none(), none(), none(), none()])])),
+            &|| plain(&|| list(&[str("x"), tuple(&[ints(&[1]), one("a", none())]), dict(&[(str("a"), ints(&[1])), (str("é"), ints(&[]))])])),
+            &|| plain(&|| list(&[list(&[one("a", list(&[one("b", int(1))]))])])),
+            &|| {
+                let from = dict(&[(str("a"), list(&[int(1)])), (str("b"), list(&[int(2), int(3)])), (str("c"), int(4))]);
+                let d = instance(&raw mut DataclassType, &[getter("__dict__", move || own(from))]);
+                (list(&[d, ints(&[1])]), from)
+            },
+            &|| {
+                end_dataclass_type();
+                let from = dataclass_type(true);
+                let attrs = [
+                    getter("__dataclass_fields__", move || own(from)),
+                    getter("a", || list(&[int(1), list(&[])])),
+                    getter("é", || dict(&[(str("b"), int(2))])),
+                ];
+                (list(&[instance(&raw mut DataclassType, &attrs), ints(&[1])]), own(from))
+            },
+        ];
+        let paths: [&[usize]; 10] = [FROM, &[], &[0], &[1], &[2], &[0, 0], &[0, 1], &[1, 0], &[0, 0, 0], &[3]];
+        const CHANGES: usize = 5;
+        let waits = Rc::new(Cell::new(0usize));
+        let (mut found, mut refused) = ([0; 2], 0);
+        for (share, document) in documents.iter().enumerate().flat_map(|(i, d)| [(i, false, d), (i, true, d)]).map(|(_, s, d)| (s, d)) {
+            for option in [0, flag::SORT_KEYS, flag::NON_STR_KEYS | flag::INDENT_2] {
+                share_keys(share);
+                let count = |f: Option<Rc<dyn Fn()>>, root| {
+                    waits.set(0);
+                    let w = waits.clone();
+                    ON_WAIT.set(Some(Rc::new(move || {
+                        w.set(w.get() + 1);
+                        f.iter().for_each(|f| f());
+                    })));
+                    let r = dumps(root, None, option);
+                    ON_WAIT.set(None);
+                    r
+                };
+                let (root, from) = document();
+                let usual = count(None, root).unwrap();
+                assert!(is_json(&usual), "{usual}");
+                Py_DecRef(root);
+                if !from.is_null() {
+                    Py_DecRef(from);
+                }
+                let all = waits.get();
+                assert!(all >= 6 && all % 2 == 0, "{all}");
+                // Under Miri only some of them.
+                for i in (0..all * paths.len() * CHANGES).step_by(if cfg!(miri) { 199 } else { 1 }) {
+                    let (when, path, change) = (i % all, paths[i / all % paths.len()], i / all / paths.len());
+                    let (root, from) = document();
+                    let w = waits.clone();
+                    let act = move || {
+                        let o = if path == FROM { from } else { at(root, path) };
+                        if w.get() != when + 1 || o.is_null() {
+                            return;
+                        }
+                        if (*o).ty == &raw mut PyList_Type {
+                            match change {
+                                0 => list_clear(o),
+                                1 => list_truncate(o, 1),
+                                2 => (0..3).for_each(|_| list_push(o, ints(&[7, 8]))),
+                                3 => {
+                                    list_clear(o);
+                                    (0..4).for_each(|_| list_push(o, str("new")));
+                                }
+                                _ => {
+                                    list_clear(o);
+                                    (0..4).for_each(|i| list_push(o, if i % 2 == 0 { one("new", ints(&[9])) } else { float(1.5) }));
+                                }
+                            }
+                        } else if (*o).ty == &raw mut PyDict_Type {
+                            match change {
+                                0 => dict_set(o, &[]),
+                                1 => dict_set(o, &[(str("new"), ints(&[1, 2]))]),
+                                2 => dict_set(o, &[(str("new"), str("1")), (str("new2"), one("a", int(3)))]),
+                                _ => (0..change).for_each(|i| dict_set(o, &[(str("new"), int(i as i128))])),
+                            }
+                        }
+                    };
+                    match count(Some(Rc::new(act)), root) {
+                        Ok(s) => {
+                            assert!(is_json(&s), "{s}");
+                            found[(s != usual) as usize] += 1;
+                        }
+                        // The class got a field that its instance does not have.
+                        Err(e) if path == FROM && e.starts_with("Type is not JSON serializable: D") => refused += 1,
+                        Err(e) => assert_eq!(e, "dictionary changed size during iteration"),
+                    }
+                    Py_DecRef(root);
+                    if !from.is_null() {
+                        Py_DecRef(from);
+                    }
+                }
+            }
+        }
+        // Many of the changes come early enough to be seen, and many do not.
+        assert!(found.iter().all(|&n| n > if cfg!(miri) { 5 } else { 1000 }), "{found:?}");
+        assert!(cfg!(miri) || refused > 20, "{refused}");
+        share_keys(false);
+        end_dataclass_type();
+    }
+}
+
+/// A dict whose entries are copied is not locked while they are written. If it belongs to a class, all threads that write
+/// instances would wait for each other.
+#[cfg(gil_disabled)]
+#[test]
+fn copied_dicts_are_unlocked() {
+    let _s = Session::new();
+    unsafe {
+        let waits = Rc::new(Cell::new(0));
+        let seen = Rc::new(Cell::new(0));
+        let look = |v: fn() -> Ptr| {
+            let (waits, seen) = (waits.clone(), seen.clone());
+            move || {
+                seen.set(waits.get());
+                v()
+            }
+        };
+        let check = |o, default, option, want: &str, locks| {
+            let w = waits.clone();
+            waits.set(0);
+            ON_WAIT.set(Some(Rc::new(move || w.set(w.get() + 1))));
+            assert_eq!(dumps(o, default, option).unwrap(), want);
+            ON_WAIT.set(None);
+            assert_eq!(seen.get(), locks);
+            Py_DecRef(o);
+        };
+        let fields = dataclass_type(true);
+        let attrs = [getter("__dataclass_fields__", move || own(fields)), getter("a", look(|| int(1))), getter("é", || int(2))];
+        check(instance(&raw mut DataclassType, &attrs), None, 0, r#"{"a":1,"é":2}"#, 2);
+        end_dataclass_type();
+        let default = look(|| int(3));
+        let f = function(move |_| default());
+        for (option, locks) in [(0, 1), (flag::SORT_KEYS, 2), (flag::NON_STR_KEYS, 2)] {
+            check(dict(&[(str("a"), other())]), Some(f), option, r#"{"a":3}"#, locks);
+        }
+        Py_DecRef(f);
+    }
+}
+
 /// Dicts are only read directly if `_braced` says so, and if that finds what the exported function does.
 #[test]
 fn dict_layout() {

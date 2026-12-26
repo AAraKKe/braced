@@ -9,7 +9,7 @@ use crate::object::{Ascii, BytesMemory, DateTimeTypes, DictLayout, Exc, Gil, Mem
 use core::ffi::CStr;
 use core::fmt::{self, Write};
 use braced_core::flag;
-use braced_core::host::{self, Any, Array, ArrayView, Dict, DictPos, Dtype, Fields, Host, Kind, List, Refusal, Scalar, Str, Text};
+use braced_core::host::{self, Any, Around, Array, ArrayView, Container, Dict, DictPos, Dtype, Fields, Host, Kind, List, Locked, Refusal, Scalar, Str, Text};
 use braced_core::host::{Numpy, Tuple, Units};
 use braced_core::time::Unit;
 
@@ -306,6 +306,16 @@ pub struct PyHost {
     /// What `fields` found out about the types of this call. Most instances in a document are of the same few
     /// types, and then need few lookups. Filled in by the first one, because most calls have none.
     classes: Option<[Option<(TypeVersion, Class)>; CLASSES]>,
+    /// How many containers are locked, to check that each is unlocked before those around it are read.
+    #[cfg(debug_assertions)]
+    locked: usize,
+}
+
+#[cfg(debug_assertions)]
+impl Drop for PyHost {
+    fn drop(&mut self) {
+        debug_assert!(self.locked == 0 || std::thread::panicking());
+    }
 }
 
 const CLASSES: usize = 4;
@@ -321,7 +331,14 @@ enum Class {
 impl PyHost {
     #[inline(always)]
     pub fn new(gil: Gil, known: &'static Known) -> Self {
-        PyHost { gil, known, default: None, entered: 0, dataclass: None, classes: None }
+        PyHost { gil, known, default: None, entered: 0, dataclass: None, classes: None, #[cfg(debug_assertions)] locked: 0 }
+    }
+    /// To read a container.
+    #[inline(always)]
+    fn inside<'q, K>(&'q self, c: &'q Locked<'_, Self, K>) -> Ref<'q, K> {
+        #[cfg(debug_assertions)]
+        debug_assert_eq!(c.number(), self.locked, "not the container that was locked last");
+        c.held().borrow(&self.gil)
     }
     /// Runs `f` with this host, and `default` if there is one. Used in place: moving a host that
     /// was just filled in field by field takes longer than writing a small document.
@@ -534,6 +551,7 @@ impl Host for PyHost {
         Self: 'q;
     type Error = HostError;
     type Memory = BytesMemory;
+    const PARALLEL: bool = cfg!(gil_disabled);
 
     #[inline(always)]
     fn value<'q>(&'q self, r: Ref<'q, Any>) -> host::Value<'q, Self> {
@@ -556,39 +574,40 @@ impl Host for PyHost {
         h.borrow(&self.gil)
     }
     #[inline(always)]
-    fn list_len(&self, list: &Owned<List>) -> usize {
-        list.borrow(&self.gil).len()
+    fn list_len(&self, list: &Locked<'_, Self, List>) -> usize {
+        self.inside(list).len()
     }
     #[inline(always)]
-    fn list_items<'q>(&'q self, list: &'q Owned<List>) -> &'q [Option<Ref<'q, Any>>] {
-        list.borrow(&self.gil).items()
+    fn list_items<'q>(&'q self, list: &'q Locked<'_, Self, List>) -> &'q [Option<Ref<'q, Any>>] {
+        self.inside(list).items()
     }
     #[inline(always)]
     fn items<'q>(&'q self, r: Ref<'q, List>) -> &'q [Option<Ref<'q, Any>>] {
-        r.items()
+        debug_assert!(!Self::PARALLEL, "a list that is not locked");
+        if Self::PARALLEL { &[] } else { r.items() }
     }
     #[inline(always)]
-    fn list_item<'q>(&'q self, list: &'q Owned<List>, i: usize) -> Option<Ref<'q, Any>> {
-        list.borrow(&self.gil).get(i)
+    fn list_item<'q>(&'q self, list: &'q Locked<'_, Self, List>, i: usize) -> Option<Ref<'q, Any>> {
+        self.inside(list).get(i)
     }
     #[inline(always)]
     fn tuple_item<'q>(&'q self, tuple: &'q Owned<Tuple>, i: usize) -> Option<Ref<'q, Any>> {
         tuple.borrow(&self.gil).get(i)
     }
     #[inline(always)]
-    fn dict_len(&self, dict: &Owned<Dict>) -> usize {
-        dict.borrow(&self.gil).len()
+    fn dict_len(&self, dict: &Locked<'_, Self, Dict>) -> usize {
+        self.inside(dict).len()
     }
     #[inline(always)]
-    fn dict_next<'q>(&'q self, dict: &'q Owned<Dict>, pos: &mut DictPos) -> Option<(Ref<'q, Any>, Ref<'q, Any>)> {
-        dict.borrow(&self.gil).next(pos)
+    fn dict_next<'q>(&'q self, dict: &'q Locked<'_, Self, Dict>, pos: &mut DictPos) -> Option<(Ref<'q, Any>, Ref<'q, Any>)> {
+        self.inside(dict).next(pos)
     }
     #[inline(always)]
-    fn dict_entries<'q>(&'q self, dict: &'q Owned<Dict>) -> Option<host::Entries<'q, Self>> {
+    fn dict_entries<'q>(&'q self, dict: &'q Locked<'_, Self, Dict>) -> Option<host::Entries<'q, Self>> {
         if !DICT_ENTRIES {
             return None; // known to the compiler, unlike the rest
         }
-        dict.borrow(&self.gil).entries(self.known.dict_layout.as_ref()?)
+        self.inside(dict).entries(self.known.dict_layout.as_ref()?)
     }
     #[inline(always)]
     fn entry<'q>(entry: &Self::Entry<'q>) -> [Option<Ref<'q, Any>>; 2] {
@@ -603,8 +622,8 @@ impl Host for PyHost {
         r.fetch()
     }
     #[inline(always)]
-    fn dict_shared<'q>(&'q self, dict: &'q Owned<Dict>) -> Option<SharedEntries<'q>> {
-        dict.borrow(&self.gil).shared(self.known.dict_layout.as_ref()?)
+    fn dict_shared<'q>(&'q self, dict: &'q Locked<'_, Self, Dict>) -> Option<SharedEntries<'q>> {
+        self.inside(dict).shared(self.known.dict_layout.as_ref()?)
     }
     #[inline(always)]
     fn str_value<'q>(&'q self, r: Ref<'q, Str>) -> host::Value<'q, Self> {
@@ -650,6 +669,27 @@ impl Host for PyHost {
         self.default.is_some()
     }
 
+    #[inline(always)]
+    fn lock<'a, K: Container>(&mut self, h: &'a Owned<K>, around: Around<'a>) -> Locked<'a, Self, K> {
+        self.gil.wait();
+        #[cfg(debug_assertions)]
+        {
+            self.locked += 1;
+            return Locked::new(h, around, self.locked);
+        }
+        #[cfg(not(debug_assertions))]
+        Locked::new(h, around, 0)
+    }
+    #[inline(always)]
+    fn unlock<K: Container>(&mut self, c: Locked<'_, Self, K>) {
+        #[cfg(debug_assertions)]
+        {
+            debug_assert_eq!(c.number(), self.locked, "not the container that was locked last");
+            self.locked -= 1;
+        }
+        let _ = c;
+        self.gil.wait()
+    }
     #[inline(always)]
     fn release<K>(&mut self, h: Owned<K>) {
         self.gil.release(h)

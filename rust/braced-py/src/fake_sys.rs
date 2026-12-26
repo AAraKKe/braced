@@ -155,6 +155,8 @@ thread_local! {
     pub static ON_CACHE: RefCell<Option<Rc<dyn Fn() -> bool>>> = const { RefCell::new(None) };
     /// `_braced.fast_objects`
     pub static FAST: RefCell<Vec<&'static str>> = RefCell::new(vec!["list", "dict", "gc"]);
+    #[cfg(gil_disabled)]
+    pub static ON_WAIT: RefCell<Option<Rc<dyn Fn()>>> = const { RefCell::new(None) };
     /// Called when a data type has its attribute `str` read.
     pub static ON_DTYPE: RefCell<Option<Rc<dyn Fn()>>> = const { RefCell::new(None) };
     static ALIVE: RefCell<isize> = const { RefCell::new(0) };
@@ -572,6 +574,15 @@ pub unsafe fn list_of(items: &[Ptr], ty: *mut Type) -> Ptr {
         (&raw mut (*o).items).write(Box::leak(items.to_vec().into_boxed_slice()).as_mut_ptr());
         (&raw mut (*o.cast::<FullList>()).allocated).write(items.len());
         o.cast()
+    }
+}
+
+/// What other threads do while `dumps` waits for a lock.
+#[cfg(gil_disabled)]
+pub fn other_threads() {
+    let f = ON_WAIT.with_borrow(Clone::clone);
+    if let Some(f) = f {
+        f();
     }
 }
 
