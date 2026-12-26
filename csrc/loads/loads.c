@@ -1,8 +1,5 @@
 /* braced: loads() entry point: input acquisition, lifetime, error reporting. */
-#include "number.h"
 #include "parser.h"
-#include "shape.h"
-#include "stack.h"
 
 /* Mostly the texts of yyjson (MIT, see THIRD-PARTY-NOTICES.md), which programs written for orjson
  * may look for. */
@@ -79,7 +76,8 @@ static BR_COLD PyObject *raise_decode_from_pending(const char *msg)
     return NULL;
 }
 
-static int live = 0;    /* between br_loads_init and the end of the interpreter: the static caches exist and stay */
+static br_state state;  /* the only one */
+static int live = 0;    /* between br_loads_init and the end of the interpreter: `state` is set up and stays */
 static int running = 0; /* parses and imports in progress: before 3.12 one can start a collection and with it another */
 
 /* Build the error for a failed parse of buf. src is the input if it was a str. */
@@ -118,7 +116,7 @@ static BR_COLD PyObject *raise_parse_error(const uint8_t *buf, size_t len, PyObj
 
 static int start(void)
 {
-    return br_number_init() < 0 || br_cache_init() < 0 ? -1 : 0;
+    return br_ints_init(&state.ints) < 0 || br_cache_init(&state.cache) < 0 ? -1 : 0;
 }
 
 /* Let go of everything held in static variables and reset them all, or have the last parse or import in progress do it. */
@@ -128,19 +126,17 @@ void br_loads_release(void)
     if (running != 0) {
         return;
     }
-    br_stack_release();
-    br_shape_release();
-    br_cache_release();
-    br_number_release();
+    br_stack_release(&state.stacks);
+    br_shape_release(&state.shapes);
+    br_cache_release(&state.cache);
+    br_ints_release(&state.ints);
+    memset(&state, 0, sizeof(state)); /* nothing above can run code that would see what it has released */
     br_fastobj_release();
 }
 
 void br_loads_forget(void)
 {
-    br_stack_forget();
-    br_shape_forget();
-    br_cache_forget();
-    br_number_forget();
+    memset(&state, 0, sizeof(state));
     br_fastobj_forget();
     live = 0;
     running = 0; /* one can have been left in the middle, by a thread that CPython has stopped */
@@ -163,7 +159,7 @@ void br_loads_leave(void)
  * this one document, so that nothing outlives the interpreter. */
 static BR_COLD PyObject *parse_late(const uint8_t *buf, size_t len, br_err *err, size_t *pos)
 {
-    return start() < 0 ? NULL : br_parse(buf, len, -1, err, pos);
+    return start() < 0 ? NULL : br_parse(&state, buf, len, -1, err, pos);
 }
 
 static PyObject *parse(const uint8_t *buf, size_t len, br_err *err, size_t *pos)
@@ -172,15 +168,15 @@ static PyObject *parse(const uint8_t *buf, size_t len, br_err *err, size_t *pos)
     br_loads_enter();
     if (BR_LIKELY(live)) {
         const int gc = br_fast_gc && len >= GC_MIN_LEN;
-        const int credit = br_shape_enter();
+        const int credit = br_shape_enter(&state.shapes);
         if (gc) {
             br_gc_begin();
         }
-        result = br_parse(buf, len, credit, err, pos);
+        result = br_parse(&state, buf, len, credit, err, pos);
         if (gc) {
             br_gc_end(result != NULL);
         }
-        br_shape_leave();
+        br_shape_leave(&state.shapes);
     }
     else {
         result = parse_late(buf, len, err, pos);

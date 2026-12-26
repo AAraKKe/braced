@@ -40,6 +40,8 @@
 #define BR_INLINE static inline __attribute__((always_inline))
 #define BR_COLD __attribute__((noinline, cold))
 #define BR_NOINLINE __attribute__((noinline))
+/* An array of entries whose size is a power of two has none that lies in two cache lines. */
+#define BR_LINE_ALIGNED __attribute__((aligned(64)))
 
 #define BR_MARGIN 128
 
@@ -179,6 +181,8 @@ typedef struct {
     size_t scratch_cap;
     uint8_t *scratch_heap; /* the same when heap allocated, else NULL */
     uint8_t scratch_stack[512];
+    struct br_cache *cache; /* parts of the br_state, see state.h */
+    struct br_ints *ints;
 } br_ctx;
 
 BR_INLINE PyObject *br_fail(br_ctx *c, br_err e, const uint8_t *at)
