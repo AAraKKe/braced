@@ -270,6 +270,35 @@ def work(): raises((JSONEncodeError, RecursionError), dumps, doc, default=defaul
 for size in (256 * 1024, 1024 * 1024):
     stacks.run(size, work)
 """,
+    "reentrant_on_a_stack_at_the_end_of_memory": """
+import ctypes
+class X: pass
+size, got = 100 << 10, 0
+if sys.platform == "linux" and sys.maxsize < 2**32:     # elsewhere no stack is there
+    libc = ctypes.CDLL(None)
+    libc.mmap.restype = ctypes.c_void_p
+    libc.mmap.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_long]
+    for end in range(2**32 - 4096, 2**32 - (64 << 10), -4096):      # less than `dumps` wants to leave is above the start
+        got = libc.mmap(end - size, size, 3, 0x22 | 0x100000, -1, 0)    # private, anonymous, MAP_FIXED_NOREPLACE
+        if got == end - size: break
+        if got != 2**32 - 1: libc.munmap(ctypes.c_void_p(got), ctypes.c_size_t(size))
+        got = 0
+if got:         # the kernel of a 32-bit system has that part for itself
+    doc = X()
+    for _ in range(100): doc = [doc]
+    def default(o): return dumps(doc, default=default)
+    ended = []
+    @ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p)
+    def work(_):
+        try: dumps(doc, default=default)
+        except (JSONEncodeError, RecursionError) as e: ended.append(e)
+    attr, thread = ctypes.create_string_buffer(256), ctypes.c_ulong()
+    assert libc.pthread_attr_init(attr) == 0
+    assert libc.pthread_attr_setstack(attr, ctypes.c_void_p(got), ctypes.c_size_t(size)) == 0
+    assert libc.pthread_create(ctypes.byref(thread), attr, work, None) == 0
+    assert libc.pthread_join(thread, None) == 0
+    assert ended
+""",
     "other_threads_mutate": """
 import random
 lst = []; d = {}

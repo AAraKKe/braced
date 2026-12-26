@@ -797,19 +797,23 @@ static BR_NOINLINE uint8_t *write_fragment(ser *s, uint8_t *p, PyObject *o, uint
  * stack pointer but leaves less room than one nested dumps() can need (~60 KiB). */
 #define BR_STACK_RESERVE_MIN ((size_t)128 << 10)
 #define BR_STACK_RESERVE_MAX ((size_t)1 << 20)
-static _Thread_local uintptr_t stack_limit; /* 0: not asked yet; 1: unknown */
+/* The lowest address of the stack, and how much of it to leave. Never added up: the stack of a 32-bit program can end so
+ * close to 4 GiB that the sum wraps around. */
+static _Thread_local uintptr_t stack_end; /* 0: not asked yet; UINTPTR_MAX: unknown */
+static _Thread_local size_t stack_reserve;
 
-static BR_COLD void find_stack_limit(void)
+static BR_COLD void find_stack_end(void)
 {
     uintptr_t low = 0;
-    size_t size = 0;
+    size_t size = 0, unusable = 0;
 #if defined(_WIN32)
     ULONG_PTR bottom, top;
     ULONG guarantee = 0; /* asks for the current one; it and three guard pages cannot be used */
     GetCurrentThreadStackLimits(&bottom, &top);
     SetThreadStackGuarantee(&guarantee);
-    low = bottom + guarantee + 3 * 4096;
-    size = top - low;
+    low = bottom;
+    size = top - bottom;
+    unusable = guarantee + 3 * 4096;
 #elif defined(__APPLE__)
     pthread_t me = pthread_self();
     size = pthread_get_stacksize_np(me);
@@ -829,29 +833,32 @@ static BR_COLD void find_stack_limit(void)
     struct rlimit lim;
     if (low != 0 && syscall(SYS_gettid) == getpid() && getrlimit(RLIMIT_STACK, &lim) == 0) {
         size_t may = lim.rlim_cur < ((rlim_t)128 << 20) ? (size_t)lim.rlim_cur : (size_t)128 << 20;
-        if (may > size) {
-            low -= may - size;
-            size = may;
-        }
+        size_t more = may > size ? may - size : 0;
+        more = more > low - 1 ? low - 1 : more; /* 0 means something else */
+        low -= more;
+        size += more;
     }
 #endif
 #endif
     if (low == 0) {
-        stack_limit = 1;
+        stack_end = UINTPTR_MAX;
         return;
     }
     size_t reserve = size / 8;
     reserve = reserve < BR_STACK_RESERVE_MIN ? BR_STACK_RESERVE_MIN : reserve;
     reserve = reserve > BR_STACK_RESERVE_MAX ? BR_STACK_RESERVE_MAX : reserve;
-    stack_limit = low + reserve;
+    stack_end = low;
+    stack_reserve = reserve + unusable;
 }
 
 static int stack_exhausted(void)
 {
-    if (BR_UNLIKELY(stack_limit == 0)) {
-        find_stack_limit();
+    if (BR_UNLIKELY(stack_end == 0)) {
+        find_stack_end();
     }
-    if (BR_UNLIKELY((uintptr_t)__builtin_frame_address(0) < stack_limit)) {
+    uintptr_t here = (uintptr_t)__builtin_frame_address(0);
+    /* On a stack other than the thread's own nothing is known. */
+    if (BR_UNLIKELY(here >= stack_end && here - stack_end < stack_reserve)) {
         PyErr_SetString(PyExc_RecursionError, "maximum recursion depth exceeded in braced.dumps");
         return 1;
     }
