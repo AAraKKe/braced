@@ -282,6 +282,9 @@ OLD, NEW = "manylinux2014_{0}.manylinux_2_17_{0}.manylinux_2_28_{0}", "manylinux
     ([OLD, "musllinux_1_2_{0}", "macosx_10_12_{0}", "win_amd64", "manylinux_2_28_ppc64le"], [0], None),     # not for here
     ([OLD, NEW], [], r"no tag manylinux_2_17 or older: braced-1-cp311-cp311-manylinux_2_28_x86_64\.whl$"),
     ([NEW, OLD, "linux_{0}"], [], r"cp310-manylinux_2_28_x86_64\.whl, braced-1-cp312-cp312-linux_x86_64\.whl$"),
+    ([OLD, "manylinux_2_17_i686." + NEW], [], r"older: braced-1-cp311-cp311-manylinux_2_17_i686.manylinux_2_28_x86_64\.whl$"),
+    ([OLD, NEW + ".manylinux_2_17_i686"], [], r"older: braced-1-cp311-cp311-manylinux_2_28_x86_64.manylinux_2_17_i686\.whl$"),
+    ([OLD, "manylinux2014_{0}"], [], r"older: braced-1-cp311-cp311-manylinux2014_x86_64\.whl$"),       # ours have both
     (["musllinux_1_2_{0}"], [], "no wheel for glibc 2.17 on x86_64"),
     ([], [], "no wheel for glibc 2.17 on x86_64"),
 ])

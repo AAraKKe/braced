@@ -30,6 +30,7 @@ WORKS = [
     "[a](#b)", "[a](https://example.org/a)", "[a](HTTPS://example.org/a)", "[a](//example.org/a)", "[a](<https://example.org/a>)",
     "[a](mailto:a@example.org)", '<a href="HTTPS://example.org">', '<img src="//example.org/a.png">', "[a]\n\n[a]: https://example.org/a",
     "- a\n    [b](https://example.org)", "[^1]: Text", "A[^1] and ![a](https://example.org/a.png) `x[0]`", "`a\\` b", "`![a[0]](b)` c",
+    '<p>\n    <img src="https://example.org/a.png">\n</p>', "- a\n  - b\n    - [c](https://example.org)\n> [a](https://example.org)",
 ]
 CHANGED = [
     ("[a](docs/a.md#b)", f"[a]({PAGE}/blob/v1.2.3/docs/a.md#b)"),
@@ -62,7 +63,12 @@ UNKNOWN = [
 # `absolute` does change them, and wrongly.
 MISTAKEN = [
     "![`x[0]`](a.svg)", "![a [b]](a.svg)", "![a [b] c](a.svg)", r"![a \] b](a.svg)", r"\![a](a.md)", r"\[a](a.md)",
-    "a\n\n    b\n    x[0](y)", "a\n\n\tx[0](y)",
+    "a\n\n    b\n    x[0](y)", "a\n\n\tx[0](y)", "    x[0](y)", "\tb\n  \tx[0](y)",
+    'a\n\n    <a href="b">', 'a\n\n    <img src="b">', 'a\n\n    <source srcset="b">', '<p>\n\n    <img src="b">',
+    "a\n\n>     x[0](y)", "a\n>     x[0](y)", "> a\n>\n>     b\n>     x[0](y)", ">\tx[0](y)", "> a\n>\n    x[0](y)",
+    "-     x[0](y)", "-     b\n      x[0](y)", "1.     x[0](y)", "> -     x[0](y)",
+    "# a\n    x[0](y)", "a\n===\n    x[0](y)", "a\n\n* * *\n    x[0](y)", "|a|\n|-|\n|b|\n    x[0](y)", "<!-- a -->\n    x[0](y)",
+    "```\na\n```\n    x[0](y)",
     "```\n    ```\nx[0](y)\n```", "```\n    ```\nx[0](y)\n```\n\n```\n    ```\nx[0](y)\n```", r"\\`x[0](y)`", r"\\`x[0](y)` and `b`",
 ]
 

@@ -23,19 +23,26 @@ import markdown_links  # noqa: E402
 DLLS = r"python3\d\d\.dll|vcruntime140\.dll|api-ms-win-[\w-]+\.dll|(kernel32|ntdll|bcryptprimitives)\.dll"
 
 
-def imports(dll):
-    """The libraries that a DLL for 64-bit Windows needs. An exception if it is not one."""
+def pe_tables(dll):
+    """Data directories (address, size) and sections (name, size in memory, address, size in the file, offset) of a
+    DLL for 64-bit Windows. An exception if it is not one."""
     pe, = struct.unpack_from("<I", dll, 0x3C)
     count, optional, magic = struct.unpack_from("<H12xH2xH", dll, pe + 6)
     directories, = struct.unpack_from("<I", dll, pe + 24 + 108)
-    if dll[:2] != b"MZ" or dll[pe:pe + 4] != b"PE\0\0" or magic != 0x20B or directories != 16:
+    if dll[:2] != b"MZ" or dll[pe:pe + 4] != b"PE\0\0" or magic != 0x20B or directories != 16 or optional != 112 + 8 * 16:
         raise ValueError("not a DLL for 64-bit Windows")
-    sections = [struct.unpack_from("<4I", dll, pe + 24 + optional + 40 * i + 8) for i in range(count)]
+    return ([struct.unpack_from("<2I", dll, pe + 24 + 112 + 8 * i) for i in range(directories)],
+            [struct.unpack_from("<8s4I", dll, pe + 24 + optional + 40 * i) for i in range(count)])
+
+
+def imports(dll):
+    """The libraries that a DLL for 64-bit Windows needs. An exception if it is not one."""
+    directories, sections = pe_tables(dll)
 
     def at(rva):
-        return next(raw + rva - start for _, start, stored, raw in sections if start <= rva < start + stored)
+        return next(raw + rva - start for _, _, start, stored, raw in sections if start <= rva < start + stored)
     for directory, entry, name in ((1, 20, 12), (13, 32, 4)):     # imports, delayed imports
-        table, = struct.unpack_from("<I", dll, pe + 24 + 112 + 8 * directory)
+        table, _ = directories[directory]
         while table and (rva := struct.unpack_from("<I", dll, at(table) + name)[0]):
             yield dll[at(rva):].split(b"\0", 1)[0].decode()
             table += entry
@@ -84,8 +91,8 @@ def layout(elf):
         yield f"the largest page size of processor {machine} is not known"
         return
     page = PAGES[machine]
-    if not sections:
-        yield "no section headers, which tell code from other contents"
+    if not any(flags & 2 and size for flags, _, _, size, _ in sections):
+        yield "no section headers that tell code from other contents"
     loads = [h for h in headers if h[0] == 1]                       # PT_LOAD
     for kind, flags, offset, address, filesz, memsz, align in loads:
         if align < page:
@@ -156,15 +163,14 @@ def unwinding(module):
             yield "no __unwind_info or __eh_frame, so a panic cannot unwind"
         return
     if module[:2] == b"MZ":
-        pe, = struct.unpack_from("<I", module, 0x3C)
-        count, optional, magic = struct.unpack_from("<H12xH2xH", module, pe + 6)
-        if magic != 0x20B:
-            yield "not a 64-bit PE file, so its unwind tables were not found"
+        try:
+            directories, sections = pe_tables(module)
+        except (ValueError, struct.error):
+            yield "not a DLL for 64-bit Windows, so its unwind tables were not found"
             return
-        table, length = struct.unpack_from("<II", module, pe + 24 + 112 + 8 * 3)        # the exception directory
-        found = [struct.unpack_from("<8s3I", module, pe + 24 + optional + 40 * i) for i in range(count)]
+        table, length = directories[3]                              # the exception directory
         if not length or not any(name.rstrip(b"\0") == b".pdata" and start <= table and table + length <= start + min(size, stored)
-                                 for name, size, start, stored in found):
+                                 for name, size, start, stored, _ in sections):
             yield "no .pdata, or no exception directory in it, so a panic cannot unwind"
         return
     yield "not ELF, 64-bit Mach-O or PE, so its unwind tables were not found"
@@ -232,6 +238,9 @@ def problems(path):
                 yield f"{n}: __version__ is not {version}"
     if re.search(r"linux_(x86_64|aarch64)\.whl$", path) and "manylinux" not in path and "musllinux" not in path:
         yield "not a manylinux or musllinux wheel"
+    platforms = os.path.basename(path)[:-4].split("-")[-1].split(".")
+    if len({re.sub(r"^\w*linux(_\d+_\d+|\d*)_", "", p) for p in platforms if "linux" in p}) > 1:
+        yield "tags for more than one processor"
     # Built on glibc 2.28, but only with symbols that glibc 2.17 has, so that pip installs it there too.
     name = os.path.basename(path)
     if re.search(r"manylinux.*_(x86_64|aarch64)\.whl$", name):

@@ -21,6 +21,13 @@ LINK = re.compile(rf"""
     {CODE}
   | (?P<before>!\[[^\]]*\]\(|\]\(|\b(?:src|srcset|href)=")(?!{ELSEWHERE}|<)(?P<path>[^)"\s]+)
 """, re.M | re.X)
+# A link in a block that is indented by four spaces or a tab, so it may be code. Such a block cannot follow text directly.
+# It is at the start, after a line that is empty, a heading, a rule, a comment or part of a table, or after `>` or `-`.
+INDENTED = re.compile(r"""
+    (?: (?:\A|^[ \t>]*(?:[-=*_ \t]*|[#|].*|.*-->[ \t]*)\n) (?:(?:[ ]{4}|[ ]{0,3}\t).*\n)*? (?:[ ]{4}|[ ]{0,3}\t)
+      | ^(?:[ \t]*(?:>|[-*+]|\d+[.)]))+[ ]?(?:[ ]{4}|[ ]{0,3}\t) (?:.*\n(?:(?:[ ]{4}|[ ]{0,3}\t).*\n)*?(?:[ ]{4}|[ ]{0,3}\t))?
+    ) .*(?:\]\(|\b(?:src|srcset|href)=").*
+""", re.M | re.X)
 
 
 def inside(path):
@@ -57,6 +64,7 @@ def problems(text):
             alike = all(line.startswith(indent) or line.rstrip() == indent.rstrip() for line in lines)
             if not alike or lines[-1][len(indent)] != match["mark"] or re.search(r"\t| {4}", match["indent"]):
                 unclear.append(f"a block of code that is not indented evenly: {first}")
+            return "code\n"                                     # like an empty line, it ends the text before it
         return "code[ ]code" if "]" in match[0] else "code"     # for the text of an image, see below
     text = re.sub(CODE, take_out, text, flags=re.M | re.X)
     yield from unclear
@@ -68,7 +76,7 @@ def problems(text):
     for line in re.findall(r"^.*`.*$|^[ \t>]*~~~.*$", text, flags=re.M):
         yield f"code without an end, or a backtick that is not for code: {line}"
     # `absolute` changes these three as if they were links, links to a page, and brackets without a backslash.
-    for block in re.findall(r"\n[ \t>]*\n((?:(?: {4}|\t).*\n)*?(?: {4}|\t).*\]\(.*)", text):
+    for block in INDENTED.findall(text):
         yield f"a link in a block that is indented, which may be code: {block}"
     for image in re.findall(r"!\[[^\[\]]*\[.*", text):
         yield f"an image with brackets in its text: {image}"
