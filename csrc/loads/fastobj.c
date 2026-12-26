@@ -1,6 +1,6 @@
 /* braced loads: the only file that depends on CPython-internal struct layouts (see
  * fastobj.h for when it is used). All layouts come from the headers of the CPython this is
- * compiled for; none is copied. */
+ * compiled for. The one exception is br_list_array. */
 #define Py_BUILD_CORE_MODULE 1
 #include "fastobj.h"
 #include <stdlib.h>
@@ -31,12 +31,48 @@
 /* ---- lists ---------------------------------------------------------------- */
 
 #if BR_FAST_LIST
-int br_fast_list = 0;
+br_flag br_fast_list = 0;
+
+#ifdef Py_GIL_DISABLED
+/* What the items of a list are part of: _PyListArray in CPython's Objects/listobject.c, which no header has. */
+typedef struct {
+    Py_ssize_t allocated;
+    PyObject *ob_item[];
+} br_list_array;
+
+static PyObject **items_new(Py_ssize_t n)
+{
+    br_list_array *a = PyMem_Malloc(sizeof(br_list_array) + (size_t)n * sizeof(PyObject *));
+    if (BR_UNLIKELY(a == NULL)) {
+        return NULL;
+    }
+    a->allocated = n;
+    return a->ob_item;
+}
+
+/* items has been made by CPython. The memory in front of it can be read even if it is not what this expects: it is
+ * at least the end of the page before. */
+static int items_as_expected(PyObject **items, Py_ssize_t allocated)
+{
+    const char *const a = (const char *)items - offsetof(br_list_array, ob_item);
+    return ((const br_list_array *)(const void *)a)->allocated == allocated;
+}
+#else
+static PyObject **items_new(Py_ssize_t n)
+{
+    return PyMem_Malloc((size_t)n * sizeof(PyObject *));
+}
+
+static int items_as_expected(PyObject **items, Py_ssize_t allocated)
+{
+    return 1;
+}
+#endif
 
 int br_list_fill(PyObject *l, PyObject *const *v, Py_ssize_t n)
 {
     PyListObject *o = (PyListObject *)l;
-    PyObject **items = PyMem_Malloc((size_t)n * sizeof(PyObject *));
+    PyObject **items = items_new(n);
     if (BR_UNLIKELY(items == NULL)) {
         PyErr_NoMemory();
         return -1;
@@ -66,7 +102,7 @@ static int test_list(void)
     /* Appending over-allocates: size and capacity cannot be confused, and the struct has
      * just one other field. */
     if (PyList_Size(ref) != 9 || Py_SIZE(ref) != 9 || r->allocated <= 9 || r->allocated > 64 ||
-        r->ob_item == NULL || memcmp(r->ob_item, v, sizeof(v)) != 0) {
+        r->ob_item == NULL || memcmp(r->ob_item, v, sizeof(v)) != 0 || !items_as_expected(r->ob_item, r->allocated)) {
         goto done;
     }
     a = PyList_New(0);
@@ -98,7 +134,7 @@ done:
 /* ---- dicts ---------------------------------------------------------------- */
 
 #if BR_FAST_DICT
-int br_fast_dict = 0;
+br_flag br_fast_dict = 0;
 
 /* Who owns the memory of a key table. */
 #if PY_VERSION_HEX >= 0x030D0000
@@ -112,8 +148,12 @@ int br_fast_dict = 0;
 /* Dicts of up to SPLIT_MAX keys share the key table of the template and only allocate
  * their values ("split" dicts, what instance __dict__s are). Larger ones, and all of them
  * before 3.13, where the layout of the values is private to dictobject.c, get a copy of
- * the key table, which includes the finished hash index. */
-#if PY_VERSION_HEX >= 0x030D0000
+ * the key table, which includes the finished hash index.
+ *
+ * Without the GIL all of them get a copy. A table that several dicts share has to be counted with atomic operations and
+ * locked on its own there, and it may only be freed when no thread can still be reading it through any of them. A table
+ * with one owner needs none of that. */
+#if PY_VERSION_HEX >= 0x030D0000 && !defined(Py_GIL_DISABLED)
 #define SPLIT_MAX SHARED_KEYS_MAX_SIZE
 #else
 #define SPLIT_MAX 0
@@ -130,7 +170,7 @@ static void keys_release(PyDictKeysObject *k)
     }
 }
 
-void br_template_make(br_template *t, PyObject *o, PyObject *const *names, Py_ssize_t n)
+static void template_make(br_template *t, PyObject *o, PyObject *const *names, Py_ssize_t n)
 {
     PyDictObject *d = (PyDictObject *)o;
     PyDictKeysObject *k = d->ma_keys;
@@ -159,6 +199,9 @@ void br_template_make(br_template *t, PyObject *o, PyObject *const *names, Py_ss
     memset((char *)c + in_use, 0, size - in_use);
     c->dk_refcnt = 1;
     c->dk_version = 0;
+#ifdef Py_GIL_DISABLED
+    c->dk_mutex = (PyMutex){0};
+#endif
     PyDictUnicodeEntry *e = DK_UNICODE_ENTRIES(c);
     for (Py_ssize_t i = 0; i < n; i++) {
         Py_INCREF(e[i].me_key);
@@ -175,6 +218,18 @@ void br_template_make(br_template *t, PyObject *o, PyObject *const *names, Py_ss
 #endif
     t->n = (uint32_t)n;
     t->keys = c;
+}
+
+void br_template_make(br_template *t, PyObject *o, PyObject *const *names, Py_ssize_t n)
+{
+#ifdef Py_GIL_DISABLED
+    /* br_shape_fill_slow gives other threads time to find the dict. */
+    Py_BEGIN_CRITICAL_SECTION(o);
+    template_make(t, o, names, n);
+    Py_END_CRITICAL_SECTION();
+#else
+    template_make(t, o, names, n);
+#endif
 }
 
 void br_template_clear(br_template *t)

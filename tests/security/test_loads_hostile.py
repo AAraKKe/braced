@@ -454,7 +454,7 @@ def test_calls_inside_a_call_have_their_own_value_stack():
     """Before CPython 3.12, creating a container can run the garbage collector, and with it Python
     code that calls loads while the stack is in use. Later versions run it between the calls."""
     run_child("""
-import braced, gc, sys
+import braced, gc, sys, sysconfig
 def make(n, what): return "[" + ",".join(what % (i, i) for i in range(n)) + "]"
 def want(n, pair): return [pair(i) for i in range(n)]
 inner = [(make(n, '[%d,%d]'), want(n, lambda i: [i, i])) for n in (10, 1500, 9000)]
@@ -473,11 +473,13 @@ def collected(phase, info):
 failures = []
 sys.unraisablehook = failures.append
 gc.callbacks.append(collected)
+FREE_THREADED = bool(sysconfig.get_config_var("Py_GIL_DISABLED"))
 for threshold in (50, 700):
     gc.set_threshold(threshold)
     for _ in range(3):
         for doc, result in outer:
             assert braced.loads(doc) == result
+            if FREE_THREADED: gc.collect()      # by itself it seldom runs there
 assert calls > 10 and not failures, (calls, failures)
 """)
 

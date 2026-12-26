@@ -1,5 +1,6 @@
 /* braced: loads() entry point: input acquisition, lifetime, error reporting. */
 #include "parser.h"
+#include "pool.h"
 
 /* Mostly the texts of yyjson (MIT, see THIRD-PARTY-NOTICES.md), which programs written for orjson
  * may look for. */
@@ -76,10 +77,6 @@ static BR_COLD PyObject *raise_decode_from_pending(const char *msg)
     return NULL;
 }
 
-static br_state state;  /* the only one */
-static int live = 0;    /* between br_loads_init and the end of the interpreter: `state` is set up and stays */
-static int running = 0; /* parses and imports in progress: before 3.12 one can start a collection and with it another */
-
 /* Build the error for a failed parse of buf. src is the input if it was a str. */
 static BR_COLD PyObject *raise_parse_error(const uint8_t *buf, size_t len, PyObject *src,
                                            br_err err, size_t pos)
@@ -114,9 +111,61 @@ static BR_COLD PyObject *raise_parse_error(const uint8_t *buf, size_t len, PyObj
  * collector to be worth its constant cost. */
 #define GC_MIN_LEN 2048
 
+#ifdef Py_GIL_DISABLED
+
+/* Nobody has to wait with releasing: no Python code runs during a parse, when the end has come there are no other threads,
+ * and an import does not use the pool. */
+void br_loads_enter(void) {}
+void br_loads_leave(void) {}
+
 static int start(void)
 {
-    return br_ints_init(&state.ints) < 0 || br_cache_init(&state.cache) < 0 ? -1 : 0;
+    if (!Py_IsFinalizing()) {
+        br_pool_open();
+    }
+    return 0;
+}
+
+void br_loads_release(void)
+{
+    br_pool_release();
+    br_fastobj_release();
+}
+
+void br_loads_forget(void)
+{
+    br_pool_forget();
+    br_fastobj_forget();
+}
+
+static PyObject *parse(const uint8_t *buf, size_t len, br_err *err, size_t *pos)
+{
+    br_state *const state = br_pool_take();
+    if (BR_UNLIKELY(state == NULL)) {
+        return NULL;
+    }
+    const int credit = br_shape_enter(&state->shapes);
+    PyObject *result = br_parse(state, buf, len, credit, err, pos);
+    br_shape_leave(&state->shapes);
+    br_pool_give(state);
+    return result;
+}
+
+#else
+
+static br_state state;  /* the only one */
+static int live = 0;    /* between br_loads_init and the end of the interpreter: `state` is set up and stays */
+static int running = 0; /* parses and imports in progress: before 3.12 one can start a collection and with it another */
+
+static int start(void)
+{
+    /* Whatever is created is released at the end even if this fails, see module.c. */
+    if (br_state_init(&state) < 0) {
+        return -1;
+    }
+    /* An import can still be in progress when the end has come: then every call sets the caches up for itself. */
+    live = !Py_IsFinalizing();
+    return 0;
 }
 
 /* Let go of everything held in static variables and reset them all, or have the last parse or import in progress do it. */
@@ -126,10 +175,7 @@ void br_loads_release(void)
     if (running != 0) {
         return;
     }
-    br_stack_release(&state.stacks);
-    br_shape_release(&state.shapes);
-    br_cache_release(&state.cache);
-    br_ints_release(&state.ints);
+    br_state_release(&state);
     memset(&state, 0, sizeof(state)); /* nothing above can run code that would see what it has released */
     br_fastobj_release();
 }
@@ -159,7 +205,7 @@ void br_loads_leave(void)
  * this one document, so that nothing outlives the interpreter. */
 static BR_COLD PyObject *parse_late(const uint8_t *buf, size_t len, br_err *err, size_t *pos)
 {
-    return start() < 0 ? NULL : br_parse(&state, buf, len, -1, err, pos);
+    return br_state_init(&state) < 0 ? NULL : br_parse(&state, buf, len, -1, err, pos);
 }
 
 static PyObject *parse(const uint8_t *buf, size_t len, br_err *err, size_t *pos)
@@ -184,6 +230,8 @@ static PyObject *parse(const uint8_t *buf, size_t len, br_err *err, size_t *pos)
     br_loads_leave();
     return result;
 }
+
+#endif
 
 /* A str while the interpreter ends: without an exception of CPython for a lone surrogate. */
 static BR_COLD PyObject *loads_late(PyObject *str)
@@ -282,12 +330,9 @@ PyObject *br_loads(PyObject *module, PyObject *obj)
 
 int br_loads_init(PyObject *module)
 {
-    /* Whatever is created is released at the end even if this fails, see module.c. */
     if (start() < 0) {
         return -1;
     }
-    /* An import can still be in progress when the end has come: then every call sets the caches up for itself. */
-    live = !Py_IsFinalizing();
     /* Which parts of fastobj.h are active, and why the others are not. */
     PyObject *on = NULL, *off = NULL;
     int r = br_fastobj_init(&on, &off);

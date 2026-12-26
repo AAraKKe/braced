@@ -10,6 +10,9 @@
 #if defined(_MSC_VER) && !defined(__clang__)
 #error "on Windows, braced is compiled with clang-cl, see docs/building.md"
 #endif
+#if defined(Py_GIL_DISABLED) && PY_VERSION_HEX < 0x030E0000
+#error "of the free-threaded builds of Python, braced needs 3.14 or newer"
+#endif
 #include <stdint.h>
 #include <stddef.h>
 

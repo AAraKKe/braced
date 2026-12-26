@@ -13,6 +13,19 @@
 PyObject *br_JSONEncodeError = NULL;
 PyObject *br_JSONDecodeError = NULL;
 
+/* Without the GIL several threads can import the module at the same time, although not through an import statement: that
+ * lets one thread do it while others wait. So whatever the import changes for the whole process is either done once by an
+ * atomic operation, or can be done twice. */
+#ifdef Py_GIL_DISABLED
+typedef _Atomic int once_flag;
+#define PUBLISH(at, new) __atomic_compare_exchange_n((at), &(PyObject *){NULL}, (new), 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)
+#define PUBLISHED(at) __atomic_load_n((at), __ATOMIC_ACQUIRE)
+#else
+typedef int once_flag;
+#define PUBLISH(at, new) (*(at) == NULL ? (*(at) = (new), 1) : 0)
+#define PUBLISHED(at) (*(at))
+#endif
+
 /* ---- Fragment ---------------------------------------------------------- */
 
 static PyObject *fragment_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
@@ -40,22 +53,23 @@ static PyMemberDef fragment_members[] = {
     {NULL, 0, 0, 0, NULL},
 };
 
-PyTypeObject br_Fragment_Type = {
-    PyVarObject_HEAD_INIT(NULL, 0)
-    .tp_name = "braced.Fragment",
-    .tp_basicsize = sizeof(br_Fragment),
-    .tp_flags = Py_TPFLAGS_DEFAULT,
-    .tp_new = fragment_new,
-    .tp_dealloc = (destructor)fragment_dealloc,
-    .tp_members = fragment_members,
-};
+#define FRAGMENT_TYPE {                           \
+    PyVarObject_HEAD_INIT(NULL, 0)                \
+    .tp_name = "braced.Fragment",                 \
+    .tp_basicsize = sizeof(br_Fragment),          \
+    .tp_flags = Py_TPFLAGS_DEFAULT,               \
+    .tp_new = fragment_new,                       \
+    .tp_dealloc = (destructor)fragment_dealloc,   \
+    .tp_members = fragment_members,               \
+}
+PyTypeObject br_Fragment_Type = FRAGMENT_TYPE;
+static const PyTypeObject pristine_fragment_type = FRAGMENT_TYPE; /* as it is before PyType_Ready */
 
 /* ---- end of the interpreter --------------------------------------------- */
 
-static PyTypeObject pristine_fragment_type; /* as it was before PyType_Ready */
-static int registered = 0;                  /* forget() will be called */
-static int capsule_made = 0;                /* release() will be called */
-static int released = 0;                    /* between release() and forget() */
+static once_flag registered = 0;   /* forget() will be called */
+static once_flag capsule_made = 0; /* release() will be called */
+static int released = 0;           /* between release() and forget(); then there is only one thread */
 
 /* Called by CPython when the interpreter is gone, and nothing can prevent that. If there still is an object that is
  * referred to here, it is a leak, but nothing of it is used in the next interpreter. */
@@ -90,7 +104,8 @@ static void release(PyObject *capsule)
     }
 }
 
-/* Each of the two once for every interpreter. */
+/* Each of the two once for every interpreter. If two threads do it at the same time, forget() is called twice, and the
+ * second capsule takes the place of the first in the dict; release() does nothing then, because Python is not ending. */
 static int register_end(void)
 {
     if (!registered) {
@@ -99,7 +114,6 @@ static int register_end(void)
             return -1;
         }
         registered = 1;
-        pristine_fragment_type = br_Fragment_Type;
     }
     if (capsule_made) {
         return 0;
@@ -115,7 +129,9 @@ static int register_end(void)
     const int r = capsule == NULL ? -1 : PyDict_SetItem(dict, key, capsule);
     Py_XDECREF(key);
     Py_XDECREF(capsule);
-    capsule_made |= r == 0;
+    if (r == 0) {
+        capsule_made = 1;
+    }
     return r;
 }
 
@@ -161,18 +177,25 @@ static int cpu_is_supported(void)
  * too; then its class stays. */
 static int make_exception(PyObject **at, const char *name, PyObject *base)
 {
-    if (*at == NULL) {
+    if (PUBLISHED(at) == NULL) {
         PyObject *made = PyErr_NewException(name, base, NULL);
-        if (*at == NULL) {
-            *at = made;
+        if (made == NULL) {
+            return -1;
         }
-        else {
-            Py_XDECREF(made);
+        if (!PUBLISH(at, made)) {
+            Py_DECREF(made);
         }
-        return made == NULL ? -1 : 0;
     }
     return 0;
 }
+
+#ifdef Py_GIL_DISABLED
+/* 3.14.0 changes the name of a type while other threads may read it, and `dumps` does so for its messages. */
+static int release_is_supported(void)
+{
+    return Py_Version >= 0x030E01F0;
+}
+#endif
 
 #define TOO_LATE "braced cannot be imported at the end of the interpreter"
 
@@ -271,6 +294,12 @@ static PyObject *create_module(PyObject *spec, PyModuleDef *def)
         PyErr_SetString(PyExc_ImportError, "braced does not support subinterpreters");
         return NULL;
     }
+#ifdef Py_GIL_DISABLED
+    if (!release_is_supported()) {
+        PyErr_SetString(PyExc_ImportError, "braced needs Python 3.14.1 or newer if that is a free-threaded build");
+        return NULL;
+    }
+#endif
 #ifdef __x86_64__
     /* Here, because the Rust module is imported after this one. */
     if (!cpu_is_supported()) {
@@ -297,6 +326,9 @@ static PyModuleDef_Slot slots[] = {
 #if PY_VERSION_HEX >= 0x030C0000
     /* Isolated interpreters are then refused by CPython itself, before create_module. */
     {Py_mod_multiple_interpreters, Py_MOD_MULTIPLE_INTERPRETERS_NOT_SUPPORTED},
+#endif
+#if defined(Py_GIL_DISABLED) && defined(BRACED_NO_DUMPS) /* the C `dumps` needs the GIL: importing it switches that on */
+    {Py_mod_gil, Py_MOD_GIL_NOT_USED},
 #endif
     {0, NULL},
 };
