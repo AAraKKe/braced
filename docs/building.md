@@ -28,6 +28,12 @@ This is for a copy of the repository; `pip install git+https://github.com/AAraKK
 crates have no dependencies outside this repository, and `cargo` runs with `--locked --offline`, so it downloads
 nothing. (`pip` fetches `setuptools` unless it is told not to.)
 
+CI tests the oldest of these toolchains, 1.89: the unit tests of the crates on Linux with glibc (x86-64 and 64-bit Arm)
+and on Windows (x86-64 and Arm), a module with the tests of panics on Linux with glibc, and a module with the tests in
+`tests/` on Linux with musl on 64-bit Arm. The wheels are built and tested with the Rust in
+[`pyproject.toml`](../pyproject.toml), and Miri has a nightly version of its own. The other jobs that need Rust use that of
+the machine.
+
 When memory runs out during a panic, the module relies on two properties of the standard library, which the comment at
 the top of [`reserve.rs`](../rust/braced-py/src/reserve.rs) names. They hold in 1.89 and in the Rust that the wheels are
 built with. For a build with another Rust, only the tests in

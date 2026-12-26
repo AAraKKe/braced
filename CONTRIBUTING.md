@@ -152,7 +152,8 @@ gh workflow run ci.yml --repo YOU/braced --ref YOUR-BRANCH -f platforms=linux   
 ```
 
 `platforms` says for which systems the run also builds and tests wheels. Use it for a change that may behave differently on musl or on an
-Intel Mac: no other job of `ci` runs there.
+Intel Mac: no other job of `ci` runs on an Intel Mac, and on musl only `oldest-rust-musl` does, on 64-bit Arm with Python 3.14 and
+Rust 1.89.
 
 The weekly workflows stay off in a fork unless you enable each one. `release` ignores tags there, so nothing
 is uploaded to PyPI, which accepts files only from this repository.

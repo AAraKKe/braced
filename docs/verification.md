@@ -39,6 +39,7 @@ platforms every week, and [`release.yml`](../.github/workflows/release.yml) for 
 | Slow tests | 3.14 | | 3.14 | | |
 | Rust unit tests, with the Rust of the machine and with 1.89, the oldest supported | 3.14 | 3.14 | 3.14 | 3.14 | |
 | Tests of panics, with a module built by Rust 1.89 | 3.14 | 3.14 | | | |
+| Tests, with a module built by Rust 1.89 | | 3.14, musl | | | |
 | Miri | | layouts of 3.14; tables of dicts of 3.10 | | | |
 | Sanitizers: tests and 60 seconds of fuzzing | 3.14 | 3.14 | | | |
 | Valgrind | 3.14 | 3.14 | | | |
@@ -58,8 +59,8 @@ with Linux or Windows, and again on both Linux systems with sanitizers, on Pytho
 [table in CONTRIBUTING.md](../CONTRIBUTING.md#what-runs-on-github). The job `ok` does not depend on any of them.
 
 In CI, `BRACED_REQUIRE_ALL=1` turns a test that is skipped for want of a package, the data or a compiler into a failure. Tests
-for another system or Python version are skipped in any case, and reported. The tests on the wheels and the job with the
-sanitizers run without that variable.
+for another system or Python version are skipped in any case, and reported. The tests on the wheels, the job with the
+sanitizers and the job with a module built by Rust 1.89 on musl run without that variable.
 
 ## The checks
 
@@ -217,10 +218,11 @@ A dry run from a branch does everything except the checks of the tag and the ste
 - **NEON and SSE code under Miri.**
 - **macOS beyond the wheels.** The slow tests, the Rust unit tests, Miri, the sanitizers and the fuzzing harness do not run on
   macOS in CI. They can be run there by hand, as [CONTRIBUTING.md](../CONTRIBUTING.md#sanitizer-build) describes.
-- **The default build on Arm Linux and macOS.** The tests run on the wheels there. Slow tests run on x86-64 only, and the
-  Rust unit tests with the headers of Python 3.14 only.
+- **The default build on Arm Linux and macOS with Python 3.11 to 3.14.** The tests run on the wheels there. On Arm Linux, modules
+  built by Rust 1.89 are tested with Python 3.14, too: with all tests on musl, and with those of panics on glibc. Slow tests run on x86-64 only, and the Rust unit tests with the
+  headers of Python 3.14 only.
 - **`loads` under sanitizers or Valgrind on Windows.** The build refuses sanitizers there.
-- **musl beyond the wheels.**
+- **musl beyond the wheels.** Only the tests run there, on 64-bit Arm with Python 3.14 and a module built by Rust 1.89.
 - **Sanitizers, Valgrind, Miri, fuzzing and slow tests on Python versions other than 3.14.** The other versions have the normal
   tests, and Miri runs a few with the layouts of 3.10. `BRACED_MIRI_MINOR` selects another version for Miri by hand.
 - **Other systems and processors.** The portable code that they would use is tested on the processors above: for `loads` by a
