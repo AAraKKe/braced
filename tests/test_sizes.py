@@ -196,8 +196,9 @@ def problems_with(folder, platform, module):
     (b"\xfe\xed\xfa\xcf", False),                                                       # big-endian
 ])
 def test_only_modules_for_one_processor(tmp_path, magic, good):
-    found = problems_with(tmp_path, "macosx_11_0_universal2", magic + bytes(28) + b"\0" + b"1\0")
-    assert found == ([] if good else ["braced/_braced.so: neither ELF nor 64-bit Mach-O for one processor, so it was not checked"])
+    found = problems_with(tmp_path, "macosx_11_0_arm64", magic + b"\x0c\0\0\1" + bytes(24) + b"\0" + b"1\0")
+    assert found == ([] if good else ["braced/_braced.so: not a module for arm64 alone, which the wheel is for",
+                                      "braced/_braced.so: neither ELF nor 64-bit Mach-O for one processor, so it was not checked"])
 
 
 @pytest.mark.parametrize("versions, refused", [
