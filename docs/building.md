@@ -396,7 +396,8 @@ The versions in step 1 are examples. CI does part of step 3 by itself: on an unl
 The release that a wheel is built with must be listed for its system as well: otherwise every fast path is off in that wheel,
 wherever it is installed. `braced._braced.built_with` and `built_with_tested_release` say which release that was and whether it
 is listed. `tools/test_installed.py --wheel`, which CI runs on every wheel, fails if it is not, and if the wheel lacks a fast
-object that later releases of its version have: one built with Python 3.14.4 has no `gc`.
+object that later releases of its version have: one built with Python 3.14.4 has no `gc`. That includes the dicts that `dumps`
+reads directly (`fast_dicts` and `fast_attributes` of `braced._dumps_rs`).
 
 ### A new minor version
 

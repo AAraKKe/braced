@@ -623,6 +623,32 @@ assert ran > 200 or sys.version_info >= (3, 12), ran
 """)
 
 
+def test_unfinished_dicts_filled_from_a_template():
+    """Something is put into an empty dict for which a table of these keys exists already."""
+    run_child(IN_THE_MIDDLE + """
+doc = '[{"a":[1],"b":[2]},{"a":[3],"b":[4]},{"a":[5],"b":[6]}]'
+for _ in range(3): braced.loads(doc)
+changed, kept = 0, []
+for i in range(400):
+    def change():
+        global changed
+        for o in gc.get_objects():
+            if id(o) in old or o or type(o) is not dict: continue
+            if i % 2: o["b"] = [0]
+            else: o.update((str(j), [j]) for j in range(i))
+            changed += bool(o)
+            kept.append((o, iter(o), o.items()))
+    assert len(loads(doc, 40 + i % 22, change)) == 3
+    assert braced.loads(doc) == json.loads(doc)
+for o, keys, items in kept:         # what CPython does with them must be possible
+    try: list(keys)
+    except RuntimeError: pass
+    assert len(items) == len(o) == len(list(o))
+# The collector knows an empty dict of a parse on 3.11 only, and only if it is to be filled from a template.
+assert changed > 5 or sys.version_info[:2] != (3, 11) or "dict" not in native.fast_objects, changed
+""")
+
+
 def test_unfinished_dicts_with_a_larger_table():
     """The same keys in the same order, but in the table of a dict that was to get more."""
     run_child(IN_THE_MIDDLE + """
@@ -645,6 +671,6 @@ for i in range(200):
     for _ in range(3):
         later = braced.loads(doc)
         assert later == json.loads(doc) and sys.getsizeof(later[0]) < 1000, sys.getsizeof(later[0])
-# The collector knows an empty dict of a parse on 3.11 only.
-assert stopped > 5 or sys.version_info[:2] != (3, 11), stopped
+# The collector knows an empty dict of a parse on 3.11 only, and only if it is to be filled from a template.
+assert stopped > 5 or sys.version_info[:2] != (3, 11) or "dict" not in native.fast_objects, stopped
 """)
