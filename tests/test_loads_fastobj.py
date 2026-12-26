@@ -28,6 +28,7 @@ import braced
 ACTIVE = braced._braced.fast_objects
 OFF = braced._braced.fast_objects_off
 FREE_THREADED = bool(getattr(sys, "_is_gil_enabled", None)) and "free-threading" in sys.version
+DEBUG_BUILD = hasattr(sys, "gettotalrefcount")      # of Python, where objects can have other layouts
 V = sys.version_info
 TESTS = Path(__file__).resolve().parent
 
@@ -71,7 +72,8 @@ def is_tested():
 
 def supported():
     """What csrc/loads/fastobj.h whitelists. Versions outside it run on the public API."""
-    if sys.maxsize < 2**32 or FREE_THREADED or V[:2] < (3, 10) or V[:2] > (3, 15) or (V[:2] == (3, 15) and V.releaselevel != "final"):
+    if (sys.maxsize < 2**32 or FREE_THREADED or DEBUG_BUILD or V[:2] < (3, 10) or V[:2] > (3, 15)
+            or (V[:2] == (3, 15) and V.releaselevel != "final")):
         return ()
     out = ["list"]
     if V >= (3, 11):
@@ -83,7 +85,7 @@ def supported():
 
 def knows_layouts():
     """Whether anything depends on the list of releases: on 32-bit systems it is dumps alone."""
-    return not (FREE_THREADED or os.environ.get("BRACED_EXPECT_NO_FAST"))
+    return not (FREE_THREADED or DEBUG_BUILD or os.environ.get("BRACED_EXPECT_NO_FAST"))
 
 
 def switched_on(name):
@@ -132,7 +134,7 @@ def test_active_features():
     # dumps reads dicts with the structure that loads writes them with, and is on and off with it. loads has
     # none for 3.10, where dumps only follows the conditions for all of them, and so does the counter of
     # Py_EnterRecursiveCall, on 32-bit systems, too.
-    allowed = (knows_layouts() and not switched_on("BRACED_SAFE_OBJECTS") and not hasattr(sys, "gettotalrefcount")
+    allowed = (knows_layouts() and not switched_on("BRACED_SAFE_OBJECTS")
                and (is_tested() or V.releaselevel == "final" and switched_on("BRACED_UNTESTED_OBJECTS")))
     assert braced._braced.layouts_allowed is allowed
     if braced.dumps.__module__ == "braced._dumps_rs":
@@ -328,6 +330,9 @@ def test_kill_switch_passes_the_suite():
 def test_build_without_fast_objects():
     lib = build_variant("nofast", "BRACED_NO_FAST_OBJECTS")
     assert state(lib) == ((), dict.fromkeys(NAMES, "build switch"))
+    assert allows(lib, BRACED_UNTESTED_OBJECTS="1") is False
+    built = run_variant(lib, ["-c", "import braced; print(braced._braced.built_with_tested_release)"])
+    assert built.strip() == "None"
     assert "passed" in run_variant(lib, QUICK, BRACED_FUZZ_N="5000")
 
 
