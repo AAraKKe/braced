@@ -202,12 +202,32 @@ jobs:
             gh attestation verify "$file" --repo "$GITHUB_REPOSITORY" --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" \
               --source-ref "$GITHUB_REF" --source-digest "$GITHUB_SHA" --deny-self-hosted-runners
           done
-          rm SHA256SUMS # PyPI takes packages only
+      - name: PyPI has no other files of this version
+        # The upload leaves out a file whose name PyPI has already, whatever is in it, and nothing on PyPI can be
+        # replaced. So the files of another build would stay there, next to those of this one.
+        run: |
+          status=$(curl -sS --max-time 20 --retry 5 -o answer -w '%{http_code}' -H 'Accept: application/vnd.pypi.simple.v1+json' https://pypi.org/simple/braced/)
+          case "$status" in
+            200) ;;
+            404) echo '{"files": []}' > answer ;; # there is no such project yet
+            *) echo "::error::PyPI answered with the status $status, so nothing was uploaded. Run this job again."; exit 1 ;;
+          esac
+          # All that was sent must be one list of files. No answer at all would otherwise look like no files.
+          jq -sr --arg version "${GITHUB_REF_NAME#v}" 'if length != 1 or (.[0].files | type) != "array" then error("no list of files") else .[0].files[] end
+            | select(.filename | startswith("braced-" + $version + "-") or . == "braced-" + $version + ".tar.gz")
+            | "\(.hashes.sha256)  \(.filename)"' answer > uploaded
+          found=0
+          grep -vxFf release/files/SHA256SUMS uploaded || found=$?
+          if [ "$found" != 1 ]; then # 1: there are none. More than 1: grep failed.
+            echo "::error::The files above are on PyPI and not from this build, or the comparison failed. Nothing was uploaded. See .github/RELEASING.md."
+            exit 1
+          fi
+          rm release/files/SHA256SUMS # PyPI takes packages only
       - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
         with:
           packages-dir: release/files
-          # So that this job can run again after an upload that stopped halfway. The next job compares
-          # what PyPI has with the files of this run.
+          # So that this job can run again after an upload that stopped halfway. The step before and the
+          # next job compare what PyPI has with the files of this run.
           skip-existing: true
 
   publish:
@@ -250,7 +270,11 @@ jobs:
       - name: Publish it
         run: |
           if [ "$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft)" = true ]; then
-            gh release edit "$GITHUB_REF_NAME" --draft=false
+            # GitHub takes what is published last for the latest release, so a lower version has to say that it is not.
+            others=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[] | select((.draft or .prerelease) | not) | .tag_name')
+            latest=()
+            if [ "$(sort -V <<< "$others"$'\n'"$GITHUB_REF_NAME" | tail -n 1)" != "$GITHUB_REF_NAME" ]; then latest=(--latest=false); fi
+            gh release edit "$GITHUB_REF_NAME" --draft=false "${latest[@]}"
           fi
           if [ "$(gh release view "$GITHUB_REF_NAME" --json isImmutable --jq .isImmutable)" != true ]; then
             echo "::warning::This release is not immutable. Turn on immutable releases in the settings of the repository."

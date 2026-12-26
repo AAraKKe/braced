@@ -55,6 +55,8 @@ thread_local! {
     pub static CHANGE: Cell<Change> = const { Cell::new(Nothing) };
     /// How many of the functions here succeed before one fails for lack of memory.
     pub static MEMORY: Cell<usize> = const { Cell::new(usize::MAX) };
+    /// That one panics instead, which none does in CPython: for a panic in the code that calls it.
+    pub static PANIC: Cell<bool> = const { Cell::new(false) };
 }
 
 struct Sync_<T>(T);
@@ -228,6 +230,7 @@ fn memory() -> bool {
     let left = MEMORY.get();
     MEMORY.set(left.saturating_sub((left != usize::MAX) as usize));
     if left == 0 {
+        assert!(!PANIC.replace(false), "as asked");
         raise("MemoryError");
     }
     left != 0
