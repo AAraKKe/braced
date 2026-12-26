@@ -19,7 +19,7 @@
 > [!WARNING]
 > **Status:** `braced` is an early prerelease and proof of concept, with no promises about stability or support. It is not recommended for production, and its API and behaviour may still change. See the [documentation](docs/) for design, verification, and limits.
 
-`braced` implements [`orjson`](https://github.com/ijl/orjson) 3.13.0's interface with `loads` in C, `dumps` in Rust, and no runtime dependencies. It handles JSON's types along with `datetime`, `date`, `time`, `UUID`, `Enum`, dataclasses, and NumPy arrays, and is designed to avoid the kinds of security bugs published for `orjson`.
+`braced` implements [`orjson`](https://github.com/ijl/orjson) 3.13.0's interface with `loads` in C, `dumps` in Rust, and no runtime dependencies. It handles JSON's types along with `datetime`, `date`, `time`, `UUID`, `Enum`, dataclasses, and NumPy arrays, and is written so that hostile input or objects end in a correct result or a Python exception rather than a crash.
 
 <p align="center">
   <picture>
@@ -43,7 +43,7 @@ Wheels are on PyPI for the [supported platforms](#supported-platforms). Building
 
 ## Usage
 
-`dumps` returns UTF-8 `bytes`, and `loads` accepts `bytes`, `bytearray`, `memoryview`, `str`, or any contiguous buffer.
+`dumps` returns UTF-8 `bytes`. `loads` accepts `bytes`, `bytearray`, `memoryview`, and `str`, as well as other objects that hold their bytes in one block of memory, such as `mmap.mmap` or `array.array`.
 
 ```python
 from datetime import datetime, timezone
@@ -77,9 +77,9 @@ See [docs/compatibility.md](docs/compatibility.md) for all types, options, and d
 
 ## Supported platforms
 
-`braced` supports 64-bit CPython 3.10 to 3.15 with the GIL and no runtime dependencies. Wheels cover Linux (glibc 2.17 or newer and musl 1.2 or newer), macOS, and Windows on x86-64 and 64-bit Arm; x86-64 needs SSE4.2 and POPCNT or import raises `ImportError`.
+`braced` supports 64-bit CPython 3.10 to 3.15 with no runtime dependencies. Free-threaded builds of Python (3.13t and later) are not supported: there are no wheels for them and building from source stops with an error. Wheels cover Linux (glibc 2.17 or newer and musl 1.2 or newer), macOS, and Windows on x86-64 and 64-bit Arm; x86-64 needs SSE4.2 and POPCNT or import raises `ImportError`.
 
-On a CPython patch release not on the tested list in [docs/inventory.md](docs/inventory.md), `braced` still works, with slower paths for `loads` and for `dumps` of dicts. Free-threaded builds, subinterpreters, 32-bit systems, PyPy, and GraalPy are not supported.
+On a CPython patch release not on the tested list in [docs/inventory.md](docs/inventory.md), `braced` still works, with slower paths for `loads` and for `dumps` of dicts. Subinterpreters, 32-bit systems, PyPy, and GraalPy are not supported.
 
 ## Benchmarks
 
@@ -146,7 +146,7 @@ In the last published CPython 3.15 CI run (1 = as fast as `orjson` 3.13.0, below
 
 ## Safety
 
-Five security bugs have been published for `orjson` 3.13.0, four of them memory-safety bugs and one that can return the wrong key from `loads`. `braced` is designed to avoid these classes of bug; [docs/security.md](docs/security.md) explains how and describes the limits.
+`braced` aims to turn any input or object into a correct result or a Python exception, never a crash or corrupted data; [docs/security.md](docs/security.md) explains how and describes the limits.
 
 - **`dumps` is Rust with no `unsafe` code in its core.** Every output write checks its space, and every `unsafe` block elsewhere is listed in [docs/inventory.md](docs/inventory.md).
 - **`loads` is C with strict safety rules.** It checks bounds against reading past the input, checks full key text so hash collisions cannot substitute keys, and guards against freed or changing buffers.
@@ -160,7 +160,7 @@ Five security bugs have been published for `orjson` 3.13.0, four of them memory-
 | [docs/compatibility.md](docs/compatibility.md) | Types, options, differences |
 | [docs/building.md](docs/building.md) | Source builds and wheels |
 | [docs/benchmarks.md](docs/benchmarks.md) | Method, error bars, results |
-| [docs/security.md](docs/security.md) | Threat model, advisories, limits |
+| [docs/security.md](docs/security.md) | Threat model, design, limits |
 | [docs/verification.md](docs/verification.md) | Tests, fuzzing, gaps |
 | [docs/inventory.md](docs/inventory.md) | `unsafe` blocks, CPython internals |
 | [docs/architecture.md](docs/architecture.md) | C parser and Rust serialiser |
