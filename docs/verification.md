@@ -33,6 +33,7 @@ platforms every week, and [`release.yml`](../.github/workflows/release.yml) for 
 | Check | Linux x86-64 | Linux Arm | Windows x86-64 | Windows Arm | macOS |
 |---|---|---|---|---|---|
 | Tests and orjson's suite, default build | all | 3.11, 3.15 | all | all | 3.11, 3.15, arm64 |
+| Tests, orjson's test suite and the unit tests of `braced-py`, on free-threaded builds; the tests with several threads twice | 3.14, 3.15 | 3.14, 3.15 | 3.14, 3.15 | 3.15 | 3.15, arm64 |
 | The tests about NumPy again, with NumPy 1, default build | 3.11, 3.12 | 3.11 | 3.11, 3.12 | | 3.11, arm64 |
 | Tests and orjson's suite, on the wheels, where they are built | all, glibc and musl | all, glibc and musl | all | all | all, arm64 and x86-64 |
 | The same on glibc 2.17, on the manylinux wheels | all | all | | | |
@@ -40,7 +41,7 @@ platforms every week, and [`release.yml`](../.github/workflows/release.yml) for 
 | Rust unit tests, with the Rust of the machine and with 1.89, the oldest supported | 3.14 | 3.14 | 3.14 | 3.14 | |
 | Tests of panics, with a module built by Rust 1.89 | 3.14 | 3.14 | | | |
 | Tests, with a module built by Rust 1.89 | | 3.14, musl | | | |
-| Miri | | layouts of 3.14; some tests with those of 3.11 and of 3.14 without the GIL | | | |
+| Miri | | layouts of 3.14, with the GIL; those of `braced-py` also without it, and some with the layouts of 3.11 | | | |
 | Sanitizers: tests and 60 seconds of fuzzing | 3.14 | 3.14 | | | |
 | Valgrind | 3.14 | 3.14 | | | |
 | Fuzzing, 2 minutes | 3.14 | 3.14 | 3.14 | 3.14 | |
@@ -149,10 +150,8 @@ limits of the system are not asked for. The random tests of numbers have far few
 A second run has the layouts of Python 3.11, for the tests about hostile callbacks, the recursion limit and allocations that fail:
 before 3.12, making an exception can start the garbage collector, and strings can have an older form.
 
-A third run has the structures of a free-threaded Python 3.14, for the tests about its reference counts, in which several threads
-count at the same time, and some of those that read each kind of object. In one of them, simulated other threads change containers whenever `dumps`
-would wait for a lock. `BRACED_MIRI_GIL_DISABLED=1 BRACED_MIRI_MINOR=14` selects
-them for all tests.
+A third run has the structures of a free-threaded Python 3.14. In some of the tests several threads count references at the
+same time, and in one of them simulated other threads change containers whenever `dumps` would wait for a lock.
 
 ### Sanitizers
 
@@ -245,7 +244,7 @@ A dry run from a branch does everything except the checks of the tag and the ste
 - **Slow tests on 32-bit systems,** and the refusal of old processors on x86-64: the latter is tested on i686 only.
 - **Valgrind on 32-bit x86,** which knows no SSE4.1. The Rust code there is checked by Miri acting as an i686 machine.
 - **Sanitizers, Valgrind, Miri, fuzzing and slow tests on Python versions other than 3.14,** except 3.11 and, on i686, 3.12 on 32-bit Linux. The
-  other versions have the normal tests, and Miri runs a few with the layouts of 3.11 and of 3.14 without the GIL. `BRACED_MIRI_MINOR` selects another version for Miri by hand.
+  other versions have the normal tests, and Miri runs a few with the layouts of 3.11, and all tests of `braced-py` with those of 3.14 without the GIL. `BRACED_MIRI_MINOR` selects another version for Miri by hand.
 - **Other systems and processors.** The portable code that they would use is tested on the processors above: for `loads` by a
   variant without SIMD, for `dumps` by Miri. Nothing runs on a big-endian machine, on a BSD, or on an x86-64 processor
   without SSE4.2, where the import is refused.
@@ -253,8 +252,8 @@ A dry run from a branch does everything except the checks of the tag and the ste
   wheels has the same code with another build of Rust's standard library; the tests run on it, Valgrind and the fuzzing harness
   do not.
 - **Data races.** ThreadSanitizer is not used. With the GIL, it protects all shared state. For builds without it there are
-  tests of `loads` with several threads ([`test_loads_threads.py`](../tests/security/test_loads_threads.py)), but they
-  can only find a race that happens.
+  tests with several threads ([`test_loads_threads.py`](../tests/security/test_loads_threads.py),
+  [`test_dumps_threads.py`](../tests/security/test_dumps_threads.py)), but they can only find a race that happens.
 - **Timing.** Neither module tries to take the same time for all inputs, and nothing measures it.
 - **Code coverage** is not measured.
 - **Reproducible builds.** CI does not build twice and compare. [releases.md](releases.md#how-reproducible-the-build-is) has the result of

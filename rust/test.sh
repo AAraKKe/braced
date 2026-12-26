@@ -2,10 +2,11 @@
 # Rust tests: rust/test.sh [cargo arguments], or rust/test.sh miri [cargo arguments].
 # PY selects the Python whose layouts are used, python3 by default. Miri (needs a nightly toolchain with
 # the component miri) runs no C code and takes the minor version in BRACED_MIRI_MINOR. Without that and without
-# arguments it runs everything for 14, then for 11 the tests of what differs before 3.12, and then what concerns the
-# reference counts and objects of 14 without the GIL, which BRACED_MIRI_GIL_DISABLED=1 selects (64-bit targets only).
+# arguments it runs three parts, or those that BRACED_MIRI_PARTS names: `14` is everything for 3.14, `11` the tests of what
+# differs before 3.12, and `14t` the tests of braced-py for 3.14 without the GIL. BRACED_MIRI_GIL_DISABLED=1 selects the latter
+# together with arguments or a minor version, and changes nothing for the parts.
 # BRACED_MIRI_TOOLCHAIN names another toolchain for it than `nightly`, and BRACED_MIRI_TARGET another target
-# than this machine, such as i686-unknown-linux-gnu.
+# than this machine, such as i686-unknown-linux-gnu. For one with 32 bits there is no part `14t`.
 set -e
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 PY="${PY:-python3}"
@@ -35,14 +36,16 @@ if [ "$1" = miri ]; then
     export BRACED_PYTHON_GIL_DISABLED="${BRACED_MIRI_GIL_DISABLED:-0}"
     [ -d "$MIRI_SYSROOT" ] || cargo "+$nightly" miri setup ${target:+--target "$target"}
     if [ $# = 0 ] && [ -z "${BRACED_MIRI_MINOR:-}" ]; then
-        cargo "+$nightly" miri test ${target:+--target "$target"}
-        export BRACED_MIRI_MINOR=11
-        set -- -p braced-py -- class_changes hostile no_memory owed recursi values
-        case "$target" in i?86-* | arm*) ;; *)
-            cargo "+$nightly" miri test ${target:+--target "$target"} "$@"
-            export BRACED_MIRI_MINOR=14 BRACED_PYTHON_GIL_DISABLED=1
-            set -- -p braced-py -- biased values moments keys numpy_scalars ends_of_strings shared_keys changes_by_other_threads ;;
-        esac
+        case "$target" in i?86-* | arm*) parts="14 11" ;; *) parts="14 11 14t" ;; esac
+        for part in ${BRACED_MIRI_PARTS:-$parts}; do
+            case "$part" in
+                14) BRACED_PYTHON_GIL_DISABLED=0 cargo "+$nightly" miri test ${target:+--target "$target"} ;;
+                11) BRACED_PYTHON_GIL_DISABLED=0 BRACED_MIRI_MINOR=11 cargo "+$nightly" miri test ${target:+--target "$target"} -p braced-py -- class_changes hostile no_memory owed recursi values ;;
+                14t) BRACED_PYTHON_GIL_DISABLED=1 cargo "+$nightly" miri test ${target:+--target "$target"} -p braced-py ;;
+                *) echo "BRACED_MIRI_PARTS: unknown part $part" >&2; exit 2 ;;
+            esac
+        done
+        exit
     fi
     exec cargo "+$nightly" miri test ${target:+--target "$target"} "$@"
 fi

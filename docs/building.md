@@ -7,7 +7,7 @@ How to build braced from source, for users and packagers. To work on braced itse
 
 | | |
 |---|---|
-| Python | CPython 3.11 to 3.15 with its headers, with the GIL; 64-bit, on Linux also 32-bit |
+| Python | CPython 3.11 to 3.15 with its headers; 64-bit, on Linux also 32-bit. Experimental, 64-bit only: free-threaded builds of 3.14.1 and later, and of 3.15 |
 | C compiler | Clang or GCC: C11 and some GNU extensions. On Windows clang-cl, [see below](#windows) |
 | Rust | 1.89 or newer, with `cargo` |
 | Python packages | `setuptools` 77 or newer; `pip` installs it for the build |
@@ -90,6 +90,7 @@ What is slower or missing in comparison with 64-bit Linux:
 - The wheels are larger than the 64-bit ones: a download of about 230 KB on i686 and 250 KB on ARMv7, where those have about 200 KB.
 - There are no wheels for musl. NumPy has no wheels for either processor; its arrays work with a NumPy built from source.
 - A document can have at most 2 GiB.
+- Free-threaded builds of Python are not supported: the build stops with a message that says so.
 
 ## Small build
 
@@ -192,6 +193,7 @@ For the first two, an empty value and `0` count as not set.
 | `BRACED_OOM_STEP` | the tests of failing allocations try every N-th one; 1 for all |
 | `BRACED_LEAK_ROUNDS` | rounds of the slow test of memory use in `loads` |
 | `BRACED_MIRI_TOOLCHAIN` | toolchain for `rust/test.sh miri`, `nightly` by default |
+| `BRACED_MIRI_PARTS` | parts that `rust/test.sh miri` runs: `14`, `11`, `14t`. All of them by default |
 | `BRACED_MIRI_MINOR` | minor version of the Python that Miri simulates; by default 14, and then 11 for the tests of what differs before 3.12 |
 | `BRACED_MIRI_TARGET` | target that Miri simulates, this machine by default; `i686-unknown-linux-gnu` is one with 32 bits |
 | `BRACED_MIRI_GIL_DISABLED` | 1 for a simulated Python without the GIL, with `BRACED_MIRI_MINOR` |
@@ -211,8 +213,7 @@ calls it, and so does `make rust`. It reads:
 | `TRIPLE`, `RUSTFLAGS`, `CARGO_ARGS` | passed on to cargo |
 
 `rust/build.py` passes the directory of Python's headers to the crate's build script in `BRACED_PYTHON_INCLUDE` and, for
-Windows, that of `python3XX.lib` in `BRACED_PYTHON_LIBS`. `BRACED_PYTHON_GIL_DISABLED` is 1 for a free-threaded Python, for which
-only the unit tests can be built so far. To run `cargo` by hand, set them. On Windows also set `CC` if
+Windows, that of `python3XX.lib` in `BRACED_PYTHON_LIBS`. `BRACED_PYTHON_GIL_DISABLED` is 1 for a free-threaded Python. To run `cargo` by hand, set them. On Windows also set `CC` if
 `clang-cl` is not on the `PATH`.
 
 If the directory `.rust/` exists in the repository, the scripts use the Rust toolchain in it instead of the one on the

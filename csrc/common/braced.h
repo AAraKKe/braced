@@ -61,7 +61,8 @@
  * BRACED_TEST_STOPS is for how many milliseconds; with 0 this thread goes on as soon as it may. */
 #if defined(BRACED_TEST_STOPS) && defined(Py_GIL_DISABLED)
 #ifdef _WIN32
-#include <windows.h>
+/* Not <windows.h>, which has macros with names such as `small`. */
+__declspec(dllimport) void __stdcall Sleep(unsigned long);
 #define BR_SLEEP(ms) Sleep(ms)
 #else
 #include <unistd.h>

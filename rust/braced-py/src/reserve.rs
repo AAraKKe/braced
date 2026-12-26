@@ -19,11 +19,15 @@
 //!   allocation of a new thread fail from a request of Rust on, which asks.
 //!
 //! The counter is that of every thread, so while one thread panics, asking on another reads that
-//! thread's storage. That cannot happen here: the module's Rust code runs only with the GIL, and
+//! thread's storage. With the GIL that cannot happen: the module's Rust code runs only with it, and
 //! from the start of a panic until it is caught it runs no Python code and keeps the GIL, so no
-//! other thread runs the module's code meanwhile. And the standard library's
-//! thread-local storage must not come from this allocator, or asking would call it again: it is the
-//! system's own on every target that braced is built for.
+//! other thread runs the module's code meanwhile. Without the GIL it can: if one thread panics, which
+//! takes a mistake in this module, and at that moment the system refuses memory to another, then the
+//! other one asks, and if it has never used this storage and the system refuses that memory, too, the
+//! process ends.
+//!
+//! The standard library's thread-local storage must not come from this allocator, or asking would
+//! call it again: it is the system's own on every target that braced is built for.
 //!
 //! It is only asked when the system has refused a request that a block of the reserve can hold, so
 //! not for the large requests of `dumps` (the output, long strings), which fail in the ordinary way.

@@ -18,14 +18,14 @@ pub enum List {}
 pub enum Tuple {}
 pub enum Dict {}
 pub enum Str {}
-/// What other threads can change while it is read, see [`Host::lock`].
+/// What other threads can change while it is read, see [`Host::locked`].
 pub trait Container {}
 impl Container for List {}
 impl Container for Dict {}
 /// A NumPy array.
 pub enum Array {}
 
-/// The containers around the value that is written now. Whoever has this can lock another one, see [`Host::lock`].
+/// The containers around the value that is written now. Whoever has this can lock another one, see [`Host::locked`].
 ///
 /// It has no contents: it borrows those containers, so that they cannot be read meanwhile.
 pub struct Around<'a>(PhantomData<&'a mut ()>);
@@ -42,8 +42,14 @@ impl Around<'_> {
     }
 }
 
-/// A list or dict that no other thread changes while the host is borrowed, see [`Host::lock`].
-#[must_use = "it stays locked"]
+/// What contains a [`Host`]. [`Host::locked`] passes it on, because a function cannot use the host and the rest of the state
+/// that the host is a part of.
+pub trait HasHost {
+    type Host: Host;
+    fn host(&mut self) -> &mut Self::Host;
+}
+
+/// A list or dict that no other thread changes while the host is borrowed, see [`Host::locked`].
 pub struct Locked<'a, H: Host + ?Sized, K> {
     held: &'a H::Held<K>,
     /// How many are locked, including this one.
@@ -53,8 +59,8 @@ pub struct Locked<'a, H: Host + ?Sized, K> {
 }
 
 impl<'a, H: Host + ?Sized, K> Locked<'a, H, K> {
-    /// For [`Host::lock`]. `number`: how many containers are locked now. It is only kept in debug builds, in which the host
-    /// can check that nobody has forgotten to unlock one.
+    /// For [`Host::locked`]. `number`: how many containers are locked now. It is only kept in debug builds, in which the host
+    /// can check that only the last one is read.
     #[inline(always)]
     pub fn new(held: &'a H::Held<K>, around: Around<'a>, number: usize) -> Self {
         let _ = number;
@@ -229,6 +235,8 @@ pub enum Refusal {
     Dimensions,
     Contiguity,
     ByteOrder,
+    /// Other threads can free its memory at any time.
+    Unprotected,
 }
 
 pub enum Number {
@@ -278,8 +286,8 @@ pub enum Fields<H: Host + ?Sized> {
 ///   through it can the contents be read.
 ///
 /// In a Python without the global interpreter lock, waiting for a lock is like a callback: Python gives up the locks of all
-/// containers around while it waits. So [`Host::lock`] and [`Host::unlock`] take `&mut self`, and afterwards the
-/// containers around are read again. **Only the container that was locked last, and is still locked, may be read**, because
+/// containers around while it waits, at the beginning and at the end. So [`Host::locked`] takes the host by `&mut`, and
+/// afterwards the containers around are read again. **Only the container that was locked last, and is still locked, may be read**, because
 /// Python does not promise the others. The types say this, too: to lock a container takes an [`Around`], which borrows the one
 /// around it.
 ///
@@ -365,10 +373,10 @@ pub enum Fields<H: Host + ?Sized> {
 ///
 /// ```compile_fail,E0502
 /// use braced_core::host::{Any, Around, Host, List, Locked, Value};
-/// fn bad<H: Host>(host: &mut H, list: &Locked<'_, H, List>, row: &H::Held<List>, around: Around) -> bool {
+/// use braced_core::host::HasHost;
+/// fn bad<H: Host + HasHost<Host = H>>(host: &mut H, list: &Locked<'_, H, List>, row: &H::Held<List>, around: Around) -> bool {
 ///     let item = host.list_item(list, 1);
-///     let row = host.lock(row, around);       // another thread may run `list.clear()`
-///     host.unlock(row);                       // and here
+///     H::locked(host, row, around, |_, _| ());    // another thread may run `list.clear()`
 ///     item.is_some_and(|r| matches!(host.value(r), Value::Int(_)))
 /// }
 /// ```
@@ -376,23 +384,38 @@ pub enum Fields<H: Host + ?Sized> {
 /// And the containers around cannot be read before the inner one is unlocked:
 ///
 /// ```compile_fail,E0502
-/// use braced_core::host::{Host, List, Locked};
-/// fn bad<H: Host>(host: &mut H, mut list: Locked<'_, H, List>, row: &H::Held<List>) -> usize {
-///     let row = host.lock(row, list.around());
-///     let n = host.list_len(&list);           // Python may have given up its lock
-///     host.unlock(row);
-///     n
+/// use braced_core::host::{HasHost, Host, List, Locked};
+/// fn bad<H: Host + HasHost<Host = H>>(host: &mut H, mut list: Locked<'_, H, List>, row: &H::Held<List>) -> usize {
+///     H::locked(host, row, list.around(), |host, _| host.list_len(&list))     // Python may have given up its lock
 /// }
 /// ```
 ///
 /// This way it compiles:
 ///
 /// ```
-/// use braced_core::host::{Host, List, Locked};
-/// fn good<H: Host>(host: &mut H, mut list: Locked<'_, H, List>, row: &H::Held<List>) -> usize {
-///     let row = host.lock(row, list.around());
-///     host.unlock(row);
-///     host.list_len(&list)
+/// use braced_core::host::{HasHost, Host, List, Locked};
+/// fn good<H: Host + HasHost<Host = H>>(host: &mut H, mut list: Locked<'_, H, List>, row: &H::Held<List>) -> usize {
+///     let n = H::locked(host, row, list.around(), |host, row| host.list_len(&row));
+///     n + host.list_len(&list)
+/// }
+/// ```
+///
+/// A container cannot leave the call in which it is locked:
+///
+/// ```compile_fail
+/// use braced_core::host::{Around, HasHost, Host, List, Locked};
+/// fn bad<H: Host + HasHost<Host = H>>(host: &mut H, row: &H::Held<List>, around: Around) -> usize {
+///     let row = H::locked(host, row, around, |_, row| row);
+///     host.list_len(&row)
+/// }
+/// ```
+///
+/// Nor can the reference to it be given up there:
+///
+/// ```compile_fail,E0505
+/// use braced_core::host::{Around, HasHost, Host, List};
+/// fn bad<H: Host + HasHost<Host = H>>(host: &mut H, row: H::Held<List>, around: Around) {
+///     H::locked(host, &row, around, |host, _| host.release(row))
 /// }
 /// ```
 ///
@@ -432,7 +455,7 @@ pub trait Host {
     type Error;
     /// Where the output goes.
     type Memory: Memory;
-    /// Whether other threads can run at the same time, so that [`Host::lock`] does something.
+    /// Whether other threads can run at the same time, so that [`Host::locked`] locks something.
     const PARALLEL: bool;
 
     /* Cannot run foreign code. */
@@ -509,14 +532,19 @@ pub trait Host {
 
     /* May run foreign code, or other threads. */
 
-    /// Keeps other threads from changing the container until [`Host::unlock`]. If threads do not run in parallel, this
-    /// does nothing. `around`: see [`Locked::around`].
-    fn lock<'a, K: Container>(&mut self, h: &'a Self::Held<K>, around: Around<'a>) -> Locked<'a, Self, K>;
-    /// Unlocks the container that was locked last.
+    /// Runs `f`, and keeps other threads from changing the container meanwhile. If threads do not run in parallel, this
+    /// does nothing else. `around`: see [`Locked::around`].
     ///
-    /// After a panic nobody calls this. So what is needed to unlock belongs to the host, not to [`Locked`], and the host unlocks
-    /// everything that is left when it is dropped, in the reverse order and before an exception is raised.
-    fn unlock<K: Container>(&mut self, c: Locked<'_, Self, K>);
+    /// The container is unlocked in here, however `f` ends, also with a panic. So nobody can forget it, and `h` is borrowed for
+    /// all that time.
+    fn locked<O: HasHost<Host = Self>, K: Container, R>(
+        owner: &mut O,
+        h: &Self::Held<K>,
+        around: Around<'_>,
+        f: impl FnOnce(&mut O, Locked<'_, Self, K>) -> R,
+    ) -> R
+    where
+        Self: Sized;
     /// Gives up a reference. The last one runs finalisers.
     fn release<K>(&mut self, h: Self::Held<K>);
     /// Stores the UTF-8 form of a string that is not ASCII in the string itself, so that

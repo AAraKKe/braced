@@ -165,7 +165,8 @@ See [docs/security.md](docs/security.md) for the threat model, verification deta
 
 **Not supported yet**
 
-- **Free-threaded Python** (`t` builds) and **subinterpreters** (importing outside the main interpreter raises `ImportError`).
+- **Free-threaded Python** (`t` builds): experimental from 3.14.1 on, without wheels and without NumPy arrays; see [docs/compatibility.md](docs/compatibility.md).
+- **Subinterpreters**: importing outside the main interpreter raises `ImportError`.
 
 ## Documentation
 

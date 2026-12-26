@@ -388,6 +388,7 @@ unsafe fn array_empty(o: Ptr) {
     }
 }
 /// Gives an array other contents, freeing the old ones.
+#[cfg(not(gil_disabled))]
 pub unsafe fn array_set(o: Ptr, shape: &[isize], strides: &[isize], descr: Ptr, bytes: &[u8]) {
     unsafe {
         array_empty(o);
@@ -485,7 +486,7 @@ pub unsafe fn str(text: &str) -> Ptr {
     unsafe { str_of(text, &raw mut PyUnicode_Type) }
 }
 
-/// Subclass instances keep their characters in a separate allocation.
+/// Subclass instances keep their characters in a separate allocation. A zero follows the characters, as in CPython.
 pub unsafe fn str_of(text: &str, ty: *mut Type) -> Ptr {
     unsafe {
         let n = text.chars().count();
@@ -493,7 +494,7 @@ pub unsafe fn str_of(text: &str, ty: *mut Type) -> Ptr {
         let kind = if max < 0x100 { 1 } else if max < 0x10000 { 2 } else { 4 };
         let compact = ty == &raw mut PyUnicode_Type;
         let head = if max < 0x80 { size_of::<Ascii>() } else { size_of::<Unicode>() };
-        let o = new(if compact { head + n * kind } else { size_of::<Legacy>() }, ty);
+        let o = new(if compact { head + (n + 1) * kind } else { size_of::<Legacy>() }, ty);
         let a = o.cast::<Ascii>();
         (&raw mut (*a).length).write(n as isize);
         (&raw mut (*a).hash).write(-1);
@@ -519,7 +520,7 @@ pub unsafe fn str_of(text: &str, ty: *mut Type) -> Ptr {
             (&raw mut (*o.cast::<Legacy>()).data).write(data);
             data
         };
-        for (i, c) in text.chars().enumerate() {
+        for (i, c) in text.chars().chain(['\0']).enumerate() {
             match kind {
                 1 => data.add(i).write(c as u32 as u8),
                 2 => data.cast::<u16>().add(i).write(c as u32 as u16),
@@ -579,11 +580,44 @@ pub unsafe fn list_of(items: &[Ptr], ty: *mut Type) -> Ptr {
 
 /// What other threads do while `dumps` waits for a lock.
 #[cfg(gil_disabled)]
-pub fn other_threads() {
+fn other_threads() {
     let f = ON_WAIT.with_borrow(Clone::clone);
     if let Some(f) = f {
         f();
     }
+}
+#[cfg(gil_disabled)]
+thread_local! {
+    /// The sections of this thread and what they lock, from the outside to the inside.
+    static SECTIONS: RefCell<Vec<(*mut Section, Ptr)>> = const { RefCell::new(Vec::new()) };
+}
+#[cfg(gil_disabled)]
+pub fn sections() -> usize {
+    SECTIONS.with_borrow(Vec::len)
+}
+#[cfg(gil_disabled)]
+pub unsafe fn PyCriticalSection_Begin(c: *mut Section, o: Ptr) {
+    unsafe {
+        other_threads(); // while it waits
+        assert!(alive_count(o), "a container that is gone");
+        c.write(core::mem::zeroed());
+        SECTIONS.with_borrow_mut(|s| s.push((c, o)));
+    }
+}
+/// CPython unlocks the object, so it has to be there, and then begins the next section again.
+#[cfg(gil_disabled)]
+pub unsafe fn PyCriticalSection_End(c: *mut Section) {
+    let (last, o) = SECTIONS.with_borrow_mut(|s| s.pop().expect("a section"));
+    assert_eq!(last, c, "not the section that was begun last");
+    unsafe {
+        assert!(alive_count(o), "a container that is gone");
+        drop(c.read());
+    }
+    other_threads();
+}
+#[cfg(gil_disabled)]
+unsafe fn alive_count(o: Ptr) -> bool {
+    unsafe { !(*(&raw const (*o).ty)).is_null() }
 }
 
 /// `list.clear()`: frees the items and their array.
@@ -789,13 +823,14 @@ pub unsafe fn Py_DecRef(o: Ptr) {
                 dealloc((*u).utf8.cast_mut(), Layout::from_size_align(n, 1).unwrap());
             }
             let (s, n) = ((*o.cast::<Ascii>()).state, (*o.cast::<Ascii>()).length as usize);
-            let n = n * (s >> STATE_KIND_SHIFT & STATE_KIND_MASK) as usize;
+            let kind = (s >> STATE_KIND_SHIFT & STATE_KIND_MASK) as usize;
+            let n = n * kind;
             if s & STATE_COMPACT == 0 {
                 let data = (*o.cast::<Legacy>()).data.cast_mut();
                 dealloc(data, Layout::from_size_align(n + 4, 4).unwrap());
                 size_of::<Legacy>()
             } else {
-                n + if s & STATE_ASCII != 0 { size_of::<Ascii>() } else { size_of::<Unicode>() }
+                n + kind + if s & STATE_ASCII != 0 { size_of::<Ascii>() } else { size_of::<Unicode>() }
             }
         } else if flags == FLAG_LONG {
             let tag = (*o.cast::<Long>()).tag;
@@ -1250,6 +1285,12 @@ pub unsafe fn PyDict_SetItemString(_: Ptr, _: *const c_char, v: Ptr) -> c_int {
     assert!(old.is_null(), "registered twice");
     0
 }
+#[cfg(gil_disabled)]
+pub unsafe fn PyEval_SaveThread() -> *mut ThreadState {
+    null_mut()
+}
+#[cfg(gil_disabled)]
+pub unsafe fn PyEval_RestoreThread(_: *mut ThreadState) {}
 static AT_EXIT: std::sync::Mutex<Option<extern "C" fn()>> = std::sync::Mutex::new(None);
 pub unsafe fn Py_AtExit(f: Option<extern "C" fn()>) -> c_int {
     assert!(AT_EXIT.lock().unwrap().is_none(), "registered twice");

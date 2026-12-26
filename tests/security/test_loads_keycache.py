@@ -15,6 +15,7 @@ from pathlib import Path
 
 import pytest
 
+import children
 import needs
 from test_loads_common import SANITIZER, child_env, exact, std_loads
 
@@ -50,6 +51,15 @@ def run_variant(lib, args, **env):
         args = [*args, "--capture=sys"]
     p = subprocess.run([sys.executable, *args], cwd=ROOT, capture_output=True, text=True, timeout=1800,
                        env=child_env(PYTHONPATH=lib, **env))
+    return output(p)
+
+
+def run_code(lib, code, limit=children.LIMIT, **env):
+    """The same for a program that could wait for ever."""
+    return output(children.run(code, child_env(PYTHONPATH=lib, **env), limit, cwd=ROOT))
+
+
+def output(p):
     # A report begins with what matters, and a traceback ends with it.
     err = p.stderr if len(p.stderr) <= 8000 else p.stderr[:4000] + "\n[...]\n" + p.stderr[-4000:]
     detail = "exit %d\n%s\n%s" % (p.returncode, p.stdout[-4000:], err)     # pytest shortens a tuple

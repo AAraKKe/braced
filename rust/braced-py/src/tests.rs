@@ -2,6 +2,8 @@
 use crate::layout::FLAG_VERSION;
 use crate::sys::*;
 use crate::{KNOWN, PyInit__dumps_rs, Running, create, py_dumps, release};
+#[cfg(gil_disabled)]
+use crate::{known, object::{Gil, Room, Step}, take_known};
 use core::ptr::null_mut;
 use braced_core::{FIRST, SCALE, flag};
 use std::cell::Cell;
@@ -78,6 +80,8 @@ impl Drop for Session {
             if cfg!(py312) {
                 assert_eq!(counts(), self.1, "changed the count of an immortal object");
             }
+            #[cfg(gil_disabled)]
+            assert_eq!(sections(), 0, "locked containers");
         }
     }
 }
@@ -679,6 +683,45 @@ fn changes_by_other_threads() {
     }
 }
 
+/// A panic anywhere in a call leaves nothing locked.
+#[cfg(gil_disabled)]
+#[test]
+fn unlocked_after_a_panic() {
+    let mut session = Session::new();
+    unsafe {
+        let doc = list(&[list(&[list(&[int(1)]), dict(&[(str("a"), list(&[int(2)]))])]), list(&[int(3)])]);
+        let mut deepest = 0;
+        for at in 1.. {
+            let waits = Cell::new(0);
+            let seen = Rc::new(Cell::new(0));
+            let s = seen.clone();
+            ON_WAIT.set(Some(Rc::new(move || {
+                waits.set(waits.get() + 1);
+                if waits.get() == at {
+                    s.set(sections());
+                    panic!("a test");
+                }
+            })));
+            let r = dumps(doc, None, 0);
+            ON_WAIT.set(None);
+            assert_eq!(sections(), 0);
+            deepest = deepest.max(seen.get());
+            match r {
+                Ok(s) => {
+                    assert_eq!(s, r#"[[[1],{"a":[2]}],[3]]"#);
+                    break;
+                }
+                Err(e) => assert!(e.starts_with("braced.dumps: internal error"), "{e}"),
+            }
+        }
+        assert_eq!(deepest, 3); // while it waits for the innermost of four
+        // A panic leaks what the call had references to. What a static refers to is not a leak for Miri.
+        static LEAKED: std::sync::atomic::AtomicPtr<crate::layout::Object> = std::sync::atomic::AtomicPtr::new(null_mut());
+        LEAKED.store(doc, Ordering::Relaxed);
+        session.0 = alive();
+    }
+}
+
 /// A dict whose entries are copied is not locked while they are written. If it belongs to a class, all threads that write
 /// instances would wait for each other.
 #[cfg(gil_disabled)]
@@ -721,14 +764,14 @@ fn copied_dicts_are_unlocked() {
 #[test]
 fn dict_layout() {
     use crate::layout::{DICT_ENTRIES, DictObject, SHARED_ENTRIES};
-    use crate::object::{DictLayout, Gil, Owed, Owned};
+    use crate::object::{DictLayout, Gil, Owned, Room};
     let _s = Session::new();
-    let owed = Owed::new();
+    let room = Room::new();
     unsafe {
-        let mut gil = Gil::assume(&owed);
+        let mut gil = Gil::assume(&room);
         let mut check = |fast: Ptr, d: Ptr| {
             let (fast, d) = (Owned::new(fast).unwrap(), Owned::new(d).unwrap());
-            let r = DictLayout::check(fast.borrow(&gil), d.borrow(&gil), None);
+            let r = DictLayout::check(&mut gil, &fast, &d, None);
             assert!(r.as_ref().is_none_or(|l| !l.reads_shared()));
             let r = r.is_some();
             gil.discard(fast);
@@ -767,7 +810,7 @@ fn dict_layout() {
         // the same for shared keys
         let mut check = |d: Ptr| {
             let (fast, usual, d) = (Owned::new(names()).unwrap(), Owned::new(usual()).unwrap(), Owned::new(d).unwrap());
-            let r = DictLayout::check(fast.borrow(&gil), usual.borrow(&gil), Some(d.borrow(&gil)));
+            let r = DictLayout::check(&mut gil, &fast, &usual, Some(&d));
             assert_eq!(r.is_some(), DICT_ENTRIES);
             [fast, usual, d].into_iter().for_each(|o| gil.discard(o));
             r.is_some_and(|l| l.reads_shared())
@@ -1276,6 +1319,71 @@ fn ended_during_a_call() {
     }
 }
 
+/// Without the GIL, CPython 3.14 lets C code attach a new thread while the interpreter ends. Such a call finds the objects or
+/// nothing, but never freed ones.
+#[test]
+#[cfg(gil_disabled)]
+fn begun_at_the_end() {
+    let _s = Session::new();
+    for _ in 0..if cfg!(miri) { 10 } else { 2000 } {
+        let old = KNOWN.load(Ordering::Relaxed);
+        let start = std::sync::Barrier::new(2);
+        unsafe {
+            let taken = std::thread::scope(|s| {
+                s.spawn(|| {
+                    start.wait();
+                    for _ in 0..3 {
+                        let _running = Running::new();
+                        if let Some(known) = known() {
+                            core::hint::black_box(known.uses_layouts());
+                        }
+                    }
+                });
+                start.wait();
+                let known = take_known();
+                release(known);
+                !known.is_null()
+            });
+            if !taken {
+                release(old); // for the count of objects
+            }
+            KNOWN.store(null_mut(), Ordering::Relaxed);
+            end_interpreter();
+            import();
+        }
+    }
+}
+
+/// One thread at a time, until it works.
+#[test]
+#[cfg(gil_disabled)]
+fn several_first_imports() {
+    let _s = Session::new(); // or another test could say that this is the end
+    for _ in 0..if cfg!(miri) { 5 } else { 1000 } {
+        let (step, mut calls) = (Step::new(), 0);
+        let place = std::sync::atomic::AtomicPtr::new(&raw mut calls);
+        let start = std::sync::Barrier::new(4);
+        let import = || {
+            let room = Room::new();
+            // SAFETY: nothing here touches Python. Only one thread at a time uses `calls`.
+            unsafe {
+                let mut gil = Gil::assume(&room);
+                let f = || {
+                    let calls = place.load(Ordering::Relaxed);
+                    let n = *calls + 1;
+                    std::thread::yield_now(); // so that others come here, too, if they can
+                    *calls = n;
+                    n > 2
+                };
+                start.wait();
+                while !gil.once(&step, f) {}
+                assert_eq!(*place.load(Ordering::Relaxed), 3);
+            }
+        };
+        std::thread::scope(|s| (0..4).for_each(|_| drop(s.spawn(import))));
+    }
+}
+
 /// As often as the host likes.
 #[test]
 fn end_and_start_again() {
@@ -1425,18 +1533,24 @@ fn dicts_are_known() {
 /// The last characters of a string of any length. Without the GIL nothing comes from the header of a short one.
 #[test]
 fn ends_of_strings() {
-    use crate::object::{Gil, Owed, Owned};
+    use crate::object::{Gil, Owned, Room};
     use braced_core::host::{AsciiStr, Value};
     let _s = Session::new();
-    let owed = Owed::new();
+    let room = Room::new();
     unsafe {
-        let mut gil = Gil::assume(&owed);
+        let mut gil = Gil::assume(&room);
         for n in 0..40 {
             let text: String = (0..n).map(|i| char::from(b'0' + i as u8)).collect();
             let o = str(&text);
             #[cfg(gil_disabled)]
             {
-                (*o.cast::<crate::layout::Ascii>()).interned = 0xff; // and the hash is -1
+                let a = o.cast::<crate::layout::Ascii>();
+                // What is loaded can have padding of the header, and that has whatever was in this memory before.
+                let state = (*a).state;
+                a.add(1).cast::<u8>().sub(8).write_bytes(0, 8);
+                (*a).state = state;
+                (*a).interned = 0xff; // and the hash is -1
+                const { assert!(core::mem::offset_of!(crate::layout::Ascii, interned) + 8 == size_of::<crate::layout::Ascii>()) };
             }
             let s = Owned::new(o).unwrap();
             let Value::Ascii(ascii) = s.borrow(&gil).value() else { panic!("{text}") };
@@ -1444,8 +1558,8 @@ fn ends_of_strings() {
             ascii.tail16().store(&mut end);
             let k = n.min(16);
             assert_eq!(&end[16 - k..], &text.as_bytes()[n - k..]);
-            if cfg!(gil_disabled) && n <= 8 {
-                assert_eq!(end[..16 - k], [0; 16][k..]);
+            if cfg!(gil_disabled) {
+                assert!(!end.contains(&0xff), "{n}: {end:x?}");
             }
             gil.discard(s);
         }
@@ -1537,6 +1651,7 @@ fn numpy_scalars() {
     }
 }
 
+#[cfg(not(gil_disabled))]
 #[test]
 fn numpy_arrays() {
     let _s = Session::new();
@@ -1585,7 +1700,27 @@ fn numpy_arrays() {
     }
 }
 
+/// Without the GIL no array is read. This one could not be.
+#[cfg(gil_disabled)]
+#[test]
+fn numpy_arrays() {
+    let _s = Session::new();
+    unsafe {
+        let msg = "numpy arrays are not supported on free-threaded Python; use ndarray.tolist() in default";
+        let f = function(|_| str("d"));
+        let dtype = descr("<M8[25s]", 21);
+        for o in [numbers(&[3], &[8], &[1, 2, 3]), numbers(&[isize::MAX], &[8], &[]), array(&[1], &[8], dtype, &[0; 8])] {
+            let o = list(&[o]);
+            assert_eq!(dumps(o, None, NUMPY).unwrap_err(), msg);
+            assert_eq!(dumps(o, Some(f), NUMPY).unwrap(), "[\"d\"]");
+            Py_DecRef(o);
+        }
+        Py_DecRef(f);
+    }
+}
+
 /// Arrays that change while Python code runs between two reads of them.
+#[cfg(not(gil_disabled))]
 #[test]
 fn numpy_arrays_change() {
     let _s = Session::new();

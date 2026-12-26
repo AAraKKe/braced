@@ -2,13 +2,29 @@
 import sys
 
 if sys.platform == "win32":
-    import psutil
+    import ctypes
+    from ctypes import wintypes
+
+    class Counters(ctypes.Structure):       # PROCESS_MEMORY_COUNTERS
+        _fields_ = [("cb", wintypes.DWORD), ("PageFaultCount", wintypes.DWORD)] + [(n, ctypes.c_size_t) for n in (
+            "PeakWorkingSetSize", "WorkingSetSize", "QuotaPeakPagedPoolUsage", "QuotaPagedPoolUsage",
+            "QuotaPeakNonPagedPoolUsage", "QuotaNonPagedPoolUsage", "PagefileUsage", "PeakPagefileUsage")]
+
+    _kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    _kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+    _kernel32.K32GetProcessMemoryInfo.argtypes = [wintypes.HANDLE, ctypes.POINTER(Counters), wintypes.DWORD]
+
+    def _counters():
+        c = Counters(cb=ctypes.sizeof(Counters))
+        if not _kernel32.K32GetProcessMemoryInfo(_kernel32.GetCurrentProcess(), c, c.cb):
+            raise ctypes.WinError(ctypes.get_last_error())
+        return c
 
     def now():
-        return psutil.Process().memory_info().rss // 1024
+        return _counters().WorkingSetSize // 1024
 
     def peak():
-        return psutil.Process().memory_info().peak_wset // 1024
+        return _counters().PeakWorkingSetSize // 1024
 else:
     import os
     import resource

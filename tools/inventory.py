@@ -30,6 +30,7 @@ NO_SETTLE = {
     "self_check": "runs at import, when nothing is owed; frees its objects through `Gil`",
     "register": "`Gil::at_exit`, the only call, does",
     "set_known": "runs at import; only takes back memory of its own",
+    "Locking::new": "exists without the GIL only, where nothing is ever owed",
     "Types::matches": "only reads the fields of the object that it made; all calls go through methods of `Gil`",
 }
 

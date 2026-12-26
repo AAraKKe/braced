@@ -15,7 +15,7 @@ import needs
 
 TESTS = str(needs.ROOT / "tests")
 
-PRELUDE = """
+PRELUDE = f"FREE_THREADED = {needs.FREE_THREADED}" + """
 import functools, gc, sys, threading, time
 import braced, stacks
 from braced import dumps, JSONEncodeError, OPT_SORT_KEYS, OPT_INDENT_2

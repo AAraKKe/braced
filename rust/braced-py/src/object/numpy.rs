@@ -19,6 +19,11 @@ use braced_core::host::{Array, ArrayView, Dtype, Elements, MAX_DIMENSIONS, Refus
 use braced_core::time::Unit;
 use core::ffi::{c_int, c_long, c_longlong, c_short};
 
+/// Whether arrays are read. Without the GIL nothing keeps other threads from freeing the memory of one, or its shape: NumPy
+/// changes an array without a lock, and exporting its buffer does not prevent `resize(refcheck=False)` or a new shape. So
+/// they are refused there. The value of a scalar never changes.
+pub const ARRAYS: bool = cfg!(not(gil_disabled));
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Class {
     Array,
@@ -477,9 +482,9 @@ mod tests {
             let types = Types::new();
             let start = std::sync::Barrier::new(6);
             let note = |thread: usize| {
-                let owed = Owed::new();
+                let room = Room::new();
                 // SAFETY: nothing here touches Python.
-                let gil = &mut unsafe { Gil::assume(&owed) };
+                let gil = &mut unsafe { Gil::assume(&room) };
                 start.wait();
                 (0..TYPES).for_each(|i| types.note(gil, 8 * (1 + (i + thread) % TYPES), Some(Class::Array)));
             };

@@ -264,6 +264,7 @@ for trigger in TRIGGERS:
                             return getrefcount(only), dicts, getrefcount(x) - sum(i is x for i in o)
                         before = references()
                         outcome(root, option=option, **kwargs)
+                        if FREE_THREADED and references() != before: gc.collect()  # CPython defers the release of a replaced `__dict__` there
                         assert references() == before, (trigger, option, at, m)
                         checked += 1
                         del only, attributes, references
@@ -624,13 +625,15 @@ class E(enum.Enum):
     A = 1
     @property
     def value(self): time.sleep(0); return "v"
-for _ in range(1): threading.Thread(target=mutate, daemon=True).start()
+other = threading.Thread(target=mutate, daemon=True)
+other.start()
 end = time.time() + 2
 root = [E.A, shared, E.A, shared["list"], E.A, NOON.replace(tzinfo=TZ(lambda: time.sleep(0) or datetime.timedelta(0)))]
 while time.time() < end:
     for i in range(40): shared["list"].append(E.A); shared["dict"]["e%d" % i] = E.A
     outcome(root); outcome(root, option=OPT_SORT_KEYS)
 stop = True
+other.join()
 """,
     "reentrant_through_every_callback": """
 for trigger in TRIGGERS:

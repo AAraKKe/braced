@@ -20,6 +20,9 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
+FREE_THREADED = bool(sysconfig.get_config_var("Py_GIL_DISABLED"))
+# Has CPython take everything from malloc. A free-threaded Python does not know that setting.
+FROM_MALLOC = {} if FREE_THREADED else {"PYTHONMALLOC": "malloc"}
 REQUIRE_ALL = os.environ.get("BRACED_REQUIRE_ALL", "") not in ("", "0")
 
 
@@ -92,6 +95,8 @@ def build():
 
 def _build_windows(source, out, *args):
     out = str(Path(out).absolute())
+    if FREE_THREADED:       # the headers are those of both builds, and choose the objects and the library by this
+        args = ("/DPy_GIL_DISABLED=1", *args)
     subprocess.run([compiler(), "/nologo", "--target=" + rust_build().target(os.environ), "/std:c11", "/O1", "/W3", "/MD",
                     "/I" + sysconfig.get_path("include"), f"/Fo{out}.obj", f"/Fe{out}", str(source), "-fuse-ld=lld",
                     *args, "/link", "/NOIMPLIB", "/LIBPATH:" + str(Path(sys.base_exec_prefix, "libs"))], check=True)

@@ -100,6 +100,8 @@ else:
 def test_python_ends_during_a_call(script):
     if script == "tzinfo" and braced.dumps.__module__ != "braced._dumps_rs":
         pytest.skip("the dumps in C does not write datetime")
+    if script == "exception" and needs.FREE_THREADED:
+        pytest.skip("an exception does not start the collector")
     for _ in range(3):
         p = subprocess.run([sys.executable, "-c", START + SCRIPTS[script]], capture_output=True, text=True, timeout=120, env=child_env())
         assert (p.returncode, p.stdout, p.stderr) == (0, "end ", "")

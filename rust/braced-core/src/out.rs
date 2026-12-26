@@ -28,7 +28,7 @@ pub trait Memory {
     /// Bytes with arbitrary contents.
     type Block: DerefMut<Target = [u8]>;
     /// At least `n` bytes. Called while objects of the host are borrowed, so this must not run foreign
-    /// code, also not when it fails.
+    /// code or give up a lock of the host, also not when it fails.
     fn alloc(&mut self, n: usize) -> Option<Self::Block>;
 }
 

@@ -40,7 +40,8 @@ impl<T, const P: bool> Once<T, P> {
     /// Gives the value back if there is one already. After this, `get` finds one in any case.
     pub fn set(&self, _gil: &mut Gil, v: T) -> Result<(), T> {
         if self.state.compare_exchange(EMPTY, BUSY, Ordering::Acquire, Ordering::Relaxed).is_err() {
-            // Whoever is at it has only to copy the value.
+            // Whoever is at it has only to copy the value, and does so with the GIL or attached. `os.fork` waits until all
+            // other threads are detached (`PyOS_BeforeFork`), so a child process never finds this half done.
             while self.state.load(Ordering::Relaxed) == BUSY {
                 std::thread::yield_now();
             }
@@ -60,7 +61,7 @@ impl<T, const P: bool> Once<T, P> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::object::Owed;
+    use crate::object::Room;
     use core::sync::atomic::AtomicUsize;
 
     /// Whoever sets the value, all see the same one, also those that came too late.
@@ -69,9 +70,9 @@ mod tests {
         for _ in 0..if cfg!(miri) { 5 } else { 1000 } {
             let (place, set) = (Once::<String>::new(), AtomicUsize::new(0));
             let race = |i: usize| {
-                let owed = Owed::new();
+                let room = Room::new();
                 // SAFETY: nothing here touches Python.
-                let gil = &mut unsafe { Gil::assume(&owed) };
+                let gil = &mut unsafe { Gil::assume(&room) };
                 assert!(place.get(gil).is_none_or(|v| v.starts_with("value ")));
                 match place.set(gil, format!("value {i}")) {
                     Ok(()) => assert_eq!(set.fetch_add(1, Ordering::Relaxed), 0),
@@ -90,9 +91,9 @@ mod tests {
     #[test]
     #[cfg(not(gil_disabled))]
     fn one_thread() {
-        let owed = Owed::new();
+        let room = Room::new();
         // SAFETY: nothing here touches Python.
-        let gil = &mut unsafe { Gil::assume(&owed) };
+        let gil = &mut unsafe { Gil::assume(&room) };
         let place = Once::<String, false>::new();
         assert_eq!(place.get(gil), None);
         assert_eq!(place.set(gil, "first".into()), Ok(()));

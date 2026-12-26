@@ -113,6 +113,9 @@ that writes to the array without holding the GIL can change which values appear 
 
 braced has to trust NumPy about the address and size of the data, as any user of an array does. See [Limits](#limits).
 
+**Without the GIL** arrays are refused, because nothing keeps other threads from freeing their memory
+([why](architecture.md#without-the-gil)). Scalars, which never change, are written.
+
 ## The rules and what enforces them
 
 [AGENTS.md](../AGENTS.md#rules) has the rules that every change must keep. The ones about safety, and where each is kept:
@@ -157,13 +160,13 @@ The compiler does not check the memory safety of `unsafe` Rust, so its amount an
 
 | Crate | Code lines | `unsafe` blocks | Lines in them | Used for |
 |---|---|---|---|---|
-| `braced-core` | 4428 | 0 | 0 | forbidden by the compiler |
+| `braced-core` | 4431 | 0 | 0 | forbidden by the compiler |
 | `braced-tables` | 654 | 0 | 0 | two `unsafe` attributes that place constant tables |
-| `braced-simd` | 731 | 68 | 181 | NEON and SSE instructions |
-| `braced-py` | 4245 | 170 | 522 | CPython: 86 in `object.rs`, 9 in `object/biased.rs`, 21 in `lib.rs`, 11 in `sys.rs`, 7 in `stack.rs`, 4 in `once.rs`; NumPy: 23 in `object/numpy.rs`; the allocator: 9 in `reserve.rs` |
-| Total | 10058 | 238 | 703 | |
+| `braced-simd` | 755 | 71 | 190 | NEON and SSE instructions |
+| `braced-py` | 4597 | 177 | 536 | CPython: 90 in `object.rs`, 9 in `object/biased.rs`, 22 in `lib.rs`, 11 in `sys.rs`, 7 in `stack.rs`, 4 in `once.rs`, 2 in `pool.rs`; NumPy: 23 in `object/numpy.rs`; the allocator: 9 in `reserve.rs` |
+| Total | 10437 | 248 | 726 | |
 
-There are also 44 `unsafe fn` and 6 `unsafe impl`. The numbers describe the current source; run the script for
+There are also 48 `unsafe fn` and 7 `unsafe impl`. The numbers describe the current source; run the script for
 those of another version. The invariants that the blocks rely on are listed at the top of
 [`object.rs`](../rust/braced-py/src/object.rs) and [`object/numpy.rs`](../rust/braced-py/src/object/numpy.rs).
 
@@ -218,6 +221,9 @@ What is **not** guaranteed:
 - **`dumps` reads CPython's structures on every supported version.** The layouts are compared with the headers
   during the build and in part at import. Except for the entries of dicts, `dumps` has no list of tested patch
   releases and no slower path to fall back to.
+- **Builds without the GIL are experimental.** Other threads can change a document at any moment, and the correctness of `dumps`
+  rests on the [rules for locks](architecture.md#without-the-gil), on the places in CPython's source that they name, and on tests in which threads
+  change what others write. Such tests can only find a race that happens.
 - **A NumPy array can itself be invalid.** `numpy.lib.stride_tricks.as_strided`, an `__array_interface__` with an arbitrary
   address, and views that are left behind by `resize(refcheck=False)` create arrays whose memory does not exist. NumPy
   crashes when it reads them, and so does braced. Do not let untrusted code or data decide these.
@@ -257,6 +263,10 @@ What is **not** guaranteed:
     the first panic, and when that fails it searches without them; a later toolchain could change that.
   - Windows was not tested with failing allocations. Its loader sets up the storage of a DLL when the DLL is loaded and when a
     thread starts, so the limit is expected not to apply there.
+
+  In a free-threaded build the same can happen to another thread, if the system refuses it memory during such a panic: the
+  allocator of the module then asks the standard library whether that thread panics, which uses this storage. That
+  is not tested.
 
   [`test_dumps_panic.py`](../tests/security/test_dumps_panic.py) asserts the outcome at every failure point on the systems
   where it runs, including these.
