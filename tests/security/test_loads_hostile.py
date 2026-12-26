@@ -646,6 +646,7 @@ for i in range(200):
     for _ in range(3):
         later = braced.loads(doc)
         assert later == json.loads(doc) and sys.getsizeof(later[0]) < 1000, sys.getsizeof(later[0])
-# The collector knows an empty dict of a parse on 3.11 only.
-assert stopped > 5 or sys.version_info[:2] != (3, 11), stopped
+# The collector knows an empty dict of a parse only on 3.11, and only if braced fills it itself: otherwise CPython tells the
+# collector about a dict when the first container is put into it.
+assert stopped > 5 or sys.version_info[:2] != (3, 11) or "dict" not in native.fast_objects, stopped
 """)
