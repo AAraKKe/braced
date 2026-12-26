@@ -233,11 +233,11 @@ flowchart TD
 ### The `Host` trait
 
 `braced-core` does not know Python. It sees the object graph through the `Host` trait
-([`host.rs`](../rust/braced-core/src/host.rs)), which hands out two kinds of handle:
+([`host.rs`](../rust/braced-core/src/host.rs)), which hands out three kinds of handle:
 
 - `Ref<'q, K>` is a borrowed reference. It is cheap, and it exists only while the host is borrowed shared.
 - `Held<K>` owns a reference and can be kept.
-- `Locked<K>` is a `Held<K>` of a list or dict that was given to `Host::lock`. Only through it can the contents be read.
+- `Locked<K>` borrows the `Held<K>` of a list or dict that was given to `Host::lock`. Only through it can the contents be read.
 
 ### The rule for references
 
@@ -260,9 +260,10 @@ is written up to its original length. A dict whose size changed raises `RuntimeE
 
 `Host::lock` and `Host::unlock` are there for a Python without the GIL, in which other threads can change a container while
 `dumps` waits for its lock. They follow the same rule: both take the host by `&mut`, and the containers around are looked up
-again afterwards. Only the container that was locked last may be read, as Python gives up the other locks when it waits. The
-unit tests check that, because the types cannot express it. With the GIL, both do nothing, and the compiler
-produces the same code as without them. Without it, a row of numbers in a list of rows, which is otherwise read without a
+again afterwards. Only the container that was locked last may be read, as Python can give up the other locks when it waits. The
+compiler checks this, too: `Host::lock` takes an `Around`, a value without contents that borrows the container around, so that one
+cannot be read before the inner one is unlocked. Debug builds also count the locks, to find one that was not given back. With the
+GIL, locking does nothing. Without it, a row of numbers in a list of rows, which is otherwise read without a
 reference of its own, has to be locked like any other list (`Host::PARALLEL`).
 
 ### Output buffer

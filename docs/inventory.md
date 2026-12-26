@@ -217,12 +217,12 @@ Files without any: [`braced-core/array.rs`](../rust/braced-core/src/array.rs), [
 | `Ref<'q, host::Str>::text` | block | R1, R3: `utf8`, when set, points to `utf8_length` bytes that the string owns; once set it is never replaced or freed before the string. The characters, `length` units of the string's kind and aligned for it, are immutable and come after the header if the string is compact, otherwise at `data`. |
 | `bytes_of` | block | R1, R3: a compact ASCII string has `length` immutable bytes after the header. |
 | `Ascii::tail16` | block | R1, R3: the characters follow a header of at least 16 bytes in the same object. The header may end with padding that nobody has ever written to. |
-| `Ref<'q, host::List>::len` | block | R1, R3. |
+| `Ref<'q, host::List>::len` | block | R1, R3. The list need not be locked: without the GIL, other threads change the length with atomic operations. |
 | `Ref<'q, host::List>::get` | block | R1, R3: `items` has `size` entries, each null or a reference owned by the list, and the list cannot change during 'q. |
 | `Ref<'q, host::List>::items` | block | As above. `items` can be null if there are none, which a slice must not be. `Ref` is transparent around a `NonNull`, for which `None` is null. |
 | `Ref<'q, host::Tuple>::get` | block | R1, R3: as for lists, with the entries inside the object. |
 | `SharedEntries::next` | block | As for `Ref::shared`, the only place that makes this. `i` comes from the order, which names only entries that were there before the dict used them, and those do not change. |
-| `Ref<'q, host::Dict>::len` | block | R1, R3. |
+| `Ref<'q, host::Dict>::len` | block | R1, R3. As for lists: the dict need not be locked. |
 | `Ref<'q, host::Dict>::entries` | block | R1, R3, and `DictLayout` for the key table. A dict always has one. If it has no separate values, the table is its own, which only Python code can change, or the one that all empty dicts share, which nobody can. All `entries` of its entries are initialised, and are two pointers each, null or a reference of the dict. `Ref` is transparent around a `NonNull`, for which `None` is null. |
 | `Ref<'q, host::Dict>::shared` | block | As for `entries`, except that the table belongs to several dicts, all of which keep it alive. Keys are only added behind those that are there. With the GIL only Python code does that. There is room for `capacity` values, of which those that have a key are initialised, as the garbage collector visits them all. Then follow the positions, of which `size` are in use.  Without the GIL, other dicts can add keys at any time, and `entries` says nothing about the keys that this one uses: it is stored after the key and without an order, so it can be too large and too small. But in the releases without the GIL all `capacity` values are initialised (`new_dict_with_shared_keys`, `_PyObject_InitInlineValues`). |
 | `Ref<'q, host::Dict>::table` | block | See `entries`. |

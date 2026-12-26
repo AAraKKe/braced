@@ -210,11 +210,6 @@ impl<'q, K> Ref<'q, K> {
     fn cast<T>(self) -> *const T {
         self.0.as_ptr().cast_const().cast()
     }
-    /// For tests that change or compare the object.
-    #[cfg(test)]
-    pub fn address(self) -> Ptr {
-        self.0.as_ptr()
-    }
     /// Not `unsafe`, but private: the caller has checked the type.
     #[inline(always)]
     fn kind<L>(self) -> Ref<'q, L> {
@@ -678,7 +673,7 @@ impl AsciiStr for Ascii<'_> {
 impl<'q> Ref<'q, host::List> {
     #[inline(always)]
     pub fn len(self) -> usize {
-        // SAFETY: R1, R3.
+        // SAFETY: R1, R3. The list need not be locked: without the GIL, other threads change the length with atomic operations.
         unsafe { load(&raw const (*self.cast::<Var>()).size) as usize }
     }
     #[inline(always)]
@@ -750,7 +745,7 @@ impl<'q> SharedEntries<'q> {
 impl<'q> Ref<'q, host::Dict> {
     #[inline(always)]
     pub fn len(self) -> usize {
-        // SAFETY: R1, R3.
+        // SAFETY: R1, R3. As for lists: the dict need not be locked.
         unsafe { load(&raw const (*self.cast::<DictObject>()).used) as usize }
     }
     /// The entries as they are stored, so `None` where one was deleted. The positions are those of

@@ -9,7 +9,7 @@ use crate::object::{Ascii, BytesMemory, DateTimeTypes, DictLayout, Exc, Gil, Mem
 use core::ffi::CStr;
 use core::fmt::{self, Write};
 use braced_core::flag;
-use braced_core::host::{self, Any, Array, ArrayView, Container, Dict, DictPos, Dtype, Fields, Host, Kind, List, Refusal, Scalar, Str, Text};
+use braced_core::host::{self, Any, Around, Array, ArrayView, Container, Dict, DictPos, Dtype, Fields, Host, Kind, List, Locked, Refusal, Scalar, Str, Text};
 use braced_core::host::{Numpy, Tuple, Units};
 use braced_core::time::Unit;
 
@@ -297,15 +297,15 @@ pub struct PyHost {
     /// What `fields` found out about the types of this call. Most instances in a document are of the same few
     /// types, and then need few lookups. Filled in by the first one, because most calls have none.
     classes: Option<[Option<(TypeVersion, Class)>; CLASSES]>,
-    /// The containers that are locked, to check that only the last one is read, which the types cannot say.
-    #[cfg(test)]
-    locked: Vec<usize>,
+    /// How many containers are locked, to check that each is unlocked before those around it are read.
+    #[cfg(debug_assertions)]
+    locked: usize,
 }
 
-#[cfg(test)]
+#[cfg(debug_assertions)]
 impl Drop for PyHost {
     fn drop(&mut self) {
-        assert!(self.locked.is_empty() || std::thread::panicking());
+        debug_assert!(self.locked == 0 || std::thread::panicking());
     }
 }
 
@@ -322,15 +322,14 @@ enum Class {
 impl PyHost {
     #[inline(always)]
     pub fn new(gil: Gil, known: &'static Known) -> Self {
-        PyHost { gil, known, default: None, entered: 0, dataclass: None, classes: None, #[cfg(test)] locked: vec![] }
+        PyHost { gil, known, default: None, entered: 0, dataclass: None, classes: None, #[cfg(debug_assertions)] locked: 0 }
     }
     /// To read a container.
     #[inline(always)]
-    fn inside<'q, K>(&'q self, c: &'q Locked<K>) -> Ref<'q, K> {
-        let r = c.0.borrow(&self.gil);
-        #[cfg(test)]
-        assert_eq!(self.locked.last(), Some(&r.address().addr()), "not the container that was locked last");
-        r
+    fn inside<'q, K>(&'q self, c: &'q Locked<'_, Self, K>) -> Ref<'q, K> {
+        #[cfg(debug_assertions)]
+        debug_assert_eq!(c.number(), self.locked, "not the container that was locked last");
+        c.held().borrow(&self.gil)
     }
     /// Runs `f` with this host, and `default` if there is one. Used in place: moving a host that
     /// was just filled in field by field takes longer than writing a small document.
@@ -525,16 +524,12 @@ fn units(text: &[u8]) -> Option<(Unit, i32)> {
     Some((unit, multiple))
 }
 
-/// A list or dict that was given to [`Host::lock`].
-pub struct Locked<K>(Owned<K>);
-
 impl Host for PyHost {
     type Ref<'q, K: 'q>
         = Ref<'q, K>
     where
         Self: 'q;
     type Held<K> = Owned<K>;
-    type Locked<K> = Locked<K>;
     type Entry<'q> = DictEntry<Option<Ref<'q, Any>>>;
     type SharedEntries<'q> = SharedEntries<'q>;
     type Ascii<'q>
@@ -570,19 +565,20 @@ impl Host for PyHost {
         h.borrow(&self.gil)
     }
     #[inline(always)]
-    fn list_len(&self, list: &Locked<List>) -> usize {
+    fn list_len(&self, list: &Locked<'_, Self, List>) -> usize {
         self.inside(list).len()
     }
     #[inline(always)]
-    fn list_items<'q>(&'q self, list: &'q Locked<List>) -> &'q [Option<Ref<'q, Any>>] {
+    fn list_items<'q>(&'q self, list: &'q Locked<'_, Self, List>) -> &'q [Option<Ref<'q, Any>>] {
         self.inside(list).items()
     }
     #[inline(always)]
     fn items<'q>(&'q self, r: Ref<'q, List>) -> &'q [Option<Ref<'q, Any>>] {
+        debug_assert!(!Self::PARALLEL, "a list that is not locked");
         if Self::PARALLEL { &[] } else { r.items() }
     }
     #[inline(always)]
-    fn list_item<'q>(&'q self, list: &'q Locked<List>, i: usize) -> Option<Ref<'q, Any>> {
+    fn list_item<'q>(&'q self, list: &'q Locked<'_, Self, List>, i: usize) -> Option<Ref<'q, Any>> {
         self.inside(list).get(i)
     }
     #[inline(always)]
@@ -590,15 +586,15 @@ impl Host for PyHost {
         tuple.borrow(&self.gil).get(i)
     }
     #[inline(always)]
-    fn dict_len(&self, dict: &Locked<Dict>) -> usize {
+    fn dict_len(&self, dict: &Locked<'_, Self, Dict>) -> usize {
         self.inside(dict).len()
     }
     #[inline(always)]
-    fn dict_next<'q>(&'q self, dict: &'q Locked<Dict>, pos: &mut DictPos) -> Option<(Ref<'q, Any>, Ref<'q, Any>)> {
+    fn dict_next<'q>(&'q self, dict: &'q Locked<'_, Self, Dict>, pos: &mut DictPos) -> Option<(Ref<'q, Any>, Ref<'q, Any>)> {
         self.inside(dict).next(pos)
     }
     #[inline(always)]
-    fn dict_entries<'q>(&'q self, dict: &'q Locked<Dict>) -> Option<host::Entries<'q, Self>> {
+    fn dict_entries<'q>(&'q self, dict: &'q Locked<'_, Self, Dict>) -> Option<host::Entries<'q, Self>> {
         if !DICT_ENTRIES {
             return None; // known to the compiler, unlike the rest
         }
@@ -617,7 +613,7 @@ impl Host for PyHost {
         r.fetch()
     }
     #[inline(always)]
-    fn dict_shared<'q>(&'q self, dict: &'q Locked<Dict>) -> Option<SharedEntries<'q>> {
+    fn dict_shared<'q>(&'q self, dict: &'q Locked<'_, Self, Dict>) -> Option<SharedEntries<'q>> {
         self.inside(dict).shared(self.known.dict_layout.as_ref()?)
     }
     #[inline(always)]
@@ -665,18 +661,25 @@ impl Host for PyHost {
     }
 
     #[inline(always)]
-    fn lock<K: Container>(&mut self, h: Owned<K>) -> Locked<K> {
+    fn lock<'a, K: Container>(&mut self, h: &'a Owned<K>, around: Around<'a>) -> Locked<'a, Self, K> {
         self.gil.wait();
-        #[cfg(test)]
-        self.locked.push(h.borrow(&self.gil).address().addr());
-        Locked(h)
+        #[cfg(debug_assertions)]
+        {
+            self.locked += 1;
+            return Locked::new(h, around, self.locked);
+        }
+        #[cfg(not(debug_assertions))]
+        Locked::new(h, around, 0)
     }
     #[inline(always)]
-    fn unlock<K: Container>(&mut self, c: Locked<K>) {
-        #[cfg(test)]
-        assert_eq!(self.locked.pop(), Some(c.0.borrow(&self.gil).address().addr()), "not the one that was locked last");
-        self.gil.wait();
-        self.gil.release(c.0)
+    fn unlock<K: Container>(&mut self, c: Locked<'_, Self, K>) {
+        #[cfg(debug_assertions)]
+        {
+            debug_assert_eq!(c.number(), self.locked, "not the container that was locked last");
+            self.locked -= 1;
+        }
+        let _ = c;
+        self.gil.wait()
     }
     #[inline(always)]
     fn release<K>(&mut self, h: Owned<K>) {
