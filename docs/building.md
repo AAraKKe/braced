@@ -276,6 +276,11 @@ also have the tables through which a panic unwinds, without which the panic woul
 32-bit Arm), `__unwind_info` or `__eh_frame` on macOS, `.pdata` on Windows. That a panic does unwind is shown by the tests,
 not by this check. The tests check the same of the modules they use (`tests/test_sizes.py`).
 
+Nor does it accept what it cannot check: an ELF file without section headers, a macOS module that is not for exactly one
+64-bit processor, such as a universal one, a Linux wheel with tags for more than one processor, and a symbol version of glibc
+that is no release, such as `GLIBC_PRIVATE`. An empty RELRO counts as none, and `.pdata` only if the exception directory, from
+which Windows reads it, lies in it and is not empty.
+
 ### Compiler options
 
 | | C module | Rust module |

@@ -847,6 +847,44 @@ fn owed_references() {
                 Py_DecRef(f);
             }
         }
+        // lists with a dict as their only item, which are written along with it: with the lists alone emptied, the
+        // open dicts lose the reference that kept them alive
+        let steps: &[usize] = if cfg!(miri) { &[2, 9] } else { &[1, 2, 7, 8, 9, 50, 125] };
+        for (steps, dicts, shared) in steps
+            .iter()
+            .flat_map(|&n| [(n, false, false), (n, false, true), (n, true, false), (n, true, true)])
+        {
+            let mut open = Vec::new();
+            let mut o = list(&[int(1), other(), str("gone")]);
+            open.push(o);
+            share_keys(shared);
+            for _ in 0..steps {
+                let d = dict(&[(str("k"), o), (str("l"), str("after"))]);
+                o = list(&[d]);
+                open.extend([d, o]);
+            }
+            share_keys(false);
+            let f = function(move |_| {
+                for &o in open.iter().rev() {
+                    if (*o).ty != &raw mut PyDict_Type {
+                        list_clear(o);
+                    } else if dicts {
+                        dict_set(o, &[]);
+                    }
+                }
+                none()
+            });
+            match dumps(o, Some(f), 0) {
+                Ok(s) => {
+                    assert!(!dicts);
+                    let want = "[{\"k\":".repeat(steps) + "[1,null]" + &",\"l\":\"after\"}]".repeat(steps);
+                    assert_eq!(s, want);
+                }
+                Err(e) => assert!(dicts && e == "dictionary changed size during iteration", "{e}"),
+            }
+            Py_DecRef(o);
+            Py_DecRef(f);
+        }
         // the same list is open 100 times when `default` empties it
         let root = list(&[]);
         let calls = Rc::new(std::cell::Cell::new(0));
@@ -927,8 +965,14 @@ fn recursion_limit_with_owed_references() {
         set_recursion_limit(limit);
         let ran = Rc::new(Cell::new(0));
         let (taken, owed) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
-        let sizes = [15, 16, 17, 31, 32, 33, 47, 48, 49];
-        for (containers, last) in sizes.into_iter().flat_map(|n| [(n, "[1,\"gone\"]"), (n, "[1,2]"), (n, "[1,\"gone\",2]")]) {
+        let sizes = [15, 16, 17, 18, 31, 32, 33, 47, 48, 49];
+        // `alone`: each list has only the dict in it, and one function writes both. The call that can fail first is for
+        // the dict of such a pair if `n` is odd, and for the list if it is even; with 16 for the innermost list.
+        let cases = sizes.into_iter().flat_map(|n| {
+            let last = ["[1,\"gone\"]", "[1,2]", "[1,\"gone\",2]"];
+            [(n, last[0], false), (n, last[1], false), (n, last[2], false), (n, last[0], true), (n, last[2], true)]
+        });
+        for (containers, last, alone) in cases.filter(|&(n, _, alone)| !cfg!(miri) || !alone || (16..=18).contains(&n)) {
             let numbers = last == "[1,2]";
             // levels left before the call fails: around the limit, and around the margin of 64
             for left in [0, 1, 2, 3, 63, 64, 65, 66] {
@@ -941,8 +985,13 @@ fn recursion_limit_with_owed_references() {
                 };
                 open.push(o);
                 for i in 1..containers {
-                    let after = str(&format!("after {i}"));
-                    o = if i % 2 == 0 { dict(&[(str("k"), o), (str("l"), after)]) } else { list(&[o, after]) };
+                    let after = || str(&format!("after {i}"));
+                    o = match (i % 2, alone) {
+                        (0, false) => dict(&[(str("k"), o), (str("l"), after())]),
+                        (_, false) => list(&[o, after()]),
+                        (1, true) => dict(&[(str("k"), o), (str("l"), after())]),
+                        (_, true) => list(&[o]),
+                    };
                     open.push(o);
                 }
                 open.reverse(); // from the root
@@ -1016,6 +1065,32 @@ fn recursive_calls_are_paired() {
                 assert_eq!(recursion_depth(), start, "{containers} {text}");
                 Py_DecRef(o);
             }
+        }
+        // A list and the only dict in it are written by one function, and count as two.
+        let steps: &[usize] = if cfg!(miri) { &[7, 8] } else { &[1, 7, 8, 9, 15, 16, 17] };
+        for (steps, in_list, shared) in
+            steps.iter().flat_map(|&n| [(n, false, false), (n, false, true), (n, true, false), (n, true, true)])
+        {
+            share_keys(shared);
+            let last = if in_list { list(&[str("a"), int(1)]) } else { dict(&[(str("a"), int(1))]) };
+            let text = if in_list { "[\"a\",1]" } else { "{\"a\":1}" };
+            let o = (0..steps).fold(last, |o, _| list(&[dict(&[(str("k"), o)])]));
+            share_keys(false);
+            for around in [0, 1] {
+                let o = if around == 1 { list(&[own(o), int(7)]) } else { own(o) };
+                let calls = Rc::new(Cell::new(0));
+                let seen = calls.clone();
+                ON_RECURSION_CALL.with_borrow_mut(|f| *f = Some(Rc::new(move |_| seen.set(seen.get() + 1))));
+                let start = recursion_depth();
+                let got = dumps(o, None, 0).unwrap();
+                ON_RECURSION_CALL.with_borrow_mut(|f| *f = None);
+                let inner = format!("{}{text}{}", "[{\"k\":".repeat(steps), "}]".repeat(steps));
+                assert_eq!(got, if around == 1 { format!("[{inner},7]") } else { inner });
+                assert_eq!(calls.get(), (around + 2 * steps + 1) / 16, "{steps} {in_list} {shared} {around}");
+                assert_eq!(recursion_depth(), start, "{steps} {in_list} {shared} {around}");
+                Py_DecRef(o);
+            }
+            Py_DecRef(o);
         }
     }
 }
