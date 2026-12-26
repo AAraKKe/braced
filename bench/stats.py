@@ -12,6 +12,10 @@ import statistics
 from typing import NamedTuple
 
 BASELINE, CANDIDATE, OLD, CONTROL = "orjson", "braced", "base", " (control)"
+# The others in libraries.py, in the order of the tables, with the names that the tables show
+OTHERS = {"ssrjson": "ssrJSON", "msgspec": "msgspec", "jiter": "jiter", "pydantic_core": "pydantic-core", "ujson": "ujson",
+          "rapidjson": "python-rapidjson", "simplejson": "simplejson", "json": "Python's `json`"}
+TITLES = {BASELINE: BASELINE, **OTHERS}
 OPS = {"loads": "loads", "dumps": "dumps", "dumps_fresh": "dumps, fresh objects", "numpy": "dumps, NumPy"}
 REAL = ("twitter", "github", "citm_catalog", "canada")
 MEANS = {"all": "all documents", "real": "the real documents"}      # geometric means
@@ -86,6 +90,14 @@ def compare(runs, over, slot):
     jobs = [{k: interval(v) for k, v in logs(run, over, slot).items()} for run in runs]
     common = [k for k in jobs[0] if all(k in j for j in jobs)]
     return {k: (span([j[k] for j in jobs]), [j[k] for j in jobs]) for k in common}
+
+
+def against(runs, lib):
+    """braced against another library: `compare` without the means of a library that cannot do all of the documents."""
+    documents = {(case["op"], case["document"]) for case in runs[0]["cases"]}
+    lacking = {op for op, doc in documents if any((case["op"], case["document"]) == (op, doc) and lib not in case["ns"]
+                                                  for run in runs for case in run["cases"] if doc in REAL)}
+    return {(op, k): v for (op, k), v in compare(runs, lib, CANDIDATE).items() if k not in MEANS or k == "real" and op not in lacking}
 
 
 def measured(results, kind="all"):
@@ -165,6 +177,22 @@ def noise(runs):
     }
 
 
+def others(run):
+    """For the output of bench.py: braced against all the others in one table for each operation."""
+    libs = [lib for lib in TITLES if lib in run["libs"]]
+    if CANDIDATE not in run["libs"] or not set(libs) & OTHERS.keys():
+        return []
+    results = {lib: against([run], lib) for lib in libs}
+    lines = [f"# {lib} is not installed" for lib in run["absent"]]
+    lines += [f"# not measured: {' '.join(f)}" for f in run["unable"]]
+    for op in dict.fromkeys(op for r in results.values() for op, _ in r):
+        lines += ["", f"braced: how many times as fast as each library, {OPS[op]}", f"{'':<20}" + "".join(f"{lib:>15}" for lib in libs)]
+        for doc in dict.fromkeys(doc for r in results.values() for o, doc in r if o == op):
+            cells = [results[lib].get((op, doc)) for lib in libs]
+            lines.append(f"{MEANS.get(doc, doc):<20}" + "".join(f"{f'{MARK[c[0].verdict]} {c[0].value:.2f}' if c else 'missing':>15}" for c in cells))
+    return lines + ["", LEGEND]
+
+
 def report(run):
     """The output of bench.py."""
     lines = [f"# CPython {run['python']}, {run['system']} {run['machine']}, {run['processor'] or 'processor unknown'}",
@@ -173,7 +201,7 @@ def report(run):
     lines += [f"!! WRONG RESULT {' '.join(f)}" for f in run["failures"]]
     lines += [f"!! DO NOT USE THIS RUN: {p}" for p in problems([run]) if not p.startswith(NO_CONTROL)]
     pairs = [(OLD, CANDIDATE)] * (OLD in run["libs"])
-    pairs += [(BASELINE, slot) for slot in run["libs"] if slot != BASELINE and CONTROL not in slot]
+    pairs += [(BASELINE, slot) for slot in run["libs"] if slot != BASELINE and slot not in OTHERS and CONTROL not in slot]
     pairs += [(lib, lib + CONTROL) for lib in controls(run)]
     times = {(c["op"], c["document"]): {slot: statistics.median(t for p in v for t in p) for slot, v in c["ns"].items()}
              for c in run["cases"]}
@@ -190,6 +218,7 @@ def report(run):
         names = {v: [f"{op} {doc}" for (op, doc), r in single.items() if r.verdict == v] for v in (FASTER, SLOWER, SAME)}
         lines.append("; ".join(f"{v}: {len(n)}" + (f" ({', '.join(n)})" if n and v == SLOWER else "") for v, n in names.items())
                      + f". By chance alone, about {len(single) * 0.05:.1f} of {len(single)} equal cases would get a verdict.")
+    lines += others(run)
     if any(DAGGER in line for line in lines):
         lines += ["", HARNESS]
     return "\n".join(lines)

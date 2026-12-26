@@ -32,12 +32,18 @@ def bench_path():
     sys.path.remove(str(BENCH))
 
 
-def made_up(job, effect=1.0, control=1.0, processes=10, rounds=7, documents=("twitter", "floats"), arrays=(), base=None, failures=()):
-    """What bench.py writes, for libraries whose speed is known. `effect`: how many times as fast as orjson braced is."""
+def made_up(job, effect=1.0, control=1.0, processes=10, rounds=7, documents=("twitter", "floats"), arrays=(), base=None, failures=(),
+            others=None, absent=(), unable=()):
+    """What bench.py writes, for libraries whose speed is known. `effect`: how many times as fast as orjson braced is.
+    `others`: the same for more libraries. `unable`: what they cannot do, as [library, operation, document, reason]."""
     r = random.Random(job)
     speed = {"orjson": 1, "orjson (control)": 1, "braced": effect, "braced (control)": effect * control}
     if base:
         speed["base"] = base
+    speed |= others or {}
+
+    def able(op, d):
+        return [s for s in speed if [s, op, d] not in [u[:3] for u in unable] and (s not in (others or {}) or op in ("loads", "dumps"))]
 
     def times(slot):
         out = []
@@ -48,11 +54,12 @@ def made_up(job, effect=1.0, control=1.0, processes=10, rounds=7, documents=("tw
         return out
     return {"python": "3.15.3", "machine": "arm64", "system": "Test", "processor": f"Processor {job}", "flags": [], "cores": 4,
             "runner": "", "commit": "", "seed": job, "processes": processes, "rounds": rounds, "failures": list(failures),
+            "absent": list(absent), "unable": list(unable),
             "libs": {s: {"version": "1", "fast_objects": ["list"] if "braced" in s or s == "base" else None} for s in speed},
             "overhead_ns": [20.0] * processes, "bytes": dict.fromkeys(documents, 1000),
-            "cases": [{"op": op, "document": d, "calls": 10, "ns": {s: times(s) for s in speed}}
+            "cases": [{"op": op, "document": d, "calls": {}, "ns": {s: times(s) for s in able(op, d)}}
                       for op in ("loads", "dumps", "dumps_fresh") for d in documents]
-                     + [{"op": "numpy", "document": d, "calls": 10, "ns": {s: times(s) for s in speed}} for d in arrays]}
+                     + [{"op": "numpy", "document": d, "calls": {}, "ns": {s: times(s) for s in speed if s not in (others or {})}} for d in arrays]}
 
 
 def test_interval_matches_the_textbook():
@@ -192,6 +199,32 @@ def test_merge_says_what_is_missing(tmp_path):
     assert "Wrong results" not in text and "in doubt" not in text
 
 
+REAL = ("twitter", "github", "citm_catalog", "canada")
+
+
+def test_merge_with_other_libraries(tmp_path):
+    """What a library cannot do, or where it has no wheel, is shown, and no mean leaves out a document."""
+    deep = ["jiter", "loads", "deep_nesting", "ValueError: too deep"]
+    kw = {"documents": (*REAL, "deep_nesting"), "effect": 2.0, "unable": [deep, ["msgspec", "dumps", "canada", "output does not round-trip"]]}
+    for i in (1, 2):
+        (tmp_path / f"bench-one-cp315-{i}.json").write_text(json.dumps(made_up(i, others={"ssrjson": 4.0, "msgspec": 1.0, "jiter": 1.0}, **kw)))
+        (tmp_path / f"bench-two-cp315-{i}.json").write_text(json.dumps(made_up(i, others={"msgspec": 1.0, "jiter": 1.0}, absent=["ssrjson"], **kw)))
+    (tmp_path / "bench-three-cp310-1.json").write_text(json.dumps(made_up(3)))
+    subprocess.run([sys.executable, BENCH / "merge.py", tmp_path, tmp_path / "out.md", tmp_path / "out.html"], check=True)
+    text = (tmp_path / "out.md").read_text(encoding="utf-8")
+    text = text[text.index("### braced against each library"):text.index("### Noise")]
+    assert "three-cp310" not in text
+    means = [line for line in text.splitlines() if line.startswith(("| ssrJSON", "| msgspec", "| jiter"))]
+    assert means[0].startswith("| ssrJSON | ▼ 0.5") and means[0].endswith("| no wheel |")
+    assert means[1].count("▲ ") == 2 and means[2].count("▲ ") == 2      # loads
+    assert means[4] == "| msgspec | missing | missing |" and means[5].count("▲ ") == 2
+    assert "- jiter, `loads`, `deep_nesting`: ValueError: too deep\n" in text
+    assert "- msgspec, `dumps`, `canada`: output does not round-trip\n" in text
+    fastest = [line for line in text.splitlines() if line.startswith("| `deep_nesting`")]
+    assert len(fastest) == 2 and all(line.count("ssrJSON") == 1 and line.count("▼") == 1 and line.count("▲") == 1 for line in fastest)
+    assert text.count("ssrJSON `deep_nesting` 0.5") == 2 and "| two-cp315 | loads | none |" in text
+
+
 @pytest.mark.parametrize("change, message", [
     (lambda r: r.update(commit="other"), "different commits"),
     (lambda r: r["libs"]["orjson"].update(version="2"), "different libraries"),
@@ -213,13 +246,16 @@ ARRAYS = tuple(f"np_{i}" for i in range(26))
 MACHINES = ("macos-arm64", "macos-x86_64", "manylinux-aarch64", "manylinux-x86_64", "windows-arm64", "windows-x86_64")
 
 
-def results(folder, machines=MACHINES, jobs=3, sizes=8, last=lambda r: r, **kw):
+def results(folder, machines=MACHINES, jobs=3, sizes=8, last=lambda r: r, without=None, **kw):
     """The files of a whole CI run."""
     kw = {"documents": DOCUMENTS, "arrays": ARRAYS, "processes": 3, "rounds": 2, **kw}
     names = [f"{m}-{python}" for m in machines for python in ("cp311" if m == "windows-arm64" else "cp310", "cp315")]
     for k, name in enumerate(names):
         for i in range(jobs):
-            run = made_up(100 * k + i, **kw)
+            import stats
+            missing = without if without is not None else ["ssrjson"] if name in ("windows-arm64-cp315", "macos-x86_64-cp315") else []
+            others = {lib: 1.0 for lib in stats.OTHERS if lib not in missing}
+            run = made_up(100 * k + i, **kw, **{"others": others, "absent": missing} if "cp315" in name else {})
             if (k, i) == (len(names) - 1, jobs - 1):
                 last(run)
             (folder / f"bench-{name}-{i + 1}.json").write_text(json.dumps(run))
@@ -240,6 +276,8 @@ def results(folder, machines=MACHINES, jobs=3, sizes=8, last=lambda r: r, **kw):
     ({"arrays": ()}, "0 documents for numpy"),
     ({"sizes": 7}, "musllinux-x86_64"),
     ({"last": lambda r: r.update(commit="other")}, "different commits"),
+    ({"without": ["ssrjson"]}, "without \\['ssrjson'\\]"),
+    ({"without": []}, "windows-arm64-cp315|macos-x86_64-cp315"),
 ])
 def test_publish_refuses(tmp_path, monkeypatch, change, message):
     """A run that is wrong, in doubt or incomplete is not published."""
@@ -257,13 +295,15 @@ def test_publish(tmp_path, monkeypatch):
         (tmp_path / "root" / folder).mkdir(parents=True)
     readme, page = tmp_path / "root" / "README.md", tmp_path / "root" / "docs" / "benchmarks.md"
     readme.write_text("Text.\n<!-- bench:start -->\nold\n<!-- bench:end -->\n<!-- sizes:start -->\nold\n<!-- sizes:end -->\nMore.\n")
-    page.write_text("<!-- results:start -->\nold\n<!-- results:end -->\n")
+    page.write_text("<!-- libraries:start -->\nold\n<!-- libraries:end -->\n<!-- results:start -->\nold\n<!-- results:end -->\n")
     results(tmp_path, effect=2.0)
     publish.main(tmp_path)
     text = readme.read_text(encoding="utf-8")
     assert "old" not in text and text.startswith("Text.\n") and text.endswith("More.\n")
     assert text.count("| macOS, Intel |") == text.count("| Windows, Arm |") == 3 and "missing" not in text
     assert text.count("–") == 2 * 6 * 3       # an error bar for each mean, machine and operation
+    libraries = page.read_text(encoding="utf-8").partition("<!-- libraries:end -->")[0]
+    assert "| ssrJSON | ▲ " in libraries and libraries.count("no wheel |") == 2 * 2 and "missing" not in libraries and "old" not in libraries
     assert "`made_up_14`" in page.read_text(encoding="utf-8") and "`np_25`" in page.read_text(encoding="utf-8")
     assert "with error bars" in (tmp_path / "root" / "assets" / "charts" / "speedup.svg").read_text(encoding="utf-8")
 
@@ -308,6 +348,63 @@ def test_measurement_with_arrays(tmp_path):
     (case,) = run["cases"]
     assert (case["op"], case["document"]) == ("numpy", "np_i64_3")
     assert case["ns"].keys() == {"orjson", "orjson (control)", "braced", "braced (control)"}
+
+
+@pytest.mark.parametrize("name", ["ssrjson", "msgspec", "jiter", "pydantic_core", "ujson", "rapidjson", "simplejson", "json"])
+def test_other_libraries(name):
+    """All of them return the same objects and write the same bytes, or they would not do the same work."""
+    code = """
+import sys
+sys.path.insert(0, sys.argv[1])
+import libraries, stats
+assert libraries.MODULES.keys() == stats.OTHERS.keys()
+if not libraries.installed(sys.argv[2]):
+    sys.exit(77)
+loads, dumps, version = libraries.load(sys.argv[2])
+assert version and loads(libraries.COMPACT) == libraries.SAMPLE and dumps(libraries.SAMPLE) == libraries.COMPACT
+assert repr(loads(b'{"a":[1,1.0,true,null,0.1,-0.0,"\\\\u00e9"]}')) == repr({"a": [1, 1.0, True, None, 0.1, -0.0, "\\u00e9"]})
+"""
+    p = subprocess.run([sys.executable, "-c", code, BENCH, name], capture_output=True, text=True, env=sanitized())
+    if p.returncode == 77:
+        pytest.skip(f"{name} is not installed")
+    assert p.returncode == 0, p.stderr
+
+
+def test_measurement_with_other_libraries(tmp_path):
+    """With `all`, those that are not installed are named. What a library cannot do is no failure of the run."""
+    needs.module("orjson")
+    needs.data()
+    import stats
+    code = """
+import sys
+folder = sys.argv[1]
+sys.path.insert(0, folder)
+import bench, libraries
+real = libraries.load, libraries.installed
+def deep(obj):
+    raise RecursionError("too deep")
+libraries.installed = lambda name: name in ("json", "simplejson")
+libraries.load = lambda name: (real[0]("json")[0], deep, "1") if name == "simplejson" else real[0](name)
+if "--child" not in sys.argv:       # the children have to see the same libraries
+    import subprocess
+    start = subprocess.run
+    bench.subprocess.run = lambda command, **kw: start([command[0], "-c", sys.orig_argv[2], folder, *command[2:]] if "--child" in command else command, **kw)
+sys.argv = ["bench.py", *sys.argv[2:]]
+sys.exit(bench.main())
+"""
+    out = tmp_path / "bench-x-1.json"
+    p = subprocess.run([sys.executable, "-c", code, BENCH, "--libs", "all", "--filter", "tiny_doc", "--processes", "2", "--rounds", "2",
+                        "--no-control", "--json", out], capture_output=True, text=True, env=sanitized())
+    assert p.returncode == 0, p.stderr
+    run = json.loads(out.read_text())
+    assert run["absent"] == [lib for lib in stats.OTHERS if lib not in ("json", "simplejson")]
+    assert run["unable"] == [["simplejson", "dumps", "tiny_doc", "RecursionError: too deep"]] and not run["failures"]
+    cases = {c["op"]: c for c in run["cases"]}
+    assert cases["loads"]["ns"].keys() == {"orjson", "braced", "json", "simplejson"}
+    assert cases["dumps"]["ns"].keys() == {"orjson", "braced", "json"} and cases["dumps_fresh"]["ns"].keys() == {"orjson", "braced"}
+    calls = cases["dumps"]["calls"]
+    assert calls["orjson"] == calls["braced"] > calls["json"] > 0      # batches of about the same length
+    assert "as fast as each library" in p.stdout and "ssrjson is not installed" in p.stdout
 
 
 def test_orders_differ_between_runs(tmp_path):
