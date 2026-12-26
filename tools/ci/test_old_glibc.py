@@ -35,7 +35,9 @@ def oldest_glibc(name):
 def outside(wheels):
     """Start this script in the image, with the repository at /project."""
     machine = platform.machine()
-    wheels = [w for w in wheels if Path(w).name.endswith(f"_{machine}.whl") and oldest_glibc(Path(w).name) <= 17]
+    wheels = [w for w in wheels if re.search(rf"linux\w*_{machine}\.whl$", w) and "musllinux" not in Path(w).name]
+    if newer := [Path(w).name for w in wheels if oldest_glibc(Path(w).name) > 17]:
+        sys.exit(f"no tag manylinux_2_17 or older: {', '.join(newer)}")
     if not wheels:
         sys.exit(f"no wheel for glibc 2.17 on {machine}")
     names = [str(Path(w).resolve().relative_to(ROOT)) for w in wheels]

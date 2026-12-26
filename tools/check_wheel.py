@@ -84,6 +84,8 @@ def layout(elf):
         yield f"the largest page size of processor {machine} is not known"
         return
     page = PAGES[machine]
+    if not sections:
+        yield "no section headers, which tell code from other contents"
     loads = [h for h in headers if h[0] == 1]                       # PT_LOAD
     for kind, flags, offset, address, filesz, memsz, align in loads:
         if align < page:
@@ -99,9 +101,9 @@ def layout(elf):
             others += [(o, n) for f, k, o, n, _ in sections if f & 2 and not f & 4 and k != 8 and n]
             if start < 64 or any(o < end and start < o + n for o, n in others):
                 yield f"the code at {address:#x} shares pages of {page} bytes with other contents"
-    relro = [address + memsz for kind, _, _, address, _, memsz, _ in headers if kind == 0x6474E552]   # PT_GNU_RELRO
+    relro = [address + memsz for kind, _, _, address, _, memsz, _ in headers if kind == 0x6474E552 and memsz]   # PT_GNU_RELRO
     if not relro:
-        yield "no RELRO"
+        yield "no RELRO, or an empty one"
     elif relro[0] % page:
         yield f"RELRO ends at {relro[0]:#x}, within a page of {page:#x} bytes, whose rest stays writable"
     stack = [flags for kind, flags, *_ in headers if kind == 0x6474E551]            # PT_GNU_STACK
@@ -129,8 +131,8 @@ def local_symbols(macho):
 def unwinding(module):
     """What is missing in a module for a panic to unwind through its frames, which needs a table that
     describes them: .eh_frame, found through PT_GNU_EH_FRAME, on Linux, or .ARM.exidx and PT_ARM_EXIDX on
-    32-bit Arm; __unwind_info or __eh_frame on macOS; .pdata on Windows. Having the table does not show that
-    a panic unwinds; tests/security/test_dumps_panic.py does."""
+    32-bit Arm; __unwind_info or __eh_frame on macOS; .pdata, found through the exception directory, on
+    Windows. Having the table does not show that a panic unwinds; tests/security/test_dumps_panic.py does."""
     if module[:4] == b"\x7fELF":
         machine, headers, sections, _ = elf_tables(module)
         segment, table = (0x70000001, ".ARM.exidx") if machine == 40 else (0x6474E550, ".eh_frame")
@@ -155,12 +157,24 @@ def unwinding(module):
         return
     if module[:2] == b"MZ":
         pe, = struct.unpack_from("<I", module, 0x3C)
-        count, optional = struct.unpack_from("<H12xH", module, pe + 6)
-        found = [struct.unpack_from("<8sI", module, pe + 24 + optional + 40 * i) for i in range(count)]
-        if not any(name.rstrip(b"\0") == b".pdata" and size for name, size in found):
-            yield "no .pdata, so a panic cannot unwind"
+        count, optional, magic = struct.unpack_from("<H12xH2xH", module, pe + 6)
+        if magic != 0x20B:
+            yield "not a 64-bit PE file, so its unwind tables were not found"
+            return
+        table, length = struct.unpack_from("<II", module, pe + 24 + 112 + 8 * 3)        # the exception directory
+        found = [struct.unpack_from("<8s3I", module, pe + 24 + optional + 40 * i) for i in range(count)]
+        if not length or not any(name.rstrip(b"\0") == b".pdata" and start <= table and table + length <= start + min(size, stored)
+                                 for name, size, start, stored in found):
+            yield "no .pdata, or no exception directory in it, so a panic cannot unwind"
         return
     yield "not ELF, 64-bit Mach-O or PE, so its unwind tables were not found"
+
+
+def newer_glibc(module, minor):
+    """The versions of glibc that a module names and glibc 2.`minor` does not offer to programs: later ones, and
+    names that are no version, such as GLIBC_PRIVATE."""
+    names = {n.decode("utf-8", "replace") for n in re.findall(rb"(?<=\0)GLIBC_([^\0]*)(?=\0)", module)}
+    return sorted(n for n in names if not re.fullmatch(r"2(\.[0-9]+)+", n) or tuple(map(int, n.split("."))) > (2, minor))
 
 
 def relative_links(meta):
@@ -199,6 +213,8 @@ def problems(path):
                 yield f"{n}: {problem}"
         if n.endswith(".so") and data[:4] == b"\xcf\xfa\xed\xfe" and (count := local_symbols(data)):
             yield f"{n}: {count} local symbols"
+        if n.endswith(".so") and data[:4] not in (b"\x7fELF", b"\xcf\xfa\xed\xfe"):     # such as a universal one
+            yield f"{n}: neither ELF nor 64-bit Mach-O for one processor, so it was not checked"
         if n.endswith(".pyd"):
             needs = list(imports(data))
             for dll in needs:
@@ -222,9 +238,9 @@ def problems(path):
         if min(map(int, re.findall(r"manylinux_2_(\d+)_", name)), default=99) > 17:
             yield "no tag manylinux_2_17 or older: the wheel would not install on glibc 2.17"
         for n, data in files.items():
-            newer = sorted({int(v) for v in re.findall(rb"(?<=\0)GLIBC_2\.(\d+)(?=\0)", data) if int(v) > 17})
+            newer = newer_glibc(data, 17)
             if n.endswith(".so") and newer:
-                yield f"{n}: needs GLIBC_2.{newer[-1]}, which glibc 2.17 does not have"
+                yield f"{n}: needs GLIBC_{', GLIBC_'.join(newer)}, which glibc 2.17 does not offer"
 
 
 def main():

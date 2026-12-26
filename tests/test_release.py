@@ -23,6 +23,7 @@ def load(path):
 
 release = load(needs.ROOT / "tools" / "release.py")
 matrix = load(needs.ROOT / "tools" / "ci" / "matrix.py")
+old_glibc = load(needs.ROOT / "tools" / "ci" / "test_old_glibc.py")
 
 URL = release.URL
 TODAY = datetime.date(2027, 2, 3)
@@ -271,6 +272,31 @@ def test_bundle_wants_the_platform_of_the_machine(tmp_path, machine, good, bad):
     for tag in bad:
         with pytest.raises(SystemExit, match="unexpected file"):
             run(tag)
+
+
+OLD, NEW = "manylinux2014_{0}.manylinux_2_17_{0}.manylinux_2_28_{0}", "manylinux_2_28_{0}"
+
+
+@pytest.mark.parametrize("platforms, tested, message", [
+    ([OLD, OLD], [0, 1], None),
+    ([OLD, "musllinux_1_2_{0}", "macosx_10_12_{0}", "win_amd64", "manylinux_2_28_ppc64le"], [0], None),     # not for here
+    ([OLD, NEW], [], r"no tag manylinux_2_17 or older: braced-1-cp311-cp311-manylinux_2_28_x86_64\.whl$"),
+    ([NEW, OLD, "linux_{0}"], [], r"cp310-manylinux_2_28_x86_64\.whl, braced-1-cp312-cp312-linux_x86_64\.whl$"),
+    (["musllinux_1_2_{0}"], [], "no wheel for glibc 2.17 on x86_64"),
+    ([], [], "no wheel for glibc 2.17 on x86_64"),
+])
+def test_no_wheel_is_left_out_on_the_old_glibc(monkeypatch, platforms, tested, message):
+    asked = []
+    monkeypatch.setattr(old_glibc.platform, "machine", lambda: "x86_64")
+    monkeypatch.setattr(old_glibc.subprocess, "call", lambda command: asked.append(command) or 0)
+    wheels = [f"wheelhouse/braced-1-cp31{i}-cp31{i}-{p.format('x86_64')}.whl" for i, p in enumerate(platforms)]
+    with pytest.raises(SystemExit, match=message) as end:
+        old_glibc.outside([str(needs.ROOT / w) for w in wheels])
+    if message:
+        assert asked == []
+    else:
+        assert end.value.code == 0
+        assert [os.path.basename(a) for a in asked[0] if a.endswith(".whl")] == [os.path.basename(wheels[i]) for i in tested]
 
 
 def test_pythons_are_those_of_pyproject():

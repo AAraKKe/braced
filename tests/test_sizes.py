@@ -54,7 +54,7 @@ def test_layout_of_this_build(path):
         pytest.skip("not ELF or Mach-O")
 
 
-def elf(loads, relro=None, machine=62, now=True, sections=(), eh_frame=None, stack=6, dynamic=()):
+def elf(loads, relro=None, machine=62, now=True, sections=((6, 0x3000, 0x4000),), eh_frame=None, stack=6, dynamic=()):
     """A 64-bit ELF file with program headers and sections: loads are (flags, offset, address, size, alignment),
     sections (flags, offset, size). eh_frame is (whether the program header is there, size of the section), for
     .eh_frame or, on 32-bit Arm, .ARM.exidx. stack: the flags of PT_GNU_STACK. dynamic: more (tag, value).
@@ -63,7 +63,7 @@ def elf(loads, relro=None, machine=62, now=True, sections=(), eh_frame=None, sta
     end would find it within a page."""
     headers = [(1, flags, offset, address, address, size, size, align) for flags, offset, address, size, align in loads]
     if relro:
-        headers.append((0x6474E552, 4, relro[0] - 0x1100, relro[0], relro[0], relro[1] - 0x100, relro[1], 1))
+        headers.append((0x6474E552, 4, relro[0] - 0x1100, relro[0], relro[0], max(relro[1] - 0x100, 0), relro[1], 1))
     if stack is not None:
         headers.append((0x6474E551, stack, 0, 0, 0, 0, 0, 16))
     sections = [(0, flags, offset, size) for flags, offset, size in sections]
@@ -95,7 +95,9 @@ RELRO = (0x9100, 0xF00)
 @pytest.mark.parametrize("change, problem", [
     ({}, None),
     ({"relro": None}, "no RELRO"),
+    ({"relro": (0x9000, 0)}, "no RELRO, or an empty one"),
     ({"relro": (0x9100, 0x700)}, "RELRO ends at 0x9800"),
+    ({"sections": ()}, "no section headers"),
     ({"now": False}, "bound lazily"),
     ({"loads": [(4, 0, 0, 0x3100, 0x1000), *GOOD[1:]]}, "shares pages"),            # constants on the first page of code
     ({"loads": [GOOD[0], GOOD[1], (6, 0x7800, 0x9800, 0x800, 0x1000)], "relro": (0x9800, 0x800)}, "shares pages"),
@@ -123,6 +125,78 @@ def test_layout_rules(change, problem):
     arguments = {"loads": GOOD, "relro": RELRO, **change}
     found = list(check_wheel.layout(elf(**arguments)))
     assert found == [] if problem is None else any(problem in f for f in found), found
+
+
+def pe(directory, section=b".pdata", size=0x100, stored=0x200, magic=0x20B):
+    """A DLL for 64-bit Windows: the exception directory (address, size), and a section at 0x3000."""
+    directories = [(0, 0)] * 3 + [directory] + [(0, 0)] * 12
+    optional = struct.pack("<H106xI", magic, 16) + b"".join(struct.pack("<II", *d) for d in directories)
+    head = b"MZ".ljust(0x3C, b"\0") + struct.pack("<I", 0x40) + b"PE\0\0"
+    sections = [(b".text", 0x1000, 0x1000, 0x1000), (section, size, 0x3000, stored)]
+    return (head + struct.pack("<HHIIIHH", 0x8664, len(sections), 0, 0, 0, len(optional), 0x2022) + optional
+            + b"".join(struct.pack("<8s4I16x", *s, 0x400) for s in sections))
+
+
+@pytest.mark.parametrize("arguments, good", [
+    ({"directory": (0x3000, 0x100)}, True),
+    ({"directory": (0x3010, 0xC)}, True),
+    ({"directory": (0, 0)}, False),
+    ({"directory": (0x3000, 0)}, False),
+    ({"directory": (0x1000, 0x100)}, False),                                            # in another section
+    ({"directory": (0x2FFC, 0x100)}, False),
+    ({"directory": (0x3010, 0x100)}, False),                                            # beyond its end
+    ({"directory": (0x3000, 0x100), "stored": 0x80}, False),                          # not all of it in the file
+    ({"directory": (0x3000, 0x100), "section": b".none"}, False),
+])
+def test_unwinding_on_windows(arguments, good):
+    found = list(check_wheel.unwinding(pe(**arguments)))
+    assert found == ([] if good else ["no .pdata, or no exception directory in it, so a panic cannot unwind"])
+
+
+def test_unwinding_on_32_bit_windows_is_not_known():
+    """There the directory is at another place."""
+    assert list(check_wheel.unwinding(pe((0x3000, 0x100), magic=0x10B))) == ["not a 64-bit PE file, so its unwind tables were not found"]
+
+
+def problems_with(folder, platform, module):
+    """What check_wheel.py says about the C module in a wheel for this platform."""
+    path = folder / f"braced-1-cp314-cp314-{platform}.whl"
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr("braced-1.dist-info/METADATA", "Name: braced\nVersion: 1\n\n")
+        z.writestr("braced/_braced.so", module)
+    return [p for p in check_wheel.problems(str(path)) if p.startswith("braced/_braced.so: ")]
+
+
+@pytest.mark.parametrize("magic, good", [
+    (b"\xcf\xfa\xed\xfe", True),
+    (b"\xca\xfe\xba\xbe", False),                                                       # universal
+    (b"\xca\xfe\xba\xbf", False),
+    (b"\xce\xfa\xed\xfe", False),                                                       # 32 bits
+    (b"\xfe\xed\xfa\xcf", False),                                                       # big-endian
+])
+def test_only_modules_for_one_processor(tmp_path, magic, good):
+    found = problems_with(tmp_path, "macosx_11_0_universal2", magic + bytes(28) + b"\0" + b"1\0")
+    assert found == ([] if good else ["braced/_braced.so: neither ELF nor 64-bit Mach-O for one processor, so it was not checked"])
+
+
+@pytest.mark.parametrize("versions, refused", [
+    ("2.2.5 2.3 2.3.4 2.14 2.17", ""),
+    ("2.17 2.18", "2.18"),
+    ("2.4 2.28", "2.28"),
+    ("2.17.1", "2.17.1"),
+    ("2.34.1", "2.34.1"),
+    ("3.0", "3.0"),
+    ("3.4.5", "3.4.5"),
+    ("2.17 PRIVATE", "PRIVATE"),
+    ("ABI_DT_RELR", "ABI_DT_RELR"),
+    ("2", "2"),
+    ("", ""),
+])
+def test_versions_of_glibc(tmp_path, versions, refused):
+    names = b"\0" + b"".join(b"GLIBC_%s\0" % v.encode() for v in versions.split())
+    platform = "manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64"
+    found = [p for p in problems_with(tmp_path, platform, elf(GOOD, RELRO) + names) if "GLIBC" in p]
+    assert found == ([f"braced/_braced.so: needs GLIBC_{refused}, which glibc 2.17 does not offer"] if refused else [])
 
 
 def elf32(machine, align, relro_end, big=False):
