@@ -110,6 +110,7 @@ FATAL = "FATAL: braced.dumps: something other than CPython has unwound the stack
 stops_threads = pytest.mark.skipif(
     sys.platform != "linux" or platform.libc_ver()[0] != "glibc" or sys.version_info >= (3, 14),
     reason="only builds for glibc and Python before 3.14 stop threads")
+guarded = pytest.mark.skipif(braced.dumps.__module__ != "braced._dumps_rs", reason="the C dumps has no guard")
 
 
 def first_line(text):
@@ -118,7 +119,7 @@ def first_line(text):
 
 
 @stops_threads
-@pytest.mark.skipif(braced.dumps.__module__ != "braced._dumps_rs", reason="C needs no guard")
+@guarded
 def test_a_thread_that_ends_itself_during_a_call():
     """Python is not ending, so this is a bug of the called code. Stopping the thread could block the others."""
     code = """
@@ -140,6 +141,7 @@ print(braced.dumps(["went on"]))
 
 
 @stops_threads
+@guarded
 def test_the_process_goes_on_after_the_end_of_python(tmp_path):
     """The thread stops for good, also if Python has been started again when the unwinding gets to `dumps`."""
     host = needs.host(needs.ROOT / "tests" / "embed" / "daemon.c", tmp_path / "daemon", "-Wall", "-fexceptions", "-pthread")

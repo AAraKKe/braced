@@ -229,12 +229,13 @@ def test_versions_of_glibc(tmp_path, versions, refused):
     ("manylinux_2_28_x86_64.manylinux_2_17_i686", ["tags for more than one processor"]),
     ("manylinux2014_aarch64.manylinux_2_17_x86_64", ["tags for more than one processor"]),
     ("manylinux2014_x86_64", []),                                                  # the same as manylinux_2_17
+    ("manylinux_2_28_x86_64", ["the oldest glibc in the name is 2.28, not 2.17"]),
 ])
 def test_platforms_in_the_name(tmp_path, platforms, problems):
     path = tmp_path / f"braced-1-cp314-cp314-{platforms}.whl"
     with zipfile.ZipFile(path, "w") as z:
         z.writestr("braced-1.dist-info/METADATA", "Name: braced\nVersion: 1\n\n")
-    assert [p for p in check_wheel.problems(str(path)) if p.startswith(("tags for", "no tag"))] == problems
+    assert [p for p in check_wheel.problems(str(path)) if p.startswith(("tags for", "the oldest glibc"))] == problems
 
 
 def elf32(machine, align, relro_end, big=False):
