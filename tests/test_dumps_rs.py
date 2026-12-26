@@ -1194,12 +1194,12 @@ def test_enums_of_every_base_type():
         b'{"0.5":3,"00000000-0000-0000-0000-000000000007":6,"2":1,"2020-01-02":5,"3":2,"a":4,"a":8,"null":7}')
     with pytest.raises(braced.JSONEncodeError, match="^Dict key must a type serializable with OPT_NON_STR_KEYS$"):
         dumps({V.PAIR: 1}, option=opt)
-    if sys.version_info >= (3, 11):
-        class SE(enum.StrEnum):
-            K = "key"
 
-        assert dumps([SE.K, {"k": SE.K}]) == b'["key",{"k":"key"}]'
-        assert dumps({SE.K: SE.K}, option=opt) == b'{"key":"key"}'
+    class SE(enum.StrEnum):
+        K = "key"
+
+    assert dumps([SE.K, {"k": SE.K}]) == b'["key",{"k":"key"}]'
+    assert dumps({SE.K: SE.K}, option=opt) == b'{"key":"key"}'
 
 
 def test_subclasses_of_str_as_keys_need_the_option():

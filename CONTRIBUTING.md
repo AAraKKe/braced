@@ -12,7 +12,7 @@ each test can find, [docs/building.md](docs/building.md) for all build switches.
 
 ## Set up
 
-You need Linux, macOS or Windows, CPython 3.10 to 3.15 with its headers, `make`, `git`, a C compiler (GCC or Clang), and Rust
+You need Linux, macOS or Windows, CPython 3.11 to 3.15 with its headers, `make`, `git`, a C compiler (GCC or Clang), and Rust
 1.89 or newer. [Windows](#windows) needs a few words more.
 
 ```sh

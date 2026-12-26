@@ -28,19 +28,19 @@ being checked is described in [security.md](security.md); how to set up a workin
 [`ci.yml`](../.github/workflows/ci.yml) runs for every pull request and every push to `main`. Its job `ok` succeeds only if all
 others did. It builds and tests the wheels only for a pull request that changes how they are
 built, tested or measured, as every release does, or if a run by hand asks for them. [`packages.yml`](../.github/workflows/packages.yml) does that for all
-platforms every week, and [`release.yml`](../.github/workflows/release.yml) for every release. "All" means CPython 3.10 to 3.15, each in the newest patch release that the machine offers.
+platforms every week, and [`release.yml`](../.github/workflows/release.yml) for every release. "All" means CPython 3.11 to 3.15, each in the newest patch release that the machine offers.
 
 | Check | Linux x86-64 | Linux Arm | Windows x86-64 | Windows Arm | macOS |
 |---|---|---|---|---|---|
-| Tests and orjson's suite, default build | all | 3.10, 3.15 | all | 3.11 to 3.15 | 3.10, 3.15, arm64 |
-| The tests about NumPy again, with NumPy 1, default build | 3.10, 3.12 | 3.10 | 3.10, 3.12 | | 3.10, arm64 |
+| Tests and orjson's suite, default build | all | 3.11, 3.15 | all | all | 3.11, 3.15, arm64 |
+| The tests about NumPy again, with NumPy 1, default build | 3.11, 3.12 | 3.11 | 3.11, 3.12 | | 3.11, arm64 |
 | Tests and orjson's suite, on the wheels, where they are built | all, glibc and musl | all, glibc and musl | all | all | all, arm64 and x86-64 |
 | The same on glibc 2.17, on the manylinux wheels | all | all | | | |
 | Slow tests | 3.14 | | 3.14 | | |
 | Rust unit tests, with the Rust of the machine and with 1.89, the oldest supported | 3.14 | 3.14 | 3.14 | 3.14 | |
 | Tests of panics, with a module built by Rust 1.89 | 3.14 | 3.14 | | | |
 | Tests, with a module built by Rust 1.89 | | 3.14, musl | | | |
-| Miri | | layouts of 3.14; tables of dicts of 3.10 | | | |
+| Miri | | layouts of 3.14; some tests with those of 3.11 | | | |
 | Sanitizers: tests and 60 seconds of fuzzing | 3.14 | 3.14 | | | |
 | Valgrind | 3.14 | 3.14 | | | |
 | Fuzzing, 2 minutes | 3.14 | 3.14 | 3.14 | 3.14 | |
@@ -51,8 +51,8 @@ those of the default build without the ones that compile a variant of the C modu
 [listed as tested](building.md#cpython-releases), the tests of `loads` and `dumps` run twice there, the second time with fast objects on.
 If the release that the wheel was built with is not listed for its system, or the wheel lacks a fast object that later releases
 of its version have, the test of the wheel fails. On glibc 2.17 the test packages are those of the lock, too, and some of them have
-no wheel for it there: the tests that need pandas are skipped for every version, those that need NumPy for Python 3.11 and later,
-and those that compare with orjson for 3.15.
+no wheel for it there: the tests that need NumPy or pandas are skipped for every version, and those that compare
+with orjson for 3.15.
 
 [`fuzz.yml`](../.github/workflows/fuzz.yml) runs the fuzzing harness every week for 45 minutes on each of the four systems
 with Linux or Windows, and again on both Linux systems with sanitizers, on Python 3.14. The other workflows are in the
@@ -131,9 +131,8 @@ reach it.
 It does not see CPython, only the miniature version of it. It uses the portable code instead of NEON and SSE, and the stack
 limits of the system are not asked for. The random tests of numbers have far fewer rounds than without Miri.
 
-A second run has the layouts of Python 3.10, for the tests about [its dicts](inventory.md#python-310) and about hostile
-callbacks. There the miniature version also makes tables that differ from CPython's in one point each, and allocations fail, every
-97th in turn under Miri and each of them without it. The test at import has to notice each of them, without reading anything outside the table.
+A second run has the layouts of Python 3.11, for the tests about hostile callbacks, the recursion limit and allocations that fail:
+before 3.12, making an exception can start the garbage collector, and strings can have an older form.
 
 ### Sanitizers
 
@@ -218,13 +217,13 @@ A dry run from a branch does everything except the checks of the tag and the ste
 - **NEON and SSE code under Miri.**
 - **macOS beyond the wheels.** The slow tests, the Rust unit tests, Miri, the sanitizers and the fuzzing harness do not run on
   macOS in CI. They can be run there by hand, as [CONTRIBUTING.md](../CONTRIBUTING.md#sanitizer-build) describes.
-- **The default build on Arm Linux and macOS with Python 3.11 to 3.14.** The tests run on the wheels there. On Arm Linux, modules
+- **The default build on Arm Linux and macOS with Python 3.12 to 3.14.** The tests run on the wheels there. On Arm Linux, modules
   built by Rust 1.89 are tested with Python 3.14, too: with all tests on musl, and with those of panics on glibc. Slow tests run on x86-64 only, and the Rust unit tests with the
   headers of Python 3.14 only.
 - **`loads` under sanitizers or Valgrind on Windows.** The build refuses sanitizers there.
 - **musl beyond the wheels.** Only the tests run there, on 64-bit Arm with Python 3.14 and a module built by Rust 1.89.
 - **Sanitizers, Valgrind, Miri, fuzzing and slow tests on Python versions other than 3.14.** The other versions have the normal
-  tests, and Miri runs a few with the layouts of 3.10. `BRACED_MIRI_MINOR` selects another version for Miri by hand.
+  tests, and Miri runs a few with the layouts of 3.11. `BRACED_MIRI_MINOR` selects another version for Miri by hand.
 - **Other systems and processors.** The portable code that they would use is tested on the processors above: for `loads` by a
   variant without SIMD, for `dumps` by Miri. Nothing runs on a big-endian machine, on a BSD, or on an x86-64 processor
   without SSE4.2, where the import is refused.
