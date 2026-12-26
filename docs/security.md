@@ -120,11 +120,11 @@ braced has to trust NumPy about the address and size of the data, as any user of
 |---|---|---|---|
 | 1 | The outcome is a correct result or an exception, never a crash | everything on this page | whether it is enough |
 | 2 | No `unsafe` in `braced-core` | the compiler: `#![forbid(unsafe_code)]` in [`lib.rs`](../rust/braced-core/src/lib.rs) | |
-| 3 | What can run Python code ends all borrows | the compiler, for users of the `Host` trait: such methods take `&mut self` ([compile-fail tests](../rust/braced-core/src/host.rs)). In `braced-py`, `Owned::ptr` needs a token that `Gil::settle` returns, and [`inventory.py`](../tools/inventory.py) looks for functions that take the `Gil` by `&mut` and have `unsafe` code but not that call | that a function which can run Python code takes the `Gil` by `&mut`; that `object.rs`, `object/numpy.rs` and `object/dict310.rs`, which can also read the pointer in an `Owned` without the token, do so only where no Python code can run |
+| 3 | What can run Python code ends all borrows | the compiler, for users of the `Host` trait: such methods take `&mut self` ([compile-fail tests](../rust/braced-core/src/host.rs)). In `braced-py`, `Owned::ptr` needs a token that `Gil::settle` returns, and [`inventory.py`](../tools/inventory.py) looks for functions that take the `Gil` by `&mut` and have `unsafe` code but not that call | that a function which can run Python code takes the `Gil` by `&mut`; that `object.rs` and `object/numpy.rs`, which can also read the pointer in an `Owned` without the token, do so only where no Python code can run |
 | 4 | A cache hit compares length and bytes | `br_key_matches` and its like in [`cache.h`](../csrc/loads/cache.h) | a build in which all strings have one hash runs the tests ([`test_loads_keycache.py`](../tests/security/test_loads_keycache.py)) |
 | 5 | Every write to the output checks its own space | the types in [`out.rs`](../rust/braced-core/src/out.rs): a token gets an array of fixed size out of a slice, or the buffer grows | |
 | 6 | Reads in `loads` follow the rules of [`reader.h`](../csrc/loads/reader.h) | assertions (`BR_CHECK`) in sanitizer builds | truncation at every offset and every alignment ([`test_loads_hostile.py`](../tests/security/test_loads_hostile.py)), sanitizers, fuzzing |
-| 7 | CPython's private structures only in two places, behind checks | `inventory.py` for the C code: internal headers and the members of dicts only in `fastobj.c`, private names only as listed; the [checks](inventory.md) at build and import time, which for the entries of dicts in `dumps` include the list of releases. On 3.10 the layout of these entries is checked at import only | other members of structures outside of `fastobj.c`; whether a field still means the same |
+| 7 | CPython's private structures only in two places, behind checks | `inventory.py` for the C code: internal headers and the members of dicts only in `fastobj.c`, private names only as listed; the [checks](inventory.md) at build and import time, which for the entries of dicts in `dumps` include the list of releases. | other members of structures outside of `fastobj.c`; whether a field still means the same |
 
 The limits that keep hostile input from using up the stack or the memory:
 
@@ -158,10 +158,10 @@ The compiler does not check the memory safety of `unsafe` Rust, so its amount an
 | `braced-core` | 4153 | 0 | 0 | forbidden by the compiler |
 | `braced-tables` | 654 | 0 | 0 | two `unsafe` attributes that place constant tables |
 | `braced-simd` | 718 | 66 | 179 | NEON and SSE instructions |
-| `braced-py` | 4056 | 161 | 562 | CPython: 83 in `object.rs`, 21 in `lib.rs`, 12 in `sys.rs`, 7 in `object/dict310.rs`, 7 in `stack.rs`; NumPy: 22 in `object/numpy.rs`; the allocator: 9 in `reserve.rs` |
-| Total | 9581 | 227 | 741 | |
+| `braced-py` | 3702 | 153 | 402 | CPython: 83 in `object.rs`, 21 in `lib.rs`, 11 in `sys.rs`, 7 in `stack.rs`; NumPy: 22 in `object/numpy.rs`; the allocator: 9 in `reserve.rs` |
+| Total | 9227 | 219 | 581 | |
 
-There are also 40 `unsafe fn` and 8 `unsafe impl`. The numbers describe the current source; run the script for
+There are also 35 `unsafe fn` and 6 `unsafe impl`. The numbers describe the current source; run the script for
 those of another version. The invariants that the blocks rely on are listed at the top of
 [`object.rs`](../rust/braced-py/src/object.rs) and [`object/numpy.rs`](../rust/braced-py/src/object/numpy.rs).
 
@@ -208,10 +208,6 @@ What is **not** guaranteed:
 
 - **The C half is C.** `loads`, the exceptions and `Fragment` have no compiler-enforced memory safety. They
   rely on a small set of written rules for reading, on tests, on fuzzing and on sanitizers.
-- **The tables of dicts on Python 3.10 are declared by braced.** No installed header describes them, so the layout is not compared
-  at build time. Instead it is verified at import, with dicts that CPython makes, and any difference turns the direct reading off.
-  This is accepted only for 3.10, whose layout has been the same in all releases and will not change any more
-  ([details](inventory.md#python-310)).
 - **Fast objects depend on CPython internals.** On listed releases `loads` writes to private structures of
   CPython, and `dumps` reads the entries of dicts from them. The list of releases, the check against the headers and
   the self-test are there to detect a change, but they cannot prove that there is none. `BRACED_SAFE_OBJECTS=1`
@@ -225,7 +221,7 @@ What is **not** guaranteed:
 - **`unsafe` Rust is reviewed, not proven.** One example: `braced-py` delays taking some references and must
   take them before any Python code runs. The compiler finds a forgotten call only where an owned object is passed on with
   `Owned::ptr`.
-  On Python 3.10 and 3.11 it skips taking them before `Py_EnterRecursiveCall` where that call cannot fail. That rests on
+  On Python 3.11 it skips taking them before `Py_EnterRecursiveCall` where that call cannot fail. That rests on
   reading CPython's source for the tested releases, on a counter in the thread state, and on tests at the limit; a release
   that is not listed, or a counter that does not move as expected at import, means that they are always taken.
   `BRACED_UNTESTED_OBJECTS=1` uses the counter on releases that are not listed, too.
