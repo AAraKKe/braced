@@ -14,25 +14,36 @@ import re
 import struct
 import sys
 import zipfile
+from pathlib import Path
+
+sys.path.append(str(Path(__file__).resolve().parent.parent))
+import markdown_links  # noqa: E402
 
 
 # vcruntime140.dll comes with Python, the others with Windows.
 DLLS = r"python3\d\d\.dll|vcruntime140\.dll|api-ms-win-[\w-]+\.dll|(kernel32|ntdll|bcryptprimitives)\.dll"
 
 
-def imports(dll):
-    """The libraries that a DLL for 64-bit Windows needs. An exception if it is not one."""
+def pe_tables(dll):
+    """Data directories (address, size) and sections (name, size in memory, address, size in the file, offset) of a
+    DLL for 64-bit Windows. An exception if it is not one."""
     pe, = struct.unpack_from("<I", dll, 0x3C)
     count, optional, magic = struct.unpack_from("<H12xH2xH", dll, pe + 6)
     directories, = struct.unpack_from("<I", dll, pe + 24 + 108)
-    if dll[:2] != b"MZ" or dll[pe:pe + 4] != b"PE\0\0" or magic != 0x20B or directories != 16:
+    if dll[:2] != b"MZ" or dll[pe:pe + 4] != b"PE\0\0" or magic != 0x20B or directories != 16 or optional != 112 + 8 * 16:
         raise ValueError("not a DLL for 64-bit Windows")
-    sections = [struct.unpack_from("<4I", dll, pe + 24 + optional + 40 * i + 8) for i in range(count)]
+    return ([struct.unpack_from("<2I", dll, pe + 24 + 112 + 8 * i) for i in range(directories)],
+            [struct.unpack_from("<8s4I", dll, pe + 24 + optional + 40 * i) for i in range(count)])
+
+
+def imports(dll):
+    """The libraries that a DLL for 64-bit Windows needs. An exception if it is not one."""
+    directories, sections = pe_tables(dll)
 
     def at(rva):
-        return next(raw + rva - start for _, start, stored, raw in sections if start <= rva < start + stored)
+        return next(raw + rva - start for _, _, start, stored, raw in sections if start <= rva < start + stored)
     for directory, entry, name in ((1, 20, 12), (13, 32, 4)):     # imports, delayed imports
-        table, = struct.unpack_from("<I", dll, pe + 24 + 112 + 8 * directory)
+        table, _ = directories[directory]
         while table and (rva := struct.unpack_from("<I", dll, at(table) + name)[0]):
             yield dll[at(rva):].split(b"\0", 1)[0].decode()
             table += entry
@@ -81,6 +92,8 @@ def layout(elf):
         yield f"the largest page size of processor {machine} is not known"
         return
     page = PAGES[machine]
+    if not any(flags & 2 and size for flags, _, _, size, _ in sections):
+        yield "no section headers that tell code from other contents"
     loads = [h for h in headers if h[0] == 1]                       # PT_LOAD
     for kind, flags, offset, address, filesz, memsz, align in loads:
         if align < page:
@@ -96,9 +109,9 @@ def layout(elf):
             others += [(o, n) for f, k, o, n, _ in sections if f & 2 and not f & 4 and k != 8 and n]
             if start < 64 or any(o < end and start < o + n for o, n in others):
                 yield f"the code at {address:#x} shares pages of {page} bytes with other contents"
-    relro = [address + memsz for kind, _, _, address, _, memsz, _ in headers if kind == 0x6474E552]   # PT_GNU_RELRO
+    relro = [address + memsz for kind, _, _, address, _, memsz, _ in headers if kind == 0x6474E552 and memsz]   # PT_GNU_RELRO
     if not relro:
-        yield "no RELRO"
+        yield "no RELRO, or an empty one"
     elif relro[0] % page:
         yield f"RELRO ends at {relro[0]:#x}, within a page of {page:#x} bytes, whose rest stays writable"
     stack = [flags for kind, flags, *_ in headers if kind == 0x6474E551]            # PT_GNU_STACK
@@ -173,8 +186,8 @@ def alignment(module):
 def unwinding(module):
     """What is missing in a module for a panic to unwind through its frames, which needs a table that
     describes them: .eh_frame, found through PT_GNU_EH_FRAME, on Linux, or .ARM.exidx and PT_ARM_EXIDX on
-    32-bit Arm; __unwind_info or __eh_frame on macOS; .pdata on Windows. Having the table does not show that
-    a panic unwinds; tests/security/test_dumps_panic.py does."""
+    32-bit Arm; __unwind_info or __eh_frame on macOS; .pdata, found through the exception directory, on
+    Windows. Having the table does not show that a panic unwinds; tests/security/test_dumps_panic.py does."""
     if module[:4] == b"\x7fELF":
         machine, headers, sections, _ = elf_tables(module)
         segment, table = (0x70000001, ".ARM.exidx") if machine == 40 else (0x6474E550, ".eh_frame")
@@ -198,25 +211,32 @@ def unwinding(module):
             yield "no __unwind_info or __eh_frame, so a panic cannot unwind"
         return
     if module[:2] == b"MZ":
-        pe, = struct.unpack_from("<I", module, 0x3C)
-        count, optional = struct.unpack_from("<H12xH", module, pe + 6)
-        found = [struct.unpack_from("<8sI", module, pe + 24 + optional + 40 * i) for i in range(count)]
-        if not any(name.rstrip(b"\0") == b".pdata" and size for name, size in found):
-            yield "no .pdata, so a panic cannot unwind"
+        try:
+            directories, sections = pe_tables(module)
+        except (ValueError, struct.error):
+            yield "not a DLL for 64-bit Windows, so its unwind tables were not found"
+            return
+        table, length = directories[3]                              # the exception directory
+        if not length or not any(name.rstrip(b"\0") == b".pdata" and start <= table and table + length <= start + min(size, stored)
+                                 for name, size, start, stored, _ in sections):
+            yield "no .pdata, or no exception directory in it, so a panic cannot unwind"
         return
     yield "not ELF, 64-bit Mach-O or PE, so its unwind tables were not found"
+
+
+def newer_glibc(module, minor):
+    """The versions of glibc that a module names and glibc 2.`minor` does not offer to programs: later ones, and
+    names that are no version, such as GLIBC_PRIVATE."""
+    names = {n.decode("utf-8", "replace") for n in re.findall(rb"(?<=\0)GLIBC_([^\0]*)(?=\0)", module)}
+    return sorted(n for n in names if not re.fullmatch(r"2(\.[0-9]+)+", n) or tuple(map(int, n.split("."))) > (2, minor))
 
 
 def relative_links(meta):
     """Links in the description of the package that lead nowhere on PyPI, which has only the text."""
     if "\nDescription-Content-Type: text/markdown" not in meta or "\n# " not in meta and "\n## " not in meta:
         yield "no description in Markdown"
-    text = re.sub(r"^```.*?^```|`[^`\n]+`", "", meta.split("\n\n", 1)[-1], flags=re.M | re.S)     # without code
-    for link in re.findall(r'(?:\]\(|\b(?:src|srcset|href)="|^ {0,3}\[[^\]]+\]: *)(?! |https://|#)([^)"\s]*)', text, re.M):
-        yield f"the description has the relative link {link}"
-    # Forms that setup.py does not make absolute.
-    for link in re.findall(r'<[^>]*\b((?:src|srcset|href)\s*=(?!")[^>]*|srcset="[^",]*,[^"]*)', text):
-        yield f"the description has a link in a form that setup.py does not know: {link}"
+    for problem in markdown_links.problems(meta.split("\n\n", 1)[-1]):
+        yield f"the description has {problem}"
 
 
 def problems(path):
@@ -251,6 +271,8 @@ def problems(path):
                 yield f"{n}: {problem}"
         if n.endswith(".so") and data[:4] == b"\xcf\xfa\xed\xfe" and (count := local_symbols(data)):
             yield f"{n}: {count} local symbols"
+        if n.endswith(".so") and data[:4] not in (b"\x7fELF", b"\xcf\xfa\xed\xfe"):     # such as a universal one
+            yield f"{n}: neither ELF nor 64-bit Mach-O for one processor, so it was not checked"
         if n.endswith(".pyd"):
             needs = list(imports(data))
             for dll in needs:
@@ -268,15 +290,18 @@ def problems(path):
                 yield f"{n}: __version__ is not {version}"
     if re.search(r"linux_(x86_64|aarch64)\.whl$", path) and "manylinux" not in path and "musllinux" not in path:
         yield "not a manylinux or musllinux wheel"
+    platforms = os.path.basename(path)[:-4].split("-")[-1].split(".")
+    if len({re.sub(r"^\w*linux(_\d+_\d+|\d*)_", "", p) for p in platforms if "linux" in p}) > 1:
+        yield "tags for more than one processor"
     # Built on glibc 2.28, but only with symbols that glibc 2.17 has, so that pip installs it there too.
     name = os.path.basename(path)
     if re.search(r"manylinux.*_(x86_64|aarch64)\.whl$", name):
         if min(map(int, re.findall(r"manylinux_2_(\d+)_", name)), default=99) > 17:
             yield "no tag manylinux_2_17 or older: the wheel would not install on glibc 2.17"
         for n, data in files.items():
-            newer = sorted({int(v) for v in re.findall(rb"(?<=\0)GLIBC_2\.(\d+)(?=\0)", data) if int(v) > 17})
+            newer = newer_glibc(data, 17)
             if n.endswith(".so") and newer:
-                yield f"{n}: needs GLIBC_2.{newer[-1]}, which glibc 2.17 does not have"
+                yield f"{n}: needs GLIBC_{', GLIBC_'.join(newer)}, which glibc 2.17 does not offer"
 
 
 def main():

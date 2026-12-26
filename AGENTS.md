@@ -6,7 +6,7 @@ content and must be able to explain it, however it was written.
 
 ## The project
 
-braced is a JSON library for CPython 3.10 to 3.15 with the interface of orjson. It is one Python package with two extension
+braced is a JSON library for CPython 3.11 to 3.15 with the interface of orjson. It is one Python package with two extension
 modules. Both are required, and there is no fallback.
 
 | Path | Contents |

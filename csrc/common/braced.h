@@ -4,6 +4,9 @@
 
 #define PY_SSIZE_T_CLEAN
 #include <Python.h>
+#if PY_VERSION_HEX < 0x030B0000
+#error "braced needs CPython 3.11 or newer"
+#endif
 #if defined(_MSC_VER) && !defined(__clang__)
 #error "on Windows, braced is compiled with clang-cl, see docs/building.md"
 #endif
@@ -55,6 +58,11 @@ PyObject *br_loads(PyObject *module, PyObject *obj);
 /* One-time setup hooks for each half; return 0 on success, -1 with an exception set. */
 int br_dumps_init(PyObject *module);
 int br_loads_init(PyObject *module);
+
+/* Around everything that uses the static variables of loads while Python code can run: a parse, and the import. In between,
+ * br_loads_release does not let go of them; the last br_loads_leave does then. */
+void br_loads_enter(void);
+void br_loads_leave(void);
 
 #if PY_VERSION_HEX < 0x030D0000
 #define Py_IsFinalizing _Py_IsFinalizing /* its name until then */

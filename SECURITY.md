@@ -16,10 +16,12 @@ Include what you can of:
 - a minimal script or input that shows the problem;
 - what happens (crash, wrong output, hang) and what you expected.
 
-You can expect an acknowledgement within 7 days. The problem is fixed in private and stays
-private until a release with the fix can be installed. Then a GitHub security advisory is
-published, with a CVE number if the problem gets one, that credits you unless you prefer
-otherwise. Please do not publish details before that.
+You can expect an acknowledgement within 7 days. The report stays private while the problem is being
+fixed. The fix becomes public when it is merged, and a release follows as soon as possible. After the
+release, a GitHub security advisory may be published, which credits you unless you prefer otherwise.
+Please do not publish details before the release.
+
+Problems that input data cannot trigger may be fixed in a normal public pull request.
 
 ## Supported versions
 

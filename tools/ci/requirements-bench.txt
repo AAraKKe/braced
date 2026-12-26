@@ -2,7 +2,7 @@
 #    make locks
 --only-binary :all:
 
-jiter==0.21.0 ; python_full_version >= '3.11' \
+jiter==0.21.0 \
     --hash=sha256:052e8b126559fd43161285d5f0da262fe110a1e78c633ffcf465eda26d949899 \
     --hash=sha256:05a41dc6f2bc6c27d436384b9fd4f564e9ac411f0955d46fe3b3f3321319a061 \
     --hash=sha256:05b6df95473a74d27da7ad9ae6b16642ffefbc0413378b940565b922ded9bc2d \
@@ -581,7 +581,7 @@ simplejson==4.3.0 \
     --hash=sha256:f9e38405339f79a70212495b9c080c19a2065ec38fa55840ebef99a5ee3988f1 \
     --hash=sha256:ffe34ab51a0d37e6d1c661a5672df00d2d5e18804e38eac07abffb83fa5ec3d7
     # via braced (pyproject.toml:bench)
-ssrjson==0.0.27 ; (python_full_version >= '3.11' and platform_machine != 'x86_64' and sys_platform == 'darwin') or (python_full_version >= '3.11' and platform_machine != 'ARM64' and sys_platform == 'win32') or (python_full_version >= '3.11' and sys_platform != 'darwin' and sys_platform != 'win32') \
+ssrjson==0.0.27 ; (platform_machine != 'x86_64' and sys_platform == 'darwin') or (platform_machine != 'ARM64' and sys_platform == 'win32') or (sys_platform != 'darwin' and sys_platform != 'win32') \
     --hash=sha256:03839c63c271846a08964584bf095aa3cec9b08e2c3730faa991d347cd69b330 \
     --hash=sha256:03c8aa3ed7bd1b6c9a9a7e2f9c76aed368b611aec4d3b3fdf0fb957739d4dc66 \
     --hash=sha256:0a7cac92ee78af0d18beb5a1528495a4cf6ca49c2e20a74cdc7f3730cc76676b \
@@ -636,9 +636,7 @@ ssrjson==0.0.27 ; (python_full_version >= '3.11' and platform_machine != 'x86_64
 typing-extensions==4.16.0 \
     --hash=sha256:481caa481374e813c1b176ada14e97f1f67a4539ce9cfeb3f350d78d6370c2e8 \
     --hash=sha256:dc983d19a509c94dba722ee6abd33940f7c05a89e243c47e907eb4db6f1a43e5
-    # via
-    #   -c tools/ci/requirements-test.txt
-    #   pydantic-core
+    # via pydantic-core
 ujson==6.1.0 \
     --hash=sha256:0454d3d50d47d57fd3577d0fc369f03a64afd1322b8b4198eb6f622664401497 \
     --hash=sha256:05c620e807139a8996a29d840bbf78b57d2f086ef1b140c0b4061f6beebace56 \

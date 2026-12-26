@@ -251,7 +251,8 @@ class Attributes:
 
 def test_lists_of_one_container():
     """With a dict, they are written along with it. They count as a level of their own."""
-    items = [{}, {"b": 1}, {"b": [{}]}, {"b": [{"c": [{"d": None}]}], "e": [{"f": 1}, 2]}, {"b": [{"c": 1}, {"d": 2}]}]
+    items = [{}, {"b": 1}, {"b": [{}]}, {"b": [{"c": [{"d": None}]}], "e": [{"f": 1}, 2]}, {"b": [{"c": 1}, {"d": 2}]},
+             {"_a": 1}, {"_a": [{"_b": None, "c": 2}], "d": 3}]  # only fields of dataclasses are left out for the underscore
     for option in (0, braced.OPT_NON_STR_KEYS, braced.OPT_SORT_KEYS, braced.OPT_INDENT_2):
         style = {"indent": 2} if option == braced.OPT_INDENT_2 else {"separators": (",", ":")}
         for doc in items:
@@ -275,11 +276,15 @@ def test_lists_of_one_container():
         text = dumps(inner)
         levels = max(itertools.accumulate((c in b"[{") - (c in b"]}") for c in text))
         for depth in range(248 - levels, 260 - levels):
-            for pattern in ("[{", "{[", "[", "[[{", "[[[{", "{[[[["):
-                doc, want, containers = inner, text, [inner]
+            for pattern in ("[{", "{[", "[", "[[{", "[[[{", "{[[[[", "[S", "S[", "[S[{", "[[S", "S"):
+                doc, want, containers, instances = inner, text, [inner], []
                 for i in range(depth):
-                    if pattern[i % len(pattern)] == "[":
+                    kind = pattern[i % len(pattern)]
+                    if kind == "[":
                         doc, want = [doc], b"[" + want + b"]"
+                    elif kind == "S":  # the dict of an instance, which shares its keys with those of others
+                        instances.append(Attributes(doc))
+                        doc, want = vars(instances[-1]), b'{"a":1,"n":' + want + b"}"
                     else:
                         doc, want = {"a": doc, "n": 1}, b'{"a":' + want + b',"n":1}'
                     containers.append(doc)
@@ -1189,12 +1194,12 @@ def test_enums_of_every_base_type():
         b'{"0.5":3,"00000000-0000-0000-0000-000000000007":6,"2":1,"2020-01-02":5,"3":2,"a":4,"a":8,"null":7}')
     with pytest.raises(braced.JSONEncodeError, match="^Dict key must a type serializable with OPT_NON_STR_KEYS$"):
         dumps({V.PAIR: 1}, option=opt)
-    if sys.version_info >= (3, 11):
-        class SE(enum.StrEnum):
-            K = "key"
 
-        assert dumps([SE.K, {"k": SE.K}]) == b'["key",{"k":"key"}]'
-        assert dumps({SE.K: SE.K}, option=opt) == b'{"key":"key"}'
+    class SE(enum.StrEnum):
+        K = "key"
+
+    assert dumps([SE.K, {"k": SE.K}]) == b'["key",{"k":"key"}]'
+    assert dumps({SE.K: SE.K}, option=opt) == b'{"key":"key"}'
 
 
 def test_subclasses_of_str_as_keys_need_the_option():

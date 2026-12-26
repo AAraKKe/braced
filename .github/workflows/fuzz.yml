@@ -1,5 +1,5 @@
-# A long run of the fuzzer (verify/README.md), every week or started by hand. In a fork, GitHub keeps
-# the weekly run off until the owner of the fork enables it.
+# A long run of the fuzzer (verify/README.md), every week or started by hand. In a fork
+# it runs only when it is started by hand.
 name: fuzz
 
 on:
@@ -23,6 +23,7 @@ concurrency:
 
 jobs:
   run:
+    if: github.event_name != 'schedule' || !github.event.repository.fork
     name: ${{ matrix.build }} ${{ matrix.runner }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 350

@@ -209,11 +209,11 @@ def test_merge_with_other_libraries(tmp_path):
     for i in (1, 2):
         (tmp_path / f"bench-one-cp315-{i}.json").write_text(json.dumps(made_up(i, others={"ssrjson": 4.0, "msgspec": 1.0, "jiter": 1.0}, **kw)))
         (tmp_path / f"bench-two-cp315-{i}.json").write_text(json.dumps(made_up(i, others={"msgspec": 1.0, "jiter": 1.0}, absent=["ssrjson"], **kw)))
-    (tmp_path / "bench-three-cp310-1.json").write_text(json.dumps(made_up(3)))
+    (tmp_path / "bench-three-cp311-1.json").write_text(json.dumps(made_up(3)))
     subprocess.run([sys.executable, BENCH / "merge.py", tmp_path, tmp_path / "out.md", tmp_path / "out.html"], check=True)
     text = (tmp_path / "out.md").read_text(encoding="utf-8")
     text = text[text.index("### braced against each library"):text.index("### Noise")]
-    assert "three-cp310" not in text
+    assert "three-cp311" not in text
     means = [line for line in text.splitlines() if line.startswith(("| ssrJSON", "| msgspec", "| jiter"))]
     assert means[0].startswith("| ssrJSON | ▼ 0.5") and means[0].endswith("| not installed |")
     assert means[1].count("▲ ") == 2 and means[2].count("▲ ") == 2      # loads
@@ -330,7 +330,7 @@ MACHINES = ("macos-arm64", "macos-x86_64", "manylinux-aarch64", "manylinux-x86_6
 def results(folder, machines=MACHINES, jobs=3, sizes=8, last=lambda r: r, every=lambda r: r, without=None, **kw):
     """The files of a whole CI run."""
     kw = {"documents": DOCUMENTS, "arrays": ARRAYS, "processes": 3, "rounds": 2, **kw}
-    names = [f"{m}-{python}" for m in machines for python in ("cp311" if m == "windows-arm64" else "cp310", "cp315")]
+    names = [f"{m}-{python}" for m in machines for python in ("cp311", "cp315")]
     for k, name in enumerate(names):
         for i in range(jobs):
             import stats
@@ -345,14 +345,14 @@ def results(folder, machines=MACHINES, jobs=3, sizes=8, last=lambda r: r, every=
     wheels = ["win_arm64", "win_amd64", "macosx_11_0_arm64", "macosx_11_0_x86_64", "manylinux_2_28_aarch64", "manylinux_2_28_x86_64",
               "musllinux_1_2_aarch64", "musllinux_1_2_x86_64"][:sizes]
     one = {"compressed": 1000, "installed": 2000}
-    (folder / "sizes.json").write_text(json.dumps([{"ours": {"file": f"braced-1-cp315-cp315-{w}.whl", **one}, "other": one} for w in wheels]))
+    (folder / "sizes.json").write_text(json.dumps([{"ours": {"file": f"braced-1-cp315-cp315-{w}.whl", **one}, "other": None} for w in wheels]))
 
 
 @pytest.mark.parametrize("change, message", [
     ({"control": 1.1}, "itself"),
     ({"failures": [["braced", "loads", "canada", "wrong"]]}, "wrong"),
     ({"jobs": 2}, "2 jobs"),
-    ({"machines": [m for m in MACHINES if m != "macos-x86_64"]}, "macos-x86_64-cp310"),
+    ({"machines": [m for m in MACHINES if m != "macos-x86_64"]}, "macos-x86_64-cp311"),
     ({"machines": [m for m in MACHINES if m != "windows-arm64"]}, "windows-arm64-cp311"),
     ({"documents": DOCUMENTS[:-1]}, "18 documents"),
     ({"arrays": ARRAYS[:-1]}, "25 documents"),
@@ -386,6 +386,7 @@ def test_publish(tmp_path, monkeypatch):
     publish.main(tmp_path)
     text = readme.read_text(encoding="utf-8")
     assert "old" not in text and text.startswith("Text.\n") and text.endswith("More.\n")
+    assert "| Alpine Linux, Arm | 1 KB | 2 KB |" in text
     assert text.count("| macOS, Intel |") == text.count("| Windows, Arm |") == 3 and "missing" not in text
     assert text.count("–") == 2 * 6 * 3       # an error bar for each mean, machine and operation
     libraries = page.read_text(encoding="utf-8").partition("<!-- libraries:end -->")[0]
@@ -565,7 +566,7 @@ def test_machines_agree(tmp_path):
     expected = {p.stem.removeprefix("bench-").rpartition("-")[0] for p in tmp_path.glob("bench-*.json")}
     assert {f"{m['name']}-cp{m['python']}" for m in matrix("benchmarks", "all")} == expected
     assert {m["name"] for m in matrix("wheels", "all")} == publish.WHEELS.keys()
-    for pythons in ("310,315", "310,311", "310"):
+    for pythons in ("311,315", "311,312", "311"):
         built = {(m["name"], p[:5]) for m in matrix("builds", "all", "--pythons", pythons) for p in m["build"].split()}
         measured = [(m["name"], "cp" + m["python"]) for m in matrix("benchmarks", "all", "--pythons", pythons)]
         assert sorted(built) == sorted(measured)

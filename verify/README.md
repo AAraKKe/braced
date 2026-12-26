@@ -9,7 +9,7 @@ python tools/fetch_test_data.py                   # documents to start from
 python verify/run_all.py --seconds 300 --seed 1
 ```
 
-It needs Python 3.10 or newer on Linux, macOS or Windows, and the packages of the dependency group `test`. It tests the braced
+It needs Python 3.11 or newer on Linux, macOS or Windows, and the packages of the dependency group `test`. It tests the braced
 that this Python imports: the one on `PYTHONPATH`, else the installed one, else the one that `make build` leaves in
 `src/`. The first lines of the summary say which.
 

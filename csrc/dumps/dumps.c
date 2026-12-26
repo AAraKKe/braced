@@ -920,8 +920,8 @@ static PyObject *str_default, *str_option; /* interned */
 int br_dumps_init(PyObject *module)
 {
     str_default = PyUnicode_InternFromString("default");
-    str_option = PyUnicode_InternFromString("option");
-    return str_default != NULL && str_option != NULL ? 0 : -1;
+    str_option = str_default == NULL ? NULL : PyUnicode_InternFromString("option");
+    return str_option == NULL ? -1 : 0;
 }
 
 static int keyword_is(PyObject *name, PyObject *interned, const char *text)

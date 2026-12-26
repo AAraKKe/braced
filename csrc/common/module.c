@@ -76,7 +76,8 @@ static void release(PyObject *capsule)
     if (!Py_IsFinalizing()) {
         return;
     }
-    /* A finalizer can have done it, too, even in the middle of a call of loads; br_loads_release allows for that. */
+    /* A finalizer can have done it, too, even in the middle of a call of loads or of an import; br_loads_release allows
+     * for that. */
     br_loads_release();
     if (!released) {
         PyObject *encode = br_JSONEncodeError, *decode = br_JSONDecodeError;
@@ -173,38 +174,16 @@ static int make_exception(PyObject **at, const char *name, PyObject *base)
     return 0;
 }
 
-/* The only way to get a module object, called in the interpreter that does the import. Does
- * everything, so that there never is a module that is not completely set up.
- *
- * Other interpreters than the main one are refused. The caches and classes of this module are
- * shared by the whole process, and an interpreter that runs a method of json.JSONDecodeError,
- * the base of ours, leaves pointers to its own objects in the bytecode: our exception must not
- * be raised in a second interpreter. This cannot be checked in PyInit__braced: for a
- * module that is created there (single-phase initialization), CPython copies the module dict
- * into later interpreters without calling anything, and since 3.13 it calls PyInit in the main
- * interpreter whoever imports. */
-static PyObject *create_module(PyObject *spec, PyModuleDef *def)
+#define TOO_LATE "braced cannot be imported at the end of the interpreter"
+
+/* A module with everything in it, for create_module. */
+static PyObject *new_module(void)
 {
-    if (PyInterpreterState_Get() != PyInterpreterState_Main()) {
-        PyErr_SetString(PyExc_ImportError, "braced does not support subinterpreters");
-        return NULL;
-    }
-#ifdef __x86_64__
-    /* Here, because the Rust module is imported after this one. */
-    if (!cpu_is_supported()) {
-        PyErr_SetString(PyExc_ImportError, "braced needs a CPU with SSE4.2 and POPCNT (x86-64-v2)");
-        return NULL;
-    }
-#endif
     PyObject *m = PyModule_New("braced._braced");
     if (m == NULL) {
         return NULL;
     }
     if (PyModule_AddStringConstant(m, "__version__", BRACED_VERSION) < 0) {
-        goto fail;
-    }
-    if (released) {
-        PyErr_SetString(PyExc_ImportError, "braced cannot be imported at the end of the interpreter");
         goto fail;
     }
     if (register_end() < 0) {
@@ -270,6 +249,47 @@ static PyObject *create_module(PyObject *spec, PyModuleDef *def)
 fail:
     Py_DECREF(m);
     return NULL;
+}
+
+/* The only way to get a module object, called in the interpreter that does the import. Does
+ * everything, so that there never is a module that is not completely set up.
+ *
+ * Much of it can run Python code, which can take the capsule of register_end out of its dict. If Python is ending, that
+ * calls release(). So the import counts as a call, during which nothing that it uses is released, and `released` is
+ * looked at again at its end. Then the module has the wrong classes, and nobody gets it.
+ *
+ * Other interpreters than the main one are refused. The caches and classes of this module are
+ * shared by the whole process, and an interpreter that runs a method of json.JSONDecodeError,
+ * the base of ours, leaves pointers to its own objects in the bytecode: our exception must not
+ * be raised in a second interpreter. This cannot be checked in PyInit__braced: for a
+ * module that is created there (single-phase initialization), CPython copies the module dict
+ * into later interpreters without calling anything, and since 3.13 it calls PyInit in the main
+ * interpreter whoever imports. */
+static PyObject *create_module(PyObject *spec, PyModuleDef *def)
+{
+    if (PyInterpreterState_Get() != PyInterpreterState_Main()) {
+        PyErr_SetString(PyExc_ImportError, "braced does not support subinterpreters");
+        return NULL;
+    }
+#ifdef __x86_64__
+    /* Here, because the Rust module is imported after this one. */
+    if (!cpu_is_supported()) {
+        PyErr_SetString(PyExc_ImportError, "braced needs a CPU with SSE4.2 and POPCNT (x86-64-v2)");
+        return NULL;
+    }
+#endif
+    if (released) {
+        PyErr_SetString(PyExc_ImportError, TOO_LATE);
+        return NULL;
+    }
+    br_loads_enter();
+    PyObject *m = new_module();
+    if (m != NULL && released) {
+        Py_CLEAR(m);
+        PyErr_SetString(PyExc_ImportError, TOO_LATE);
+    }
+    br_loads_leave();
+    return m;
 }
 
 static PyModuleDef_Slot slots[] = {

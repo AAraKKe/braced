@@ -356,7 +356,7 @@ for n in range(0, 600):
     for doc in (["\\x01" * n] * 8, ["a" * n, *range(300), 1.5, None, True], {"k" * n: -1.7976931348623157e308}):
         dumps(doc); dumps(doc, option=OPT_INDENT_2)
 """,
-    "str_cve_2026_111186_shape": """
+    "long_string_before_numbers": """
 # one long escape-dense string eats what a naive per-item budget set aside for its siblings
 for n in (1, 10, 100, 1000, 5000):
     doc = ["\\x00" * n] + [1.7976931348623157e308] * 500

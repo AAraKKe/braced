@@ -7,7 +7,7 @@ How to build braced from source, for users and packagers. To work on braced itse
 
 | | |
 |---|---|
-| Python | CPython 3.10 to 3.15 with its headers, 64-bit, with the GIL |
+| Python | CPython 3.11 to 3.15 with its headers, 64-bit, with the GIL |
 | C compiler | Clang or GCC: C11 and some GNU extensions. On Windows clang-cl, [see below](#windows) |
 | Rust | 1.89 or newer, with `cargo` |
 | Python packages | `setuptools` 77 or newer; `pip` installs it for the build |
@@ -157,7 +157,7 @@ For the first two, an empty value and `0` count as not set.
 | `BRACED_OOM_STEP` | the tests of failing allocations try every N-th one; 1 for all |
 | `BRACED_LEAK_ROUNDS` | rounds of the slow test of memory use in `loads` |
 | `BRACED_MIRI_TOOLCHAIN` | toolchain for `rust/test.sh miri`, `nightly` by default |
-| `BRACED_MIRI_MINOR` | minor version of the Python that Miri simulates; by default 14, and 10 for the tests about its dicts |
+| `BRACED_MIRI_MINOR` | minor version of the Python that Miri simulates; by default 14, and then 11 for the tests of what differs before 3.12 |
 
 ### `rust/build.py`
 
@@ -207,13 +207,13 @@ Released wheels are built with [cibuildwheel](https://cibuildwheel.pypa.io), con
 | Windows | x86-64, arm64 |
 
 The oldest macOS that a wheel works on is that of the Python it is for, and at least what Rust needs: 11.0 on arm64, and 10.12
-(Python 3.10 and 3.11), 10.13 (3.12 and 3.13) or 10.15 (3.14 and 3.15) on x86-64. The name of the file states it. For Windows there
+(Python 3.11), 10.13 (3.12 and 3.13) or 10.15 (3.14 and 3.15) on x86-64. The name of the file states it. For Windows there
 is no limit in the name; braced needs what Python and Rust need.
 
 The manylinux wheels are built in the manylinux_2_28 image, with its compilers, but use only functions that glibc 2.17 has.
 auditwheel therefore also gives them the tags `manylinux2014` and `manylinux_2_17`, and pip installs them on glibc 2.17 and newer.
 
-There is one wheel for each Python version from 3.10 to 3.15. The stable ABI is not used, because both modules depend on
+There is one wheel for each Python version from 3.11 to 3.15. The stable ABI is not used, because both modules depend on
 structures that it does not cover. After the build,
 
 - [`tools/test_installed.py`](../tools/test_installed.py) runs the test suite and orjson's suite against the
@@ -231,10 +231,9 @@ wheel is compressed again, at deflate's highest level, by [`recompress_wheel.py`
 
 ### Size
 
-[`tools/size_report.py`](../tools/size_report.py) compares the size of each wheel with that of orjson, compressed and
-installed, and sorts the bytes of each module into kinds: code, constants, data, relocations, unwind tables, symbols, headers,
-and padding, of which it lists the gaps between segments ([`tools/sections.py`](../tools/sections.py) reads ELF, Mach-O and PE
-files). CI runs it in the job `sizes`. It fails if a wheel is larger than its limit in
+[`tools/size_report.py`](../tools/size_report.py) lists the size of each wheel, compressed and installed, and sorts the bytes of
+each module into kinds: code, constants, data, relocations, unwind tables, symbols, headers, and padding, of which it lists the
+gaps between segments ([`tools/sections.py`](../tools/sections.py) reads ELF, Mach-O and PE files). CI runs it in the job `sizes`. It fails if a wheel is larger than its limit in
 [`tools/size_budget.toml`](../tools/size_budget.toml): the size when the limit was set, plus 4 KB compressed and 24 KB
 installed. On Linux for 64-bit Arm, where each loaded segment of a module takes whole pages of 64 KiB, the installed margin
 is 90 KB, one page and about 24 KB; a change that takes more than one segment over the end of a page can fail with less
@@ -246,12 +245,9 @@ python tools/size_report.py wheels/*.whl --new-budget tools/size_budget.toml   #
 python tools/sections.py src/braced/_dumps_rs*                                # one module
 ```
 
-Most of a wheel is code. What it contains beyond orjson's: two modules instead of one, each with its own headers, tables
-and page alignment; the unwind tables and landing pads that turn a panic into an exception (on musl also the unwinder,
-about 30 KB); code compiled separately for each NumPy element type and for output with and without indentation; and on Linux the
-alignment of segments that [the compiler options](#compiler-options) describe.
-
-On Intel Macs braced's wheel is the smaller one only because orjson's contains the code for both kinds of Mac.
+Most of a wheel is code. What else takes space: two modules, each with its own headers, tables and page alignment; the unwind
+tables and landing pads that turn a panic into an exception (on musl also the unwinder, about 30 KB); code compiled separately
+for each NumPy element type; and on Linux the alignment of segments that [the compiler options](#compiler-options) describe.
 
 ### What is in a wheel
 
@@ -273,6 +269,11 @@ local symbols, and in the Rust module for Intel Macs functions that do not begin
 also have the tables through which a panic unwinds, without which the panic would end the process instead of becoming `SystemError`: `.eh_frame` and `PT_GNU_EH_FRAME` on Linux (`.ARM.exidx` and `PT_ARM_EXIDX` on
 32-bit Arm), `__unwind_info` or `__eh_frame` on macOS, `.pdata` on Windows. That a panic does unwind is shown by the tests,
 not by this check. The tests check the same of the modules they use (`tests/test_sizes.py`).
+
+Nor does it accept what it cannot check: an ELF file without section headers, a macOS module that is not for exactly one
+64-bit processor, such as a universal one, a Linux wheel with tags for more than one processor, and a symbol version of glibc
+that is no release, such as `GLIBC_PRIVATE`. An empty RELRO counts as none, and `.pdata` only if the exception directory, from
+which Windows reads it, lies in it and is not empty.
 
 ### Compiler options
 
@@ -360,7 +361,7 @@ For a new patch release of a supported minor version:
    Releases printed on the same line have the same layout. A difference has to be understood before going on. The same
    layout is not proof enough, because the meaning of a field can change; hence the next steps.
 
-   For 3.10 and 3.11, also compare `Python/ceval.c`, `Include/internal/pycore_ceval.h`, `Include/cpython/pystate.h` and
+   For 3.11, also compare `Python/ceval.c`, `Include/internal/pycore_ceval.h`, `Include/cpython/pystate.h` and
    `Include/pythonrun.h` with those of a listed release. `dumps` skips taking references before `Py_EnterRecursiveCall`
    on the strength of how `_Py_MakeRecCheck` and `_Py_CheckRecursiveCall` work there (see `RecursionCounter` in
    `rust/braced-py/src/object.rs`); a change to them has to be read against that.
@@ -391,7 +392,8 @@ The versions in step 1 are examples. CI does part of step 3 by itself: on an unl
 The release that a wheel is built with must be listed for its system as well: otherwise every fast path is off in that wheel,
 wherever it is installed. `braced._braced.built_with` and `built_with_tested_release` say which release that was and whether it
 is listed. `tools/test_installed.py --wheel`, which CI runs on every wheel, fails if it is not, and if the wheel lacks a fast
-object that later releases of its version have: one built with Python 3.14.4 has no `gc`.
+object that later releases of its version have: one built with Python 3.14.4 has no `gc`. That includes the dicts that `dumps`
+reads directly (`fast_dicts` and `fast_attributes` of `braced._dumps_rs`).
 
 ### A new minor version
 
