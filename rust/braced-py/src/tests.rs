@@ -1535,7 +1535,13 @@ fn ends_of_strings() {
             let o = str(&text);
             #[cfg(gil_disabled)]
             {
-                (*o.cast::<crate::layout::Ascii>()).interned = 0xff; // and the hash is -1
+                let a = o.cast::<crate::layout::Ascii>();
+                // What is loaded can have padding of the header, and that has whatever was in this memory before.
+                let state = (*a).state;
+                a.add(1).cast::<u8>().sub(8).write_bytes(0, 8);
+                (*a).state = state;
+                (*a).interned = 0xff; // and the hash is -1
+                const { assert!(core::mem::offset_of!(crate::layout::Ascii, interned) + 8 == size_of::<crate::layout::Ascii>()) };
             }
             let s = Owned::new(o).unwrap();
             let Value::Ascii(ascii) = s.borrow(&gil).value() else { panic!("{text}") };

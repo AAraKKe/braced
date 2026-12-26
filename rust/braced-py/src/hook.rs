@@ -37,6 +37,9 @@ fn slot_of(thread: usize) -> Option<&'static Slot> {
 
 #[inline(never)]
 pub fn hook(info: &std::panic::PanicHookInfo<'_>) {
+    // The hook is that of the process, so in the unit tests it also gets the failure of an assertion.
+    #[cfg(test)]
+    eprintln!("{info}");
     match info.location() {
         Some(at) => keep(this_thread(), at.file(), at.line()),
         None => drop(caught()), // the place of an earlier panic, such as one that this happened during, is not that of this one

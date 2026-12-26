@@ -482,7 +482,7 @@ pub unsafe fn str(text: &str) -> Ptr {
     unsafe { str_of(text, &raw mut PyUnicode_Type) }
 }
 
-/// Subclass instances keep their characters in a separate allocation.
+/// Subclass instances keep their characters in a separate allocation. A zero follows the characters, as in CPython.
 pub unsafe fn str_of(text: &str, ty: *mut Type) -> Ptr {
     unsafe {
         let n = text.chars().count();
@@ -490,7 +490,7 @@ pub unsafe fn str_of(text: &str, ty: *mut Type) -> Ptr {
         let kind = if max < 0x100 { 1 } else if max < 0x10000 { 2 } else { 4 };
         let compact = ty == &raw mut PyUnicode_Type;
         let head = if max < 0x80 { size_of::<Ascii>() } else { size_of::<Unicode>() };
-        let o = new(if compact { head + n * kind } else { size_of::<Legacy>() }, ty);
+        let o = new(if compact { head + (n + 1) * kind } else { size_of::<Legacy>() }, ty);
         let a = o.cast::<Ascii>();
         (&raw mut (*a).length).write(n as isize);
         (&raw mut (*a).hash).write(-1);
@@ -516,7 +516,7 @@ pub unsafe fn str_of(text: &str, ty: *mut Type) -> Ptr {
             (&raw mut (*o.cast::<Legacy>()).data).write(data);
             data
         };
-        for (i, c) in text.chars().enumerate() {
+        for (i, c) in text.chars().chain(['\0']).enumerate() {
             match kind {
                 1 => data.add(i).write(c as u32 as u8),
                 2 => data.cast::<u16>().add(i).write(c as u32 as u16),
@@ -819,13 +819,14 @@ pub unsafe fn Py_DecRef(o: Ptr) {
                 dealloc((*u).utf8.cast_mut(), Layout::from_size_align(n, 1).unwrap());
             }
             let (s, n) = ((*o.cast::<Ascii>()).state, (*o.cast::<Ascii>()).length as usize);
-            let n = n * (s >> STATE_KIND_SHIFT & STATE_KIND_MASK) as usize;
+            let kind = (s >> STATE_KIND_SHIFT & STATE_KIND_MASK) as usize;
+            let n = n * kind;
             if s & STATE_COMPACT == 0 {
                 let data = (*o.cast::<Legacy>()).data.cast_mut();
                 dealloc(data, Layout::from_size_align(n + 4, 4).unwrap());
                 size_of::<Legacy>()
             } else {
-                n + if s & STATE_ASCII != 0 { size_of::<Ascii>() } else { size_of::<Unicode>() }
+                n + kind + if s & STATE_ASCII != 0 { size_of::<Ascii>() } else { size_of::<Unicode>() }
             }
         } else if flags == FLAG_LONG {
             let tag = (*o.cast::<Long>()).tag;
