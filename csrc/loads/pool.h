@@ -7,7 +7,8 @@
  * A thread looks first where it has put its last one, because the objects in there are its own: CPython counts
  * references to them without atomic operations. But it takes any other before it makes a new one. So there are never more
  * states than parses have run at the same time, and no more than BR_POOL_SLOTS wait. How much one can hold is in shape.h,
- * cache.h, number.h and stack.c. */
+ * cache.h, number.h and stack.c: up to 4 MiB if documents are made for it, and well below 1 MiB otherwise. Fewer slots would
+ * make programs with more threads than that build and drop the caches in every call. */
 #ifndef BRACED_POOL_H
 #define BRACED_POOL_H
 

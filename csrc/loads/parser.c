@@ -22,9 +22,10 @@
  * Without the GIL a parse has the br_state for itself, and only the containers can be seen by
  * others: gc.get_objects(), called by another thread, returns them as soon as they exist. For
  * that CPython stops all threads, each at a place where it waits for something or runs bytecode.
- * There is none from the moment when a container is created until it is filled: PyList_New,
- * PyDict_New and PyMem_Malloc wait for nothing. So nobody gets a container that is filled
- * afterwards without its lock, and that is why none is created early. */
+ * So a container that is filled without its lock is created last, when the memory for what is in
+ * it is there and has its contents (br_list_new, br_dict_new): after that only its fields are set.
+ * An allocation in between could wait, because a program can replace the allocators of CPython.
+ * That is also why none is created early. */
 #include "parser.h"
 
 #define STACK_INLINE 512
@@ -166,6 +167,11 @@ BR_INLINE PyObject *build_dict(frame *f, PyObject **kv, Py_ssize_t n)
  * Consumes the references on success only. */
 BR_INLINE PyObject *build_shaped(frame *f, br_shape *nd, PyObject **v)
 {
+#ifdef Py_GIL_DISABLED
+    if (BR_LIKELY(nd->tmpl.keys != NULL)) {
+        return br_dict_new(&nd->tmpl, v);
+    }
+#endif
     PyObject *d = f->obj;
     f->obj = NULL;
     if (d == NULL) {
@@ -174,8 +180,12 @@ BR_INLINE PyObject *build_shaped(frame *f, br_shape *nd, PyObject **v)
             return NULL;
         }
     }
+#ifdef Py_GIL_DISABLED
+    const int r = br_shape_fill_slow(d, nd, v);
+#else
     const int r = BR_LIKELY(nd->tmpl.keys != NULL) ? br_dict_fill(d, &nd->tmpl, v)
                                                    : br_shape_fill_slow(d, nd, v);
+#endif
     if (BR_UNLIKELY(r < 0)) {
         Py_CLEAR(d);
     }
@@ -195,6 +205,12 @@ static BR_NOINLINE void unshape(const br_shape *nd, PyObject **base)
 /* New list of v[0..n), consuming the references on success only. */
 BR_INLINE PyObject *new_list(PyObject **v, Py_ssize_t n)
 {
+#ifdef Py_GIL_DISABLED
+    if (br_fast_list) {
+        return br_list_new(v, n);
+    }
+    PyObject *l = PyList_New(n);
+#else
     const int fast = br_fast_list; /* once: code that runs in PyList_New can import the module again */
     PyObject *l = PyList_New(fast ? 0 : n);
     if (fast) {
@@ -203,6 +219,7 @@ BR_INLINE PyObject *new_list(PyObject **v, Py_ssize_t n)
         }
         return l;
     }
+#endif
     if (BR_UNLIKELY(l == NULL)) {
         return NULL;
     }
@@ -586,13 +603,6 @@ __attribute__((aligned(64))) PyObject *br_parse(br_state *state, const uint8_t *
 #define EARLY_PARENT() ((void)0)
 #endif
 
-    /* For tests: a parse seldom waits for anything, so other threads would hardly ever see it at work. */
-#if defined(BRACED_TEST_STOPS) && defined(Py_GIL_DISABLED)
-#define TEST_STOP() do { Py_BEGIN_ALLOW_THREADS Py_END_ALLOW_THREADS } while (0)
-#else
-#define TEST_STOP() ((void)0)
-#endif
-
     ENSURE();
     SKIP_WS();
     if (BR_UNLIKELY(p == c->end)) {
@@ -615,7 +625,7 @@ open_list:
         goto too_deep;
     }
     EARLY_PARENT();
-    TEST_STOP();
+    BR_TEST_STOP();
     if (*p == ']') {
         p++;
         v = PyList_New(0);
@@ -703,7 +713,7 @@ open_dict:
         goto too_deep;
     }
     EARLY_PARENT();
-    TEST_STOP();
+    BR_TEST_STOP();
     if (*p == '}') {
         p++;
         v = PyDict_New();

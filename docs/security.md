@@ -79,7 +79,8 @@ the same hash ([`test_loads_keycache.py`](../tests/security/test_loads_keycache.
 `loads` never takes a pointer out of a `memoryview` object. It asks for the buffer through CPython's buffer
 protocol, which refuses a released view; the caller gets a `JSONDecodeError`. While the buffer is held, its
 owner cannot free or resize it. The contents are then copied, so a change by another thread during the parse
-has no effect on the parser.
+has no effect on the parser. In a free-threaded build it can change what is copied while it is copied, except for a
+`bytearray`, which has a lock. The parser accepts any bytes, so the outcome is a result or a `JSONDecodeError`.
 
 ## Objects that change during `dumps`
 
@@ -142,6 +143,7 @@ The limits that keep hostile input from using up the stack or the memory:
 | Dimensions of a NumPy array | 64, as in NumPy itself | `MAX_DIMENSIONS` in [`host.rs`](../rust/braced-core/src/host.rs) | treated as an array of an unsupported type |
 | Caches of `loads` | a fixed number of entries of limited size, together less than 4 MiB | `cache.h`, [`shape.h`](../csrc/loads/shape.h), [`number.h`](../csrc/loads/number.h) | a new key, string or integer replaces an old one; the shapes are all dropped before the next document |
 | Memory that `loads` keeps for the values of the next call | 1 MiB | `SPARE_MAX` in [`stack.c`](../csrc/loads/stack.c) | a larger block is freed at the end of the call |
+| Sets of these caches and this memory, in free-threaded builds | as many as calls have run at the same time, at most 64: after ordinary documents about 0.6 MiB each, after ones that are made to fill them up to 4 MiB, together 256 MiB | `BR_POOL_SLOTS` in [`pool.h`](../csrc/loads/pool.h) | a call that finds none makes one, which is freed at its end if 64 are there |
 
 Everything else grows in proportion to the input or the output. There is no limit for the length of a document, a string or a
 number.

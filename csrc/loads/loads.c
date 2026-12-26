@@ -39,7 +39,7 @@ static const char *const messages[] = {
 /* Raise JSONDecodeError(msg, doc, pos). doc == NULL means "". Returns NULL. */
 static BR_COLD PyObject *raise_decode(const char *msg, PyObject *doc, Py_ssize_t pos)
 {
-    PyObject *class = Py_NewRef(br_JSONDecodeError); /* the call runs Python code */
+    PyObject *class = Py_NewRef(BR_PUBLISHED(&br_JSONDecodeError)); /* the call runs Python code */
     PyObject *exc = doc == NULL
         ? PyObject_CallFunction(class, "ssn", msg, "", pos)
         : PyObject_CallFunction(class, "sOn", msg, doc, pos);
@@ -114,9 +114,14 @@ static BR_COLD PyObject *raise_parse_error(const uint8_t *buf, size_t len, PyObj
 #ifdef Py_GIL_DISABLED
 
 /* Nobody has to wait with releasing: no Python code runs during a parse, when the end has come there are no other threads,
- * and an import does not use the pool. */
+ * and an import does not use the pool. But an import can switch the fast objects on after they were released. */
 void br_loads_enter(void) {}
-void br_loads_leave(void) {}
+void br_loads_leave(void)
+{
+    if (Py_IsFinalizing()) {
+        br_loads_release();
+    }
+}
 
 static int start(void)
 {
@@ -277,7 +282,11 @@ BR_INLINE PyObject *loads(PyObject *obj)
          * cannot be resized until the release below. Its contents can still change under
          * us without the GIL (socket.recv_into in another thread, a shared mmap), so
          * parse a private copy: the decoder may then rely on bytes staying the same
-         * between the scan that sizes a str and the pass that fills it. */
+         * between the scan that sizes a str and the pass that fills it.
+         *
+         * Without the GIL the contents can change while they are copied. A bytearray has a lock
+         * for that. Other objects have none, and a copy of one is a mixture then; what follows
+         * works with any bytes. */
         if (PyObject_GetBuffer(obj, &view, PyBUF_SIMPLE) < 0) {
             return raise_decode_from_pending(MSG_TYPE);
         }
@@ -288,6 +297,14 @@ BR_INLINE PyObject *loads(PyObject *obj)
             return PyErr_NoMemory();
         }
         if (len > 0) {
+#ifdef Py_GIL_DISABLED
+            if (PyByteArray_Check(obj)) {
+                BR_BEGIN_SECTION(obj);
+                memcpy(snapshot, view.buf, (size_t)len);
+                BR_END_SECTION();
+            }
+            else
+#endif
             memcpy(snapshot, view.buf, (size_t)len);
         }
         buf = snapshot;
