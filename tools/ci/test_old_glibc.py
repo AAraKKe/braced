@@ -30,8 +30,8 @@ ABSENT_I686 = {"psutil"}     # on any CPython; the lock leaves out NumPy and pan
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def oldest_glibc(name):
-    return min(map(int, re.findall(r"manylinux_2_(\d+)_", name)), default=99)
+def oldest_glibc(name, machine):
+    return min(map(int, re.findall(rf"manylinux_2_(\d+)_{machine}\.", name)), default=99)
 
 
 def outside(wheels):
@@ -39,7 +39,9 @@ def outside(wheels):
     machine = platform.machine()
     if machine == "x86_64" and wheels and all(w.endswith("_i686.whl") for w in wheels):
         machine = "i686"
-    wheels = [w for w in wheels if Path(w).name.endswith(f"_{machine}.whl") and oldest_glibc(Path(w).name) <= 17]
+    wheels = [w for w in wheels if re.search(rf"linux\w*_{machine}\.", Path(w).name) and "musllinux" not in Path(w).name]
+    if newer := [Path(w).name for w in wheels if oldest_glibc(Path(w).name, machine) > 17]:
+        sys.exit(f"no tag manylinux_2_17 or older: {', '.join(newer)}")
     if not wheels:
         sys.exit(f"no wheel for glibc 2.17 on {machine}")
     names = [str(Path(w).resolve().relative_to(ROOT)) for w in wheels]

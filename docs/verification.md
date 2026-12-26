@@ -39,6 +39,7 @@ platforms every week, and [`release.yml`](../.github/workflows/release.yml) for 
 | Slow tests | 3.14 | | 3.14 | | |
 | Rust unit tests, with the Rust of the machine and with 1.89, the oldest supported | 3.14 | 3.14 | 3.14 | 3.14 | |
 | Tests of panics, with a module built by Rust 1.89 | 3.14 | 3.14 | | | |
+| Tests, with a module built by Rust 1.89 | | 3.14, musl | | | |
 | Miri | | layouts of 3.14; tables of dicts of 3.10 | | | |
 | Sanitizers: tests and 60 seconds of fuzzing | 3.14 | 3.14 | | | |
 | Valgrind | 3.14 | 3.14 | | | |
@@ -70,8 +71,8 @@ with Linux or Windows, and again on both Linux systems with sanitizers, on Pytho
 both as well, on 3.10 and 3.14. The other workflows are in the [table in CONTRIBUTING.md](../CONTRIBUTING.md#what-runs-on-github). The job `ok` does not depend on any of them.
 
 In CI, `BRACED_REQUIRE_ALL=1` turns a test that is skipped for want of a package, the data or a compiler into a failure. Tests
-for another system or Python version are skipped in any case, and reported. The tests on the wheels and the job with the
-sanitizers run without that variable.
+for another system or Python version are skipped in any case, and reported. The tests on the wheels, the job with the
+sanitizers and the job with a module built by Rust 1.89 on musl run without that variable.
 
 ## The checks
 
@@ -84,7 +85,7 @@ In [`tests/`](../tests); those about hostile input and objects in [`tests/securi
   second implementation of `dumps` in C ([`csrc/dumps`](../csrc/dumps)) that exists for this purpose.
 - **Crashes.** A case that may end the interpreter runs in a process of its own, so a crash is a failed test.
 - **Panics.** [`test_dumps_panic.py`](../tests/security/test_dumps_panic.py) makes the Rust module panic
-  [on purpose](security.md#writes-beyond-the-output-buffer-111186-120505-120506), in each wheel that CI tests. The
+  [on purpose](security.md#writes-beyond-the-output-buffer), in each wheel that CI tests. The
   panic must become `SystemError`, 50,000 of them must not keep memory, and `dumps` must still work: in other threads
   between the panics and while one of them waits in `default`, when the panic happens inside `default`, and when
   Python's allocators fail. Every allocation of the panic itself fails in turn, too, through `malloc`, with the outcomes
@@ -231,10 +232,11 @@ A dry run from a branch does everything except the checks of the tag and the ste
 - **NEON and SSE code under Miri.**
 - **macOS beyond the wheels.** The slow tests, the Rust unit tests, Miri, the sanitizers and the fuzzing harness do not run on
   macOS in CI. They can be run there by hand, as [CONTRIBUTING.md](../CONTRIBUTING.md#sanitizer-build) describes.
-- **The default build on Arm Linux and macOS.** The tests run on the wheels there. Slow tests run on x86-64 only, and the
-  Rust unit tests with the headers of Python 3.14 only.
+- **The default build on Arm Linux and macOS with Python 3.11 to 3.14.** The tests run on the wheels there. On Arm Linux, modules
+  built by Rust 1.89 are tested with Python 3.14, too: with all tests on musl, and with those of panics on glibc. Slow tests run on x86-64 only, and the Rust unit tests with the
+  headers of Python 3.14 only.
 - **`loads` under sanitizers or Valgrind on Windows.** The build refuses sanitizers there.
-- **musl beyond the wheels.**
+- **musl beyond the wheels.** Only the tests run there, on 64-bit Arm with Python 3.14 and a module built by Rust 1.89.
 - **Slow tests on 32-bit systems,** and the refusal of old processors on x86-64: the latter is tested on i686 only.
 - **Valgrind on 32-bit x86,** which knows no SSE4.1. The Rust code there is checked by Miri acting as an i686 machine.
 - **Sanitizers, Valgrind, Miri, fuzzing and slow tests on Python versions other than 3.14,** except 3.10 and, on i686, 3.12 on 32-bit Linux. The

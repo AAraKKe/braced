@@ -43,7 +43,7 @@ def rejects(data):
 # ---- buffers ---------------------------------------------------------------
 
 def test_released_memoryview():
-    """CVE-2026-111189 in orjson: the buffer of a released view was read."""
+    """The buffer of a released view may be gone and must not be read."""
     m = memoryview(bytearray(b"[1,2,3]"))
     m.release()
     with pytest.raises(ValueError) as e:

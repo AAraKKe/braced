@@ -28,7 +28,13 @@ permissions:
 cache-mode: none
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  # Only one run of a group can wait: the next one cancels it. A release needs the run of its commit on main, so
+  # that one gets a group of its own. It is known by the title that tools/release.py gives it, or by the one that
+  # GitHub gives a merge from an advisory, see .github/RELEASING.md.
+  group: >-
+    ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}-${{
+    (startsWith(github.event.head_commit.message, 'Release ') || startsWith(github.event.head_commit.message, 'Merge commit from fork'))
+    && github.sha || 'any' }}
   # release.yml asks whether the run for a commit on main passed, so those are left to finish.
   cancel-in-progress: ${{ github.event_name != 'push' }}
 
@@ -139,6 +145,23 @@ jobs:
           grep -q 'release: 1\.89\.0' build/oldest/release/rust/*/.rustc_info.json
           PYTHONPATH=src python -m pytest -q -rs -p no:cacheprovider tests/security/test_dumps_panic.py | tee panic-tests.txt
           if grep -qi skipped panic-tests.txt; then echo 'a test of panics was skipped'; exit 1; fi
+
+  oldest-rust-musl:
+    # The module built by the oldest supported Rust on musl, which the other jobs build with that Rust
+    # only on glibc. With musl the module links GCC's unwinder statically (setup.py), and with GNU ld,
+    # which this build uses, what the unwinder needs has to come after it on the link line.
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build with Rust 1.89 in musllinux_1_2 and run the tests
+        # The musllinux_1_2 image that cibuildwheel 4.4.0 pins for the wheels, 2026.12.09-1.
+        run: >-
+          docker run --rm -v "$PWD:/src:ro"
+          quay.io/pypa/musllinux_1_2_aarch64@sha256:9f39d449253e828321c748953154385febda6a1b71e4d03fec13a58294371a39
+          sh /src/tools/ci/oldest_rust_musl.sh
 
   linux-32bit:
     # One 32-bit system, in a container. linux-32bit.yml has the others every week, with sanitizers, fuzzing and
@@ -260,7 +283,7 @@ jobs:
           PLATFORMS: ${{ inputs.platforms || 'none' }}
         run: |
           files=(
-            pyproject.toml setup.py MANIFEST.in 'rust/*.toml' rust/Cargo.lock rust/build.py
+            pyproject.toml setup.py markdown_links.py MANIFEST.in 'rust/*.toml' rust/Cargo.lock rust/build.py
             tools/ci tools/rustenv.sh tools/check_wheel.py tools/size_report.py tools/size_budget.toml tools/sections.py
             tools/test_installed.py tools/fetch_test_data.py tools/run_orjson_suite.py
             csrc/loads/fastobj.h # the releases of CPython that the test of a wheel wants to be listed
@@ -286,7 +309,7 @@ jobs:
   ok:
     # The one status to require in the rules for main.
     if: always()
-    needs: [test, slow, rust, linux-32bit, miri, sanitizers, fuzz, workflows, plan, wheels, sizes]
+    needs: [test, slow, rust, oldest-rust-musl, linux-32bit, miri, sanitizers, fuzz, workflows, plan, wheels, sizes]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

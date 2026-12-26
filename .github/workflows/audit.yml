@@ -19,6 +19,8 @@ concurrency:
 
 jobs:
   zizmor:
+    # In a fork only when it is started by hand.
+    if: github.event_name != 'schedule' || !github.event.repository.fork
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:

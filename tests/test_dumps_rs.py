@@ -251,7 +251,8 @@ class Attributes:
 
 def test_lists_of_one_container():
     """With a dict, they are written along with it. They count as a level of their own."""
-    items = [{}, {"b": 1}, {"b": [{}]}, {"b": [{"c": [{"d": None}]}], "e": [{"f": 1}, 2]}, {"b": [{"c": 1}, {"d": 2}]}]
+    items = [{}, {"b": 1}, {"b": [{}]}, {"b": [{"c": [{"d": None}]}], "e": [{"f": 1}, 2]}, {"b": [{"c": 1}, {"d": 2}]},
+             {"_a": 1}, {"_a": [{"_b": None, "c": 2}], "d": 3}]  # only fields of dataclasses are left out for the underscore
     for option in (0, braced.OPT_NON_STR_KEYS, braced.OPT_SORT_KEYS, braced.OPT_INDENT_2):
         style = {"indent": 2} if option == braced.OPT_INDENT_2 else {"separators": (",", ":")}
         for doc in items:
@@ -275,11 +276,15 @@ def test_lists_of_one_container():
         text = dumps(inner)
         levels = max(itertools.accumulate((c in b"[{") - (c in b"]}") for c in text))
         for depth in range(248 - levels, 260 - levels):
-            for pattern in ("[{", "{[", "[", "[[{", "[[[{", "{[[[["):
-                doc, want, containers = inner, text, [inner]
+            for pattern in ("[{", "{[", "[", "[[{", "[[[{", "{[[[[", "[S", "S[", "[S[{", "[[S", "S"):
+                doc, want, containers, instances = inner, text, [inner], []
                 for i in range(depth):
-                    if pattern[i % len(pattern)] == "[":
+                    kind = pattern[i % len(pattern)]
+                    if kind == "[":
                         doc, want = [doc], b"[" + want + b"]"
+                    elif kind == "S":  # the dict of an instance, which shares its keys with those of others
+                        instances.append(Attributes(doc))
+                        doc, want = vars(instances[-1]), b'{"a":1,"n":' + want + b"}"
                     else:
                         doc, want = {"a": doc, "n": 1}, b'{"a":' + want + b',"n":1}'
                     containers.append(doc)
