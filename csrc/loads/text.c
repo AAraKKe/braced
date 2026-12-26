@@ -1,7 +1,7 @@
 /* braced loads: UTF-8 to the characters of a str (see text.h).
  *
- * The vector code treats every one of 16 bytes as if a character began there and computes that character from
- * the byte and the up to three after it. Then it keeps the results of the bytes that do begin a character. No
+ * The vector code treats every one of 16 bytes as if a character ended there and computes that character from
+ * the byte and the up to three before it. Then it keeps the results of the bytes that do end a character. No
  * branch depends on the text, so a mix of scripts, spaces and punctuation costs the same as a single script. */
 #include "text.h"
 
@@ -16,6 +16,8 @@ typedef uint8x16_t vec;
 #define STORE(p, a) vst1q_u8(p, a)
 #define EQ(a, b) EQ_V(a, SPLAT(b))
 #define GE(a, b) vcgeq_u8(a, SPLAT(b))
+#define CONTINUES(a) vcltq_s8(vreinterpretq_s8_u8(a), vdupq_n_s8(-64))   /* 0x80 to 0xbf */
+#define ABOVE(a, b) GE(a, b)                      /* in bit 7: a >= b; the other bits mean nothing */
 #define SHL(a, n) vshlq_n_u8(a, n)
 #define SHR(a, n) vshrq_n_u8(a, n)
 #define SELECT(m, a, b) vbslq_u8(m, a, b)
@@ -25,7 +27,7 @@ typedef uint8x16_t vec;
 #define PAIR(lo, hi) vreinterpretq_u8_u64(vcombine_u64(vcreate_u64(lo), vcreate_u64(hi)))
 #define BYTES(u32) vreinterpretq_u8_u32(vdupq_n_u32(u32))
 BR_INLINE int all(vec m) { return vminvq_u8(m) == 0xff; }
-BR_INLINE int any(vec v) { return vmaxvq_u8(v) != 0; }
+BR_INLINE int any(vec v) { return vmaxvq_u8(v) >= 0x80; }     /* bit 7 of any byte */
 BR_INLINE unsigned bits(vec m)
 {
     const uint8x16_t bit = vreinterpretq_u8_u64(vdupq_n_u64(0x8040201008040201ULL));
@@ -47,6 +49,8 @@ typedef __m128i vec;
 #define STORE(p, a) _mm_storeu_si128((__m128i *)(p), a)
 #define EQ(a, b) EQ_V(a, SPLAT(b))
 #define GE(a, b) _mm_cmpeq_epi8(_mm_max_epu8(a, SPLAT(b)), a)
+#define CONTINUES(a) _mm_cmpgt_epi8(_mm_set1_epi8(-64), a)
+#define ABOVE(a, b) _mm_subs_epu8(a, SPLAT((b) - 0x80))
 #define SHL(a, n) _mm_and_si128(_mm_slli_epi16(a, n), SPLAT(0xff << (n)))
 #define SHR(a, n) _mm_and_si128(_mm_srli_epi16(a, n), SPLAT(0xff >> (n)))
 #define SELECT(m, a, b) _mm_or_si128(_mm_and_si128(m, a), _mm_andnot_si128(m, b))
@@ -56,7 +60,7 @@ typedef __m128i vec;
 #define PAIR(lo, hi) _mm_set_epi64x((long long)(hi), (long long)(lo))
 #define BYTES(u32) _mm_set1_epi32((int)(u32))
 BR_INLINE TARGET int all(vec m) { return _mm_movemask_epi8(m) == 0xffff; }
-BR_INLINE TARGET int any(vec v) { return _mm_movemask_epi8(_mm_cmpeq_epi8(v, _mm_setzero_si128())) != 0xffff; }
+BR_INLINE TARGET int any(vec v) { return _mm_movemask_epi8(v) != 0; }
 BR_INLINE TARGET unsigned bits(vec m) { return (unsigned)_mm_movemask_epi8(m); }
 #endif
 
@@ -255,59 +259,40 @@ BR_INLINE TARGET int decode(uint8_t *d, int width, int longest, size_t cap, cons
 {
     const vec zero = SPLAT(0);
     uint8_t *const dend = d + cap * (size_t)width;
-    vec before = zero, error = zero;
-    vec here = n >= 16 ? LOAD(s) : load_partial(s, n);
+    vec before = zero, error = zero;        /* error: bit 7 of each byte */
     for (;;) {
-        const vec next = n >= 32 ? LOAD(s + 16) : n > 16 ? load_partial(s + 16, n - 16) : zero;
-        const vec starts2 = GE(here, 0xc0);     /* and longer ones */
-        const vec n1 = AFTER(here, next, 1);
-        vec inside = GE(AFTER(before, here, 15), 0xc0);     /* the bytes that have to be continuation bytes */
-        vec lo, hi = zero, top = zero;
-        error = OR(error, AND(starts2, XOR(GE(here, 0xc2), SPLAT(0xff))));                  /* U+0000..U+007F */
-        if (width == 1) {
-            lo = SELECT(starts2, OR(n1, SHL(AND(here, SPLAT(1)), 6)), here);
-        }
-        else {
-            lo = SELECT(starts2, OR(AND(n1, SPLAT(0x3f)), SHL(here, 6)), here);
-            hi = AND(starts2, AND(SHR(here, 2), SPLAT(7)));
+        const vec here = n >= 16 ? LOAD(s) : load_partial(s, n);
+        const vec b1 = AFTER(before, here, 15);         /* the byte before each */
+        const vec more = CONTINUES(here);
+        const vec lo = XOR(here, AND(more, XOR(SHL(b1, 6), SPLAT(0x80))));
+        vec hi = zero, top = zero, inside = ABOVE(b1, 0xc0);    /* bit 7: has to be a continuation byte */
+        error = OR(error, EQ(AND(here, SPLAT(0xfe)), 0xc0));    /* U+0000..U+007F in two bytes */
+        if (width != 1) {
+            hi = AND(SHR(b1, 2), SPLAT(0xf));           /* 3 bits of a lead byte for two, 4 of a continuation byte */
         }
         if (longest >= 3) {
-            const vec starts3 = GE(here, 0xe0), n2 = AFTER(here, next, 2);
-            const vec h = OR(SHL(here, 4), AND(SHR(n1, 2), SPLAT(0xf)));
-            lo = SELECT(starts3, OR(AND(n2, SPLAT(0x3f)), SHL(n1, 6)), lo);
-            hi = SELECT(starts3, h, hi);
-            inside = OR(inside, GE(AFTER(before, here, 14), 0xe0));
+            const vec b2 = AFTER(before, here, 14);
+            hi = OR(hi, AND(CONTINUES(b1), SHL(b2, 4)));
+            inside = OR(inside, ABOVE(b2, 0xe0));
             /* below U+0800, and surrogates */
-            vec wrong = AND(starts3, OR(EQ(AND(h, SPLAT(0xf8)), 0), EQ(AND(h, SPLAT(0xf8)), 0xd8)));
+            const vec block = AND(hi, SPLAT(0xf8));
+            vec third = ABOVE(b2, 0xe0);
             if (longest == 4) {
-                const vec starts4 = GE(here, 0xf0), n3 = AFTER(here, next, 3);
-                top = AND(starts4, OR(AND(SHL(here, 2), SPLAT(0x1c)), AND(SHR(n1, 4), SPLAT(3))));
-                lo = SELECT(starts4, OR(AND(n3, SPLAT(0x3f)), SHL(n2, 6)), lo);
-                hi = SELECT(starts4, OR(SHL(n1, 4), AND(SHR(n2, 2), SPLAT(0xf))), hi);
-                inside = OR(inside, GE(AFTER(before, here, 13), 0xf0));
+                const vec b3 = AFTER(before, here, 13), fourth = GE(b3, 0xf0);
+                top = AND(fourth, OR(AND(SHL(b3, 2), SPLAT(0x1c)), AND(SHR(b2, 4), SPLAT(3))));
+                inside = OR(inside, fourth);
                 /* below U+10000 or above U+10FFFF; the caller has excluded bytes above 0xf4 */
-                wrong = SELECT(starts4, OR(EQ(top, 0), GE(top, 0x11)), wrong);
+                error = OR(error, AND(fourth, OR(EQ(top, 0), GE(top, 0x11))));
+                third = EQ(AND(b2, SPLAT(0xf0)), 0xe0);
             }
-            error = OR(error, wrong);
+            error = OR(error, AND(third, OR(EQ(block, 0), EQ(block, 0xd8))));
         }
-        const vec more = EQ(AND(here, SPLAT(0xc0)), 0x80);
+        if (width != 1) {
+            hi = AND(hi, more);
+        }
         error = OR(error, XOR(more, inside));
-        const unsigned set = ~bits(more) & (n >= 16 ? 0xffffu : (1u << n) - 1);
-#if BR_SSE
-        if (longest == 3 && (set == 0x9249 || set == 0x2492 || set == 0x4924)) {
-            /* 16 bytes of three-byte characters: probably more of them follow. The bytes before the first one belong
-             * to one that is written and have been checked above. */
-            const uint8_t *t = s + __builtin_ctz(set), *const from = t;
-            d = run3(d, dend, width, &t, s + n);
-            if (t != from) {
-                n -= (size_t)(t - s);
-                s = t;
-                before = zero;
-                here = n >= 16 ? LOAD(s) : load_partial(s, n);
-                continue;
-            }
-        }
-#endif
+        const unsigned next = n > 16 && (s[16] & 0xc0) == 0x80;
+        const unsigned set = ~(bits(more) >> 1 | next << 15) & (n >= 16 ? 0xffffu : (1u << n) - 1);
         const unsigned low = set & 0xff, high = set >> 8;
         const size_t first = (size_t)width * number[low], size = first + (size_t)width * number[high];
         uint8_t last[64];
@@ -316,17 +301,31 @@ BR_INLINE TARGET int decode(uint8_t *d, int width, int longest, size_t cap, cons
         store8(to, width, lo, hi, top, low);
         store8(to + first, width, UPPER(lo), UPPER(hi), UPPER(top), high);
         if (BR_UNLIKELY(!room)) {
-            BR_CHECK((size_t)(dend - d) >= size);
+            if (size > (size_t)(dend - d)) {
+                return -1;      /* a continuation byte without a character in front */
+            }
             copy_small(d, last, size);
         }
         d += size;
         if (n < 16) {       /* the zeros after the text have shown whether the last character is complete */
             return any(error) ? -1 : 0;
         }
+        before = here;
+#if BR_SSE
+        if (longest == 3 && (set == 0x9249 || set == 0x2492 || set == 0x4924)) {
+            /* 16 bytes of three-byte characters: probably more of them follow the last one that ends here. */
+            const uint8_t *const from = s + 16 - (set == 0x2492 ? 2 : set == 0x4924), *t = from;
+            d = run3(d, dend, width, &t, s + n);
+            if (t != from) {
+                n -= (size_t)(t - s);
+                s = t;
+                before = zero;
+                continue;
+            }
+        }
+#endif
         s += 16;
         n -= 16;
-        before = here;
-        here = next;
     }
 }
 
