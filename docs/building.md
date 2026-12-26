@@ -23,9 +23,16 @@ universal2 Python on macOS gives a wheel for the machine's own architecture only
 pip install .
 ```
 
-This works with any stable Rust toolchain from 1.89 on. It uses the standard library that comes with Rust. The Rust
+This is for a copy of the repository; `pip install git+https://github.com/AAraKKe/braced` fetches and builds the newest state of
+`main`. Both work with any stable Rust toolchain from 1.89 on. It uses the standard library that comes with Rust. The Rust
 crates have no dependencies outside this repository, and `cargo` runs with `--locked --offline`, so it downloads
 nothing. (`pip` fetches `setuptools` unless it is told not to.)
+
+CI tests the oldest of these toolchains, 1.89: the unit tests of the crates on Linux with glibc (x86-64 and 64-bit Arm)
+and on Windows (x86-64 and Arm), a module with the tests of panics on Linux with glibc, and a module with the tests in
+`tests/` on Linux with musl on 64-bit Arm. The wheels are built and tested with the Rust in
+[`pyproject.toml`](../pyproject.toml), and Miri has a nightly version of its own. The other jobs that need Rust use that of
+the machine.
 
 When memory runs out during a panic, the module relies on two properties of the standard library, which the comment at
 the top of [`reserve.rs`](../rust/braced-py/src/reserve.rs) names. They hold in 1.89 and in the Rust that the wheels are
@@ -244,6 +251,8 @@ and page alignment; the unwind tables and landing pads that turn a panic into an
 about 30 KB); code compiled separately for each NumPy element type and for output with and without indentation; and on Linux the
 alignment of segments that [the compiler options](#compiler-options) describe.
 
+On Intel Macs braced's wheel is the smaller one only because orjson's contains the code for both kinds of Mac.
+
 ### What is in a wheel
 
 | File | |
@@ -260,8 +269,8 @@ does not come with Python or the system, and modules that are not linked as the 
 code on a page that also holds headers or sections that are not code, a segment that is writable and executable, RELRO that
 does not end on a page boundary, symbols that are bound lazily, relocations in the code, an executable stack or none marked as
 not executable, segments that are not aligned to 64 KiB on Arm, and a processor whose page size it does not know; on macOS,
-local symbols. A Rust module must also have the tables through which a panic unwinds, without which the panic would end the
-process instead of becoming `SystemError`: `.eh_frame` and `PT_GNU_EH_FRAME` on Linux (`.ARM.exidx` and `PT_ARM_EXIDX` on
+local symbols, and in the Rust module for Intel Macs functions that do not begin at a multiple of 64 bytes. A Rust module must
+also have the tables through which a panic unwinds, without which the panic would end the process instead of becoming `SystemError`: `.eh_frame` and `PT_GNU_EH_FRAME` on Linux (`.ARM.exidx` and `PT_ARM_EXIDX` on
 32-bit Arm), `__unwind_info` or `__eh_frame` on macOS, `.pdata` on Windows. That a panic does unwind is shown by the tests,
 not by this check. The tests check the same of the modules they use (`tests/test_sizes.py`).
 
@@ -277,6 +286,7 @@ which Windows reads it, lies in it and is not empty.
 | Defined in | [`setup.py`](../setup.py) | [`rust/Cargo.toml`](../rust/Cargo.toml), [`rust/build.py`](../rust/build.py), `setup.py`; for the small build also [`rust/small.toml`](../rust/small.toml) |
 | Optimization | `-O3 -flto` | `opt-level = 3`, link-time optimization over all crates, one codegen unit |
 | Processor | the baseline of the platform, on x86-64 at least SSE2 | on x86-64 `-Ctarget-cpu=x86-64-v2`, otherwise the baseline |
+| Start of functions | where the compiler puts them | for Intel Macs at multiples of 64 bytes, see below; otherwise where the compiler puts them |
 | Semantics | `-std=c11 -fno-strict-aliasing` | panics unwind, and become a `SystemError` |
 | Visible names | only the init function (`-fvisibility=hidden`) | only the init function |
 | Debug information | none (`-g0`); on Linux no symbol table, on macOS no local symbols | none, stripped |
@@ -294,6 +304,16 @@ Alpine for x86-64 it cannot read the startup files and `libgcc_eh.a`, whose debu
 there. The C module stays with GNU ld, because lld cannot read the objects of GCC's link-time optimization. On 64-bit Arm this
 padding is 110 to 130 KB of the C module and 30 to 70 KB of the Rust module, all zeros, which take almost no space in the
 compressed wheel. On x86-64, lld fills the gap after the code with breakpoint instructions instead.
+
+**Why functions begin at multiples of 64 on Intel Macs.** Many Intel Macs have a processor of the family that began
+with Skylake, which does not keep every jump in its cache of decoded instructions: with the microcode for
+[Intel's jump conditional code erratum](https://www.intel.com/content/dam/support/us/en/documents/processors/mitigations-jump-conditional-code-erratum.pdf),
+one that crosses or ends at a multiple of 32 bytes is decoded again each time, and in our measurements the 64 bytes around it as well.
+A change anywhere in the module could therefore move a loop, and with it the time of a document by about 20 %. With
+`-align-all-functions=6`, an option of LLVM, only the code of a function itself decides where its jumps are. LLVM can also move
+the jumps away from these places, but not in the file format of macOS. On Linux, where the measured processors do not have this
+erratum, the option made `dumps` faster on average nowhere. If rustc does not know the option, the module is built without it;
+`check_wheel.py` refuses such a wheel.
 
 To the C options, setuptools adds those that Python itself was compiled with, and `CFLAGS`. On Windows `setup.py` replaces them: the
 options there have the form that clang-cl takes. `_braced` checks for SSE4.2 and POPCNT at import, before the Rust module is loaded, and raises `ImportError`

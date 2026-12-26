@@ -2,7 +2,8 @@
 
 braced has no run-time dependencies. Parts of its source are derived from the projects below, and
 the compiled Rust module contains parts of Rust's standard library. All of it is under the MIT
-licence, or can be used under it; the text is at the end of this file.
+licence, or can be used under it; the text is at the end of this file. On Linux with musl that module
+also contains parts of GCC, under a licence of their own, see below.
 
 ## Source code derived from other projects
 
@@ -90,10 +91,10 @@ adds the code that prints backtraces:
 Every Rust toolchain has the complete notices for its version of the library, in
 `share/doc/rust/COPYRIGHT-library.html`.
 
-On Linux with musl the module also contains the stack unwinder of GCC (`libgcc_eh`), which is
-under the [GPL 3.0](https://www.gnu.org/licenses/gpl-3.0.html) with the
+On Linux with musl the module also contains the stack unwinder of GCC (`libgcc_eh`), and in some
+builds a few functions of `libgcc` that the unwinder calls. Both are under the [GPL 3.0](https://www.gnu.org/licenses/gpl-3.0.html) with the
 [GCC Runtime Library Exception 3.1](https://www.gnu.org/licenses/gcc-exception-3.1.html). The
-exception allows programs under any licence to contain it.
+exception allows programs under any licence to contain them.
 
 ## Not distributed with braced
 

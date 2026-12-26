@@ -3,6 +3,7 @@ tools/check_wheel.py that look at it, and the description of the package."""
 
 import os
 import re
+import shutil
 import struct
 import subprocess
 import sys
@@ -292,6 +293,89 @@ def test_unwinding_rules(eh_frame, problems):
         assert list(check_wheel.layout(module)) == []
     found = list(check_wheel.unwinding(module))
     assert len(found) == len(problems) and all(p in f for p, f in zip(problems, found)), found
+
+
+def macho_with_functions(starts, processor=7):
+    """A 64-bit Mach-O file with nothing but the table of where its functions begin."""
+    table = bytearray()
+    for last, start in zip([0, *starts], starts):
+        value = start - last
+        while value > 0x7F:
+            table.append(value & 0x7F | 0x80)
+            value >>= 7
+        table.append(value)
+    table += bytes(8 - len(table) % 8)
+    header = struct.pack("<8I", 0xFEEDFACF, 0x01000000 | processor, 3, 6, 1, 16, 0, 0)
+    return header + struct.pack("<4I", 0x26, 16, 48, len(table)) + bytes(table)
+
+
+@pytest.mark.parametrize("starts, problem", [
+    (range(0x1000, 0x9000, 64), None),
+    ([*range(0x1000, 0x9000, 64), 0x9020], "1 of 513 functions do not begin"),
+    (range(0x1010, 0x9010, 64), "512 of 512 functions do not begin"),
+    (range(0x1000, 0x1100, 64), "only 4 functions found"),
+    ([], "only 0 functions found"),
+])
+def test_alignment_rules(starts, problem):
+    module = macho_with_functions(starts)
+    assert check_wheel.function_starts(module) == list(starts)
+    found = list(check_wheel.alignment(module))
+    assert found == [] if problem is None else len(found) == 1 and problem in found[0], found
+    # Only the modules for Intel Macs are made that way.
+    assert list(check_wheel.alignment(macho_with_functions(starts, processor=12))) == []
+    assert list(check_wheel.alignment(elf(GOOD, RELRO))) == []
+
+
+def test_functions_of_a_damaged_file():
+    table = macho_with_functions(range(0x1000, 0x9000, 64))
+    no_table = table[:32] + struct.pack("<I", 0x27) + table[36:]
+    assert "only 0 functions" in next(check_wheel.alignment(no_table))
+    # A command without a length, and more of them than the file has room for
+    endless = table[:16] + struct.pack("<I", 2**32 - 1) + table[20:32] + struct.pack("<2I", 0x27, 0) + table[40:]
+    beyond = table[:36] + struct.pack("<I", 2**31) + table[40:]
+    short = table[:32] + struct.pack("<2I", 0x26, 8) + table[40:]
+    cut = [table[:-1], table[:-8], table[:44] + struct.pack("<I", 100) + table[48:]]       # the last one says so itself
+    for damaged, problem in [(endless, "wrong size"), (beyond, "wrong size"), (short, "wrong size"), (table[:40], "wrong size"),
+                             *((c, "cut off") for c in cut)]:
+        with pytest.raises(ValueError, match=problem):
+            list(check_wheel.alignment(damaged))
+    with pytest.raises(struct.error):
+        list(check_wheel.alignment(table[:36]))
+
+
+@pytest.mark.parametrize("tag, processor, problems", [
+    ("macosx_10_12_x86_64", 7, 0), ("macosx_11_0_arm64", 12, 0), ("macosx_10_12_x86_64", 12, 2), ("macosx_11_0_arm64", 7, 2),
+    ("macosx_11_0_universal2", 12, 2), ("macosx_10_12_x86_64.macosx_11_0_x86_64", 7, 0),
+    # No module fits both, whichever comes last.
+    ("macosx_10_15_x86_64.macosx_11_0_arm64", 12, 2), ("macosx_11_0_arm64.macosx_10_15_x86_64", 12, 2),
+    ("macosx_10_15_x86_64.macosx_11_0_arm64", 7, 2),
+])
+def test_processor_of_a_mac_wheel(tmp_path, tag, processor, problems):
+    path = tmp_path / f"braced-1-cp314-cp314-{tag}.whl"
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr("braced-1.dist-info/METADATA", "Name: braced\nVersion: 1\n\n")
+        for name in ("_braced", "_dumps_rs"):
+            z.writestr(f"braced/{name}.cpython-314-darwin.so", macho_with_functions(range(0x1000, 0x9000, 64), processor))
+    found = [p for p in check_wheel.problems(str(path)) if "not a module for" in p]
+    assert len(found) == problems, found
+
+
+def test_alignment_of_this_build():
+    module = getattr(braced, "_dumps_rs", None)
+    if module is None:
+        pytest.skip("Rust dumps not in use")
+    data = open(module.__file__, "rb").read()
+    if data[:8] != check_wheel.PROCESSORS["x86_64"]:
+        pytest.skip("only modules for Intel Macs are made that way")
+    if os.environ.get("PROFILE") == "asan":
+        pytest.skip("without link-time optimization, the functions of the standard library stay as they were compiled")
+    build = needs.rust_build()
+    env = build.toolchain_env(os.environ)
+    # Without a toolchain the module comes from a wheel, which must have it.
+    toolchain = all(shutil.which(program, path=env.get("PATH")) for program in ("rustc", "cargo"))
+    if toolchain and not build.accepted(env, build.ALIGN_FUNCTIONS):
+        pytest.skip("this rustc does not know the option, so rust/build.py leaves it out")
+    assert list(check_wheel.alignment(data)) == []
 
 
 def test_unwinding_of_this_build():

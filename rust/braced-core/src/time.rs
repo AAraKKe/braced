@@ -56,6 +56,8 @@ pub enum Unit {
     Milli,
     Micro,
     Nano,
+    /// Nanoseconds in multiples above 1, which are converted in another way. Only [`Ticks`] has it.
+    Nanos,
     Pico,
     Femto,
     Atto,
@@ -76,7 +78,7 @@ impl Unit {
             Unit::Second => "seconds",
             Unit::Milli => "milliseconds",
             Unit::Micro => "microseconds",
-            Unit::Nano => "nanoseconds",
+            Unit::Nano | Unit::Nanos => "nanoseconds",
             Unit::Pico => "picoseconds",
             Unit::Femto => "femtoseconds",
             Unit::Atto => "attoseconds",
@@ -103,6 +105,9 @@ const DAY: i64 = 86_400;
 /// From 0000-01-01T00:00:00 to 1970, in seconds.
 const YEAR_0: i64 = 62_167_219_200;
 
+/// 9999-12-31T23:59:59, in seconds from 1970.
+const LAST: i64 = 253_402_300_799;
+
 /// Whole seconds and microseconds of `v`, of which `PARTS` are a second.
 #[inline(always)]
 fn split<const PARTS: u64>(v: u64) -> (u64, u32) {
@@ -112,10 +117,10 @@ fn split<const PARTS: u64>(v: u64) -> (u64, u32) {
 impl Ticks {
     /// `None` for units that are not supported, and for multiples below 1.
     pub fn new(unit: Unit, multiple: i32) -> Option<Self> {
-        const LAST: i64 = 253_402_300_799; // 9999-12-31T23:59:59
         let (min, max) = match unit {
             Unit::Year => (-1970, 9999 - 1970),
             Unit::Month => (-1970 * 12, (9999 - 1970) * 12 + 11),
+            Unit::Nano if multiple > 1 => return Some(Self::nanoseconds(multiple as i64)),
             _ => match unit.seconds() {
                 Some(s) => (-YEAR_0 / s, LAST / s),
                 None => {
@@ -124,9 +129,25 @@ impl Ticks {
                 }
             },
         };
+        let ticks = Ticks { unit, multiple: 1, min: min.max(-i64::MAX), max };
+        if multiple == 1 {
+            return Some(ticks);         // without the divisions, which can be noticed with single values
+        }
         let multiple = multiple as i64;
         // division rounds towards 0, which is towards the inside
-        (multiple > 0).then(|| Ticks { unit, multiple, min: (min / multiple).max(-i64::MAX), max: max / multiple })
+        (multiple > 0).then(|| Ticks { multiple, min: ticks.min / multiple, max: max / multiple, ..ticks })
+    }
+
+    /// For multiples above 1, which reach further than 64 bits of single nanoseconds.
+    #[inline(always)]
+    fn nanoseconds(multiple: i64) -> Self {
+        // `(1000 * micros + more) / multiple`, rounded down, or the largest `i64` if that is less. The remainder is below
+        // 2^31, so its product fits. (In `i128` this would be a call, which makes single values of the other units slower.)
+        let fit = |micros: i64, more: i64| {
+            (micros / multiple).saturating_mul(1000).saturating_add((micros % multiple * 1000 + more) / multiple)
+        };
+        let (min, max) = (-fit(YEAR_0 * 1_000_000, 0), fit(LAST * 1_000_000 + 999_999, 999));
+        Ticks { unit: Unit::Nanos, multiple, min, max }
     }
 
     #[inline(always)]
@@ -140,7 +161,9 @@ impl Ticks {
         if !self.contains(v) {
             return None;
         }
-        let v = v.wrapping_mul(self.multiple); // within the limits of a multiple of 1
+        // The product is within the limits of a multiple of 1, except in the arm of `Nanos`, which starts from `ticks`.
+        let ticks = v;
+        let v = v.wrapping_mul(self.multiple);
         let (seconds, micros) = match self.unit {
             Unit::Year => return Some((Date { year: (v + 1970) as u16, month: 1, day: 1 }, MIDNIGHT)),
             Unit::Month => {
@@ -150,6 +173,12 @@ impl Ticks {
             // one arm each, so that the divisions are by constants, and of unsigned numbers, which is quicker
             Unit::Milli => split::<1000>((v + 1000 * YEAR_0) as u64),
             Unit::Micro => split::<1_000_000>((v + 1_000_000 * YEAR_0) as u64),
+            Unit::Nanos => {
+                // `ticks * multiple / 1000`, rounded down, without a product that needs more than 64 bits
+                let (thousands, rest) = (ticks.div_euclid(1000), ticks.rem_euclid(1000));
+                let micros = thousands * self.multiple + rest * self.multiple / 1000;
+                split::<1_000_000>((micros + 1_000_000 * YEAR_0) as u64)
+            }
             // 8 * 125 is 1000; the shift makes room for the years before 1677
             Unit::Nano => split::<1_000_000>(((v >> 3) + 125 * 1_000_000 * YEAR_0) as u64 / 125),
             unit => ((v * unit.seconds()? + YEAR_0) as u64, 0),
@@ -374,6 +403,12 @@ mod tests {
             (-1, Unit::Nano, 1, "1969-12-31T23:59:59.999999"),
             (i64::MAX, Unit::Nano, 1, "2262-04-11T23:47:16.854775"),
             (-i64::MAX, Unit::Nano, 1, "1677-09-21T00:12:43.145224"),
+            (i64::MAX, Unit::Nano, 2, "2554-07-21T23:34:33.709551"),
+            (-i64::MAX, Unit::Nano, 2, "1385-06-12T00:25:26.290448"),
+            (i64::MAX, Unit::Nano, 27, "9861-06-24T18:16:35.078946"),
+            (-i64::MAX, Unit::Nano, 6, "0216-05-04T01:16:18.871345"),
+            (i64::MIN / 2 - 1, Unit::Nano, 2, "1677-09-21T00:12:43.145224"),
+            (16_725_225_600_000_000, Unit::Nano, 1000, "2500-01-01T00:00:00"),
         ] {
             assert_eq!(at(v, unit, multiple).as_deref(), Some(&*format!(" {want}")), "{v} {unit:?}");
         }
@@ -387,7 +422,8 @@ mod tests {
             (2_932_897, Unit::Day, 1),
             (253_402_300_800, Unit::Second, 1),
             (253_402_300_800_000_000, Unit::Micro, 1),
-            (i64::MAX, Unit::Nano, 2),
+            (i64::MAX, Unit::Nano, 28),
+            (-i64::MAX, Unit::Nano, 7),
             (0, Unit::Pico, 1),
             (0, Unit::Generic, 1),
             (0, Unit::Day, 0),
@@ -411,21 +447,24 @@ mod tests {
         let day = Ticks::new(Unit::Day, 1).unwrap();
         for (unit, parts, multiple) in [
             (Unit::Second, 1, 1), (Unit::Milli, 1000, 1), (Unit::Micro, 1_000_000, 1), (Unit::Nano, 1_000_000_000, 1),
-            (Unit::Milli, 1000, 7), (Unit::Micro, 1_000_000, 25), (Unit::Nano, 1_000_000_000, 2), (Unit::Nano, 1_000_000_000, 100),
+            (Unit::Milli, 1000, 7), (Unit::Micro, 1_000_000, 25), (Unit::Nano, 1_000_000_000, 2),
+            (Unit::Nano, 1_000_000_000, 100),
+            (Unit::Nano, 1_000_000_000, 27), (Unit::Nano, 1_000_000_000, 28), (Unit::Nano, 1_000_000_000, 1000),
+            (Unit::Nano, 1_000_000_000, i32::MAX),
         ] {
             let t = Ticks::new(unit, multiple).unwrap();
             let check = |v: i64| {
                 if !t.contains(v) {
                     return;
                 }
-                let ticks = v * multiple as i64;
-                let (seconds, rest) = (ticks.div_euclid(parts), ticks.rem_euclid(parts));
+                let ticks = v as i128 * multiple as i128;
+                let (seconds, rest) = (ticks.div_euclid(parts as i128) as i64, ticks.rem_euclid(parts as i128));
                 let second = seconds.rem_euclid(DAY) as u32;
                 let time = Time {
                     hour: (second / 3600) as u8,
                     minute: (second / 60 % 60) as u8,
                     second: (second % 60) as u8,
-                    micros: (rest as i128 * 1_000_000 / parts as i128) as u32,
+                    micros: (rest * 1_000_000 / parts as i128) as u32,
                 };
                 assert_eq!(t.moment(v), Some((day.moment(seconds.div_euclid(DAY)).unwrap().0, time)), "{v} {unit:?} {multiple}");
                 let text = format!("T{:02}:{:02}:{:02}.{:06}", time.hour, time.minute, time.second, time.micros);
