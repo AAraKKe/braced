@@ -512,6 +512,8 @@ mod check {
         DIGIT_BITS = 30;
         ASCII = size_of::<Ascii>();
         ASCII_LENGTH = offset_of!(Ascii, length);
+        ASCII_HASH = offset_of!(Ascii, hash);
+        ASCII_HASH_SIZE = size_of::<isize>();
         STATE_KIND = bits(1 << STATE_KIND_SHIFT, 3);
         STATE_COMPACT = bits(STATE_COMPACT, 1);
         STATE_ASCII = bits(STATE_ASCII, 1);

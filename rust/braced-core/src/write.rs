@@ -1602,7 +1602,7 @@ impl<'b, H: Host> State<'b, '_, H> {
     }
 }
 
-type Entries<'q, H> = (Option<host::Entries<'q, H>>, Option<host::Shared<'q, H>>);
+type Entries<'q, H> = (Option<host::Entries<'q, H>>, Option<<H as Host>::SharedEntries<'q>>);
 
 /// In `State::rest`, the place of the next item in a list whose bracket is not written yet.
 const NOT_OPEN: usize = usize::MAX;
@@ -1627,10 +1627,8 @@ fn next_entry<'q, H: Host>(
     entries: &Entries<'q, H>,
     pos: &mut DictPos,
 ) -> Option<(H::Ref<'q, Any>, H::Ref<'q, Any>)> {
-    if let (_, Some(host::Shared { keys, values, order })) = entries {
-        let i = *order.get(pos.0 as usize)? as usize;
-        pos.0 += 1;
-        return Some((H::entry(H::shared_entry(keys, i)?)[0]?, (*values.get(i)?)?));
+    if let (_, Some(shared)) = entries {
+        return H::shared_next(shared, pos);
     }
     let Some(entries) = entries.0 else { return host.dict_next(dict, pos) };
     loop {

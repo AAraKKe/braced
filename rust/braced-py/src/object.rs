@@ -668,7 +668,7 @@ impl AsciiStr for Ascii<'_> {
         // Longer strings leave at most 7 bytes for the header, and neither of the two is in its last 7.
         #[cfg(gil_disabled)]
         const {
-            assert!(offset_of!(AsciiHeader, hash) + 8 + 7 <= size_of::<AsciiHeader>());
+            assert!(offset_of!(AsciiHeader, hash) + size_of::<isize>() + 7 <= size_of::<AsciiHeader>());
             assert!(offset_of!(AsciiHeader, interned) + 1 + 7 <= size_of::<AsciiHeader>());
         }
         // SAFETY: R1, R3: the characters follow a header of at least 16 bytes in the same object.
@@ -717,30 +717,35 @@ impl<'q> Ref<'q, host::Tuple> {
     }
 }
 
-/// The keys of a table that several dicts share.
-#[cfg(not(gil_disabled))]
+/// The entries of a dict whose keys belong to several dicts. Entry `n` has the key at `order[n]` in the table and the value
+/// at the same place. Which entries of the table this dict uses, only its order says, so there is no other way to them:
+/// without the GIL, another thread can be writing the rest.
 #[derive(Clone, Copy)]
-pub struct SharedKeys<'q>(&'q [DictEntry<Option<Ref<'q, Any>>>]);
-#[cfg(not(gil_disabled))]
-impl<'q> SharedKeys<'q> {
-    /// The entry at `i`, a place that the dict's own order names.
-    #[inline(always)]
-    pub fn get(&self, i: usize) -> Option<&'q DictEntry<Option<Ref<'q, Any>>>> {
-        self.0.get(i)
-    }
+pub struct SharedEntries<'q> {
+    #[cfg(not(gil_disabled))]
+    keys: &'q [DictEntry<Option<Ref<'q, Any>>>],
+    #[cfg(gil_disabled)]
+    keys: *const DictEntry<Option<Ref<'q, Any>>>,
+    values: &'q [Option<Ref<'q, Any>>],
+    order: &'q [u8],
 }
-/// Not a slice: another thread can be writing the ones that this dict does not use, and the number, which is that of the
-/// values of the dict, may go beyond the table (`shared_keys_usable_size`: "the right value or larger").
-#[cfg(gil_disabled)]
-#[derive(Clone, Copy)]
-pub struct SharedKeys<'q>(*const DictEntry<Option<Ref<'q, Any>>>, usize);
-#[cfg(gil_disabled)]
-impl<'q> SharedKeys<'q> {
+
+impl<'q> SharedEntries<'q> {
     #[inline(always)]
-    pub fn get(&self, i: usize) -> Option<&'q DictEntry<Option<Ref<'q, Any>>>> {
-        // SAFETY: as for `Ref::shared`, the only place that makes this. The order names only entries that were there before
-        // the dict used them, and those do not change.
-        if i < self.1 { Some(unsafe { &*self.0.add(i) }) } else { None }
+    pub fn next(&self, pos: &mut DictPos) -> Option<(Ref<'q, Any>, Ref<'q, Any>)> {
+        let i = *self.order.get(pos.0 as usize)? as usize;
+        pos.0 += 1;
+        #[cfg(not(gil_disabled))]
+        let key = self.keys.get(i)?.item[0]?;
+        #[cfg(gil_disabled)]
+        if i >= self.values.len() {
+            return None;
+        }
+        // SAFETY: as for `Ref::shared`, the only place that makes this. `i` comes from the order, which names only entries
+        // that were there before the dict used them, and those do not change.
+        #[cfg(gil_disabled)]
+        let key = unsafe { (*self.keys.add(i)).item[0]? };
+        Some((key, (*self.values.get(i)?)?))
     }
 }
 
@@ -780,12 +785,12 @@ impl<'q> Ref<'q, host::Dict> {
     /// The same for a dict that shares its keys with others and has only the values for itself.
     #[cfg(not(py311))]
     #[inline(always)]
-    pub fn shared(self, _: &DictLayout) -> Option<host::Shared<'q, PyHost>> {
+    pub fn shared(self, _: &DictLayout) -> Option<SharedEntries<'q>> {
         None
     }
     #[cfg(py311)]
     #[inline(always)]
-    pub fn shared(self, layout: &DictLayout) -> Option<host::Shared<'q, PyHost>> {
+    pub fn shared(self, layout: &DictLayout) -> Option<SharedEntries<'q>> {
         if !SHARED_ENTRIES || !layout.shared {
             return None;
         }
@@ -808,10 +813,10 @@ impl<'q> Ref<'q, host::Dict> {
             let values = (&raw const (*v).values).cast::<Option<Ref<'q, Any>>>();
             let capacity = (*v).capacity as usize;
             #[cfg(gil_disabled)]
-            let (keys, len) = (SharedKeys(Self::first(keys), capacity), capacity);
+            let (keys, len) = (Self::first(keys), capacity);
             #[cfg(not(gil_disabled))]
-            let (keys, len) = (SharedKeys(keys), capacity.min(keys.len()));
-            Some(host::Shared {
+            let len = capacity.min(keys.len());
+            Some(SharedEntries {
                 keys,
                 values: slice::from_raw_parts(values, len),
                 order: slice::from_raw_parts(values.add(capacity).cast(), (*v).size as usize),
@@ -920,14 +925,16 @@ impl DictLayout {
     }
 
     fn finds_shared(&self, dict: Ref<host::Dict>) -> bool {
-        let Some(host::Shared { keys, values, order }) = dict.shared(self) else { return false };
-        let mut pos = DictPos::default();
-        let same = order.iter().enumerate().all(|(n, &i)| {
-            let (Some(entry), Some(&Some(v))) = (keys.get(i as usize), values.get(i as usize)) else { return false };
-            let Some(k) = entry.item[0] else { return false };
-            dict.next(&mut pos).is_some_and(|(k2, v2)| k.0 == k2.0 && v.0 == v2.0 && pos.0 == n as isize + 1)
-        });
-        same && !order.is_empty() && order.len() == dict.len() && dict.next(&mut pos).is_none()
+        let Some(entries) = dict.shared(self) else { return false };
+        let (mut mine, mut pos) = (DictPos::default(), DictPos::default());
+        let mut n = 0;
+        while let Some((k, v)) = entries.next(&mut mine) {
+            n += 1;
+            if !dict.next(&mut pos).is_some_and(|(k2, v2)| k.0 == k2.0 && v.0 == v2.0 && pos.0 == n as isize) {
+                return false;
+            }
+        }
+        n != 0 && n == entries.order.len() && n == dict.len() && dict.next(&mut pos).is_none()
     }
 }
 

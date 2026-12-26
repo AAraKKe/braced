@@ -240,7 +240,7 @@ Files without any: [`braced-core/array.rs`](../rust/braced-core/src/array.rs), [
 | `Ref<'q, host::List>::get` | block | R1, R3: `items` has `size` entries, each null or a reference owned by the list, and the list cannot change during 'q. |
 | `Ref<'q, host::List>::items` | block | As above. `items` can be null if there are none, which a slice must not be. `Ref` is transparent around a `NonNull`, for which `None` is null. |
 | `Ref<'q, host::Tuple>::get` | block | R1, R3: as for lists, with the entries inside the object. |
-| `SharedKeys::get` | block | As for `Ref::shared`, the only place that makes this. The order names only entries that were there before the dict used them, and those do not change. |
+| `SharedEntries::next` | block | As for `Ref::shared`, the only place that makes this. `i` comes from the order, which names only entries that were there before the dict used them, and those do not change. |
 | `Ref<'q, host::Dict>::len` | block | R1, R3. |
 | `Ref<'q, host::Dict>::entries` | block | R1, R3, and `DictLayout` for the key table. A dict always has one. If it has no separate values, the table is its own, which only Python code can change, or the one that all empty dicts share, which nobody can. All `entries` of its entries are initialised, and are two pointers each, null or a reference of the dict. `Ref` is transparent around a `NonNull`, for which `None` is null. |
 | `Ref<'q, host::Dict>::shared` | block | As for `entries`, except that the table belongs to several dicts, all of which keep it alive. Keys are only added behind those that are there. With the GIL only Python code does that. There is room for `capacity` values, of which those that have a key are initialised, as the garbage collector visits them all. Then follow the positions, of which `size` are in use.  Without the GIL, other dicts can add keys at any time, and `entries` says nothing about the keys that this one uses: it is stored after the key and without an order, so it can be too large and too small. But in the releases without the GIL all `capacity` values are initialised (`new_dict_with_shared_keys`, `_PyObject_InitInlineValues`). |
@@ -503,7 +503,7 @@ sizes, which `layout.rs` compares with its own when it is compiled:
 | `PyTypeObject` | `tp_name`, `tp_basicsize`, `tp_flags`, `tp_dict`, `tp_version_tag` |  |
 | `PyFloatObject` | `ob_fval` |  |
 | `PyLongObject` | `ob_digit`, `lv_tag` |  |
-| `PyASCIIObject` | `length`, `state.kind`, `state.compact`, `state.ascii`, `state.ready`, `state.interned` | yes |
+| `PyASCIIObject` | `length`, `hash`, `state.kind`, `state.compact`, `state.ascii`, `state.ready`, `state.interned` | yes |
 | `PyCompactUnicodeObject` | `utf8_length`, `utf8` | yes |
 | `PyUnicodeObject` | `data` |  |
 | `PyListObject` | `ob_item` |  |
@@ -522,7 +522,7 @@ sizes, which `layout.rs` compares with its own when it is compiled:
 | `PyModuleDef_Slot` | `value` | yes |
 | `PyThreadState` | `recursion_remaining` |  |
 
-Besides structures, these values are compared: `sizeof(void *)`, `SIZE(ob_tid) << 24 \| SIZE(ob_flags) << 16 \| SIZE(ob_ref_local) << 8 \| SIZE(ob_ref_shared)`, `_Py_IMMORTAL_REFCNT_LOCAL`, `_Py_STATICALLY_ALLOCATED_FLAG`, `_Py_REF_SHARED_SHIFT`, `sizeof(((PyTypeObject *)0)->tp_flags)`, `sizeof(((PyTypeObject *)0)->tp_version_tag)`, `Py_TPFLAGS_VALID_VERSION_TAG`, `Py_TPFLAGS_HEAPTYPE`, `Py_TPFLAGS_LONG_SUBCLASS`, `Py_TPFLAGS_LIST_SUBCLASS`, `Py_TPFLAGS_UNICODE_SUBCLASS`, `Py_TPFLAGS_DICT_SUBCLASS`, `_PyLong_NON_SIZE_BITS \| _PyLong_SIGN_MASK << 8`, `sizeof(digit)`, `PyLong_SHIFT`, `sizeof(((struct PyMemberDef *)0)->type)`, `sizeof(((struct PyMemberDef *)0)->flags)`, `T_OBJECT_EX`, `sizeof(long double) == sizeof(double) && LDBL_MANT_DIG == DBL_MANT_DIG`, `METH_FASTCALL \| METH_KEYWORDS`, `Py_mod_create`, `Py_mod_multiple_interpreters + (size_t)Py_MOD_MULTIPLE_INTERPRETERS_NOT_SUPPORTED`, `sizeof(((PyThreadState *)0)->recursion_remaining)`.
+Besides structures, these values are compared: `sizeof(void *)`, `SIZE(ob_tid) << 24 \| SIZE(ob_flags) << 16 \| SIZE(ob_ref_local) << 8 \| SIZE(ob_ref_shared)`, `_Py_IMMORTAL_REFCNT_LOCAL`, `_Py_STATICALLY_ALLOCATED_FLAG`, `_Py_REF_SHARED_SHIFT`, `sizeof(((PyTypeObject *)0)->tp_flags)`, `sizeof(((PyTypeObject *)0)->tp_version_tag)`, `Py_TPFLAGS_VALID_VERSION_TAG`, `Py_TPFLAGS_HEAPTYPE`, `Py_TPFLAGS_LONG_SUBCLASS`, `Py_TPFLAGS_LIST_SUBCLASS`, `Py_TPFLAGS_UNICODE_SUBCLASS`, `Py_TPFLAGS_DICT_SUBCLASS`, `_PyLong_NON_SIZE_BITS \| _PyLong_SIGN_MASK << 8`, `sizeof(digit)`, `PyLong_SHIFT`, `sizeof(((PyASCIIObject *)0)->hash)`, `sizeof(((struct PyMemberDef *)0)->type)`, `sizeof(((struct PyMemberDef *)0)->flags)`, `T_OBJECT_EX`, `sizeof(long double) == sizeof(double) && LDBL_MANT_DIG == DBL_MANT_DIG`, `METH_FASTCALL \| METH_KEYWORDS`, `Py_mod_create`, `Py_mod_multiple_interpreters + (size_t)Py_MOD_MULTIPLE_INTERPRETERS_NOT_SUPPORTED`, `sizeof(((PyThreadState *)0)->recursion_remaining)`.
 <!-- layouts:end -->
 
 `lv_tag` is the number of digits and the sign of an `int` since Python 3.12; before, `ob_size` is compared in its place. The

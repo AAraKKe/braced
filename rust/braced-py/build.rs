@@ -47,6 +47,8 @@ const CONSTANTS: &[(&str, &str)] = &[
     ("DIGIT_SIZE", "sizeof(digit)"),
     ("DIGIT_BITS", "PyLong_SHIFT"),
     ("ASCII_LENGTH", "offsetof(PyASCIIObject, length)"),
+    ("ASCII_HASH", "offsetof(PyASCIIObject, hash)"),
+    ("ASCII_HASH_SIZE", "sizeof(((PyASCIIObject *)0)->hash)"),
     ("ASCII", "sizeof(PyASCIIObject)"),
     ("STATE_KIND", "BITS(kind)"),
     ("STATE_COMPACT", "BITS(compact)"),
