@@ -32,7 +32,7 @@ use host::{Known, PyHost};
 #[cfg(gil_disabled)]
 use layout::{GIL_NOT_USED, MOD_GIL};
 use layout::{METH_FASTCALL_KEYWORDS, MOD_CREATE, MOD_INTERPRETERS, MethodDef, ModuleDef, Object, Slot};
-use object::{Args, Exc, Gil, Owned, Registered, Room, into_raw};
+use object::{Args, Exc, Gil, Owned, Room, Step, into_raw};
 use braced_core::host::Any;
 use braced_core::boxed;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -60,7 +60,9 @@ unsafe fn known() -> Option<&'static Known> {
 }
 
 /// Whether [`forget`] will be called.
-static REGISTERED: Registered = Registered::new();
+static REGISTERED: Step = Step::new();
+/// Whether CPython has completed [`MODULE`]. That outlives the interpreter.
+static DEFINED: Step = Step::new();
 
 /// How many calls are running.
 #[cfg(not(gil_disabled))]
@@ -213,8 +215,7 @@ unsafe fn raise(exc: Exc, text: &str) {
 
 struct Static<T>(UnsafeCell<T>);
 // SAFETY: they are handed to CPython, which only reads them, except that `PyModuleDef_Init` completes the module definition
-// at the first import. The lock that `import` has for each module, or the GIL, lets one thread at a time do that. Without
-// either, all threads write the same, but for a number that CPython does not use for modules with `Py_mod_create`.
+// at the first import, while other threads wait, see `DEFINED`.
 unsafe impl<T> Sync for Static<T> {}
 
 static METHODS: Static<[MethodDef; 3]> = Static(UnsafeCell::new([
@@ -353,7 +354,8 @@ fn set_known(gil: &mut Gil) -> bool {
     if !KNOWN.load(Ordering::Acquire).is_null() {
         return true;
     }
-    if !gil.when_gone(&REGISTERED, forget) {
+    // SAFETY: attached. `forget` can be called when no thread will go on in this module.
+    if !gil.once(&REGISTERED, || unsafe { sys::Py_AtExit(Some(forget)) } == 0) {
         gil.raise(Exc::Import, "braced cannot be imported: no room for another function of Py_AtExit", None);
         return false;
     }
@@ -455,6 +457,10 @@ unsafe fn release(known: *mut Known) {
 /// To be called by CPython's import system.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn PyInit__dumps_rs() -> Ptr {
+    let room = Room::new();
     // SAFETY: attached; MODULE is a valid definition that lives forever.
-    unsafe { sys::PyModuleDef_Init(MODULE.0.get()) }
+    let (mut gil, define) = unsafe { (Gil::assume(&room), || sys::PyModuleDef_Init(MODULE.0.get())) };
+    // The first call writes to the definition, and marks it as done before all of that is there. Later ones only read it.
+    gil.once(&DEFINED, || !define().is_null());
+    define()
 }

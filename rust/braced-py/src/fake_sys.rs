@@ -1278,17 +1278,12 @@ pub unsafe fn PyDict_SetItemString(_: Ptr, _: *const c_char, v: Ptr) -> c_int {
     assert!(old.is_null(), "registered twice");
     0
 }
-/// 1 if a thread has it.
 #[cfg(gil_disabled)]
-pub unsafe fn PyMutex_Lock(m: *mut Mutex) {
-    let m = unsafe { &*m.cast::<std::sync::atomic::AtomicU8>() };
-    assert_eq!(m.swap(1, std::sync::atomic::Ordering::Acquire), 0, "this would wait for ever");
+pub unsafe fn PyEval_SaveThread() -> *mut ThreadState {
+    null_mut()
 }
 #[cfg(gil_disabled)]
-pub unsafe fn PyMutex_Unlock(m: *mut Mutex) {
-    let m = unsafe { &*m.cast::<std::sync::atomic::AtomicU8>() };
-    assert_eq!(m.swap(0, std::sync::atomic::Ordering::Release), 1, "not locked");
-}
+pub unsafe fn PyEval_RestoreThread(_: *mut ThreadState) {}
 static AT_EXIT: std::sync::Mutex<Option<extern "C" fn()>> = std::sync::Mutex::new(None);
 pub unsafe fn Py_AtExit(f: Option<extern "C" fn()>) -> c_int {
     assert!(AT_EXIT.lock().unwrap().is_none(), "registered twice");

@@ -3,7 +3,7 @@ use crate::layout::FLAG_VERSION;
 use crate::sys::*;
 use crate::{KNOWN, PyInit__dumps_rs, Running, create, py_dumps, release};
 #[cfg(gil_disabled)]
-use crate::{known, take_known};
+use crate::{known, object::{Gil, Room, Step}, take_known};
 use core::ptr::null_mut;
 use braced_core::{FIRST, SCALE, flag};
 use std::cell::Cell;
@@ -1343,6 +1343,34 @@ fn begun_at_the_end() {
             end_interpreter();
             import();
         }
+    }
+}
+
+/// One thread at a time, until it works.
+#[test]
+#[cfg(gil_disabled)]
+fn several_first_imports() {
+    let _s = Session::new(); // or another test could say that this is the end
+    for _ in 0..if cfg!(miri) { 5 } else { 1000 } {
+        let (step, mut calls) = (Step::new(), 0);
+        let place = std::sync::atomic::AtomicPtr::new(&raw mut calls);
+        let import = || {
+            let room = Room::new();
+            // SAFETY: nothing here touches Python. Only one thread at a time uses `calls`.
+            unsafe {
+                let mut gil = Gil::assume(&room);
+                let f = || {
+                    let calls = place.load(Ordering::Relaxed);
+                    let n = *calls + 1;
+                    std::thread::yield_now(); // so that others come here, too, if they can
+                    *calls = n;
+                    n > 2
+                };
+                while !gil.once(&step, f) {}
+                assert_eq!(*place.load(Ordering::Relaxed), 3);
+            }
+        };
+        std::thread::scope(|s| (0..4).for_each(|_| drop(s.spawn(import))));
     }
 }
 

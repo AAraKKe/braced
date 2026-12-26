@@ -469,27 +469,30 @@ run(*[load] * (N - 2), dump, dump)
 """)
 
 
-def test_first_import(tmp_path):
-    """Several threads import a copy of the module at the same time. Each copy takes one of the 32 places of Py_AtExit, whoever
-    is first."""
-    file = Path(sys.modules["braced._dumps_rs"].__file__)
+@pytest.mark.parametrize("name", ("_braced", "_dumps_rs"))
+def test_first_import(tmp_path, name):
+    """Several threads import a copy of the module at the same time, without the lock that an import statement takes. Each copy
+    takes one of the 32 places of Py_AtExit, whoever is first."""
+    file = Path(sys.modules["braced." + name].__file__)
     copies = [shutil.copy(file, tmp_path / f"copy{i}{file.suffix}") for i in range(20)]
-    code = f"copies = {list(map(str, copies))}" + """
+    code = f"name, copies = 'braced.{name}', {list(map(str, copies))}" + """
 import _imp, ctypes, importlib.machinery, importlib.util
-def load(file, ready, modules):
-    loader = importlib.machinery.ExtensionFileLoader("braced._dumps_rs", file)
-    spec = importlib.util.spec_from_file_location("braced._dumps_rs", file, loader=loader)
-    ready.append(1)
-    while len(ready) < N: pass          # closer together than with a Barrier
+def load(file, gate, modules):
+    loader = importlib.machinery.ExtensionFileLoader(name, file)
+    spec = importlib.util.spec_from_file_location(name, file, loader=loader)
+    gate.wait()
     modules.append(_imp.create_dynamic(spec))
 free = 32 - 2 - len(copies)         # two for braced itself
 for file in copies:
     ctypes.CDLL(file)                   # so that no thread has to wait for the system's loader
-    ready, modules = [], []
-    threads = [threading.Thread(target=load, args=(file, ready, modules)) for _ in range(N)]
+    gate, modules = threading.Barrier(N, timeout=60), []
+    threads = [threading.Thread(target=load, args=(file, gate, modules)) for _ in range(N)]
     for t in threads: t.start()
     for t in threads: t.join()
-    assert [m.dumps([1, "x"]) for m in modules] == [b'[1,"x"]'] * N
+    assert len(modules) == N
+    for m in modules:
+        if name == "braced._dumps_rs": assert m.dumps([1, "x"]) == b'[1,"x"]'
+        else: assert m.loads(b'[1,"x"]') == [1, "x"]
 register = ctypes.pythonapi.Py_AtExit
 register.argtypes = [ctypes.c_void_p]
 library = ctypes.CDLL(None) if sys.platform != "win32" else ctypes.WinDLL("kernel32")
@@ -498,5 +501,5 @@ found = 0
 while register(harmless) == 0: found += 1
 assert found == free, (found, free)
 """
-    for _ in range(3):      # once finds the mistake in one of three runs
+    for _ in range(3):
         child(code)

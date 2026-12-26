@@ -108,26 +108,30 @@ impl Room {
     }
 }
 
-/// Whether [`Gil::when_gone`] has registered a function.
-pub struct Registered {
+/// Something that is done once, see [`Gil::once`].
+pub struct Step {
     done: AtomicBool,
-    /// Several threads can import the module at the same time.
+    /// Whether a thread is at it.
+    ///
+    /// This is not a `PyMutex`. CPython keeps a list of the threads that wait for one, and those that it stopped at the end of
+    /// the interpreter stay there. In the next one it would pass the mutex on to one of them (`mutex_unpark`), and nobody would
+    /// get it again.
     #[cfg(gil_disabled)]
-    lock: Mutex,
+    busy: AtomicBool,
 }
-impl Registered {
+impl Step {
     pub const fn new() -> Self {
-        Registered {
+        Step {
             done: AtomicBool::new(false),
             #[cfg(gil_disabled)]
-            lock: Mutex::new(),
+            busy: AtomicBool::new(false),
         }
     }
-    /// For the function, when there are no other threads any more.
+    /// It has to be done again. For when there are no other threads any more; one that CPython has stopped can have been at it.
     pub fn reset(&self) {
         self.done.store(false, Ordering::Relaxed);
         #[cfg(gil_disabled)]
-        self.lock.reset();
+        self.busy.store(false, Ordering::Relaxed);
     }
 }
 
@@ -1389,22 +1393,36 @@ impl Gil {
         }
     }
 
-    /// Has `f` called when the interpreter is gone, once for each `done`. `false`: CPython has no room for it.
-    pub fn when_gone(&mut self, done: &Registered, f: extern "C" fn()) -> bool {
+    /// Whether `f` has returned `true`, now or before; after that it is not called again. Only one thread at a time calls it.
+    /// `f` must not run Python code, which could come back here and wait for itself.
+    pub fn once(&mut self, step: &Step, f: impl FnOnce() -> bool) -> bool {
         self.settle();
+        if step.done.load(Ordering::Acquire) {
+            return true;
+        }
         #[cfg(gil_disabled)]
-        let locked = {
-            // SAFETY: attached. This thread does not have the lock, as nothing below runs Python code or comes back here. At
-            // the end of the interpreter, one that CPython has stopped can have it for ever; so this does not wait then.
-            unsafe { Py_IsFinalizing() == 0 && { PyMutex_Lock(done.lock.as_ptr()); true } }
+        let mine = loop {
+            if !step.busy.swap(true, Ordering::Acquire) {
+                break true;
+            }
+            // SAFETY: attached, and nothing is borrowed that other threads could change, see R1. At the end of the interpreter,
+            // a thread that is stopped for ever can be at it, but then there is no other one to wait for.
+            unsafe {
+                if Py_IsFinalizing() != 0 {
+                    break false;
+                }
+                let thread = PyEval_SaveThread();
+                std::thread::yield_now();
+                PyEval_RestoreThread(thread);
+            }
         };
-        // SAFETY: attached.
-        let ok = done.done.load(Ordering::Relaxed) || unsafe { Py_AtExit(Some(f)) } == 0;
-        done.done.store(ok, Ordering::Relaxed);
+        let ok = step.done.load(Ordering::Acquire) || f();
+        if ok {
+            step.done.store(true, Ordering::Release);
+        }
         #[cfg(gil_disabled)]
-        if locked {
-            // SAFETY: attached, and this thread has the lock.
-            unsafe { PyMutex_Unlock(done.lock.as_ptr()) }
+        if mine {
+            step.busy.store(false, Ordering::Release);
         }
         ok
     }
