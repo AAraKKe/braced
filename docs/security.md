@@ -160,7 +160,7 @@ The compiler does not check the memory safety of `unsafe` Rust, so its amount an
 
 | Crate | Code lines | `unsafe` blocks | Lines in them | Used for |
 |---|---|---|---|---|
-| `braced-core` | 4145 | 0 | 0 | forbidden by the compiler |
+| `braced-core` | 4153 | 0 | 0 | forbidden by the compiler |
 | `braced-tables` | 654 | 0 | 0 | two `unsafe` attributes that place constant tables |
 | `braced-simd` | 718 | 66 | 179 | NEON and SSE instructions |
 | `braced-py` | 4050 | 161 | 561 | CPython: 83 in `object.rs`, 21 in `lib.rs`, 12 in `sys.rs`, 7 in `object/dict310.rs`, 7 in `stack.rs`; NumPy: 22 in `object/numpy.rs`; the allocator: 9 in `reserve.rs` |

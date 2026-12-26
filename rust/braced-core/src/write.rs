@@ -538,9 +538,9 @@ impl<'b, H: Host> State<'b, '_, H> {
                 let r = if self.sink.flags & (flag::SORT_KEYS | flag::NON_STR_KEYS) != 0 {
                     self.dict_by_entries(free, &h, pre)
                 } else if FAST && self.host.dict_shared(&h).is_some() {
-                    self.dict::<FAST, SHARED, false>(free, &h, pre)
+                    self.dict::<FAST, SHARED>(free, &h, pre)
                 } else {
-                    self.dict::<FAST, ANY_DICT, false>(free, &h, pre)
+                    self.dict::<FAST, ANY_DICT>(free, &h, pre)
                 };
                 self.host.release(h);
                 r
@@ -990,12 +990,19 @@ impl<'b, H: Host> State<'b, '_, H> {
     fn list_of_one(&mut self, free: Free<'b>, list: &H::Held<host::List>, pre: u8) -> Step<'b> {
         let Some(only) = self.only_dict(list) else { return self.lists(free, list, pre) };
         // Attributes of an object have a faster loop, which exists only for a dict alone.
-        let r = if self.host.dict_shared(&only).is_some() {
-            self.fast_list::<false>(free, list, pre)
-        } else {
-            self.dict::<true, ANY_DICT, true>(free, &only, pre)
-        };
-        self.host.release(only);
+        if self.host.dict_shared(&only).is_some() {
+            self.release(only);
+            return self.fast_list::<false>(free, list, pre);
+        }
+        self.dict_in_list(free, only, pre)
+    }
+
+    /// Writes a list with `dict` as its only item, and gives up the reference. As that happens here, the callers can jump
+    /// to this function and take no part of the stack, and two levels of nesting take one call.
+    #[inline(never)]
+    fn dict_in_list(&mut self, free: Free<'b>, dict: H::Held<host::Dict>, pre: u8) -> Step<'b> {
+        let r = self.write_dict::<true, ANY_DICT, true>(free, &dict, pre);
+        self.host.release(dict);
         r
     }
 
@@ -1032,6 +1039,12 @@ impl<'b, H: Host> State<'b, '_, H> {
         self.sink.close(free, c, b']')
     }
 
+    /// [`State::write_dict`] for a dict alone.
+    #[inline(never)]
+    fn dict<const FAST: bool, const WHICH: u8>(&mut self, free: Free<'b>, dict: &H::Held<host::Dict>, pre: u8) -> Step<'b> {
+        self.write_dict::<FAST, WHICH, false>(free, dict, pre)
+    }
+
     /// `WHICH` is `ANY_DICT`, `SHARED` or `CLASS`.
     ///
     /// The dict is only ever asked for "the entry after this position", so foreign code may do
@@ -1041,8 +1054,8 @@ impl<'b, H: Host> State<'b, '_, H> {
     /// return to only up to some depth, and here two levels take one call. What follows the dict is one bracket,
     /// whatever has happened to the list in the meantime. This is a separate instance because the speed of the loop
     /// depends on what else is in the function.
-    #[inline(never)]
-    fn dict<const FAST: bool, const WHICH: u8, const IN_LIST: bool>(
+    #[inline(always)]
+    fn write_dict<const FAST: bool, const WHICH: u8, const IN_LIST: bool>(
         &mut self,
         mut free: Free<'b>,
         dict: &H::Held<host::Dict>,
@@ -1533,9 +1546,9 @@ impl<'b, H: Host> State<'b, '_, H> {
         match self.sink.check(fields)? {
             Fields::Instance(dict) => {
                 let r = if self.sink.flags & SLOW == 0 {
-                    self.dict::<true, CLASS, false>(free, &dict, pre)
+                    self.dict::<true, CLASS>(free, &dict, pre)
                 } else {
-                    self.dict::<false, CLASS, false>(free, &dict, pre)
+                    self.dict::<false, CLASS>(free, &dict, pre)
                 };
                 self.release(dict);
                 r
