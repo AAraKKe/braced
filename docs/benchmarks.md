@@ -35,10 +35,12 @@ UTF-8 `bytes`, without spaces and without escaping what does not need it.
 | jiter | `from_json` | `to_json` |
 | pydantic-core | `from_json` | `to_json` |
 | ujson | `loads` | `dumps(…, ensure_ascii=False, escape_forward_slashes=False).encode()` |
-| python-rapidjson | `loads` | `dumps(…, ensure_ascii=False).encode()` |
+| python-rapidjson | `loads` | `dumps(…, ensure_ascii=False, number_mode=NM_NATIVE).encode()` |
 | simplejson, Python's `json` | `loads` | `dumps(…, ensure_ascii=False, separators=(",", ":")).encode()` |
 
 The last four return a `str`. A program that stores or sends the result has to encode it, so the `.encode()` is part of the measured time.
+Without these arguments they escape everything that is not ASCII, which is another output and can be faster; Python's `json` needs less time
+that way for the real documents. simplejson and `json` are called as a program usually does, not through an encoder object that is made once.
 
 **This comparison covers plain Python objects only,** and some of these libraries are made for more than that:
 
@@ -49,7 +51,7 @@ The last four return a `str`. A program that stores or sends the result has to e
 
 A program that validates its data should compare the whole task, not the numbers on this page.
 
-Several libraries, among them orjson and ssrJSON, store the UTF-8 form of a string in the string object by default. `dumps` serializes the same
+orjson, ssrJSON, msgspec, jiter, pydantic-core and python-rapidjson store the UTF-8 form of a string in the string object. `dumps` serializes the same
 objects again and again, so it shows them at their best for text that is not ASCII; braced does that only
 [on request](compatibility.md#opt_cache_utf8). To measure them with fresh objects as well, add `--other-ops loads,dumps,dumps_fresh`.
 
@@ -131,8 +133,8 @@ Twenty-six cases with NumPy objects ([`numpy_cases.py`](../bench/numpy_cases.py)
 
 1. **Check.** Each library's results are compared with Python's `json` before anything is timed. A library that
    gives a wrong result for a document is reported and not timed for it. If it is orjson or braced, the program ends with exit status 1.
-2. **Calibrate.** The number of calls in a batch is chosen for each document and operation so that the fastest
-   library needs about 10 ms, or 4 ms for `dumps_fresh`. Few batches are shorter than that, and the shortest are still more than
+2. **Calibrate.** The number of calls in a batch is chosen for each document and operation so that the faster
+   one of orjson and braced needs about 10 ms, or 4 ms for `dumps_fresh`. Few batches are shorter than that, and the shortest are still more than
    10,000 times as long as the resolution of the clock. orjson and all builds of braced make the same number of calls, so the loop, the number of objects and the work for the garbage
    collector are the same for them. Each of the other libraries has its own number, also for about 10 ms: some need many times as long, and
    a run would take too long. The ratio uses the time of one call.
@@ -155,7 +157,7 @@ Above 1 the library is faster than orjson, below 1 it is slower; 2 means half th
 the other library takes the place of orjson's: above 1 braced is faster.
 
 - In one process, the ratio of a case is the **median** over the rounds of the ratio of the two batches of the same round. Batches
-  of the same round run right after each other, so a machine that becomes slower for a while affects both. The median ignores
+  of the same round run shortly after each other, so a machine that becomes slower for a while affects both. The median ignores
   rounds in which something interrupted one of them.
 - In one job, it is the geometric mean over the processes.
 - For several jobs, it is the geometric mean over the jobs.
@@ -231,7 +233,7 @@ python bench/bench.py --libs all
 
 | Option | Meaning |
 |---|---|
-| `--libs` | libraries to compare, `orjson,braced` by default: `all` for every one that is installed, or names: modules with the interface of orjson, those in [`libraries.py`](../bench/libraries.py), `braced_c` (the C `dumps` of a development build). `NAME=PATH` takes a library from a wheel or a directory. `orjson` must be among them |
+| `--libs` | libraries to compare, `orjson,braced` by default: `all` for every one that is installed, or names: modules with the interface of orjson, those in [`libraries.py`](../bench/libraries.py), `braced_c` (the C `dumps` of a development build). `NAME=PATH` takes orjson or braced from a wheel or a directory. `orjson` must be among them |
 | `--base PATH` | another build of braced to compare with: a wheel, or a directory that contains the package |
 | `--ops` | some of `loads,dumps,dumps_fresh,numpy` |
 | `--other-ops` | the operations that the other libraries are measured for, `loads,dumps` by default |

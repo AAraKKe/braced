@@ -147,13 +147,15 @@ def by_library(machines, op, names):
 
 
 def against_fastest(machines, op, names):
-    """One row for each document: braced against the library that is fastest with it."""
+    """One row for each document: braced against the library that is fastest with it, which can be another one in each job."""
     def cell(m, doc):
-        found = [(r[op, doc][0], lib) for lib, r in m.libraries.items() if (op, doc) in r]
+        found = [min((r[op, doc][1][i], lib) for lib, r in m.libraries.items() if (op, doc) in r)
+                 for i in range(len(m.runs)) if any((op, doc) in r for r in m.libraries.values())]
         if not found:
             return "missing"
-        ratio, lib = min(found)
-        return f"{ratio.marked()} {TITLES[lib]}" + stats.DAGGER * any(stats.harness_matters(r, lib, CANDIDATE, op, doc, ratio) for r in m.runs)
+        ratio = stats.span([r for r, _ in found])
+        return (f"{ratio.marked()} {joined(TITLES[lib] for _, lib in found)}"
+                + stats.DAGGER * any(stats.harness_matters(run, lib, CANDIDATE, op, doc, ratio) for run, (_, lib) in zip(m.runs, found)))
     docs = dict.fromkeys(doc for m in machines for r in m.libraries.values() for o, doc in stats.documents(r) if o == op)
     return table(["document", *names], [[f"`{d}`"] + [cell(m, d) for m in machines] for d in docs], len(machines))
 
@@ -162,10 +164,15 @@ def faster_than_braced(machines, names):
     rows = []
     for m, name in zip(machines, names):
         for op in m.library_ops:
-            found = [f"{TITLES[lib]} `{doc}` {ratio}" for lib, r in m.libraries.items()
-                     for (o, doc), (ratio, _) in stats.documents(r).items() if o == op and ratio.verdict == SLOWER]
-            rows.append([name, OPS[op], ", ".join(found) or "none"])
-    return table(["machine", "operation", "faster than braced"], rows)
+            always, sometimes = [], []
+            for lib, r in m.libraries.items():
+                for (o, doc), (ratio, jobs) in stats.documents(r).items():
+                    if o == op and ratio.verdict == SLOWER:
+                        always.append(f"{TITLES[lib]} `{doc}` {ratio}")
+                    elif o == op and any(j.verdict == SLOWER for j in jobs):
+                        sometimes.append(f"{TITLES[lib]} `{doc}` {ratio}")
+            rows.append([name, OPS[op], ", ".join(always) or "none", ", ".join(sometimes) or "none"])
+    return table(["machine", "operation", "faster than braced in every job", "only in some of the jobs"], rows)
 
 
 def other_libraries(machines, names=None):
@@ -173,12 +180,16 @@ def other_libraries(machines, names=None):
     ops = list(dict.fromkeys(op for m in machines for op in m.library_ops))
     versions = {lib: joined(m.runs[0]["libs"][lib]["version"] for m in machines if lib in m.runs[0]["libs"]) for lib in TITLES}
     parts = ["### braced against each library (the library = 1, higher is faster)", LEGEND + ". In brackets: the error bar.",
-             "Versions: " + ", ".join(f"{TITLES[lib]} {v}" for lib, v in versions.items() if v) + "."]
+             f"Python {joined(m.python for m in machines)}. Versions: " + ", ".join(f"{TITLES[lib]} {v}" for lib, v in versions.items() if v) + "."]
+    parts.append("Processors: " + "; ".join(f"{name}: {m.processor}" for m, name in zip(machines, names)) + ".")
     if any(m.absent for m in machines):
         parts.append(f"“{NO_WHEEL}”: the library has no wheel for this system, so it is not measured there.")
     for op in ops:
         parts += [f"Geometric mean of the four real documents, `{OPS[op]}`:", by_library(machines, op, names)]
     parts.append(PURPOSE)
+    if "dumps" in ops:
+        parts.append("`dumps` writes the same objects again and again. Libraries that store the UTF-8 form of strings in the objects profit from "
+                     "that with text that is not ASCII, which three of the four real documents contain; braced does it only on request.")
     refused = {}
     for m, name in zip(machines, names):
         for lib, op, doc, why in m.unable:

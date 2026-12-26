@@ -185,7 +185,7 @@ def others(run):
     results = {lib: against([run], lib) for lib in libs}
     lines = [f"# {lib} is not installed" for lib in run["absent"]]
     lines += [f"# not measured: {' '.join(f)}" for f in run["unable"]]
-    for op in dict.fromkeys(op for r in results.values() for op, _ in r):
+    for op in dict.fromkeys(op for lib, r in results.items() if lib in OTHERS for op, _ in r):
         lines += ["", f"braced: how many times as fast as each library, {OPS[op]}", f"{'':<20}" + "".join(f"{lib:>15}" for lib in libs)]
         for doc in dict.fromkeys(doc for r in results.values() for o, doc in r if o == op):
             cells = [results[lib].get((op, doc)) for lib in libs]
@@ -201,7 +201,8 @@ def report(run):
     lines += [f"!! WRONG RESULT {' '.join(f)}" for f in run["failures"]]
     lines += [f"!! DO NOT USE THIS RUN: {p}" for p in problems([run]) if not p.startswith(NO_CONTROL)]
     pairs = [(OLD, CANDIDATE)] * (OLD in run["libs"])
-    pairs += [(BASELINE, slot) for slot in run["libs"] if slot != BASELINE and slot not in OTHERS and CONTROL not in slot]
+    pairs += [(BASELINE, slot) for slot in run["libs"] if slot != BASELINE and CONTROL not in slot
+              and (slot not in OTHERS or CANDIDATE not in run["libs"])]      # `others` compares them with braced
     pairs += [(lib, lib + CONTROL) for lib in controls(run)]
     times = {(c["op"], c["document"]): {slot: statistics.median(t for p in v for t in p) for slot, v in c["ns"].items()}
              for c in run["cases"]}

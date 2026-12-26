@@ -48,7 +48,7 @@ CANDIDATE = "braced"
 OLD = "base"                # the slot of --base
 CONTROL = " (control)"
 OPS = ("loads", "dumps", "dumps_fresh", "numpy")
-# Time of a batch of the fastest library, in ns; the others make the same number of calls. Building
+# Time of a batch of the faster one of orjson and braced, in ns; the other makes the same number of calls. Building
 # the objects for `dumps_fresh` takes many times longer than the batch itself.
 BATCH_NS = {"loads": 10_000_000, "dumps": 10_000_000, "dumps_fresh": 4_000_000, "numpy": 10_000_000}
 PROCESSES = 12
@@ -220,6 +220,8 @@ def slots(names, base, controls, work):
     for name in names:
         name, _, source = name.partition("=")
         if name in OTHERS:
+            if source:
+                sys.exit(f"{name}={source}: only orjson and braced can be taken from a path")
             if not libraries.installed(name):
                 sys.exit(f"{name} is not installed")
             out[name] = [name, None]

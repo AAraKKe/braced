@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -222,7 +223,52 @@ def test_merge_with_other_libraries(tmp_path):
     assert "- msgspec, `dumps`, `canada`: output does not round-trip\n" in text
     fastest = [line for line in text.splitlines() if line.startswith("| `deep_nesting`")]
     assert len(fastest) == 2 and all(line.count("ssrJSON") == 1 and line.count("▼") == 1 and line.count("▲") == 1 for line in fastest)
-    assert text.count("ssrJSON `deep_nesting` 0.5") == 2 and "| two-cp315 | loads | none |" in text
+    assert text.count("ssrJSON `deep_nesting` 0.5") == 2 and "| two-cp315 | loads | none | none |" in text
+
+
+def test_merge_with_another_fastest_library_in_each_job(tmp_path):
+    """A library that is faster in one job only is neither hidden by its mean nor by a library that is close in all jobs."""
+    for i, speed in ((1, 0.5), (2, 3.0)):
+        (tmp_path / f"bench-one-cp315-{i}.json").write_text(json.dumps(made_up(i, documents=REAL, effect=2.0, others={"ssrjson": 1.8, "msgspec": speed})))
+    subprocess.run([sys.executable, BENCH / "merge.py", tmp_path, tmp_path / "out.md", tmp_path / "out.html"], check=True)
+    text = (tmp_path / "out.md").read_text(encoding="utf-8")
+    text = text[text.index("### braced against each library"):text.index("### Noise")]
+    rows = [line for line in text.splitlines() if line.startswith("| `canada`")]
+    assert len(rows) == 2 and all(row.startswith("| `canada` | = 0.8") and row.endswith(" ssrJSON / msgspec |") for row in rows)
+    assert text.count("| one-cp315 | loads | none | msgspec `twitter` ") == 1 and "ssrJSON `" not in text
+
+
+def test_no_wheel_agrees_with_the_markers():
+    """publish.py and the group `bench` say where a library has no wheel."""
+    tomllib = pytest.importorskip("tomllib")
+    from packaging.requirements import Requirement
+    import publish
+    import stats
+    group = [Requirement(r) for r in tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["dependency-groups"]["bench"]]
+    names = {"python-rapidjson": "rapidjson", "pydantic-core": "pydantic_core"}
+    system = {"macos": "darwin", "manylinux": "linux", "windows": "win32"}
+    for name in publish.MACHINES:
+        kind, _, arch = name.partition("-")
+        arch = {"windows-arm64": "ARM64", "windows-x86_64": "AMD64"}.get(name, arch)
+        env = {"python_version": f"3.{publish.PYTHON[3:]}", "sys_platform": system[kind], "platform_machine": arch}
+        found = {names.get(r.name, r.name) for r in group if r.marker is None or r.marker.evaluate(env)}
+        assert stats.OTHERS.keys() - found - {"json"} == set(publish.NO_WHEEL.get(name, ())), name
+
+
+@pytest.mark.parametrize("op, result, message", [
+    ("loads", {"a": [1, True, 0.5]}, None),
+    ("loads", {"a": [1, 1, 0.5]}, "differs"),
+    ("loads", {"a": [1.0, True, 0.5]}, "differs"),
+    ("dumps", b'{"a":[1,true,0.5]}', None),
+    ("dumps", '{"a":[1,true,0.5]}', "round-trip"),
+    ("dumps", b'{"a":[1,1,0.5]}', "round-trip"),
+    ("dumps", b'{"a":[1,true,0.5]', "JSONDecodeError"),
+])
+def test_check(op, result, message):
+    """A value of another type is another result, also if Python calls it equal."""
+    import bench
+    wrong = bench.check(SimpleNamespace(loads=lambda raw: result, dumps=lambda obj: result), op, b'{"a": [1, true, 0.5]}')
+    assert wrong is None if message is None else message in wrong
 
 
 @pytest.mark.parametrize("change, message", [
@@ -384,7 +430,12 @@ real = libraries.load, libraries.installed
 def deep(obj):
     raise RecursionError("too deep")
 libraries.installed = lambda name: name in ("json", "simplejson")
-libraries.load = lambda name: (real[0]("json")[0], deep, "1") if name == "simplejson" else real[0](name)
+done = []
+def instant(raw):
+    if not done:
+        done.append(real[0]("json")[0](raw))
+    return done[0]
+libraries.load = lambda name: (instant, deep, "1") if name == "simplejson" else real[0](name)
 if "--child" not in sys.argv:       # the children have to see the same libraries
     import subprocess
     start = subprocess.run
@@ -404,7 +455,18 @@ sys.exit(bench.main())
     assert cases["dumps"]["ns"].keys() == {"orjson", "braced", "json"} and cases["dumps_fresh"]["ns"].keys() == {"orjson", "braced"}
     calls = cases["dumps"]["calls"]
     assert calls["orjson"] == calls["braced"] > calls["json"] > 0      # batches of about the same length
+    calls = cases["loads"]["calls"]
+    assert calls["simplejson"] > calls["orjson"] == calls["braced"] > calls["json"] > 0
     assert "as fast as each library" in p.stdout and "ssrjson is not installed" in p.stdout
+
+
+@pytest.mark.parametrize("libs, message", [("orjson,json", "json: how many times as fast as orjson"), ("orjson,json=.", "only orjson and braced")])
+def test_other_library_by_name(libs, message):
+    needs.module("orjson")
+    needs.data()
+    p = subprocess.run([sys.executable, BENCH / "bench.py", "--libs", libs, "--filter", "tiny_doc", "--ops", "loads", "--processes", "2",
+                        "--rounds", "1", "--no-control"], capture_output=True, text=True, env=sanitized())
+    assert message in p.stdout + p.stderr
 
 
 def test_orders_differ_between_runs(tmp_path):
