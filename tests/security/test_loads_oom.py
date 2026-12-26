@@ -342,19 +342,23 @@ def spec(name):
 # 3.15. These of its functions do that during an import. Our own calls after them still count.
 for name in "get_threshold", "get_count":       # the test of the garbage collector
     setattr(gc, name, lib.oom_tolerated(getattr(gc, name)))
-def by_exceptions():                    # PyErr_NewException, once for each of the two classes: counted
-    return sum(len(in_children(lib.oom_new_exception(base))[1]) for base in (TypeError, json.JSONDecodeError))
+# `least`: what the import makes in any case, so that a count without the steps of the import is noticed. The rest depends
+# on the version and the build: _braced makes integers up to 1023, for example, but 3.15 has those itself.
 def check(what, least, expected, result):
-    print(what, *result, "expected", expected)
-    assert result[0] > least and len(result[1]) == expected, (what, result, expected)
+    print(what, *result, "more than", least, "expected", expected)
+    assert result[0] > least and len(result[1]) == expected, (what, result, least, expected)
 braced = sys.modules["braced"] = types.ModuleType("braced")     # whose own code would import _dumps_rs
 braced.__path__ = [os.path.dirname(FILES["_braced"])]
 if hasattr(os, "fork"):                 # also makes the exception classes and what else stays for the whole process
-    check("_braced, first import", 100, by_exceptions(), in_children(_imp.create_dynamic, spec("_braced")))
+    classes = [in_children(lib.oom_new_exception(base)) for base in (TypeError, json.JSONDecodeError)]
+    first = in_children(_imp.create_dynamic, spec("_braced"))
 import braced._braced
-if "_dumps_rs" in FILES:                # tests CPython's dicts in the first import only
+names = sum(not name.startswith("__") for name in vars(braced._braced))     # a string for each, made by every import
+if hasattr(os, "fork"):
+    check("_braced, first import", names + sum(steps for steps, _ in classes), sum(len(late) for _, late in classes), first)
+if "_dumps_rs" in FILES:                # keeps more than 20 strings; tests CPython's dicts in the first import only
     check("_dumps_rs", 20, 0, in_children(_imp.create_dynamic, spec("_dumps_rs")))
-check("_braced, again", 20, 0, steps_and_late(_imp.create_dynamic, spec("_braced")))
+check("_braced, again", names, 0, steps_and_late(_imp.create_dynamic, spec("_braced")))
 """
 
 # The first import in a process also creates the exception classes: one process per step.
