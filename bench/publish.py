@@ -14,7 +14,7 @@ import sys
 from pathlib import Path
 
 import merge
-from stats import LEGEND, OPS, HARNESS, DAGGER, REAL, documents
+from stats import LEGEND, OPS, HARNESS, DAGGER, OTHERS, REAL, documents
 
 ROOT = Path(__file__).resolve().parent.parent
 PYTHON = "cp315"        # the one in the README
@@ -26,6 +26,8 @@ MACHINES = {"macos-arm64": "macOS, Apple Silicon", "manylinux-aarch64": "Linux, 
             "manylinux-x86_64": "Linux, x86-64", "macos-x86_64": "macOS, Intel",
             "windows-x86_64": "Windows, x86-64", "windows-arm64": "Windows, Arm"}
 WHEELS = {**MACHINES, "musllinux-aarch64": "Alpine Linux, Arm", "musllinux-x86_64": "Alpine Linux, x86-64"}
+# The other libraries without a wheel, for PYTHON. If one is missing elsewhere, it was not installed by mistake.
+NO_WHEEL = {"windows-arm64": ["ssrjson"], "macos-x86_64": ["ssrjson"]}
 # Checked for contrast and colour-blind separation on GitHub's light and dark background.
 THEMES = {"": {"loads": "#C2410C", "dumps": "#1b4ed8", "ink": "#1F2933", "dim": "#59636e", "one": "#8b949e"},
           "-dark": {"loads": "#F0652B", "dumps": "#3987e5", "ink": "#F3F4F6", "dim": "#9198a1", "one": "#7d8590"}}
@@ -84,6 +86,9 @@ def check(machines, sizes):
             expected = NUMPY if op == "numpy" else DOCUMENTS
             if len(measured) != expected or op != "numpy" and not measured.issuperset(REAL):
                 sys.exit(f"{m.name}: {len(measured)} documents for {op}, not {expected}")
+        machine, _, python = m.name.rpartition("-")
+        if python == PYTHON and (m.absent != NO_WHEEL.get(machine, []) or set(m.libraries) & OTHERS.keys() != OTHERS.keys() - set(m.absent)):
+            sys.exit(f"{m.name}: measured {sorted(m.libraries)}, without {m.absent}")
     expected = {f"{name}-{python}" for name in MACHINES for python in (OLDEST.get(name, "cp310"), PYTHON)}
     if {m.name for m in machines} != expected:
         sys.exit(f"machines without a result, or unknown ones: {sorted({m.name for m in machines} ^ expected)}")
@@ -115,6 +120,9 @@ def main(src):
                            [[MACHINES[m.machine], m.processor] + [m.ratios[op, kind][0].marked() for op in ("loads", "dumps", "dumps_fresh")] for m in shown], 3)
     replace("README.md", "bench", "\n\n".join([
         f"All {DOCUMENTS} documents:", summary("all"), "The four real documents among them:", summary("real"), f"{LEGEND}. In brackets: the error bar."]))
+
+    text = "\n\n".join(merge.other_libraries(shown, [MACHINES[m.machine] for m in shown]))
+    replace("docs/benchmarks.md", "libraries", text + f"\n\n{HARNESS}" * (DAGGER in text))
 
     details = []
     for op, title in OPS.items():
