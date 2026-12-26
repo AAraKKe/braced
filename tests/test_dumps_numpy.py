@@ -737,12 +737,28 @@ def test_indentation_of_many_values(dtype):
                 assert out == indented(nested(a, depth))
 
 
-@pytest.mark.parametrize("dtype, value", [("float64", -1.7976931348623157e308), ("float64", 0.5), ("float32", math.nan),
-                                          ("int64", -2**63), ("uint8", 7), ("bool", False), ("M8[us]", 1)])
+def test_indentation_of_floats_with_few_decimals():
+    """Rows of eight and more have a loop of their own if a block begins with such a number, up to the first other one."""
+    a = np.round(np.random.default_rng(5).normal(scale=1000, size=150), 2)
+    for shape in ((8,), (17,), (150,), (3, 40), (15, 10)):
+        n = math.prod(shape)
+        for at in {None, 1, 7, 16, 64, n - 1} - set(range(n, 200)):
+            b = a[:n].copy()
+            if at is not None:
+                b[at] = 1 / 3
+            for depth in (0, 1, 14, 15, 16, 17, 40):
+                o = nested(b.reshape(shape), depth)
+                assert both(o, OPT_INDENT_2) == indented(o)
+
+
+# With nine elements, floats with few decimals and large integers are written by their own loops.
+@pytest.mark.parametrize("dtype, value", [("float64", -1.7976931348623157e308), ("float64", 0.5), ("float64", -12345678.654321),
+                                          ("float32", math.nan), ("int64", -2**63), ("uint64", 2**64 - 1), ("int64", -7),
+                                          ("uint8", 7), ("bool", False), ("M8[us]", 1)])
 def test_indentation_where_the_output_grows(dtype, value):
     """The first segment of the output has 16 KB. It ends at each place of the first three lines of an array, whose elements are
     written with their indentation if that has up to 32 spaces: in 16 levels."""
-    a = np.array([value] * 4, "i8" if dtype[0] == "M" else dtype).astype(dtype)
+    a = np.array([value] * 9, "i8" if dtype[0] == "M" else dtype).astype(dtype)
     for depth in (1, 14, 15, 16, 17, 30):
         o = nested(["", a], depth - 1)
         text = braced.dumps(braced.loads(dumps(o)), option=OPT_INDENT_2)
