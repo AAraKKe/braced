@@ -117,7 +117,21 @@ def load_fixtures():
         fx[name[:-5]] = (raw, json.loads(raw))
     for name, obj in _synthetic().items():
         raw = json.dumps(obj, ensure_ascii=False, separators=(",", ":")).encode()
-        fx[name] = (raw, obj)
+        if name.startswith(("str_", "small_dicts", "tiny")):
+            fx[name] = (raw, obj)
+    r = random.Random(7)
+    texts = {}
+    for name, phrase in {"french": "naïve café", "greek": "Ελληνικά κείμενο", "russian": "русский текст", "japanese": "日本語のテキスト",
+                         "korean": "한국어 텍스트", "arabic": "العربية", "emoji_mix": "emoji 🚀🔥 mix", "polish": "żółć gęślą jaźń",
+                         "ascii_emoji_end": "see you tomorrow at the station 👍", "ascii_one_accent": "The café opens at nine in the morning"}.items():
+        for times in (1, 3):
+            texts[f"t_{name}_x{times}"] = [phrase * times + str(i % 10) for i in range(5000)]
+    for name, letters in {"latin1": "éàüöñçßøåæ", "latin1_ascii": "éabcdefgh", "cyrillic": "абвгдежзик", "cyrillic_words": "абвгде ",
+                          "cjk": "日本語漢字中文字符", "cjk_ascii": "日本語漢字中文字符ab", "ascii_cjk": "日abcdefgh ", "emoji": "😀😁😂🤣😃", "emoji_ascii": "😀abcdefgh "}.items():
+        for n in (4, 12, 40, 200):
+            texts[f"r_{name}_{n}"] = ["".join(r.choice(letters) for _ in range(n)) for _ in range(5000 if n < 200 else 1500)]
+    for name, obj in texts.items():
+        fx[name] = (json.dumps(obj, ensure_ascii=False, separators=(",", ":")).encode(), obj)
     return fx
 
 
@@ -496,7 +510,7 @@ def main():
     ap.add_argument("--libs", default=f"{BASELINE},{CANDIDATE}",
                     help="names of libraries; NAME=PATH takes it from a wheel or a directory instead of the installed one")
     ap.add_argument("--base", metavar="PATH", help="another build of braced to compare with: a wheel, or a directory with the package")
-    ap.add_argument("--ops", default=",".join(OPS))
+    ap.add_argument("--ops", default="loads")
     ap.add_argument("--filter", default="", help="only documents with this text in their name")
     ap.add_argument("--processes", type=int, default=PROCESSES)
     ap.add_argument("--rounds", type=int, default=ROUNDS, help="batches of each library in one process")
