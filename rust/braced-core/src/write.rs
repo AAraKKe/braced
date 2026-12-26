@@ -386,7 +386,7 @@ impl<'b, H: Host> Sink<'b, H> {
     #[inline(never)]
     fn scalar_moment(&mut self, free: Free<'b>, v: i64, unit: time::Unit, multiple: i32, pre: u8) -> Step<'b> {
         match Ticks::new(unit, multiple) {
-            Some(ticks) => self.moment(free, &self.moments(ticks, multiple), v, pre),
+            Some(ticks) => self.moment_apart(free, &self.moments(ticks, multiple), v, pre),
             None => self.fail(Error::Unit(unit)),
         }
     }

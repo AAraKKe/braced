@@ -308,8 +308,9 @@ The `Host` trait describes an array as a data type, a shape and `Elements`, whic
 Python object for any element. Large integers, and floats with [few decimals](../rust/braced-core/src/decimals.rs), have
 loops of their own. Which integers are large depends on the processor and on the length of the rows. Some numbers of a block
 select the loop; each of them writes any number correctly. Arrays of up to eight integers have a small loop, too. With
-`OPT_INDENT_2`, all data types share one loop that writes one element at a time: loops of their own would almost double the code
-for arrays. NumPy's structures, which are part of its stable C interface, are known only to
+`OPT_INDENT_2`, all data types share the code that walks through the array, and a loop is chosen for each block of 64 elements:
+one for integers, one for large integers, one for floats with few decimals, and one for everything else. A complete set of loops
+for this layout would almost double the code for arrays. NumPy's structures, which are part of its stable C interface, are known only to
 [`object/numpy.rs`](../rust/braced-py/src/object/numpy.rs) and `layout.rs` in `braced-py`.
 
 ### Checking CPython's layouts

@@ -6,7 +6,7 @@ use crate::Aligned;
 use crate::decimals::decimal;
 use crate::float::{MAX_FLOAT, put_element, put_float32};
 use crate::host::{ArrayView, Dtype, Elements, Host, MAX_DIMENSIONS};
-use crate::int::{put_i64_short, put_sign, put_u64, put_u64_large, put_u64_short};
+use crate::int::{put_i64_short, put_sign, put_u64_large, put_u64_short};
 use crate::out::{Fail, Free, Step, put, token};
 use crate::time::{Ticks, Unit};
 use crate::write::{Error, MAX_DEPTH, Sink, flag};
@@ -48,9 +48,10 @@ trait Number64: Copy + Default {
     }
 }
 /// Whether `put_u64_large` is likely to be quicker, judged by four numbers. Some columns of a table may have
-/// large numbers and others short ones, for which `put` is quicker, so all four have to be large.
+/// large numbers and others short ones, for which `put` is quicker, so all four have to be large. `long`: the shortest
+/// rows for which numbers of 7 and 8 digits are special.
 #[inline(always)]
-fn large<T: Number64>(values: &[T], row: usize, abs: impl Fn(T) -> u64) -> bool {
+fn large<T: Number64>(values: &[T], row: usize, long: usize, abs: impl Fn(T) -> u64) -> bool {
     let Some(first) = values.first().map(|&v| abs(v)) else { return false };
     if first < LARGE || first >= HUGE {
         return first >= HUGE;
@@ -60,6 +61,8 @@ fn large<T: Number64>(values: &[T], row: usize, abs: impl Fn(T) -> u64) -> bool 
         0..3 => return false,
         3..8 if SERVER => return false,
         3..8 => 100_000_000_000,
+        // the indentation takes most of the time, and up to 8 digits are one conversion in `put`, too
+        8.. if row < long => LARGE.max(100_000_000),
         _ => LARGE,
     };
     let last = values.len() - 1;
@@ -90,7 +93,7 @@ impl Number64 for i64 {
     }
     #[inline(always)]
     fn special(values: &[Self], row: usize) -> bool {
-        large(values, row, i64::unsigned_abs)
+        large(values, row, 0, i64::unsigned_abs)
     }
     #[inline(never)]
     fn put_special<'b, H: Host>(s: &mut Sink<'b, H>, free: Free<'b>, values: &[Self], c: u8) -> Step<'b> {
@@ -112,7 +115,7 @@ impl Number64 for u64 {
     }
     #[inline(always)]
     fn special(values: &[Self], row: usize) -> bool {
-        large(values, row, |v| v)
+        large(values, row, 0, |v| v)
     }
     #[inline(never)]
     fn put_special<'b, H: Host>(s: &mut Sink<'b, H>, free: Free<'b>, values: &[Self], c: u8) -> Step<'b> {
@@ -179,6 +182,27 @@ impl Number64 for f32 {
     }
 }
 
+/// What [`Sink::lines`] writes in front of each element.
+struct Line {
+    /// A bracket or comma, a line break and spaces.
+    text: [u8; LINE],
+    /// How much of `text` that is, without the last space, which is written with the element. 0: the line is too long.
+    len: usize,
+    spaces: usize,
+}
+/// The loops of [`Sink::lines`], one of which writes a whole block.
+#[derive(Clone, Copy)]
+enum Kind {
+    Int,
+    /// Integers for which `put_u64_large` is likely to be quicker.
+    Large,
+    /// The same for a block of `uint64` with a number that is negative as an `i64`.
+    Huge,
+    /// Floats with few decimals.
+    Short,
+    Other,
+}
+
 /// Copies the elements from the one with the number `first` on, at most `N`, and converts them.
 #[inline(always)]
 fn load<T, const SIZE: usize, const N: usize>(from: impl Elements, first: usize, to: &mut [T], convert: impl Fn([u8; SIZE]) -> T) {
@@ -190,12 +214,16 @@ fn load<T, const SIZE: usize, const N: usize>(from: impl Elements, first: usize,
     }
 }
 
-/// The bytes of element `i` of a block.
-#[inline(always)]
-fn element<const SIZE: usize>(block: &[u8; BLOCK * 8], i: usize) -> [u8; SIZE] {
-    let mut to = [0; SIZE];
-    to.copy_from_slice(&block[i * SIZE..(i + 1) * SIZE]);
-    to
+/// The bits of any elements, widened as integers.
+#[inline(never)]
+fn load_bits(dtype: Dtype, from: impl Elements, first: usize, to: &mut [i64]) {
+    let same = match dtype {
+        Dtype::Bool => Dtype::U8,
+        Dtype::F16 => Dtype::U16,
+        Dtype::F32 => Dtype::U32,
+        other => other,
+    };
+    load_i64::<BLOCK>(same, from, first, to);
 }
 
 /// For signed integers, and unsigned ones of less than 64 bits.
@@ -381,82 +409,143 @@ impl<'b, H: Host> Sink<'b, H> {
                 None => Err(Fail),
             },
             _ if few => self.few(free, shape, pre, |i, to| load_i64::<FEW>(dtype, from, i, to)),
-            _ => self.rows(free, shape, pre, |i, to| load_i64::<BLOCK>(dtype, from, i, to)),
+            _ => self.rows(free, shape, pre, |i, to| load_bits(dtype, from, i, to)),
         }
     }
 
-    /// With indentation. All types share this loop, which writes one element at a time: a loop for each of them, as in
-    /// [`Sink::elements`], would almost double the code for arrays, for a layout that is rarely used for large ones.
+    /// With indentation. All types share the traversal, and the elements of a row, or of the part of it that is in a block,
+    /// are written by one of a few loops.
     #[inline(never)]
     fn lines(&mut self, mut free: Free<'b>, view: &ArrayView<H>, moments: &Option<Moments>, pre: u8) -> Step<'b> {
-        let (dtype, size) = (view.dtype, view.dtype.size());
+        let dtype = view.dtype;
         let Some((&columns, outer)) = view.shape.split_last() else { return Err(Fail) };
         let mut position = Position::new(outer);
         let total: usize = view.shape.iter().product(); // fits, see `ArrayView`
         let strict = self.flags & flag::STRICT_INTEGER != 0;
         free = self.open_lines(free, outer.len(), pre)?;
-        // What is in front of each element, without the last space, which is written with the element.
         let spaces = 2 * self.depth as usize - 1;
-        let mut line = [b' '; LINE];
-        line[1] = b'\n';
-        let indent = if spaces <= LINE - 2 { 2 + spaces } else { 0 };
-        let mut block = [0; BLOCK * 8];
-        let (mut left, mut c) = (columns, b'[');
-        for i in 0..total {
-            if i % BLOCK == 0 {
-                view.elements.read(i * size, &mut block[..BLOCK.min(total - i) * size]);
-            }
-            let i = i % BLOCK;
-            if indent == 0 {
-                free = self.line(free, &[c, b'\n'], spaces, b"")?;
-            }
-            let int = match dtype {
-                Dtype::I8 => i8::from_ne_bytes(element(&block, i)) as i64,
-                Dtype::Bool | Dtype::U8 => u8::from_ne_bytes(element(&block, i)) as i64,
-                Dtype::I16 => i16::from_ne_bytes(element(&block, i)) as i64,
-                Dtype::F16 | Dtype::U16 => u16::from_ne_bytes(element(&block, i)) as i64,
-                Dtype::I32 => i32::from_ne_bytes(element(&block, i)) as i64,
-                Dtype::F32 | Dtype::U32 => u32::from_ne_bytes(element(&block, i)) as i64,
-                Dtype::I64 | Dtype::U64 | Dtype::F64 | Dtype::Moment => i64::from_ne_bytes(element(&block, i)),
+        let mut line = Line { text: [b' '; LINE], len: if spaces <= LINE - 2 { 2 + spaces } else { 0 }, spaces };
+        (line.text[0], line.text[1]) = (b'[', b'\n');
+        let mut block = [0; BLOCK];
+        let (mut first, mut left) = (0, columns);
+        while first < total {
+            let n = BLOCK.min(total - first);
+            let mut block = &mut block[..n];
+            load_bits(dtype, view.elements, first, block);
+            first += n;
+            // numbers of 64 bits without a sign that would be negative with one
+            let huge = dtype == Dtype::U64 && block.iter().any(|&v| v < 0);
+            let kind = match dtype {
+                Dtype::F64 if block.first().is_some_and(|&v| f64::special(&[f64::from_bits(v as u64)], columns)) => Kind::Short,
+                Dtype::Bool | Dtype::F16 | Dtype::F32 | Dtype::F64 | Dtype::Moment => Kind::Other,
+                _ if strict && (huge || !block.iter().all(|v| v.strict())) => return self.fail(Error::IntRange53),
+                _ if huge => Kind::Huge,
+                _ if large(block, columns, 16, i64::unsigned_abs) => Kind::Large,
+                _ => Kind::Int,
             };
-            free = token!(self.out, free, LINE + 1 + MAX_FLOAT, |t| {
-                put(t, 0, line);
-                t[0] = c;
-                let Some(t) = t[indent..].first_chunk_mut::<{ 1 + MAX_FLOAT }>() else { return Err(Fail) };
-                indent + match dtype {
-                    Dtype::Bool => {
-                        // no branch, which processors would often predict wrongly
-                        let no = (int == 0) as usize;
-                        put(t, 0, [*b" true   ", *b" false  "][no]);
-                        5 + no
-                    }
-                    Dtype::F16 => f32::put(widen(int as u16), t, b' '),
-                    Dtype::F32 => f32::put(f32::from_bits(int as u32), t, b' '),
-                    Dtype::F64 => f64::put(f64::from_bits(int as u64), t, b' '),
-                    Dtype::Moment => 0,
-                    _ => {
-                        let negative = int < 0 && dtype != Dtype::U64;
-                        let abs = if negative { int.unsigned_abs() } else { int as u64 };
-                        if strict && abs >= 1 << 53 {
-                            return self.fail(Error::IntRange53);
-                        }
-                        put(t, 0, *b" -");
-                        let at = 1 + negative as usize;
-                        if abs >= LARGE { put_u64_large(t, at, abs) } else { put_u64(t, at, abs) }
-                    }
+            while !block.is_empty() {
+                let now;
+                (now, block) = block.split_at_mut(left.min(block.len()));
+                left -= now.len();
+                free = match kind {
+                    Kind::Int => self.each(free, &mut line, now, |v, t| put_i64_short(t, b' ', v)),
+                    Kind::Large => self.large_lines(free, &mut line, now, true),
+                    Kind::Huge => self.large_lines(free, &mut line, now, false),
+                    Kind::Short => self.short_lines(free, &mut line, now),
+                    Kind::Other => self.other_lines(free, &mut line, now, dtype, moments),
+                }?;
+                if left == 0 {
+                    let ended = position.advance(false);
+                    free = self.next_lines(free, ended, ended != outer.len())?;
+                    left = columns;
+                    line.text[0] = b'[';
                 }
-            });
-            if let Some(m) = moments {
-                free = self.moment(free, m, int, b' ')?;
-            }
-            (left, c) = (left - 1, b',');
-            if left == 0 {
-                let ended = position.advance(false);
-                free = self.next_lines(free, ended, ended != outer.len())?;
-                (left, c) = (columns, b'[');
             }
         }
         Ok(free)
+    }
+
+    /// Writes each of `values` with `write`, in a line of its own. `write` begins with a space.
+    #[inline(always)]
+    fn each<T: Copy>(
+        &mut self,
+        mut free: Free<'b>,
+        line: &mut Line,
+        values: &[T],
+        write: impl Fn(T, &mut [u8; 1 + MAX_FLOAT]) -> usize,
+    ) -> Step<'b> {
+        let at = line.len;
+        for &v in values {
+            if at == 0 {
+                free = self.line(free, &line.text[..2], line.spaces, b"")?;
+            }
+            free = token!(self.out, free, LINE + 1 + MAX_FLOAT, |t| {
+                put(t, 0, line.text);
+                let Some(t) = t[at..].first_chunk_mut() else { return Err(Fail) };
+                at + write(v, t)
+            });
+            line.text[0] = b',';
+        }
+        Ok(free)
+    }
+
+    #[inline(never)]
+    fn large_lines(&mut self, free: Free<'b>, line: &mut Line, values: &[i64], signed: bool) -> Step<'b> {
+        self.each(free, line, values, |v, t| {
+            t[0] = b' ';
+            let (at, abs) = if signed { put_sign(t, b' ', v) } else { (1, v as u64) };
+            put_u64_large(t, at, abs)
+        })
+    }
+
+    /// As [`Number64::put_special`] for floats, of which `values` are the bits.
+    #[inline(never)]
+    fn short_lines(&mut self, mut free: Free<'b>, line: &mut Line, mut values: &[i64]) -> Step<'b> {
+        let mut texts = [([0; 16], 0, false); 16];
+        while !values.is_empty() {
+            let mut n = 0;
+            for (text, &v) in texts.iter_mut().zip(values) {
+                let Some((d, len)) = decimal(f64::from_bits(v as u64)) else { break };
+                *text = (d, len, v < 0);
+                n += 1;
+            }
+            free = self.each(free, line, &texts[..n], |(text, len, negative), t| {
+                put(t, 0, *b" -");
+                let at = 1 + negative as usize;
+                put(t, at, text);
+                at + len
+            })?;
+            let done = n == texts.len().min(values.len());
+            values = &values[n..];
+            if !done {
+                break;
+            }
+        }
+        self.other_lines(free, line, values, Dtype::F64, &None)
+    }
+
+    #[inline(never)]
+    fn other_lines(&mut self, mut free: Free<'b>, line: &mut Line, values: &[i64], dtype: Dtype, moments: &Option<Moments>) -> Step<'b> {
+        if let Some(m) = moments {
+            for v in values {
+                free = self.each(free, line, &[()], |_, _| 0)?;
+                free = self.moment_apart(free, m, *v, b' ')?;
+            }
+            return Ok(free);
+        }
+        self.each(free, line, values, |v, t| match dtype {
+            Dtype::Bool => {
+                // no branch, which processors would often predict wrongly
+                let no = (v == 0) as usize;
+                put(t, 0, [*b" true   ", *b" false  "][no]);
+                5 + no
+            }
+            Dtype::F64 => put_element(t, b' ', f64::from_bits(v as u64)),
+            _ => {
+                let v = if dtype == Dtype::F16 { widen(v as u16) } else { f32::from_bits(v as u32) };
+                v.put(t, b' ')
+            }
+        })
     }
 
     /// An array that consists of empty lists, as many as an array of the given shape has elements.
@@ -713,8 +802,13 @@ impl<'b, H: Host> Sink<'b, H> {
         Moments { ticks, multiple, micros: self.flags & flag::OMIT_MICROSECONDS == 0, end, end_len }
     }
 
+    /// [`Sink::moment`] for where a call does not matter.
+    #[inline(never)]
+    pub fn moment_apart(&mut self, free: Free<'b>, m: &Moments, v: i64, pre: u8) -> Step<'b> {
+        self.moment(free, m, v, pre)
+    }
     #[inline(always)]
-    pub fn moment(&mut self, free: Free<'b>, m: &Moments, v: i64, pre: u8) -> Step<'b> {
+    fn moment(&mut self, free: Free<'b>, m: &Moments, v: i64, pre: u8) -> Step<'b> {
         let Some((date, time)) = m.ticks.moment(v) else {
             return self.fail(Error::Moment(v, m.ticks.unit, m.multiple));
         };
