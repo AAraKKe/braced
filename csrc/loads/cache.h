@@ -1,9 +1,9 @@
 /* braced loads: object key cache and short value-string cache.
  *
  * Both are direct-mapped. The hash only picks the slot: a hit requires equal length
- * and equal bytes, compared against bytes stored in the entry (CVE-2026-111182 in
- * orjson was a hit on the hash alone). Entries own a reference to their str. Lookups return NEW
- * references, so evicting an entry can never invalidate a key the parser still holds.
+ * and equal bytes, compared against bytes stored in the entry, because two strings can have
+ * the same hash. Entries own a reference to their str. Lookups return NEW references, so evicting
+ * an entry can never invalidate a key the parser still holds.
  *
  * The caches are process-global and protected by the GIL. Free-threaded builds of CPython are
  * not supported. */
