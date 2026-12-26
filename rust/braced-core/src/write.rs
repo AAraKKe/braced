@@ -478,6 +478,19 @@ fn put_const(t: &mut [u8; 9], pre: u8, i: u32) -> usize {
 
 static CONSTS: Aligned<[[u8; 8]; 4]> = Aligned([*b"null\0\0\0\0", *b"true\0\0\0\0", *b"false\0\0\0", [0; 8]]);
 
+/// The same for the numbers from 0 to 2 in [`State::list_of_constants`], with fewer instructions on x86-64 if `i` comes from
+/// [`Host::as_const`]. That subtracts one from a sum, and here the sum is the index. In the other functions it saves nothing.
+#[inline(always)]
+fn put_const_of_sum(t: &mut [u8; 9], pre: u8, i: u32) -> usize {
+    let sum = (i.wrapping_add(1) & 3) as usize;
+    t[0] = pre;
+    t[1..].copy_from_slice(&CONSTS_BY_SUM[sum]);
+    5 + ((sum + 1) >> 2)
+}
+
+static CONSTS_BY_SUM: Aligned<[[u8; 8]; 4]> =
+    Aligned([[0; 8], *b"null\0\0\0\0", *b"true\0\0\0\0", *b"false\0\0\0"]);
+
 impl<'b, H: Host> State<'b, '_, H> {
     /// Writes the value if it is a leaf, otherwise takes a reference to it.
     ///
@@ -763,7 +776,7 @@ impl<'b, H: Host> State<'b, '_, H> {
         while let Some(&Some(item)) = items.get(i)
             && let Some(k) = self.host.as_const(item)
         {
-            free = token!(self.sink.out, free, 9, |t| put_const(t, c, k));
+            free = token!(self.sink.out, free, 9, |t| put_const_of_sum(t, c, k));
             (c, i) = (b',', i + 1);
         }
         if i == items.len() && i > 0 {
