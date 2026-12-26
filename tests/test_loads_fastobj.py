@@ -52,7 +52,7 @@ TESTED = releases_in_header()
 
 
 def test_every_supported_version_has_releases_in_header():
-    assert list(TESTED) == [(3, minor) for minor in range(10, 16)]
+    assert list(TESTED) == [(3, minor) for minor in range(11, 16)]
 
 
 def test_release_of_the_build():
@@ -73,12 +73,10 @@ def is_tested():
 
 def supported():
     """What csrc/loads/fastobj.h whitelists. Versions outside it run on the public API."""
-    if (sys.maxsize < 2**32 or FREE_THREADED or DEBUG_BUILD or V[:2] < (3, 10) or V[:2] > (3, 15)
+    if (sys.maxsize < 2**32 or FREE_THREADED or DEBUG_BUILD or V[:2] < (3, 11) or V[:2] > (3, 15)
             or (V[:2] == (3, 15) and V.releaselevel != "final")):
         return ()
-    out = ["list"]
-    if V >= (3, 11):
-        out.append("dict")
+    out = ["list", "dict"]
     if V >= (3, 12) and not (3, 14, 0) <= V[:3] < (3, 14, 5):
         out.append("gc")
     return tuple(out)
@@ -132,14 +130,13 @@ def test_active_features():
         assert OFF == {n: "unsupported version" for n in NAMES if n not in ACTIVE}
     with pytest.raises(TypeError):
         OFF["list"] = "x"
-    # dumps reads dicts with the structure that loads writes them with, and is on and off with it. loads has
-    # none for 3.10, where dumps only follows the conditions for all of them, and so does the counter of
-    # Py_EnterRecursiveCall, on 32-bit systems, too.
+    # dumps reads dicts with the structure that loads writes them with, and is on and off with it. The counter of
+    # Py_EnterRecursiveCall follows the same conditions, on 32-bit systems, too.
     allowed = (knows_layouts() and not switched_on("BRACED_SAFE_OBJECTS")
                and (is_tested() or V.releaselevel == "final" and switched_on("BRACED_UNTESTED_OBJECTS")))
     assert braced._braced.layouts_allowed is allowed
     if braced.dumps.__module__ == "braced._dumps_rs":
-        assert braced._dumps_rs.fast_dicts is (allowed and sys.maxsize > 2**32 if V < (3, 11) else "dict" in ACTIVE)
+        assert braced._dumps_rs.fast_dicts is ("dict" in ACTIVE)
         assert braced._dumps_rs.fast_recursion is (allowed and V < (3, 12))
         assert braced._dumps_rs.fast_attributes is ("dict" in ACTIVE and sys.version_info >= (3, 13))
 
@@ -148,6 +145,7 @@ SHOW = "import braced; print(braced._braced.fast_objects)"
 STATE = ("import json, sys, braced; j = braced._braced; print(json.dumps([j.fast_objects, dict(j.fast_objects_off)]));"
          "d = [{'a': [i], 'b': {'c': i}} for i in range(200)];"
          "assert all(braced.loads(json.dumps(d)) == d for _ in range(5));"
+         "r = getattr(braced, '_dumps_rs', None); assert r is None or r.fast_dicts is ('dict' in j.fast_objects);"
          "assert json.loads(braced.dumps(d)) == d")
 
 
@@ -168,12 +166,12 @@ def test_wheel_check():
     finally: del sys.path[0]
     core = lambda *names: types.SimpleNamespace(fast_objects=names)
     dumps = lambda dicts, attributes: types.SimpleNamespace(fast_dicts=dicts, fast_attributes=attributes)
-    assert lacking((3, 10), core("list"), dumps(True, False)) == lacking((3, 11), core("list", "dict"), dumps(True, False)) == []
+    assert lacking((3, 11), core("list", "dict"), dumps(True, False)) == []
     for version in ((3, 12), (3, 13), (3, 14), (3, 15), (3, 16)):
         assert lacking(version, core("list", "dict", "gc"), dumps(True, version > (3, 12))) == []
         assert lacking(version, core("list", "dict"), dumps(True, True)) == ["gc"]
         assert "fast_dicts" in lacking(version, core("list", "dict", "gc"), dumps(False, True))
-    assert lacking((3, 10), core("list"), dumps(False, False)) == ["fast_dicts"]
+    assert lacking((3, 11), core("list", "dict"), dumps(False, False)) == ["fast_dicts"]
     assert lacking((3, 13), core("list", "dict", "gc"), dumps(True, False)) == ["fast_attributes"]
     if ACTIVE == supported() and "gc" not in OFF and braced.dumps.__module__ == "braced._dumps_rs":
         assert lacking(V[:2], braced._braced, braced._dumps_rs) == []
@@ -269,8 +267,8 @@ def insert(before, what):
 
 
 DRIFT = {   # name: (feature, first version, struct, (pattern, replacement))
-    "list_insert": ("list", (3, 10), "PyListObject", insert("PyObject **ob_item;", "void *drift;")),
-    "list_swap": ("list", (3, 10), "PyListObject", swap("PyObject **ob_item;", "Py_ssize_t allocated;")),
+    "list_insert": ("list", (3, 11), "PyListObject", insert("PyObject **ob_item;", "void *drift;")),
+    "list_swap": ("list", (3, 11), "PyListObject", swap("PyObject **ob_item;", "Py_ssize_t allocated;")),
     "dict_insert": ("dict", (3, 11), "PyDictObject", insert("PyDictKeysObject *ma_keys;", "void *drift;")),
     "dict_swap": ("dict", (3, 11), "PyDictObject", swap("PyDictKeysObject *ma_keys;", "PyDictValues *ma_values;")),
     "dict_used": ("dict", (3, 11), "PyDictObject", swap("Py_ssize_t ma_used;", "PyDictKeysObject *ma_keys;")),

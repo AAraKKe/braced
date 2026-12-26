@@ -709,13 +709,8 @@ static unsigned long running_version(void)
 {
 #if defined(BR_TEST_RUNNING_VERSION)
     return BR_TEST_RUNNING_VERSION;
-#elif PY_VERSION_HEX >= 0x030B0000
-    return Py_Version;
 #else
-    PyObject *hex = PySys_GetObject("hexversion"); /* borrowed */
-    const unsigned long v = hex == NULL ? 0 : PyLong_AsUnsignedLongMask(hex);
-    PyErr_Clear();
-    return v;
+    return Py_Version;
 #endif
 }
 

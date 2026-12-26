@@ -202,7 +202,7 @@ braced is an early version. This is what it is built for and tested on.
 
 | | Works | Does not work |
 |---|---|---|
-| Python | CPython 3.10 to 3.15 with the GIL | free-threaded builds (rejected at build time), PyPy, GraalPy |
+| Python | CPython 3.11 to 3.15 with the GIL | free-threaded builds (rejected at build time), PyPy, GraalPy; CPython 3.10, for which braced 0.0.2 is the last version |
 | Interpreters | the main interpreter, also after the host has ended and restarted Python | subinterpreters: the import raises `ImportError` |
 | Wheels, 64-bit | Linux (glibc 2.17 and musl 1.2), macOS and Windows, each for x86-64 and 64-bit Arm | |
 | Wheels, 32-bit | Linux with glibc: i686 from 2.17, ARMv7 with hardware floating point (armv7l) from 2.31 | musl, Windows |
@@ -240,7 +240,7 @@ The script leaves out three tests that compare a name with the string `orjson`: 
 `test_loads_module_str` in `test_api.py`, and `test_fragment_repr` in `test_fragment.py`.
 
 **12 tests are skipped** by conditions in the suite itself (4 on Python 3.15), when all packages of the dependency group
-`test` are installed (NumPy and pandas have none for Python 3.10 on Windows for Arm):
+`test` are installed:
 
 | Reason | Tests |
 |---|---|

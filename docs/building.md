@@ -7,7 +7,7 @@ How to build braced from source, for users and packagers. To work on braced itse
 
 | | |
 |---|---|
-| Python | CPython 3.10 to 3.15 with its headers, with the GIL; 64-bit, on Linux also 32-bit |
+| Python | CPython 3.11 to 3.15 with its headers, with the GIL; 64-bit, on Linux also 32-bit |
 | C compiler | Clang or GCC: C11 and some GNU extensions. On Windows clang-cl, [see below](#windows) |
 | Rust | 1.89 or newer, with `cargo` |
 | Python packages | `setuptools` 77 or newer; `pip` installs it for the build |
@@ -83,10 +83,9 @@ What is slower or missing in comparison with 64-bit Linux:
   [fast objects](architecture.md#fast-objects) rely on 64-bit layouts.
 - On ARMv7 both directions use portable code instead of vector instructions.
 - Numbers need more instructions, because products of 64-bit integers are put together from 32-bit ones.
-- The speed on i686 is measured next to orjson's like that of other platforms. Before version 0.0.2, with three jobs for each
-  version of Python on AMD EPYC 9V74 and 7763, the averages against orjson 3.13.0 were 2.24 (2.17–2.33) with 3.10 and 1.52 (1.49–1.56) with
-  3.15 for `loads`, and 1.85 (1.74–1.93) and 1.72 (1.66–1.80) for `dumps`. `dumps` was slower for `deep_nesting`, 0.78 (0.75–0.82)
-  and 0.67 (0.66–0.68), and with 3.15 for `str_nonascii`, 0.963 (0.935–0.998).
+- The speed on i686 is measured next to orjson's like that of other platforms. In three jobs with Python 3.15, on Intel Xeon
+  6975P-C, AMD EPYC 9V74 and AMD EPYC 9V45, the averages against orjson 3.13.0 were 1.51 (1.45–1.56) for `loads` and 1.83 (1.70–1.95)
+  for `dumps`. `dumps` was slower for one document, `deep_nesting`: 0.69 (0.63–0.80).
 - The speed on ARMv7 is not measured, because some of GitHub's Arm machines can only emulate it.
 - The wheels are larger than orjson's, by more than on other platforms: a download of about 230 KB against 130 KB on i686, and 250 KB
   against 113 KB on ARMv7.
@@ -193,7 +192,7 @@ For the first two, an empty value and `0` count as not set.
 | `BRACED_OOM_STEP` | the tests of failing allocations try every N-th one; 1 for all |
 | `BRACED_LEAK_ROUNDS` | rounds of the slow test of memory use in `loads` |
 | `BRACED_MIRI_TOOLCHAIN` | toolchain for `rust/test.sh miri`, `nightly` by default |
-| `BRACED_MIRI_MINOR` | minor version of the Python that Miri simulates; by default 14, and 10 for the tests about its dicts |
+| `BRACED_MIRI_MINOR` | minor version of the Python that Miri simulates; by default 14, and then 11 for the tests of what differs before 3.12 |
 | `BRACED_MIRI_TARGET` | target that Miri simulates, this machine by default; `i686-unknown-linux-gnu` is one with 32 bits |
 
 ### `rust/build.py`
@@ -245,7 +244,7 @@ Released wheels are built with [cibuildwheel](https://cibuildwheel.pypa.io), con
 | Windows | x86-64, arm64 |
 
 The oldest macOS that a wheel works on is that of the Python it is for, and at least what Rust needs: 11.0 on arm64, and 10.12
-(Python 3.10 and 3.11), 10.13 (3.12 and 3.13) or 10.15 (3.14 and 3.15) on x86-64. The name of the file states it. For Windows there
+(Python 3.11), 10.13 (3.12 and 3.13) or 10.15 (3.14 and 3.15) on x86-64. The name of the file states it. For Windows there
 is no limit in the name; braced needs what Python and Rust need.
 
 The manylinux wheels for x86-64, AArch64 and i686 are built in the manylinux_2_28 image, with its compilers, but use only functions
@@ -254,7 +253,7 @@ is the oldest version that Rust supports, and they are tested on it. The functio
 configuration keeps auditwheel from adding tags for versions before 2.17. The armv7l wheels are built in the manylinux_2_31 image and
 use functions of glibc 2.30.
 
-There is one wheel for each Python version from 3.10 to 3.15. The stable ABI is not used, because both modules depend on
+There is one wheel for each Python version from 3.11 to 3.15. The stable ABI is not used, because both modules depend on
 structures that it does not cover. After the build,
 
 - [`tools/test_installed.py`](../tools/test_installed.py) runs the test suite and orjson's suite against the
@@ -406,7 +405,7 @@ For a new patch release of a supported minor version:
    Releases printed on the same line have the same layout. A difference has to be understood before going on. The same
    layout is not proof enough, because the meaning of a field can change; hence the next steps.
 
-   For 3.10 and 3.11, also compare `Python/ceval.c`, `Include/internal/pycore_ceval.h`, `Include/cpython/pystate.h` and
+   For 3.11, also compare `Python/ceval.c`, `Include/internal/pycore_ceval.h`, `Include/cpython/pystate.h` and
    `Include/pythonrun.h` with those of a listed release. `dumps` skips taking references before `Py_EnterRecursiveCall`
    on the strength of how `_Py_MakeRecCheck` and `_Py_CheckRecursiveCall` work there (see `RecursionCounter` in
    `rust/braced-py/src/object.rs`); a change to them has to be read against that.
@@ -433,15 +432,15 @@ A release that was tested only on some systems goes into a list of its own, like
 
 The versions in step 1 are examples. CI does part of step 3 by itself: on an unlisted release,
 `tools/test_installed.py` runs the tests of `loads` and `dumps` a second time with `BRACED_UNTESTED_OBJECTS=1`. On 32-bit
-systems it does so for Python 3.10 and 3.11, the versions on which the list matters there.
+systems it does so for Python 3.11, the only version on which the list matters there.
 
 The release that a wheel is built with must be listed for its system as well: otherwise every fast path is off in that wheel,
 wherever it is installed. `braced._braced.built_with` and `built_with_tested_release` say which release that was and whether it
 is listed. `tools/test_installed.py --wheel`, which CI runs on every wheel, fails if it is not, and if the wheel lacks a fast
 object that later releases of its version have: one built with Python 3.14.4 has no `gc`. That includes the dicts that `dumps`
 reads directly (`fast_dicts` and `fast_attributes` of `braced._dumps_rs`). Wheels for 32-bit systems have no fast objects on any
-release, and the check requires that none is on there. The release they are built with must be listed for Python 3.10 and
-3.11, where `dumps` [reads a counter](architecture.md#owed-references) of the thread state.
+release, and the check requires that none is on there. The release they are built with must be listed for Python 3.11, where
+`dumps` [reads a counter](architecture.md#owed-references) of the thread state.
 
 ### A new minor version
 

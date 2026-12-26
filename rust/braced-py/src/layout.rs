@@ -60,14 +60,8 @@ pub struct Long {
     pub ob: Object,
     /// 3.12+: number of digits << 3 | sign. Before: number of digits, negative for a negative int.
     pub tag: isize,
-    pub digit: [Digit; 1],
+    pub digit: [u32; 1],
 }
-/// The digits of an `int`: 30 bits each, or 15 in a 32-bit CPython 3.10.
-#[cfg(not(digit15))]
-pub type Digit = u32;
-#[cfg(digit15)]
-pub type Digit = u16;
-pub const DIGIT_BITS: usize = if cfg!(digit15) { 15 } else { 30 };
 #[repr(C)]
 pub struct Ascii {
     pub ob: Object,
@@ -114,7 +108,6 @@ pub struct DictObject {
 }
 /// The private part of a dict, see `object::DictLayout`.
 /// Followed by a hash table of `1 << log2_index_bytes` bytes and the entries in the order of insertion.
-#[cfg(py311)]
 #[repr(C)]
 pub struct DictKeys {
     pub refcnt: isize,
@@ -125,24 +118,9 @@ pub struct DictKeys {
     pub usable: isize,
     pub entries: isize,
 }
-/// The same on 3.10, followed by a hash table of `size` indices and the entries. CPython does not install the header
-/// with it, so there is nothing to compare this with during the build: see `object/dict310.rs`.
-#[cfg(not(py311))]
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct DictKeys {
-    pub refcnt: isize,
-    pub size: isize,
-    pub lookup: *const c_void,
-    /// How many entries can be added before the table has to grow.
-    pub usable: isize,
-    pub entries: isize,
-}
 /// An entry of such a table, with nulls where one was deleted.
 #[repr(C)]
 pub struct DictEntry<T> {
-    #[cfg(not(py311))]
-    pub hash: isize,
     /// The key and the value.
     pub item: [T; 2],
 }
@@ -162,8 +140,7 @@ pub struct DictValues {
     pub values: [*mut Object; 1],
 }
 
-/// Whether the layout of `DictKeys` is known: since 3.11, if the private headers are there and agree; on 3.10, if
-/// build.rs finds a release and a build that `DictKeys` was made for.
+/// Whether the layout of `DictKeys` is known: if the private headers are there and agree.
 pub const DICT_ENTRIES: bool = cfg!(dict_entries);
 /// And that of `DictValues`: since 3.13.
 #[cfg(not(miri))]
@@ -313,16 +290,12 @@ pub struct Slot {
     pub slot: c_int,
     pub value: *const c_void,
 }
-/// The start of `PyThreadState`, up to the counter of `Py_EnterRecursiveCall` before 3.12: on 3.10 the depth, which it
-/// counts up, on 3.11 the levels left, which it counts down. Only read; see `Gil::enter_recursive`.
+/// The start of `PyThreadState` on 3.11, up to the counter of `Py_EnterRecursiveCall`: the levels left, which it counts
+/// down. Only read; see `Gil::enter_recursive`.
 #[repr(C)]
 pub struct ThreadState {
     pub before: [*const c_void; 3],
-    /// `frame`
-    #[cfg(not(py311))]
-    pub frame: *const c_void,
     /// `_initialized` and `_static`, which take as much room as a pointer only on 64-bit systems
-    #[cfg(py311)]
     pub flags: [c_int; 2],
     pub recursion: c_int,
 }
@@ -357,24 +330,7 @@ mod check {
     mod c {
         include!(concat!(env!("OUT_DIR"), "/layout_c.rs"));
     }
-    #[cfg(all(dict_entries, not(py311)))]
-    mod private {
-        use super::super::*;
-        use core::mem::{offset_of, size_of};
-        include!(concat!(env!("OUT_DIR"), "/layout_dict.rs"));
-        const _: () = assert!(
-            RELEASE == 1
-                && offset_of!(DictObject, used) == DICT_USED
-                && offset_of!(DictObject, keys) == DICT_KEYS
-                && offset_of!(DictObject, values) == DICT_VALUES
-                && size_of::<DictObject>() == DICT
-                && DICT_FIELD_SIZES == 0x0808_0808
-                && HASH == 8
-                && size_of::<DictKeys>() == 40
-                && size_of::<DictEntry<*mut Object>>() == 24
-        );
-    }
-    #[cfg(all(dict_entries, py311))]
+    #[cfg(dict_entries)]
     mod private {
         use super::super::*;
         use core::mem::{offset_of, size_of};
@@ -443,8 +399,8 @@ mod check {
         LONG_TAG = offset_of!(Long, tag);
         LONG_DIGIT = offset_of!(Long, digit);
         LONG_TAG_BITS = if cfg!(py312) { 3 | 3 << 8 } else { 0 };
-        DIGIT_SIZE = size_of::<Digit>();
-        DIGIT_BITS = DIGIT_BITS;
+        DIGIT_SIZE = 4;
+        DIGIT_BITS = 30;
         ASCII = size_of::<Ascii>();
         ASCII_LENGTH = offset_of!(Ascii, length);
         ASCII_STATE = offset_of!(Ascii, state);

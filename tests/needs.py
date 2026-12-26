@@ -41,7 +41,7 @@ def module(name):
 def numpy():
     """NumPy. Where it has no wheels, see the group `test` in pyproject.toml, its absence is no mistake."""
     machine = platform.machine()
-    wheels = sys.maxsize > 2**32 and machine in ("x86_64", "aarch64", "arm64", "AMD64") or machine == "ARM64" and sys.version_info >= (3, 11)
+    wheels = sys.maxsize > 2**32 and machine in ("x86_64", "aarch64", "arm64", "AMD64", "ARM64")
     if not wheels and importlib.util.find_spec("numpy") is None:
         version = "{}.{}".format(*sys.version_info)
         bits = 64 if sys.maxsize > 2**32 else 32

@@ -152,7 +152,7 @@ else:
 
 if sys.platform == "win32":  # clang-cl and lld-link, see BuildExt
     cflags = ["/std:c11", "/clang:-O3", "-flto", "/W4", "-Wshadow", "-Wno-unused-parameter",
-              "-Wno-visibility",  # in the headers of Python 3.10 and 3.11
+              "-Wno-visibility",  # in the headers of Python 3.11
               "-fno-strict-aliasing", "/Brepro"]
     ldflags = ["/OPT:LLDLTO=3", "/Brepro"]
     if sanitize:

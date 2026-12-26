@@ -28,19 +28,19 @@ being checked is described in [security.md](security.md); how to set up a workin
 [`ci.yml`](../.github/workflows/ci.yml) runs for every pull request and every push to `main`. Its job `ok` succeeds only if all
 others did. It builds and tests the wheels only for a pull request that changes how they are
 built, tested or measured, as every release does, or if a run by hand asks for them. [`packages.yml`](../.github/workflows/packages.yml) does that for all
-platforms every week, and [`release.yml`](../.github/workflows/release.yml) for every release. "All" means CPython 3.10 to 3.15, each in the newest patch release that the machine offers.
+platforms every week, and [`release.yml`](../.github/workflows/release.yml) for every release. "All" means CPython 3.11 to 3.15, each in the newest patch release that the machine offers.
 
 | Check | Linux x86-64 | Linux Arm | Windows x86-64 | Windows Arm | macOS |
 |---|---|---|---|---|---|
-| Tests and orjson's suite, default build | all | 3.10, 3.15 | all | 3.11 to 3.15 | 3.10, 3.15, arm64 |
-| The tests about NumPy again, with NumPy 1, default build | 3.10, 3.12 | 3.10 | 3.10, 3.12 | | 3.10, arm64 |
+| Tests and orjson's suite, default build | all | 3.11, 3.15 | all | all | 3.11, 3.15, arm64 |
+| The tests about NumPy again, with NumPy 1, default build | 3.11, 3.12 | 3.11 | 3.11, 3.12 | | 3.11, arm64 |
 | Tests and orjson's suite, on the wheels, where they are built | all, glibc and musl | all, glibc and musl | all | all | all, arm64 and x86-64 |
 | The same on glibc 2.17, on the manylinux wheels | all | all | | | |
 | Slow tests | 3.14 | | 3.14 | | |
 | Rust unit tests, with the Rust of the machine and with 1.89, the oldest supported | 3.14 | 3.14 | 3.14 | 3.14 | |
 | Tests of panics, with a module built by Rust 1.89 | 3.14 | 3.14 | | | |
 | Tests, with a module built by Rust 1.89 | | 3.14, musl | | | |
-| Miri | | layouts of 3.14; tables of dicts of 3.10 | | | |
+| Miri | | layouts of 3.14; some tests with those of 3.11 | | | |
 | Sanitizers: tests and 60 seconds of fuzzing | 3.14 | 3.14 | | | |
 | Valgrind | 3.14 | 3.14 | | | |
 | Fuzzing, 2 minutes | 3.14 | 3.14 | 3.14 | 3.14 | |
@@ -48,9 +48,9 @@ platforms every week, and [`release.yml`](../.github/workflows/release.yml) for 
 **32-bit Linux.** `ci.yml` runs the tests and the Rust unit tests on i686 with Python 3.14, in a container with the official image
 of Python. The tests on the wheels cover all versions for i686 and armv7l, wherever wheels are built. Those for i686 run once more
 on glibc 2.17, without psutil, which has no wheel for it. There is no image with that glibc for armv7l.
-[`linux-32bit.yml`](../.github/workflows/linux-32bit.yml) has the rest every week, on i686 and armv7l with Python 3.10 and 3.14, and with
+[`linux-32bit.yml`](../.github/workflows/linux-32bit.yml) has the rest every week, on i686 and armv7l with Python 3.11 and 3.14, and with
 3.12 on i686, as 3.12 and 3.13 mark immortal objects differently there: the tests, orjson's suite, the Rust unit tests,
-the tests with sanitizers with 60 seconds of fuzzing, the fuzzing harness for 3 minutes, and Miri acting as an i686 machine with 3.10
+the tests with sanitizers with 60 seconds of fuzzing, the fuzzing harness for 3 minutes, and Miri acting as an i686 machine with 3.11
 and 3.14. Valgrind runs only on machines that run armv7l code themselves: on 32-bit x86 it knows no SSE4.1, and under QEMU it does
 not run. Where GitHub's Arm machine cannot run 32-bit code, armv7l is emulated. NumPy has to be built there; the tests about it run
 in the weekly job with Python 3.14, unless it is emulated, and are skipped in the others. On i686, the tests run on a build with
@@ -63,12 +63,12 @@ those of the default build without the ones that compile a variant of the C modu
 [listed as tested](building.md#cpython-releases), the tests of `loads` and `dumps` run twice there, the second time with fast objects on.
 If the release that the wheel was built with is not listed for its system, or the wheel lacks a fast object that later releases
 of its version have, the test of the wheel fails. On glibc 2.17 the test packages are those of the lock, too, and some of them have
-no wheel for it there: the tests that need pandas are skipped for every version, those that need NumPy for Python 3.11 and later,
-and those that compare with orjson for 3.15.
+no wheel for it there: the tests that need NumPy or pandas are skipped for every version, and those that compare
+with orjson for 3.15.
 
 [`fuzz.yml`](../.github/workflows/fuzz.yml) runs the fuzzing harness every week for 45 minutes on each of the four 64-bit systems
 with Linux or Windows, and again on both Linux systems with sanitizers, on Python 3.14. 32-bit Linux has
-both as well, on 3.10 and 3.14. The other workflows are in the [table in CONTRIBUTING.md](../CONTRIBUTING.md#what-runs-on-github). The job `ok` does not depend on any of them.
+both as well, on 3.11 and 3.14. The other workflows are in the [table in CONTRIBUTING.md](../CONTRIBUTING.md#what-runs-on-github). The job `ok` does not depend on any of them.
 
 In CI, `BRACED_REQUIRE_ALL=1` turns a test that is skipped for want of a package, the data or a compiler into a failure. Tests
 for another system or Python version are skipped in any case, and reported. The tests on the wheels, the job with the
@@ -146,9 +146,8 @@ Miri can act as another machine than the one it runs on (`BRACED_MIRI_TARGET`), 
 It does not see CPython, only the miniature version of it. It uses the portable code instead of NEON and SSE, and the stack
 limits of the system are not asked for. The random tests of numbers have far fewer rounds than without Miri.
 
-A second run has the layouts of Python 3.10, for the tests about [its dicts](inventory.md#python-310) and about hostile
-callbacks. There the miniature version also makes tables that differ from CPython's in one point each, and allocations fail, every
-97th in turn under Miri and each of them without it. The test at import has to notice each of them, without reading anything outside the table.
+A second run has the layouts of Python 3.11, for the tests about hostile callbacks, the recursion limit and allocations that fail:
+before 3.12, making an exception can start the garbage collector, and strings can have an older form.
 
 ### Sanitizers
 
@@ -233,15 +232,15 @@ A dry run from a branch does everything except the checks of the tag and the ste
 - **NEON and SSE code under Miri.**
 - **macOS beyond the wheels.** The slow tests, the Rust unit tests, Miri, the sanitizers and the fuzzing harness do not run on
   macOS in CI. They can be run there by hand, as [CONTRIBUTING.md](../CONTRIBUTING.md#sanitizer-build) describes.
-- **The default build on Arm Linux and macOS with Python 3.11 to 3.14.** The tests run on the wheels there. On Arm Linux, modules
+- **The default build on Arm Linux and macOS with Python 3.12 to 3.14.** The tests run on the wheels there. On Arm Linux, modules
   built by Rust 1.89 are tested with Python 3.14, too: with all tests on musl, and with those of panics on glibc. Slow tests run on x86-64 only, and the Rust unit tests with the
   headers of Python 3.14 only.
 - **`loads` under sanitizers or Valgrind on Windows.** The build refuses sanitizers there.
 - **musl beyond the wheels.** Only the tests run there, on 64-bit Arm with Python 3.14 and a module built by Rust 1.89.
 - **Slow tests on 32-bit systems,** and the refusal of old processors on x86-64: the latter is tested on i686 only.
 - **Valgrind on 32-bit x86,** which knows no SSE4.1. The Rust code there is checked by Miri acting as an i686 machine.
-- **Sanitizers, Valgrind, Miri, fuzzing and slow tests on Python versions other than 3.14,** except 3.10 and, on i686, 3.12 on 32-bit Linux. The
-  other versions have the normal tests, and Miri runs a few with the layouts of 3.10. `BRACED_MIRI_MINOR` selects another version for Miri by hand.
+- **Sanitizers, Valgrind, Miri, fuzzing and slow tests on Python versions other than 3.14,** except 3.11 and, on i686, 3.12 on 32-bit Linux. The
+  other versions have the normal tests, and Miri runs a few with the layouts of 3.11. `BRACED_MIRI_MINOR` selects another version for Miri by hand.
 - **Other systems and processors.** The portable code that they would use is tested on the processors above: for `loads` by a
   variant without SIMD, for `dumps` by Miri. Nothing runs on a big-endian machine, on a BSD, or on an x86-64 processor
   without SSE4.2, where the import is refused.

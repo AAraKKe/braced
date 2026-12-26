@@ -205,22 +205,6 @@ impl Known {
         found
     }
     /// How dicts can be read directly, if they can. `None`: a Python exception is set.
-    #[cfg(not(py311))]
-    fn find_layout(gil: &mut Gil, module: &Owned<Any>, _: &Names) -> Option<Option<DictLayout>> {
-        // The check itself clears the exceptions of the code it runs that Python code can replace: without the
-        // layout, dicts are only read otherwise. It fails only without memory.
-        if Self::layouts_allowed(gil, module)? { DictLayout::check(gil) } else { Some(None) }
-    }
-    /// What `_braced` says about this release, this build and the environment. `None`: a Python exception is set.
-    #[cfg(not(py312))]
-    fn layouts_allowed(gil: &mut Gil, module: &Owned<Any>) -> Option<bool> {
-        let allowed = Self::get(gil, module, c"layouts_allowed")?;
-        let is_true = allowed.borrow(gil).as_const() == Some(1);
-        gil.discard(allowed);
-        Some(is_true)
-    }
-    /// How dicts can be read directly, if they can. `None`: a Python exception is set.
-    #[cfg(py311)]
     fn find_layout(gil: &mut Gil, module: &Owned<Any>, names: &Names) -> Option<Option<DictLayout>> {
         let [fast, dict] = all(gil, |gil, i| Self::get(gil, module, [c"fast_objects", c"__dict__"][i]))?;
         // Usually an instance of a class written in Python. Without one, only dicts with keys of their own are read
@@ -234,6 +218,14 @@ impl Known {
         let layout = DictLayout::check(fast.borrow(gil), dict.borrow(gil), attributes.as_ref().map(|d| d.borrow(gil)));
         discard_all(gil, [Some(fast), Some(dict), spec, attributes].into_iter().flatten());
         if failed { None } else { Some(layout) }
+    }
+    /// What `_braced` says about this release, this build and the environment. `None`: a Python exception is set.
+    #[cfg(not(py312))]
+    fn layouts_allowed(gil: &mut Gil, module: &Owned<Any>) -> Option<bool> {
+        let allowed = Self::get(gil, module, c"layouts_allowed")?;
+        let is_true = allowed.borrow(gil).as_const() == Some(1);
+        gil.discard(allowed);
+        Some(is_true)
     }
     /// `None`: a Python exception is set.
     #[cfg(py312)]

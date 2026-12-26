@@ -196,8 +196,8 @@ For useful numbers, close other programs, connect a laptop to power, and do not 
 
 ### Published results
 
-Every week, the workflow [`packages`](../.github/workflows/packages.yml) builds all wheels, installs them and measures them with Python 3.10 and 3.15 on each Linux (glibc), macOS and Windows
-platform that has a wheel, except that Windows on Arm starts at 3.11. All libraries are always measured in the same job. A run has three jobs for
+Every week, the workflow [`packages`](../.github/workflows/packages.yml) builds all wheels, installs them and measures them with Python 3.11 and 3.15 on each Linux (glibc), macOS and Windows
+platform that has a wheel. All libraries are always measured in the same job. A run has three jobs for
 each of them, so its results can be published. To start one by hand:
 
 ```sh
@@ -218,7 +218,7 @@ for any branch by hand. Windows is measured only if asked for, with `-f platform
 
 ```sh
 gh workflow run compare.yml --ref my-branch                       # against the point where it left main
-gh workflow run compare.yml --ref my-branch -f base=COMMIT -f pythons=310,315
+gh workflow run compare.yml --ref my-branch -f base=COMMIT -f pythons=311,315
 ```
 
 The summary of the run begins with the comparison of the two builds: 1 is the speed before the change.
@@ -259,7 +259,7 @@ Some cases are expected to be slower than orjson, or to gain less than others:
 | very small documents | the fixed cost of a call dominates, and there is little left to gain |
 | documents whose keys do not repeat (`wide_dict` in `loads`) | the key cache and the prediction of keys find nothing to reuse |
 | `loads` without fast objects | each object is built through the public functions |
-| `dumps` of deeply nested containers (`deep_nesting`) | Measured on Python 3.10 and 3.15, see the tables below. On 3.10 on x86-64 a part comes from the [check of a dict's table](architecture.md#checking-cpythons-layouts) after each nested value. On Arm that is not the reason: on an Apple M5, `dumps` was not measurably faster without the check. The rest is not explained |
+| `dumps` of deeply nested containers (`deep_nesting`) | Not explained so far; the tables below have the measurements |
 
 Some operations are not part of the benchmark, and its results say nothing about them. These do more work than plain data:
 

@@ -340,7 +340,6 @@ def spec(name):
     return importlib.util.spec_from_file_location("braced." + name, FILES[name], loader=loader)
 # If CPython cannot make one of the objects for a tuple of arguments or results, it goes on with the next, at least up to
 # 3.15. These of its functions do that during an import. Our own calls after them still count.
-for i in range(2): b"-_"[i:i + 1]       # 3.10 passes these to a function before our code runs; it keeps strings of one byte
 for name in "get_threshold", "get_count":       # the test of the garbage collector
     setattr(gc, name, lib.oom_tolerated(getattr(gc, name)))
 # `least`: what the import makes in any case, so that a count without the steps of the import is noticed. The rest depends

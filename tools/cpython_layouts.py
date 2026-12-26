@@ -22,9 +22,7 @@ PROGRAM = r"""
 #include <Python.h>
 #include <stddef.h>
 #include <stdio.h>
-#if PY_VERSION_HEX >= 0x030B0000
 #include "internal/pycore_dict.h"
-#endif
 #include "internal/pycore_gc.h"
 #include "internal/pycore_interp.h"
 #define F(t, f) printf(#t "." #f " %zu+%zu\n", offsetof(t, f), sizeof(((t *)0)->f))
@@ -35,13 +33,11 @@ int main(void)
     S(PyObject); F(PyObject, ob_type); F(PyVarObject, ob_size);
     S(PyListObject); F(PyListObject, ob_item); F(PyListObject, allocated);
     S(PyDictObject); F(PyDictObject, ma_used); F(PyDictObject, ma_keys); F(PyDictObject, ma_values);
-#if PY_VERSION_HEX >= 0x030B0000
     S(PyDictKeysObject); F(PyDictKeysObject, dk_refcnt); F(PyDictKeysObject, dk_log2_size);
     F(PyDictKeysObject, dk_log2_index_bytes); F(PyDictKeysObject, dk_kind); F(PyDictKeysObject, dk_version);
     F(PyDictKeysObject, dk_usable); F(PyDictKeysObject, dk_nentries); V(offsetof(PyDictKeysObject, dk_indices));
     S(PyDictUnicodeEntry); F(PyDictUnicodeEntry, me_key); F(PyDictUnicodeEntry, me_value);
     V(DICT_KEYS_GENERAL); V(DICT_KEYS_UNICODE); V(DICT_KEYS_SPLIT); V(offsetof(PyDictValues, values));
-#endif
 #if PY_VERSION_HEX >= 0x030D0000
     S(PyDictValues); F(PyDictValues, capacity); F(PyDictValues, size); F(PyDictValues, embedded); F(PyDictValues, valid);
     V(SHARED_KEYS_MAX_SIZE);
