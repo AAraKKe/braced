@@ -111,10 +111,13 @@ class BuildExt(build_ext):
             flags.append("-Ctarget-feature=-crt-static")
             # Alpine has no libgcc_s, so the wheel would carry a copy (200 KB) for the few functions
             # that unwind a panic. A linker script in its place takes them from the static library.
+            # libgcc_eh needs libgcc, which the compiler adds to its own links but rustc leaves out:
+            # for 64-bit Arm, for instance, GCC's unwinder calls the out-of-line atomics such as
+            # `__aarch64_cas8_acq_rel`. The linker takes from libgcc only what nothing before it defines.
             libs = os.path.join(build_env["BUILD"], "static-unwinder")
             os.makedirs(libs, exist_ok=True)
             with open(os.path.join(libs, "libgcc_s.so"), "w") as f:
-                f.write("INPUT(-lgcc_eh)\n")
+                f.write("INPUT(-lgcc_eh -lgcc)\n")
             link.append("-L" + libs)
         if private and sys.platform.startswith("linux") and triple.startswith("aarch64"):
             # The lld that comes with Rust: it ends RELRO on a page boundary with padding in memory, where
