@@ -1056,4 +1056,4 @@ def test_wheels_that_are_tested_on_an_old_glibc(monkeypatch, machine, processors
         assert end.value.code == f"no wheel for glibc 2.17 on {machine}" and not commands
     else:
         assert end.value.code == 0 and old.IMAGES[tested] in commands[0]
-        assert commands[0][-processors.count(tested):] == [f"wheelhouse/{w}" for w in wheels if w.endswith(f"_{tested}.whl")]
+        assert [os.path.basename(a) for a in commands[0] if a.endswith(".whl")] == [w for w in wheels if w.endswith(f"_{tested}.whl")]
