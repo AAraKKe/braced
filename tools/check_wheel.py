@@ -2,7 +2,8 @@
 unexpected, no C `dumps`, one version number, a description whose links work on PyPI, no path of the machine that built them, for the
 manylinux wheels on x86-64 and AArch64 nothing that glibc 2.17 lacks, and for Windows no libraries
 that a computer with Python may not have. On Linux the modules must keep code on pages of its own and
-protect all of RELRO with the largest pages of the processor; on macOS they must have no local symbols.
+protect all of RELRO with the largest pages of the processor; on macOS they must be for the processor in the name
+of the wheel, and have no local symbols.
 The Rust module must have the tables through which a panic unwinds, as the panic becomes SystemError
 only then, and its functions begin at multiples of 64 bytes in the wheels for Intel Macs.
 
@@ -123,14 +124,23 @@ def local_symbols(macho):
 
 
 def function_starts(macho):
-    """Where the functions of a 64-bit Mach-O file begin, relative to the start of the file in memory."""
+    """Where the functions of a 64-bit Mach-O file begin, relative to the start of the file in memory. An exception if the
+    load commands or the table of the functions are damaged."""
     count, = struct.unpack_from("<I", macho, 16)
     at, starts = 32, []
     for _ in range(count):
-        command, size, offset, length = struct.unpack_from("<4I", macho, at)
+        command, size = struct.unpack_from("<II", macho, at)
+        if size < 8 or at + size > len(macho):
+            raise ValueError("a load command has a wrong size")
         if command == 0x26:                                         # LC_FUNCTION_STARTS: differences, in ULEB128
+            if size != 16:
+                raise ValueError("the load command of the table of functions has a wrong size")
+            offset, length = struct.unpack_from("<II", macho, at + 8)
+            table = macho[offset:offset + length]
+            if len(table) != length or table[-1:] != b"\0":         # the linker ends it with 0, then padding
+                raise ValueError("the table of functions is cut off")
             address = value = shift = 0
-            for byte in macho[offset:offset + length]:
+            for byte in table:
                 value |= (byte & 0x7F) << shift
                 shift += 7
                 if byte < 0x80:
@@ -139,15 +149,19 @@ def function_starts(macho):
                     address += value
                     starts.append(address)
                     value = shift = 0
-        at += max(size, 8)                                          # a damaged file must not stand still
+        at += size
     return starts
+
+
+MACHO = b"\xcf\xfa\xed\xfe"                                        # a 64-bit Mach-O file for one processor
+PROCESSORS = {"x86_64": MACHO + b"\7\0\0\1", "arm64": MACHO + b"\x0c\0\0\1"}      # by the tag of the wheel
 
 
 def alignment(module):
     """Whether the functions of the Rust module for Intel Macs begin at multiples of 64, for the reason in
     docs/building.md. The option for that is an internal one of LLVM, and rust/build.py leaves it out if LLVM does not
     know it."""
-    if module[:8] != b"\xcf\xfa\xed\xfe\x07\0\0\x01":                    # 64-bit Mach-O for x86-64
+    if module[:8] != PROCESSORS["x86_64"]:
         return
     starts = function_starts(module)
     if len(starts) < 100:
@@ -250,6 +264,10 @@ def problems(path):
                 yield f"{n}: __version__ is not {version}"
     if re.search(r"linux_(x86_64|aarch64)\.whl$", path) and "manylinux" not in path and "musllinux" not in path:
         yield "not a manylinux or musllinux wheel"
+    if tag := re.search(r"macosx_\d+_\d+_(\w+)\.whl$", path):
+        for n, data in files.items():
+            if n.endswith(".so") and data[:8] != PROCESSORS.get(tag[1]):
+                yield f"{n}: not a module for {tag[1]} alone, which the wheel is for"
     # Built on glibc 2.28, but only with symbols that glibc 2.17 has, so that pip installs it there too.
     name = os.path.basename(path)
     if re.search(r"manylinux.*_(x86_64|aarch64)\.whl$", name):
