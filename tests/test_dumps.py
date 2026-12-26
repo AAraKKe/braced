@@ -39,6 +39,20 @@ def test_values(obj, want):
     assert out == want
 
 
+def test_integers_of_every_length():
+    """Next to every power of ten and of two, in each place where an integer is written."""
+    limits = [f**n + d for f, last in ((10, 19), (2, 64)) for n in range(last + 1) for d in (-1, 0, 1)]
+    values = [v for x in limits for v in (x, -x) if -(2**63) <= v < 2**64]
+    values += [int("1234567890123456789"[:n]) * sign for n in range(1, 20) for sign in (1, -1)]
+    for v in values:
+        text = str(v).encode()
+        for obj, want in ((v, b"%s"), ([v], b"[%s]"), ([None, v, v], b"[null,%s,%s]"), ({"a": v}, b'{"a":%s}'),
+                          ([{"a": v, "b": v}], b'[{"a":%s,"b":%s}]')):
+            assert dumps(obj) == want.replace(b"%s", text)
+        assert dumps([v, [v]], option=braced.OPT_INDENT_2) == b"[\n  %s,\n  [\n    %s\n  ]\n]" % (text, text)
+        assert dumps({v: v}, option=braced.OPT_NON_STR_KEYS) == b'{"%s":%s}' % (text, text)
+
+
 def test_options():
     assert dumps({"b": 1, "a": [1, {}]}, option=braced.OPT_INDENT_2) == (
         b'{\n  "b": 1,\n  "a": [\n    1,\n    {}\n  ]\n}'
