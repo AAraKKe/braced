@@ -143,7 +143,7 @@ pub fn put_i64(t: &mut [u8], at: usize, v: i64) -> usize {
     if abs < 1000 {
         return put1_3(t, at, abs as u32).unwrap_or(at);
     }
-    // All digits at once. On AArch64 it makes no difference. On Intel Macs large numbers gained 8 %, but short ones lost as much:
+    // 16 digits at once. On AArch64 it makes no difference. On Intel Macs large numbers gained 8 %, but short ones lost as much:
     // same instructions, but more of the jumps ended at places where these processors decode them again each time.
     if cfg!(all(target_arch = "x86_64", not(target_vendor = "apple"))) && abs >= 100_000_000 {
         return put_u64_apart(t, at, abs);
