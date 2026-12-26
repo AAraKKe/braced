@@ -309,25 +309,18 @@ BR_INLINE TARGET int decode(uint8_t *d, int width, int longest, size_t cap, cons
         const vec more = EQ(AND(here, SPLAT(0xc0)), 0x80);
         error = OR(error, XOR(more, inside));
         const unsigned set = ~bits(more) & (n >= 16 ? 0xffffu : (1u << n) - 1);
-        /* 16 bytes of characters of one length: probably more of them follow. The bytes before the first character
-         * belong to one that is written and have been checked above. */
-        const uint8_t *t = s + (__builtin_ctz(set | 0x10000) & 15), *const from = t;
-        /* Words of a two-byte script fill one block by chance too often for the branch to be predicted. */
-        if ((set == 0x5555 || set == 0xaaaa) & all(EQ_V(EQ(AND(next, SPLAT(0xc0)), 0x80), more))) {
-            d = run2(d, dend, width, &t, s + n);
-        }
-        else if (longest >= 3 && (set == 0x9249 || set == 0x2492 || set == 0x4924)) {
+        if (longest == 3 && (set == 0x9249 || set == 0x2492 || set == 0x4924)) {
+            /* 16 bytes of three-byte characters: probably more of them follow. The bytes before the first one belong
+             * to one that is written and have been checked above. */
+            const uint8_t *t = s + __builtin_ctz(set), *const from = t;
             d = run3(d, dend, width, &t, s + n);
-        }
-        else if (longest == 4 && (set == 0x1111 || set == 0x2222 || set == 0x4444 || set == 0x8888)) {
-            d = run4(d, dend, &t, s + n);
-        }
-        if (t != from) {
-            n -= (size_t)(t - s);
-            s = t;
-            before = zero;
-            here = n >= 16 ? LOAD(s) : load_partial(s, n);
-            continue;
+            if (t != from) {
+                n -= (size_t)(t - s);
+                s = t;
+                before = zero;
+                here = n >= 16 ? LOAD(s) : load_partial(s, n);
+                continue;
+            }
         }
         const unsigned low = set & 0xff, high = set >> 8;
         const size_t first = (size_t)width * number[low], size = first + (size_t)width * number[high];
@@ -362,11 +355,46 @@ DEFINE(decode_2bytes, 2, 2)
 DEFINE(decode_bmp, 2, 3)
 DEFINE(decode_all, 4, 4)
 
-int br_decode_utf8(void *d, int width, size_t cap, const uint8_t *s, size_t n, uint8_t max)
+static BR_NOINLINE TARGET uint8_t *only2(uint8_t *d, const uint8_t *dend, int width, const uint8_t **ps, const uint8_t *e)
 {
+    return width == 1 ? run2(d, dend, 1, ps, e) : width == 2 ? run2(d, dend, 2, ps, e) : run2(d, dend, 4, ps, e);
+}
+
+static BR_NOINLINE TARGET uint8_t *only3(uint8_t *d, const uint8_t *dend, int width, const uint8_t **ps, const uint8_t *e)
+{
+    return width == 2 ? run3(d, dend, 2, ps, e) : width == 4 ? run3(d, dend, 4, ps, e) : d;
+}
+
+static BR_NOINLINE TARGET uint8_t *only4(uint8_t *d, const uint8_t *dend, const uint8_t **ps, const uint8_t *e)
+{
+    return run4(d, dend, ps, e);
+}
+
+int br_decode_utf8(void *out, int width, size_t cap, const uint8_t *s, size_t n, uint8_t max)
+{
+    uint8_t *d = out;
+    const uint8_t *const e = s + n;
+    if (max > 0xf4) {
+        return -1;
+    }
+    /* Text of characters of one length, as far as the numbers tell. What is left goes through the general code. */
+    if (n == 2 * cap) {
+        d = only2(d, d + cap * (size_t)width, width, &s, e);
+    }
+    else if (n == 3 * cap) {
+        d = only3(d, d + cap * (size_t)width, width, &s, e);
+    }
+    else if (n == 4 * cap && width == 4) {
+        d = only4(d, d + cap * 4, &s, e);
+    }
+    cap -= (size_t)(d - (uint8_t *)out) / (size_t)width;
+    n = (size_t)(e - s);
+    if (n == 0) {
+        return 0;
+    }
     return width == 1 ? decode_latin1(d, cap, s, n)
          : max < 0xe0 ? decode_2bytes(d, cap, s, n)
          : width == 2 ? decode_bmp(d, cap, s, n)
-         : max > 0xf4 ? -1 : decode_all(d, cap, s, n);
+         : decode_all(d, cap, s, n);
 }
 #endif
