@@ -317,7 +317,7 @@ def there_and_back(r):
     out = write(doc, r)
     new = braced.loads(out)
     check(new)
-    if r.random() < 0.3: box[0] = new
+    if type(new) is list and r.random() < 0.3: box[0] = new
 def change(r):
     for c in containers(box[0], []):
         if r.random() < 0.1: (change_list if type(c) is list else change_dict)(c, r)
