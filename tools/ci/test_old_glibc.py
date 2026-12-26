@@ -28,14 +28,16 @@ ABSENT = {"cp310": {"pandas"}, **{f"cp31{n}": {"numpy", "pandas"} for n in range
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def oldest_glibc(name):
-    return min(map(int, re.findall(r"manylinux_2_(\d+)_", name)), default=99)
+def oldest_glibc(name, machine):
+    return min(map(int, re.findall(rf"manylinux_2_(\d+)_{machine}\.", name)), default=99)
 
 
 def outside(wheels):
     """Start this script in the image, with the repository at /project."""
     machine = platform.machine()
-    wheels = [w for w in wheels if Path(w).name.endswith(f"_{machine}.whl") and oldest_glibc(Path(w).name) <= 17]
+    wheels = [w for w in wheels if re.search(rf"linux\w*_{machine}\.", Path(w).name) and "musllinux" not in Path(w).name]
+    if newer := [Path(w).name for w in wheels if oldest_glibc(Path(w).name, machine) > 17]:
+        sys.exit(f"no tag manylinux_2_17 or older: {', '.join(newer)}")
     if not wheels:
         sys.exit(f"no wheel for glibc 2.17 on {machine}")
     names = [str(Path(w).resolve().relative_to(ROOT)) for w in wheels]
