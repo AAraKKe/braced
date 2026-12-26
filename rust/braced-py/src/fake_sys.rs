@@ -566,7 +566,7 @@ pub unsafe fn list_clear(o: Ptr) {
         (*l).items = null();
         if !items.is_null() {
             let items = Box::from_raw(core::ptr::slice_from_raw_parts_mut(items.cast_mut(), (*o.cast::<FullList>()).allocated));
-            items[..n].iter().for_each(|&i| Py_DecRef(i));
+            items[..n].iter().filter(|i| !i.is_null()).for_each(|&i| Py_DecRef(i));
         }
     }
 }

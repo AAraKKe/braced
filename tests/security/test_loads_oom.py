@@ -131,8 +131,10 @@ def callback(phase, info):
         except braced.JSONDecodeError: got = None
         assert got == want
 gc.callbacks.append(callback)
+in_callback = []        # the allocation that fails can be one of the callback, if the collection came before it
 problems = []
-sys.unraisablehook = lambda u: problems.append(repr(u.exc_value))
+def unraisable(u): (in_callback if type(u.exc_value) is MemoryError else problems).append(repr(u.exc_value))
+sys.unraisablehook = unraisable
 spare = []
 failed = 0
 def loads_without_memory(doc, k, lists=50):
@@ -150,8 +152,11 @@ for doc in (text("a", 6), text("c", 12), b"[5001,5001,5002,123456789012,[1,2],{}
             if k % 3 == 0: braced.loads(text("other%d" % k, 20))       # so that the caches hold something else
             result, exc, failures = loads_without_memory(doc, k)
             assert result == want if exc is None else failures and type(exc) is MemoryError, repr(exc)
+            assert not in_callback or exc is None and failures == len(in_callback) == 1, (exc, failures, in_callback)
+            in_callback.clear()
             del exc
             assert braced.loads(doc) == want
+            assert not in_callback
             if not failures: break
             failed += 1
 assert not problems, problems[:3]

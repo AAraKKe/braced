@@ -46,7 +46,7 @@ Four real documents, taken from orjson's repository at a pinned commit:
 | `citm_catalog` | a catalogue: many small objects and integers |
 | `canada` | geographic coordinates: floats in nested lists |
 
-Fourteen synthetic documents, generated with a fixed seed, each of which isolates one property:
+Fifteen synthetic documents, generated with a fixed seed, each of which isolates one property:
 
 | Name | Contents |
 |---|---|
@@ -61,6 +61,7 @@ Fourteen synthetic documents, generated with a fixed seed, each of which isolate
 | `deep_nesting` | 200 levels of containers |
 | `nested_num_lists` | many short lists of small integers |
 | `wide_dict` | one object with 20,000 different keys |
+| `short_rows` | lists of one to three small integers, such as pairs or the rows of a table |
 
 Twenty-six cases with NumPy objects ([`numpy_cases.py`](../bench/numpy_cases.py)), for the operation `numpy` only:
 
@@ -80,7 +81,7 @@ Twenty-six cases with NumPy objects ([`numpy_cases.py`](../bench/numpy_cases.py)
 ### What this does and does not represent
 
 - **The four real documents are the realistic ones.** Their geometric mean is listed separately. A synthetic document shows
-  what one property costs; no program has data like that. In the mean of all documents, the 14 synthetic ones have most
+  what one property costs; no program has data like that. In the mean of all documents, the 15 synthetic ones have most
   of the weight.
 - **Everything is warm.** A process handles one document again and again, which is the best case for the processor's caches
   and branch prediction, and for the caches that the libraries keep. A program that handles a JSON document now
@@ -258,6 +259,7 @@ Some cases are expected to be slower than orjson, or to gain less than others:
 | very small documents | the fixed cost of a call dominates, and there is little left to gain |
 | documents whose keys do not repeat (`wide_dict` in `loads`) | the key cache and the prediction of keys find nothing to reuse |
 | `loads` without fast objects | each object is built through the public functions |
+| `dumps` of deeply nested containers (`deep_nesting`) | Measured on Python 3.10 and 3.15, see the tables below. On 3.10 on x86-64 a part comes from the [check of a dict's table](architecture.md#checking-cpythons-layouts) after each nested value. On Arm that is not the reason: on an Apple M5, `dumps` was not measurably faster without the check. The rest is not explained |
 
 Some operations are not part of the benchmark, and its results say nothing about them. These do more work than plain data:
 

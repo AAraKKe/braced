@@ -34,6 +34,9 @@ docs = [
     ([Y()], {"default": bad_default}),
     ([Y()], {}),
     ("\\ud800", {}), (2**70, {}), ([1, 2, 3], {}),
+    ([[i, i + 0.5, -(2**62)] for i in range(3000)], {}),        # rows without a reference of their own
+    ([[7] * 5] * 1360 + [[1, "x" * 40000, 1], [2]], {}),        # grows in a row that ends that: 1360 * 12 bytes fit in 16 KiB, the string does not
+    ([[], [1]] * 6000, {}),
 ]
 injected = 0
 for doc, kwargs in docs:
@@ -247,7 +250,6 @@ def import_and_use(phase, info):
         user.start()
         assert started.wait(60)
 written = []
-user = threading.Thread(target=use)
 used = 0
 gc.set_threshold(40)
 for wait in range(42):
@@ -255,6 +257,7 @@ for wait in range(42):
     if pid == 0:
         status = 99
         try:
+            user = threading.Thread(target=use)     # CPython 3.13.0 cannot start one that was made before the fork
             gc.collect()
             gc.disable()
             due = [[] for _ in range(wait)]
@@ -312,6 +315,7 @@ def dumps_without_memory(root, k, how, action, option=0, held=(), collect=True):
             assert counts(ours) == before[:len(ours)]
             assert not problems, problems
 def rows(): return [["".join(["x"] * 50), i, 1.5, {"".join(["k", str(i)]): "".join(["v", str(i)])}] for i in range(3000)]
+def numbers(): return [[i, 1.5, -(2**62) - i] for i in range(3000)]     # written without a reference to a row
 other = [[["".join(["y", str(i)])]] for i in range(200)]
 other_want = dumps(other)
 junk = []
@@ -324,23 +328,24 @@ def nested(part):
 # The collector runs Python code, which needs some memory, and CPython itself needs it for the exception. So either
 # one allocation fails, or all large ones.
 BORROWED = COLLECT + """
-failed = 0
-for action in (empty, nested):
-    for how, least in ((ONCE, 0), (ONCE, 10000), (0, 10000)):
-        lib.oom_least(least)
-        for k in range(100):
-            part = rows()
-            root = [[part, "after"]]
-            want = dumps(root)
-            result, exc, failures = dumps_without_memory(root, k, how, lambda: action(part))
-            if exc is None: assert result == want, (k, how, len(result), len(want))
-            else: assert failures and type(exc) is MemoryError, repr(exc)
-            del exc
-            if not failures: break
-            failed += 1
-        else: raise AssertionError("never ran out of failure points")
-        assert dumps(other) == other_want
-assert failed >= 8, failed
+for make in (rows, numbers):
+    failed = 0
+    for action in (empty, nested):
+        for how, least in ((ONCE, 0), (ONCE, 10000), (0, 10000)):
+            lib.oom_least(least)
+            for k in range(100):
+                part = make()
+                root = [[part, "after"]]
+                want = dumps(root)
+                result, exc, failures = dumps_without_memory(root, k, how, lambda: action(part))
+                if exc is None: assert result == want, (k, how, len(result), len(want))
+                else: assert failures and type(exc) is MemoryError, repr(exc)
+                del exc
+                if not failures: break
+                failed += 1
+            else: raise AssertionError("never ran out of failure points")
+            assert dumps(other) == other_want
+    assert failed >= 8, failed
 lib.oom_least(10000)
 for how in (ONCE, 0):       # the collector was off and stays off
     root = [[rows(), "after"]]
