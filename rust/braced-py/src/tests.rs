@@ -504,6 +504,150 @@ fn hostile_callbacks((share, share_new): (bool, bool)) {
     }
 }
 
+/// Whether this is one JSON value, up to the end.
+#[cfg(gil_disabled)]
+fn is_json(s: &str) -> bool {
+    fn value(s: &[u8]) -> Option<&[u8]> {
+        let s = s.trim_ascii_start();
+        let (&first, rest) = s.split_first()?;
+        let end = match first {
+            b'[' => b']',
+            b'{' => b'}',
+            b'"' => return rest.split_at_checked(rest.iter().position(|&c| c == b'"')? + 1).map(|r| r.1),
+            _ => {
+                let n = s.iter().take_while(|c| c.is_ascii_alphanumeric() || b"+-.".contains(c)).count();
+                return (n > 0).then(|| &s[n..]);
+            }
+        };
+        let mut s = rest.trim_ascii_start();
+        if s.first() == Some(&end) {
+            return Some(&s[1..]);
+        }
+        loop {
+            if end == b'}' {
+                s = value(s.trim_ascii_start().strip_prefix(b"\"").map(|_| s)?)?.trim_ascii_start().strip_prefix(b":")?;
+            }
+            s = value(s)?.trim_ascii_start();
+            let (&c, rest) = s.split_first()?;
+            s = rest;
+            if c != b',' {
+                return (c == end).then_some(s);
+            }
+        }
+    }
+    value(s.as_bytes()).is_some_and(|rest| rest.trim_ascii().is_empty())
+}
+
+/// Without the GIL, other threads can change every container while `dumps` waits for the lock of one: the one that it
+/// wants, those around it, and those that it has not seen yet.
+#[cfg(gil_disabled)]
+#[test]
+fn changes_by_other_threads() {
+    use crate::layout::ListObject;
+    /// The container at `path`, by positions in lists, or null if there is none any more. A dict ends the path.
+    unsafe fn at(mut o: Ptr, path: &[usize]) -> Ptr {
+        unsafe {
+            for &i in path {
+                if (*o).ty != &raw mut PyList_Type || i >= (*o.cast::<ListObject>()).ob.size as usize {
+                    return null_mut();
+                }
+                o = *(*o.cast::<ListObject>()).items.add(i);
+            }
+            o
+        }
+    }
+    let _s = Session::new();
+    unsafe {
+        let ints = |v: &[i128]| list(&v.iter().map(|&i| int(i)).collect::<Vec<_>>());
+        let one = |k: &str, v: Ptr| dict(&[(str(k), v)]);
+        dataclass_type(false);
+        let documents: [&dyn Fn() -> Ptr; 7] = [
+            &|| list(&[ints(&[1, 2]), ints(&[3]), ints(&[]), ints(&[4, 5, 6])]),
+            &|| list(&[list(&[int(1), str("a"), int(2)]), ints(&[3]), list(&[float(0.5), list(&[]), none()])]),
+            &|| list(&[list(&[one("a", ints(&[1]))]), one("b", one("c", ints(&[2, 3])))]),
+            &|| list(&[list(&[list(&[ints(&[1])])]), list(&[none(), none(), none(), none()])]),
+            &|| list(&[str("x"), tuple(&[ints(&[1]), one("a", none())]), dict(&[(str("a"), ints(&[1])), (str("é"), ints(&[]))])]),
+            &|| list(&[list(&[one("a", list(&[one("b", int(1))]))])]),
+            &|| {
+                let d = instance(&raw mut DataclassType, &[getter("__dict__", || dict(&[(str("a"), list(&[int(1)])), (str("b"), int(2))]))]);
+                list(&[d, ints(&[1])])
+            },
+        ];
+        let paths: [&[usize]; 9] = [&[], &[0], &[1], &[2], &[0, 0], &[0, 1], &[1, 0], &[0, 0, 0], &[3]];
+        const CHANGES: usize = 5;
+        let waits = Rc::new(Cell::new(0usize));
+        let mut found = [0; 2];
+        for (share, document) in documents.iter().enumerate().flat_map(|(i, d)| [(i, false, d), (i, true, d)]).map(|(_, s, d)| (s, d)) {
+            for option in [0, flag::SORT_KEYS, flag::NON_STR_KEYS | flag::INDENT_2] {
+                share_keys(share);
+                let count = |f: Option<Rc<dyn Fn()>>, root| {
+                    waits.set(0);
+                    let w = waits.clone();
+                    ON_WAIT.set(Some(Rc::new(move || {
+                        w.set(w.get() + 1);
+                        f.iter().for_each(|f| f());
+                    })));
+                    let r = dumps(root, None, option);
+                    ON_WAIT.set(None);
+                    r
+                };
+                let root = document();
+                let usual = count(None, root).unwrap();
+                assert!(is_json(&usual), "{usual}");
+                Py_DecRef(root);
+                let all = waits.get();
+                assert!(all >= 6 && all % 2 == 0, "{all}");
+                // Under Miri only some of them.
+                for i in (0..all * paths.len() * CHANGES).step_by(if cfg!(miri) { 199 } else { 1 }) {
+                    let (when, path, change) = (i % all, paths[i / all % paths.len()], i / all / paths.len());
+                    let root = document();
+                    let w = waits.clone();
+                    let act = move || {
+                        let o = at(root, path);
+                        if w.get() != when + 1 || o.is_null() {
+                            return;
+                        }
+                        if (*o).ty == &raw mut PyList_Type {
+                            match change {
+                                0 => list_clear(o),
+                                1 => list_truncate(o, 1),
+                                2 => (0..3).for_each(|_| list_push(o, ints(&[7, 8]))),
+                                3 => {
+                                    list_clear(o);
+                                    (0..4).for_each(|_| list_push(o, str("new")));
+                                }
+                                _ => {
+                                    list_clear(o);
+                                    (0..4).for_each(|i| list_push(o, if i % 2 == 0 { one("new", ints(&[9])) } else { float(1.5) }));
+                                }
+                            }
+                        } else if (*o).ty == &raw mut PyDict_Type {
+                            match change {
+                                0 => dict_set(o, &[]),
+                                1 => dict_set(o, &[(str("new"), ints(&[1, 2]))]),
+                                2 => dict_set(o, &[(str("new"), str("1")), (str("new2"), one("a", int(3)))]),
+                                _ => (0..change).for_each(|i| dict_set(o, &[(str("new"), int(i as i128))])),
+                            }
+                        }
+                    };
+                    match count(Some(Rc::new(act)), root) {
+                        Ok(s) => {
+                            assert!(is_json(&s), "{s}");
+                            found[(s != usual) as usize] += 1;
+                        }
+                        Err(e) => assert_eq!(e, "dictionary changed size during iteration"),
+                    }
+                    Py_DecRef(root);
+                }
+            }
+        }
+        // Many of the changes come early enough to be seen, and many do not.
+        assert!(found.iter().all(|&n| n > if cfg!(miri) { 5 } else { 1000 }), "{found:?}");
+        share_keys(false);
+        end_dataclass_type();
+    }
+}
+
 /// On 3.10, the test at import has to find every way in which tables may differ, without reading anything that is not
 /// there (Miri checks that), and to accept those of CPython.
 #[cfg(all(dict_entries, not(py311)))]
@@ -847,6 +991,44 @@ fn owed_references() {
                 Py_DecRef(f);
             }
         }
+        // lists with a dict as their only item, which are written along with it: with the lists alone emptied, the
+        // open dicts lose the reference that kept them alive
+        let steps: &[usize] = if cfg!(miri) { &[2, 9] } else { &[1, 2, 7, 8, 9, 50, 125] };
+        for (steps, dicts, shared) in steps
+            .iter()
+            .flat_map(|&n| [(n, false, false), (n, false, true), (n, true, false), (n, true, true)])
+        {
+            let mut open = Vec::new();
+            let mut o = list(&[int(1), other(), str("gone")]);
+            open.push(o);
+            share_keys(shared);
+            for _ in 0..steps {
+                let d = dict(&[(str("k"), o), (str("l"), str("after"))]);
+                o = list(&[d]);
+                open.extend([d, o]);
+            }
+            share_keys(false);
+            let f = function(move |_| {
+                for &o in open.iter().rev() {
+                    if (*o).ty != &raw mut PyDict_Type {
+                        list_clear(o);
+                    } else if dicts {
+                        dict_set(o, &[]);
+                    }
+                }
+                none()
+            });
+            match dumps(o, Some(f), 0) {
+                Ok(s) => {
+                    assert!(!dicts);
+                    let want = "[{\"k\":".repeat(steps) + "[1,null]" + &",\"l\":\"after\"}]".repeat(steps);
+                    assert_eq!(s, want);
+                }
+                Err(e) => assert!(dicts && e == "dictionary changed size during iteration", "{e}"),
+            }
+            Py_DecRef(o);
+            Py_DecRef(f);
+        }
         // the same list is open 100 times when `default` empties it
         let root = list(&[]);
         let calls = Rc::new(std::cell::Cell::new(0));
@@ -927,8 +1109,14 @@ fn recursion_limit_with_owed_references() {
         set_recursion_limit(limit);
         let ran = Rc::new(Cell::new(0));
         let (taken, owed) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
-        let sizes = [15, 16, 17, 31, 32, 33, 47, 48, 49];
-        for (containers, last) in sizes.into_iter().flat_map(|n| [(n, "[1,\"gone\"]"), (n, "[1,2]"), (n, "[1,\"gone\",2]")]) {
+        let sizes = [15, 16, 17, 18, 31, 32, 33, 47, 48, 49];
+        // `alone`: each list has only the dict in it, and one function writes both. The call that can fail first is for
+        // the dict of such a pair if `n` is odd, and for the list if it is even; with 16 for the innermost list.
+        let cases = sizes.into_iter().flat_map(|n| {
+            let last = ["[1,\"gone\"]", "[1,2]", "[1,\"gone\",2]"];
+            [(n, last[0], false), (n, last[1], false), (n, last[2], false), (n, last[0], true), (n, last[2], true)]
+        });
+        for (containers, last, alone) in cases.filter(|&(n, _, alone)| !cfg!(miri) || !alone || (16..=18).contains(&n)) {
             let numbers = last == "[1,2]";
             // levels left before the call fails: around the limit, and around the margin of 64
             for left in [0, 1, 2, 3, 63, 64, 65, 66] {
@@ -941,8 +1129,13 @@ fn recursion_limit_with_owed_references() {
                 };
                 open.push(o);
                 for i in 1..containers {
-                    let after = str(&format!("after {i}"));
-                    o = if i % 2 == 0 { dict(&[(str("k"), o), (str("l"), after)]) } else { list(&[o, after]) };
+                    let after = || str(&format!("after {i}"));
+                    o = match (i % 2, alone) {
+                        (0, false) => dict(&[(str("k"), o), (str("l"), after())]),
+                        (_, false) => list(&[o, after()]),
+                        (1, true) => dict(&[(str("k"), o), (str("l"), after())]),
+                        (_, true) => list(&[o]),
+                    };
                     open.push(o);
                 }
                 open.reverse(); // from the root
@@ -1016,6 +1209,32 @@ fn recursive_calls_are_paired() {
                 assert_eq!(recursion_depth(), start, "{containers} {text}");
                 Py_DecRef(o);
             }
+        }
+        // A list and the only dict in it are written by one function, and count as two.
+        let steps: &[usize] = if cfg!(miri) { &[7, 8] } else { &[1, 7, 8, 9, 15, 16, 17] };
+        for (steps, in_list, shared) in
+            steps.iter().flat_map(|&n| [(n, false, false), (n, false, true), (n, true, false), (n, true, true)])
+        {
+            share_keys(shared);
+            let last = if in_list { list(&[str("a"), int(1)]) } else { dict(&[(str("a"), int(1))]) };
+            let text = if in_list { "[\"a\",1]" } else { "{\"a\":1}" };
+            let o = (0..steps).fold(last, |o, _| list(&[dict(&[(str("k"), o)])]));
+            share_keys(false);
+            for around in [0, 1] {
+                let o = if around == 1 { list(&[own(o), int(7)]) } else { own(o) };
+                let calls = Rc::new(Cell::new(0));
+                let seen = calls.clone();
+                ON_RECURSION_CALL.with_borrow_mut(|f| *f = Some(Rc::new(move |_| seen.set(seen.get() + 1))));
+                let start = recursion_depth();
+                let got = dumps(o, None, 0).unwrap();
+                ON_RECURSION_CALL.with_borrow_mut(|f| *f = None);
+                let inner = format!("{}{text}{}", "[{\"k\":".repeat(steps), "}]".repeat(steps));
+                assert_eq!(got, if around == 1 { format!("[{inner},7]") } else { inner });
+                assert_eq!(calls.get(), (around + 2 * steps + 1) / 16, "{steps} {in_list} {shared} {around}");
+                assert_eq!(recursion_depth(), start, "{steps} {in_list} {shared} {around}");
+                Py_DecRef(o);
+            }
+            Py_DecRef(o);
         }
     }
 }

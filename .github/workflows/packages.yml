@@ -3,8 +3,7 @@
 # what goes wrong on musl or on an Intel Mac only, and what a new compiler or runner image breaks.
 #
 # The results can be published, see docs/benchmarks.md. A release does not wait for this workflow:
-# release.yml builds and tests all wheels itself. In a fork, GitHub keeps the weekly run off until the
-# owner of the fork enables it.
+# release.yml builds and tests all wheels itself. In a fork it runs only when it is started by hand.
 name: packages
 
 on:
@@ -33,6 +32,8 @@ concurrency:
 
 jobs:
   wheels:
+    # The other jobs need this one.
+    if: github.event_name != 'schedule' || !github.event.repository.fork
     uses: ./.github/workflows/wheels.yml
     with:
       platforms: ${{ inputs.platforms || 'all' }}

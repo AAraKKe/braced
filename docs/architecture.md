@@ -238,6 +238,7 @@ flowchart TD
 
 - `Ref<'q, K>` is a borrowed reference. It is cheap, and it exists only while the host is borrowed shared.
 - `Held<K>` owns a reference and can be kept.
+- `Locked<K>` is a `Held<K>` of a list or dict that was given to `Host::lock`. Only through it can the contents be read.
 
 ### The rule for references
 
@@ -257,6 +258,13 @@ again after it. Documentation tests with `compile_fail` keep this rule from bein
 
 The traversal also re-reads the length of a list after each callback. A list that shrank ends early, and one that grew
 is written up to its original length. A dict whose size changed raises `RuntimeError`, as iteration in Python does.
+
+`Host::lock` and `Host::unlock` are there for a Python without the GIL, in which other threads can change a container while
+`dumps` waits for its lock. They follow the same rule: both take the host by `&mut`, and the containers around are looked up
+again afterwards. Only the container that was locked last may be read, as Python gives up the other locks when it waits. The
+unit tests check that, because the types cannot express it. With the GIL, both do nothing, and the compiler
+produces the same code as without them. Without it, a row of numbers in a list of rows, which is otherwise read without a
+reference of its own, has to be locked like any other list (`Host::PARALLEL`).
 
 ### Output buffer
 
@@ -416,13 +424,13 @@ the reference counts of free-threaded builds of 3.14 and 3.15 ([`biased.rs`](../
 crate run with them, but no module can be built from it yet.
 
 In such a build another thread can change an object while `dumps` reads it. What `dumps` reads falls into three groups. For
-the third it will have to lock containers, which it does not do yet:
+the third it will have to lock containers; `Host::lock` is the place for that and does nothing yet:
 
 | How it is read | What |
 |---|---|
 | Without a lock, as it does not change while a thread that is attached to the interpreter reads it | the type of an object; all of an `int`, `float`, `bytes`, `date`, `time`, `datetime` and `timedelta`; the items of a tuple; the length, kind and characters of a string; the kind and size of a key table; of a type its name, the size of its instances and the address of its namespace; members and their descriptions in types |
-| With an atomic operation | the flags and the version of a type; the UTF-8 form of a string, which appears later; the owner and the counts of references |
-| Only inside of a critical section | of a list, its length and items; of a dict, the number of items, the key table and its entries, the values and their order. The object to lock is the list or the dict itself, also for the `__dict__` of an instance whose attributes are stored in the instance. For what is stored in `__slots__`, and to get the `__dict__`, it is the instance |
+| With an atomic operation | the flags and the version of a type; the UTF-8 form of a string, which appears later; the owner and the counts of references; the length of a list or dict, because one that is empty is written without being locked |
+| Only inside of a critical section | the items of a list; of a dict, the key table and its entries, the values and their order. The object to lock is the list or the dict itself, also for the `__dict__` of an instance whose attributes are stored in the instance. For what is stored in `__slots__`, and to get the `__dict__`, it is the instance |
 
 What this relies on in CPython, in all releases of 3.14 and 3.15 unless stated otherwise:
 

@@ -212,8 +212,8 @@ impl<'q, K> Ref<'q, K> {
     fn cast<T>(self) -> *const T {
         self.0.as_ptr().cast_const().cast()
     }
-    /// For tests that change the object.
-    #[cfg(all(test, not(py311)))]
+    /// For tests that change or compare the object.
+    #[cfg(test)]
     pub fn address(self) -> Ptr {
         self.0.as_ptr()
     }
@@ -681,7 +681,7 @@ impl<'q> Ref<'q, host::List> {
     #[inline(always)]
     pub fn len(self) -> usize {
         // SAFETY: R1, R3.
-        unsafe { (*self.cast::<Var>()).size as usize }
+        unsafe { load(&raw const (*self.cast::<Var>()).size) as usize }
     }
     #[inline(always)]
     pub fn get(self, i: usize) -> Option<Ref<'q, Any>> {
@@ -748,7 +748,7 @@ impl<'q> Ref<'q, host::Dict> {
     #[inline(always)]
     pub fn len(self) -> usize {
         // SAFETY: R1, R3.
-        unsafe { (*self.cast::<DictObject>()).used as usize }
+        unsafe { load(&raw const (*self.cast::<DictObject>()).used) as usize }
     }
     /// The entries as they are stored, so `None` where one was deleted. The positions are those of
     /// [`Self::next`]. Only for dicts with a table of their own.
@@ -1128,6 +1128,17 @@ impl Gil {
             let Some(slot) = self.slot(i) else { break };
             // SAFETY: R4.
             unsafe { incref(slot.get()) }
+        }
+    }
+
+    /// Where a build without the GIL will wait for the lock of a container, and let other threads run. So far such builds
+    /// exist only as unit tests, in which other threads seem to change containers meanwhile.
+    #[inline(always)]
+    pub fn wait(&mut self) {
+        #[cfg(all(gil_disabled, test))]
+        {
+            self.settle();
+            other_threads();
         }
     }
 

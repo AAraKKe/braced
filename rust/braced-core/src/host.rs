@@ -17,6 +17,10 @@ pub enum List {}
 pub enum Tuple {}
 pub enum Dict {}
 pub enum Str {}
+/// What other threads can change while it is read, see [`Host::lock`].
+pub trait Container {}
+impl Container for List {}
+impl Container for Dict {}
 /// A NumPy array.
 pub enum Array {}
 
@@ -204,12 +208,19 @@ pub enum Fields<H: Host + ?Sized> {
 /// * Everything that may run foreign code takes `&mut self`, and therefore ends `'q`.
 /// * [`Held<K>`](Host::Held) owns a reference. It has no lifetime and can cross such calls, but
 ///   its contents can only be reached through `&self` again, which re-reads them.
+/// * [`Locked<K>`](Host::Locked) is a list or dict that no other thread changes while the host is borrowed. Only
+///   through it can the contents be read.
+///
+/// In a Python without the global interpreter lock, waiting for a lock is like a callback: Python gives up the locks of all
+/// containers around while it waits. So [`Host::lock`] and [`Host::unlock`] take `&mut self`, and afterwards the
+/// containers around are read again. One thing is not visible in the types: **only the container that was
+/// locked last, and is still locked, may be read**, because Python does not promise the others.
 ///
 /// Using a list item after a callback that may have freed it is a borrow error:
 ///
 /// ```compile_fail,E0502
 /// use braced_core::host::{Any, Host, List, Value};
-/// fn bad<H: Host>(host: &mut H, list: &H::Held<List>, arg: &H::Held<Any>) -> bool {
+/// fn bad<H: Host>(host: &mut H, list: &H::Locked<List>, arg: &H::Held<Any>) -> bool {
 ///     let item = host.list_item(list, 1);     // borrowed from the host
 ///     let _ = host.call_default(arg);         // may run `list.clear()`
 ///     item.is_some_and(|r| matches!(host.value(r), Value::Int(_)))
@@ -220,7 +231,7 @@ pub enum Fields<H: Host + ?Sized> {
 ///
 /// ```
 /// use braced_core::host::{Any, Host, List, Value};
-/// fn good<H: Host>(host: &mut H, list: &H::Held<List>, arg: &H::Held<Any>) -> bool {
+/// fn good<H: Host>(host: &mut H, list: &H::Locked<List>, arg: &H::Held<Any>) -> bool {
 ///     let _ = host.call_default(arg);
 ///     let item = host.list_item(list, 1);
 ///     item.is_some_and(|r| matches!(host.value(r), Value::Int(_)))
@@ -231,7 +242,7 @@ pub enum Fields<H: Host + ?Sized> {
 ///
 /// ```compile_fail,E0502
 /// use braced_core::host::{Any, Host, List, Value};
-/// fn bad<H: Host>(host: &mut H, list: &H::Held<List>, child: H::Held<Any>) -> bool {
+/// fn bad<H: Host>(host: &mut H, list: &H::Locked<List>, child: H::Held<Any>) -> bool {
 ///     let item = host.list_item(list, 1);
 ///     host.release(child);                    // may run `__del__`, which may clear the list
 ///     item.is_some_and(|r| matches!(host.value(r), Value::Int(_)))
@@ -242,7 +253,7 @@ pub enum Fields<H: Host + ?Sized> {
 ///
 /// ```compile_fail,E0502
 /// use braced_core::host::{Any, Host, List};
-/// fn bad<H: Host>(host: &mut H, list: &H::Held<List>, arg: &H::Held<Any>) {
+/// fn bad<H: Host>(host: &mut H, list: &H::Locked<List>, arg: &H::Held<Any>) {
 ///     for _ in host.list_items(list) {
 ///         let _ = host.call_default(arg);     // may run `list.clear()`
 ///     }
@@ -253,7 +264,7 @@ pub enum Fields<H: Host + ?Sized> {
 ///
 /// ```compile_fail,E0502
 /// use braced_core::host::{Any, Host, List, Value};
-/// fn bad<H: Host>(host: &mut H, list: &H::Held<List>, other: H::Held<Any>) {
+/// fn bad<H: Host>(host: &mut H, list: &H::Locked<List>, other: H::Held<Any>) {
 ///     let Some(Some(Value::List(row))) = host.list_item(list, 0).map(|r| host.container(r)) else { return };
 ///     let items = host.items(row);
 ///     host.release(other);                    // may run `__del__`, which may clear the list
@@ -265,7 +276,7 @@ pub enum Fields<H: Host + ?Sized> {
 ///
 /// ```compile_fail,E0502
 /// use braced_core::host::{Any, Dict, Host};
-/// fn bad<H: Host>(host: &mut H, dict: &H::Held<Dict>, arg: &H::Held<Any>) {
+/// fn bad<H: Host>(host: &mut H, dict: &H::Locked<Dict>, arg: &H::Held<Any>) {
 ///     for _ in host.dict_entries(dict).into_iter().flatten() {
 ///         let _ = host.call_default(arg);     // may run `dict.clear()`
 ///     }
@@ -283,11 +294,32 @@ pub enum Fields<H: Host + ?Sized> {
 /// }
 /// ```
 ///
+/// Locking another container ends all borrows, too, as other threads can run in the meantime:
+///
+/// ```compile_fail,E0502
+/// use braced_core::host::{Any, Host, List, Value};
+/// fn bad<H: Host>(host: &mut H, list: &H::Locked<List>, row: H::Held<List>) -> bool {
+///     let item = host.list_item(list, 1);
+///     let row = host.lock(row);               // another thread may run `list.clear()`
+///     host.unlock(row);                       // and here
+///     item.is_some_and(|r| matches!(host.value(r), Value::Int(_)))
+/// }
+/// ```
+///
+/// What is in a list or dict cannot be read without locking it:
+///
+/// ```compile_fail,E0308
+/// use braced_core::host::{Host, List};
+/// fn bad<H: Host>(host: &H, list: &H::Held<List>) -> usize {
+///     host.list_len(list)
+/// }
+/// ```
+///
 /// Treating one kind of object as another is a type error:
 ///
 /// ```compile_fail,E0308
 /// use braced_core::host::{Dict, Host};
-/// fn bad<H: Host>(host: &H, dict: &H::Held<Dict>) -> usize {
+/// fn bad<H: Host>(host: &H, dict: &H::Locked<Dict>) -> usize {
 ///     host.list_len(dict)
 /// }
 /// ```
@@ -296,6 +328,8 @@ pub trait Host {
     where
         Self: 'q;
     type Held<K>;
+    /// Such a reference to a list or dict that is locked, see [`Host::lock`].
+    type Locked<K>;
     /// An entry of the table of a dict, see [`Host::dict_entries`].
     type Entry<'q>;
     /// The keys that dicts share, see [`Host::shared_entry`].
@@ -310,6 +344,8 @@ pub trait Host {
     type Error;
     /// Where the output goes.
     type Memory: Memory;
+    /// Whether other threads can run at the same time, so that [`Host::lock`] does something.
+    const PARALLEL: bool;
 
     /* Cannot run foreign code. */
 
@@ -320,33 +356,36 @@ pub trait Host {
     fn text<'q>(&'q self, r: Self::Ref<'q, Str>) -> Option<Text<'q>>;
     fn hold<'q, K>(&'q self, r: Self::Ref<'q, K>) -> Self::Held<K>;
     fn borrow<'q, K>(&'q self, h: &'q Self::Held<K>) -> Self::Ref<'q, K>;
-    fn list_len(&self, list: &Self::Held<List>) -> usize;
+    fn list_len(&self, list: &Self::Locked<List>) -> usize;
     /// What the list holds now. This borrows the host, so the end of the last use comes before
     /// anything that could change the list.
-    fn list_items<'q>(&'q self, list: &'q Self::Held<List>) -> &'q [Option<Self::Ref<'q, Any>>];
+    fn list_items<'q>(&'q self, list: &'q Self::Locked<List>) -> &'q [Option<Self::Ref<'q, Any>>];
     /// The same for a list without a reference of our own. As long as the host is borrowed, no foreign code runs, so
     /// nothing can change the container that `r` was read from, and that keeps the list alive.
+    ///
+    /// Not if [`Host::PARALLEL`]: other threads could change the list, so it has to be locked. Then this is always empty.
+    /// (Not an `Option`: with one, the loop for rows of numbers was compiled in another way and became slower.)
     fn items<'q>(&'q self, r: Self::Ref<'q, List>) -> &'q [Option<Self::Ref<'q, Any>>];
     /// `None` past the *current* end.
-    fn list_item<'q>(&'q self, list: &'q Self::Held<List>, i: usize) -> Option<Self::Ref<'q, Any>>;
+    fn list_item<'q>(&'q self, list: &'q Self::Locked<List>, i: usize) -> Option<Self::Ref<'q, Any>>;
     fn tuple_item<'q>(&'q self, tuple: &'q Self::Held<Tuple>, i: usize) -> Option<Self::Ref<'q, Any>>;
-    fn dict_len(&self, dict: &Self::Held<Dict>) -> usize;
+    fn dict_len(&self, dict: &Self::Locked<Dict>) -> usize;
     /// The entry after `pos`, which starts at `Default::default()`. Any position is valid for any
     /// state of the dict; if the dict changed in between, entries may be skipped or repeated.
     #[allow(clippy::type_complexity)]
     fn dict_next<'q>(
         &'q self,
-        dict: &'q Self::Held<Dict>,
+        dict: &'q Self::Locked<Dict>,
         pos: &mut DictPos,
     ) -> Option<(Self::Ref<'q, Any>, Self::Ref<'q, Any>)>;
 
     /// The entries as they are now, with `None` where one was deleted; like [`Host::list_items`]. The index
     /// after an entry is the [`DictPos`] after it. Not for every dict, but those without are read by [`Host::dict_next`].
-    fn dict_entries<'q>(&'q self, dict: &'q Self::Held<Dict>) -> Option<Entries<'q, Self>>;
+    fn dict_entries<'q>(&'q self, dict: &'q Self::Locked<Dict>) -> Option<Entries<'q, Self>>;
     /// The key and the value of an entry.
     fn entry<'q>(entry: &Self::Entry<'q>) -> [Option<Self::Ref<'q, Any>>; 2];
     /// The same for a dict that shares its keys with others, for which [`Host::dict_entries`] is `None`.
-    fn dict_shared<'q>(&'q self, dict: &'q Self::Held<Dict>) -> Option<Shared<'q, Self>>;
+    fn dict_shared<'q>(&'q self, dict: &'q Self::Locked<Dict>) -> Option<Shared<'q, Self>>;
     /// The entry with the key at `i`, which comes from [`Shared::order`]. Others can belong to other dicts, so there is no
     /// slice.
     fn shared_entry<'q>(keys: &Self::SharedKeys<'q>, i: usize) -> Option<&'q Self::Entry<'q>>;
@@ -380,8 +419,13 @@ pub trait Host {
     /// Whether [`Host::call_default`] has something to call.
     fn has_default(&self) -> bool;
 
-    /* May run foreign code. */
+    /* May run foreign code, or other threads. */
 
+    /// Keeps other threads from changing the container until [`Host::unlock`]. If threads do not run in parallel, this
+    /// does nothing.
+    fn lock<K: Container>(&mut self, h: Self::Held<K>) -> Self::Locked<K>;
+    /// Unlocks the container that was locked last, and gives up the reference.
+    fn unlock<K: Container>(&mut self, c: Self::Locked<K>);
     /// Gives up a reference. The last one runs finalisers.
     fn release<K>(&mut self, h: Self::Held<K>);
     /// Stores the UTF-8 form of a string that is not ASCII in the string itself, so that
