@@ -1,5 +1,6 @@
 /* braced loads: escapes, strict UTF-8 decoding, str construction (see strings.h). */
 #include "strings.h"
+#include "text.h"
 
 #if BR_SSE
 BR_NOINLINE const uint8_t *br_skip_plain_long(const uint8_t *s, const uint8_t *lim)
@@ -285,6 +286,11 @@ PyObject *br_str_from_utf8(br_ctx *c, const uint8_t *s, size_t n, const uint8_t 
     if (st.chars == 0) {
         bad = -1; /* only continuation bytes; u is the shared empty str */
     }
+#if BR_SIMD
+    else if (n >= BR_TEXT_LEAST && br_text_pays(n, st.chars, st.max)) {
+        bad = br_decode_text(PyUnicode_DATA(u), st.chars, s, n, st.max);
+    }
+#endif
     else if (maxchar == 0xff) {
         bad = decode_ucs1(PyUnicode_1BYTE_DATA(u), st.chars, s, s + n);
     }
