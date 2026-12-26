@@ -182,12 +182,12 @@ impl Number64 for f32 {
     }
 }
 
-/// What [`Sink::lines`] writes in front of each element.
+/// What [`Sink::lines`] writes in front of each element: a bracket or comma, a line break and spaces.
+#[derive(Clone, Copy)]
 struct Line {
-    /// A bracket or comma, a line break and spaces.
-    text: [u8; LINE],
-    /// How much of `text` that is, without the last space, which is written with the element. 0: the line is too long.
-    len: usize,
+    /// The bracket or comma of the next element.
+    c: u8,
+    /// Without the one that is written with the element.
     spaces: usize,
 }
 /// The loops of [`Sink::lines`], one of which writes a whole block.
@@ -424,8 +424,7 @@ impl<'b, H: Host> Sink<'b, H> {
         let strict = self.flags & flag::STRICT_INTEGER != 0;
         free = self.open_lines(free, outer.len(), pre)?;
         let spaces = 2 * self.depth as usize - 1;
-        let mut line = Line { text: [b' '; LINE], len: if spaces <= LINE - 2 { 2 + spaces } else { 0 }, spaces };
-        (line.text[0], line.text[1]) = (b'[', b'\n');
+        let mut line = Line { c: b'[', spaces };
         let mut block = [0; BLOCK];
         let (mut first, mut left) = (0, columns);
         while first < total {
@@ -448,17 +447,17 @@ impl<'b, H: Host> Sink<'b, H> {
                 (now, block) = block.split_at_mut(left.min(block.len()));
                 left -= now.len();
                 free = match kind {
-                    Kind::Int => self.each(free, &mut line, now, |v, t| put_i64_short(t, b' ', v)),
-                    Kind::Large => self.large_lines(free, &mut line, now, true),
-                    Kind::Huge => self.large_lines(free, &mut line, now, false),
-                    Kind::Short => self.short_lines(free, &mut line, now),
-                    Kind::Other => self.other_lines(free, &mut line, now, dtype, moments),
+                    Kind::Int => self.int_lines(free, line, now),
+                    Kind::Large => self.large_lines(free, line, now, true),
+                    Kind::Huge => self.large_lines(free, line, now, false),
+                    Kind::Short => self.short_lines(free, line, now),
+                    Kind::Other => self.other_lines(free, line, now, dtype, moments),
                 }?;
+                line.c = b',';
                 if left == 0 {
                     let ended = position.advance(false);
                     free = self.next_lines(free, ended, ended != outer.len())?;
-                    left = columns;
-                    line.text[0] = b'[';
+                    (left, line.c) = (columns, b'[');
                 }
             }
         }
@@ -470,37 +469,49 @@ impl<'b, H: Host> Sink<'b, H> {
     fn each<T: Copy>(
         &mut self,
         mut free: Free<'b>,
-        line: &mut Line,
+        line: Line,
         values: &[T],
         write: impl Fn(T, &mut [u8; 1 + MAX_FLOAT]) -> usize,
     ) -> Step<'b> {
-        let at = line.len;
+        let Line { mut c, spaces } = line;
+        let long = spaces > LINE - 2;
+        let at = if long { 0 } else { 2 + spaces };
         for &v in values {
-            if at == 0 {
-                free = self.line(free, &line.text[..2], line.spaces, b"")?;
+            if long {
+                free = self.line(free, &[c, b'\n'], spaces, b"")?;
             }
             free = token!(self.out, free, LINE + 1 + MAX_FLOAT, |t| {
-                put(t, 0, line.text);
+                // Not from a copy in memory that has the byte `c` in it: many processors wait for a store before they read
+                // more than it wrote.
+                put(t, 0, [b' '; LINE]);
+                (t[0], t[1]) = (c, b'\n');
                 let Some(t) = t[at..].first_chunk_mut() else { return Err(Fail) };
                 at + write(v, t)
             });
-            line.text[0] = b',';
+            c = b',';
         }
         Ok(free)
     }
 
     #[inline(never)]
-    fn large_lines(&mut self, free: Free<'b>, line: &mut Line, values: &[i64], signed: bool) -> Step<'b> {
+    fn int_lines(&mut self, free: Free<'b>, line: Line, values: &[i64]) -> Step<'b> {
+        self.each(free, line, values, |v, t| put_i64_short(t, b' ', v))
+    }
+
+    #[inline(never)]
+    fn large_lines(&mut self, free: Free<'b>, line: Line, values: &[i64], signed: bool) -> Step<'b> {
+        let mask = -(signed as i64);
         self.each(free, line, values, |v, t| {
-            t[0] = b' ';
-            let (at, abs) = if signed { put_sign(t, b' ', v) } else { (1, v as u64) };
-            put_u64_large(t, at, abs)
+            // no branch on the sign, which processors would often predict wrongly
+            let minus = v >> 63 & mask;
+            put(t, 0, *b" -");
+            put_u64_large(t, 1 + (minus & 1) as usize, (v ^ minus).wrapping_sub(minus) as u64)
         })
     }
 
     /// As [`Number64::put_special`] for floats, of which `values` are the bits.
     #[inline(never)]
-    fn short_lines(&mut self, mut free: Free<'b>, line: &mut Line, mut values: &[i64]) -> Step<'b> {
+    fn short_lines(&mut self, mut free: Free<'b>, mut line: Line, mut values: &[i64]) -> Step<'b> {
         let mut texts = [([0; 16], 0, false); 16];
         while !values.is_empty() {
             let mut n = 0;
@@ -515,6 +526,9 @@ impl<'b, H: Host> Sink<'b, H> {
                 put(t, at, text);
                 at + len
             })?;
+            if n > 0 {
+                line.c = b',';
+            }
             let done = n == texts.len().min(values.len());
             values = &values[n..];
             if !done {
@@ -525,11 +539,12 @@ impl<'b, H: Host> Sink<'b, H> {
     }
 
     #[inline(never)]
-    fn other_lines(&mut self, mut free: Free<'b>, line: &mut Line, values: &[i64], dtype: Dtype, moments: &Option<Moments>) -> Step<'b> {
+    fn other_lines(&mut self, mut free: Free<'b>, mut line: Line, values: &[i64], dtype: Dtype, moments: &Option<Moments>) -> Step<'b> {
         if let Some(m) = moments {
             for v in values {
                 free = self.each(free, line, &[()], |_, _| 0)?;
                 free = self.moment_apart(free, m, *v, b' ')?;
+                line.c = b',';
             }
             return Ok(free);
         }
