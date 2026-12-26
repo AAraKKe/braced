@@ -26,6 +26,7 @@ pytestmark = pytest.mark.skipif(braced.dumps.__module__ != "braced._dumps_rs", r
 TOOLS = START + r"""
 import dataclasses, datetime, enum, itertools, uuid
 from braced import *
+threading.stack_size(16 << 20)      # musl gives a thread 128 KiB, too little for documents as deep as some here
 OPTIONS = (0, OPT_INDENT_2, OPT_SORT_KEYS, OPT_NON_STR_KEYS, OPT_NON_STR_KEYS | OPT_SORT_KEYS | OPT_INDENT_2, OPT_CACHE_UTF8)
 # Whatever is found in an output was in the document at some time. New objects each time, so that memory is used again.
 TEXTS = ["ab" * 9, "xyz" * 30, "\xe9" * 11, "\u65e5" * 40, "s"]

@@ -460,8 +460,11 @@ nothing. Without the GIL:
 - **What is written** is, for each container, what was in it at one moment or another. If nobody changes a document, the output is
   the same as with the GIL. If the number of keys of a dict changes while something in it is written, `dumps` raises `RuntimeError`, as an iteration
   in Python does. With the GIL that takes a callback; without it, another thread is enough.
-- **An allocation that fails** while a container is locked does not wait: CPython takes the lock for its spare `MemoryError` objects
-  without giving up others (`get_memory_error` in `Objects/exceptions.c`).
+- **Output memory** is allocated while containers are locked, so the allocation must not wait. CPython's allocator and `tracemalloc` do
+  not, and neither does an allocation that fails: CPython takes the lock for its spare `MemoryError` objects without giving up others
+  (`get_memory_error` in `Objects/exceptions.c`). An allocator that a program has set with `PyMem_SetAllocator` must not detach the
+  thread state while it waits. CPython relies on the same when a list or dict grows. Nothing else is allocated by CPython while
+  something that was read from a container is still in use.
 - **Memory** that calls leave for later ones, the output buffer and the estimate of its size, is in a pool of 64 places
   ([`pool.rs`](../rust/braced-py/src/pool.rs)), as in `loads`. What CPython notes about a lock is on the stack, as with its own macros.
 - **NumPy arrays** are refused, and go to `default` if there is one. NumPy changes an array without a lock. An exported buffer does not

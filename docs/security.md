@@ -262,6 +262,10 @@ What is **not** guaranteed:
   - Windows was not tested with failing allocations. Its loader sets up the storage of a DLL when the DLL is loaded and when a
     thread starts, so the limit is expected not to apply there.
 
+  In a free-threaded build the same can happen to another thread, if the system refuses it memory during such a panic: the
+  allocator of the module then asks the standard library whether that thread panics, which uses this storage. That
+  is not tested.
+
   [`test_dumps_panic.py`](../tests/security/test_dumps_panic.py) asserts the outcome at every failure point on the systems
   where it runs, including these.
 - **Compilers and dependencies are trusted**: the C compiler, Rust and its standard library, and CPython. For released files, so are

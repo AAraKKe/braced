@@ -1480,13 +1480,16 @@ impl Gil {
 /// in the meantime; a collection that is due starts when the next container is made. Since 3.12
 /// collections only start in the interpreter loop.
 ///
-/// Without the GIL the call must not wait either, as the locks of containers would be given up meanwhile. For a
-/// `MemoryError` it does not: `get_memory_error` and `MemoryError_dealloc` in `Objects/exceptions.c` take their lock with
-/// `_Py_LOCK_DONT_DETACH`.
+/// Without the GIL the call must not wait either, as the locks of containers would be given up meanwhile. Neither
+/// CPython's allocator nor `tracemalloc` does, and for a `MemoryError` CPython does not: `get_memory_error` and
+/// `MemoryError_dealloc` in `Objects/exceptions.c`, like `Python/tracemalloc.c`, take their lock with
+/// `_Py_LOCK_DONT_DETACH`. An allocator that a program sets with `PyMem_SetAllocator` must not wait with its thread state
+/// detached. CPython needs that, too: `py_list_resize` and `dictresize` allocate while the list or dict is locked, and go on
+/// with what they have read before.
 ///
 /// # Safety
 /// The thread is attached. There is no current exception. `f` does not panic, and all it does is to
-/// call a function of CPython that can neither release the GIL nor run Python code, except through the
+/// call a function of CPython that can neither release the GIL, wait, nor run Python code, except through the
 /// garbage collector, and that sets an exception of a built-in type if the result is `None`.
 #[inline(always)]
 unsafe fn attempt<R>(f: impl FnOnce() -> Option<R>) -> Option<R> {
