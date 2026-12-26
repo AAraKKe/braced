@@ -1,12 +1,12 @@
-"""Size of our wheels next to those of orjson for the same Python and platform, what the modules in them
-consist of, and whether each wheel is within its budget.
+"""Size of our wheels, what the modules in them consist of, and whether each wheel is within its budget.
 
-    python tools/size_report.py WHEEL... [--other orjson==3.13.0] [--cache DIR] [--json OUT]
-                                [--no-budget] [--new-budget OUT]
+    python tools/size_report.py WHEEL... [--json OUT] [--no-budget] [--new-budget OUT]
+                                [--other NAME==VERSION] [--cache DIR]
 
-Prints Markdown. The other wheels are downloaded from PyPI with pip. "Installed" is the sum of the files in
-the wheel, without the .pyc files that pip adds. The second table sorts the bytes of each module into kinds
-(see tools/sections.py), for the newest Python of each platform.
+Prints Markdown. "Installed" is the sum of the files in the wheel, without the .pyc files that pip adds. The
+second table sorts the bytes of each module into kinds (see tools/sections.py), for the newest Python of each
+platform. With --other, the wheels of another project for the same Python and platform are downloaded from
+PyPI with pip and shown next to ours.
 
 tools/size_budget.toml gives the largest compressed and installed size of each wheel. The command fails if a
 wheel is larger, or has no limit there. --new-budget writes a copy of that file with limits for the given
@@ -87,18 +87,21 @@ def kb(n):
 
 def sizes_table(rows, name):
     out = [f"| wheel | compressed | {name} | ratio | installed | {name} | ratio |", "|---|--:|--:|--:|--:|--:|--:|"]
+    if name is None:
+        out = ["| wheel | compressed | installed |", "|---|--:|--:|"]
     for row in rows:
         ours, theirs = row["ours"], row["other"]
         cells = [ours["file"].split("-", 2)[2].removesuffix(".whl")]
         for key in ("compressed", "installed"):
             cells += [f"{ours[key] / 1000:.0f}"]
-            cells += [f"{theirs[key] / 1000:.0f}", f"{ours[key] / theirs[key]:.2f}"] if theirs else ["none", ""]
+            if name is not None:
+                cells += [f"{theirs[key] / 1000:.0f}", f"{ours[key] / theirs[key]:.2f}"] if theirs else ["none", ""]
         out.append("| " + " | ".join(cells) + " |")
     return out
 
 
 def parts_table(rows, name):
-    """The modules of the newest Python of each platform, and the other project's module next to them."""
+    """The modules of the newest Python of each platform, and with --other that project's next to them."""
     newest = {}
     for row in rows:
         python, plat = platform(row["ours"]["file"])
@@ -179,13 +182,13 @@ def write_budget(rows, budget, text, path):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("wheels", nargs="+")
-    ap.add_argument("--other", default="orjson==3.13.0")
+    ap.add_argument("--other", metavar="NAME==VERSION")
     ap.add_argument("--cache", type=Path, default=Path("build/other-wheels"))
     ap.add_argument("--json", type=Path)
     ap.add_argument("--no-budget", action="store_true")
     ap.add_argument("--new-budget", type=Path)
     args = ap.parse_args()
-    name = args.other.split("==")[0]
+    name = args.other.split("==")[0] if args.other else None
     text = BUDGET.read_text(encoding="utf-8")
     if args.no_budget and not args.new_budget:
         budget = {}
@@ -197,10 +200,11 @@ def main():
         budget = tomllib.loads(text)
     rows = []
     for w in sorted(args.wheels):
-        path = download(args.other, w, args.cache)
+        path = download(args.other, w, args.cache) if args.other else None
         rows.append({"ours": measure(w), "other": measure(path) if path else None})
     problems = [] if args.no_budget else check_budget(rows, budget)
-    report = [f"### Wheel sizes in KB (1000 bytes), next to {args.other.replace('==', ' ')}\n", *sizes_table(rows, name),
+    title = "### Wheel sizes in KB (1000 bytes)" + (f", next to {args.other.replace('==', ' ')}" if args.other else "")
+    report = [title + "\n", *sizes_table(rows, name),
               "\n### What the modules consist of, in KB\n",
               "For the newest Python of each platform; the kinds are those of `tools/sections.py`. Padding is what lies outside "
               "every section and table, gaps the part of it between loadable segments.\n", *parts_table(rows, name)]
