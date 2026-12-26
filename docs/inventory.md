@@ -270,8 +270,8 @@ Files without any: [`braced-core/array.rs`](../rust/braced-core/src/array.rs), [
 | `Block::drop` | block | The invariant; freeing a `bytes` object runs no Python code. |
 | `Block::deref` | block | The invariant. The contents start out arbitrary, but they come from outside of Rust, so that they are some bytes. The core only reads what it has written. |
 | `Block::deref_mut` | block | As above, and nobody else has a reference. |
-| `RecursionCounter::compare` | block | Attached, so there is a thread state, which stays the same and alive while this thread is in braced. The layout of its start is checked by build.rs against the headers of this version. Nothing in between runs Python code, except a failing `Py_EnterRecursiveCall`, before which nothing is owed. |
-| `RecursionCounter::far_from_limit` | block | As in `compare`; `self` proves the layout. Neither function runs Python code. |
+| `RecursionCounter::check` | block | Attached, so there is a thread state, which stays the same and alive while this thread is in braced. The layout of its start is checked by build.rs against the headers of this version. Nothing in between runs Python code, except a failing `Py_EnterRecursiveCall`, before which nothing is owed. |
+| `RecursionCounter::far_from_limit` | block | As in `check`; `self` proves the layout. Neither function runs Python code. |
 | `self_check` | block | Attached. |
 | `self_check` | block | Attached. |
 | `self_check` | block | Attached; pointer and length come from a str. |

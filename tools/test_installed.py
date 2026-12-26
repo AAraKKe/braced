@@ -52,19 +52,24 @@ def main():
     os.environ["BRACED_INSTALLED_ONLY"] = "1"
     tests = ["-m", "pytest", "-q", "-rs", "-p", "no:cacheprovider", "-n", "auto"]
     failed = run(*tests, *(args or ["tests"]))
-    if "untested version" in core.fast_objects_off.values():
+    # On 32-bit systems there are no fast objects. The list of releases decides there only whether dumps reads the counter of
+    # Py_EnterRecursiveCall, before 3.12.
+    is_32bit = sys.maxsize < 2**32
+    list_matters = not is_32bit or sys.version_info < (3, 12)
+    if "untested version" in core.fast_objects_off.values() or is_32bit and list_matters and not core.layouts_allowed:
         both = [str(p.relative_to(ROOT)) for name in ("loads", "dumps") for p in sorted(ROOT.glob(f"tests/**/test_{name}*.py"))]
         failed |= run(*tests, *both, BRACED_UNTESTED_OBJECTS="1")
     failed |= run("tools/run_orjson_suite.py", "-q")
     missing = sorted(NEWEST.get(sys.version_info[:2], ALL) - set(core.fast_objects))
-    if sys.maxsize < 2**32:
+    if is_32bit:
+        missing = []
         if core.fast_objects:       # their layouts are those of 64-bit systems
             failed = True
             print(f"The fast objects {core.fast_objects} are on in a 32-bit Python.", flush=True)
-    elif wheel and core.built_with_tested_release is not True:
+    if wheel and list_matters and core.built_with_tested_release is not True:
         failed = True
         print("This wheel was built with a CPython release that csrc/loads/fastobj.h does not list for this system, or "
-              "with a build that has no fast objects, so every fast path is off in it. List the release "
+              "with a build that has no fast objects, so every path that depends on the list is off in it. List the release "
               "(docs/building.md) or build with a listed one.", flush=True)
     elif wheel and missing:
         failed = True

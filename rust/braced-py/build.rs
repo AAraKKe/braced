@@ -173,6 +173,9 @@ const PRELUDE: &str = r#"
 #ifdef Py_GIL_DISABLED
 #error "builds without the GIL are not supported"
 #endif
+#if defined(USE_STACKCHECK) && PY_VERSION_HEX < 0x030C0000 /* 32-bit Windows, see RecursionCounter in object.rs */
+#error "a Python whose recursion check can fail far from the limit is not supported"
+#endif
 #if PY_VERSION_HEX >= 0x030C0000
 #define LONG_DIGIT_FIELD long_value.ob_digit
 #define LONG_TAG_FIELD long_value.lv_tag

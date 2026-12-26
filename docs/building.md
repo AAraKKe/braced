@@ -421,13 +421,15 @@ For a new patch release of a supported minor version:
 A release that was tested only on some systems goes into a list of its own, like `BR_TESTED_INSTALLERS` for Windows and macOS.
 
 The versions in step 1 are examples. CI does part of step 3 by itself: on an unlisted release,
-`tools/test_installed.py` runs the tests of `loads` and `dumps` a second time with `BRACED_UNTESTED_OBJECTS=1`.
+`tools/test_installed.py` runs the tests of `loads` and `dumps` a second time with `BRACED_UNTESTED_OBJECTS=1`. On 32-bit
+systems it does so for Python 3.10 and 3.11, the versions on which the list matters there.
 
 The release that a wheel is built with must be listed for its system as well: otherwise every fast path is off in that wheel,
 wherever it is installed. `braced._braced.built_with` and `built_with_tested_release` say which release that was and whether it
 is listed. `tools/test_installed.py --wheel`, which CI runs on every wheel, fails if it is not, and if the wheel lacks a fast
 object that later releases of its version have: one built with Python 3.14.4 has no `gc`. Wheels for 32-bit systems have no
-fast objects on any release, and the check requires that none is on there.
+fast objects on any release, and the check requires that none is on there. The release they are built with must be listed for
+Python 3.10 and 3.11, where `dumps` [reads a counter](architecture.md#owed-references) of the thread state.
 
 ### A new minor version
 

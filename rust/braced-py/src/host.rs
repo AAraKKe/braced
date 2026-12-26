@@ -207,13 +207,17 @@ impl Known {
     /// How dicts can be read directly, if they can. `None`: a Python exception is set.
     #[cfg(not(py311))]
     fn find_layout(gil: &mut Gil, module: &Owned<Any>, _: &Names) -> Option<Option<DictLayout>> {
-        // What `fastobj.c` says about this release, this build and the environment. The check itself clears the
-        // exceptions of the code it runs that Python code can replace: without the layout, dicts are only read
-        // otherwise. It fails only without memory.
+        // The check itself clears the exceptions of the code it runs that Python code can replace: without the
+        // layout, dicts are only read otherwise. It fails only without memory.
+        if Self::layouts_allowed(gil, module)? { DictLayout::check(gil) } else { Some(None) }
+    }
+    /// What `_braced` says about this release, this build and the environment. `None`: a Python exception is set.
+    #[cfg(not(py312))]
+    fn layouts_allowed(gil: &mut Gil, module: &Owned<Any>) -> Option<bool> {
         let allowed = Self::get(gil, module, c"layouts_allowed")?;
         let is_true = allowed.borrow(gil).as_const() == Some(1);
-        discard_all(gil, [allowed]);
-        if is_true { DictLayout::check(gil) } else { Some(None) }
+        gil.discard(allowed);
+        Some(is_true)
     }
     /// How dicts can be read directly, if they can. `None`: a Python exception is set.
     #[cfg(py311)]
@@ -232,14 +236,14 @@ impl Known {
         if failed { None } else { Some(layout) }
     }
     /// `None`: a Python exception is set.
+    #[cfg(py312)]
+    fn recursion_counter(_: &mut Gil, _: &Owned<Any>) -> Option<Option<RecursionCounter>> {
+        Some(None)
+    }
+    /// `None`: a Python exception is set.
+    #[cfg(not(py312))]
     fn recursion_counter(gil: &mut Gil, module: &Owned<Any>) -> Option<Option<RecursionCounter>> {
-        if cfg!(py312) {
-            return Some(None);
-        }
-        let fast = Self::get(gil, module, c"fast_objects")?;
-        let tested = RecursionCounter::tested(fast.borrow(gil));
-        gil.discard(fast);
-        Some(if tested { RecursionCounter::check(gil) } else { None })
+        Some(if Self::layouts_allowed(gil, module)? { RecursionCounter::check(gil) } else { None })
     }
     fn get(gil: &mut Gil, module: &Owned<Any>, name: &CStr) -> Option<Owned<Any>> {
         let name = gil.intern(name)?;
@@ -248,9 +252,10 @@ impl Known {
         v
     }
 
-    /// The attributes `fast_dicts` and `fast_attributes` of the module.
-    pub fn reads_dicts(&self) -> [bool; 2] {
-        self.dict_layout.as_ref().map_or([false; 2], |l| [true, l.reads_shared()])
+    /// The attributes `fast_dicts`, `fast_attributes` and `fast_recursion` of the module.
+    pub fn uses_layouts(&self) -> [bool; 3] {
+        let dicts = self.dict_layout.as_ref();
+        [dicts.is_some(), dicts.is_some_and(DictLayout::reads_shared), self.recursion.is_some()]
     }
 
     pub fn release(self, gil: &mut Gil) {

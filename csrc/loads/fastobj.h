@@ -27,7 +27,14 @@
 
 #if defined(BRACED_NO_FAST_OBJECTS) || defined(Py_GIL_DISABLED) || defined(Py_DEBUG) || \
     defined(Py_REF_DEBUG) || defined(Py_TRACE_REFS) || defined(Py_LIMITED_API) || \
-    defined(PYPY_VERSION) || defined(GRAALVM_PYTHON) || SIZEOF_VOID_P != 8
+    defined(PYPY_VERSION) || defined(GRAALVM_PYTHON)
+#define BR_KNOWN_LAYOUTS 0
+#else
+#define BR_KNOWN_LAYOUTS 1 /* a kind of build that was tested; the conditions above say the rest */
+#endif
+
+/* The features of this file are for 64-bit systems. */
+#if !BR_KNOWN_LAYOUTS || SIZEOF_VOID_P != 8
 #define BR_WHITELIST(first, end) 0
 #else
 #define BR_WHITELIST(first, end) (PY_VERSION_HEX >= (first) && PY_VERSION_HEX < (end))
@@ -105,11 +112,13 @@ extern int br_fast_gc;
  * active features, *off a new read-only mapping of the other names to the reason. Returns 0,
  * or -1 with an exception set (out of memory only). */
 int br_fastobj_init(PyObject **on, PyObject **off);
-/* Whether the release this was built with is listed for this system: 1 or 0, or -1 if no feature is compiled in. A
- * wheel built with another one has every feature off wherever it is installed; tools/test_installed.py fails then. */
+/* Whether the release this was built with is listed for this system: 1 or 0, or -1 if this kind of build never uses a
+ * layout. A wheel built with another one has every feature off wherever it is installed; tools/test_installed.py fails
+ * then. On 32-bit systems, too: there `dumps` alone reads one counter, see br_layouts_allowed. */
 int br_built_with_tested_release(void);
-/* Conditions 1 and 2 and the environment, for layouts that `dumps` knows and tests itself. Also false if this runs
- * on a debug build of Python, which wheels do not tell from others since 3.8. */
+/* Condition 2 and the environment, for layouts that `dumps` knows for this version and tests itself. Also false on
+ * another minor version than the one this was built for, and if this runs on a debug build of Python, which wheels do
+ * not tell from others since 3.8. */
 int br_layouts_allowed(void);
 void br_fastobj_release(void); /* everything off, back to the initial state */
 void br_fastobj_forget(void);  /* the same after the end of the interpreter */

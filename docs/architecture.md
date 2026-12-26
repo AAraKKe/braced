@@ -290,7 +290,9 @@ Before Python 3.12, when that call fails it makes the
 taken before the call if it can fail. On 3.10 and 3.11 `dumps` reads the counter that the call compares with the limit,
 in the thread state, and takes them only within 64 levels of the limit. Otherwise it would take them at every 16th level,
 which makes deeply nested documents slower. The counter is read only on the tested releases (or with
-`BRACED_UNTESTED_OBJECTS=1`), and only if a test at import shows that it moves as expected. Otherwise the references are always taken. Since 3.12 the collector does
+`BRACED_UNTESTED_OBJECTS=1`), on 32-bit systems too, and only if a test at import shows that it moves as expected; then
+`braced._dumps_rs.fast_recursion` is true. With `BRACED_SAFE_OBJECTS=1`, in a build with `BRACED_NO_FAST_OBJECTS` and on a
+debug build of Python it is not read. Without it the references are always taken. Since 3.12 the collector does
 not start in the middle of the call.
 
 An allocation that fails makes an exception, too, and memory for the output is asked for while objects are borrowed. Before
