@@ -5,6 +5,7 @@ Speed itself is not tested here."""
 import json
 import math
 import os
+import platform
 import random
 import shutil
 import subprocess
@@ -412,6 +413,10 @@ assert repr(loads(b'{"a":[1,1.0,true,null,0.1,-0.0,"\\\\u00e9"]}')) == repr({"a"
 """
     p = subprocess.run([sys.executable, "-c", code, BENCH, name], capture_output=True, text=True, env=sanitized())
     if p.returncode == 77:
+        import publish
+        no_wheel = name == "ssrjson" and platform.machine() == "ARM64"      # Windows
+        if f"cp3{sys.version_info[1]}" == publish.PYTHON and not no_wheel:      # CI installs them for this one
+            needs.missing(f"{name} (pip install --group bench)")
         pytest.skip(f"{name} is not installed")
     assert p.returncode == 0, p.stderr
 
