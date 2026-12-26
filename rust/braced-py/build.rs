@@ -361,7 +361,7 @@ fn declarations() -> String {
                 "Ptr" => format!("PyObject **d{name} = &{name};\n"),
                 _ => panic!("sys.rs: {line}"),
             }
-        } else if let Some(l) = line.strip_prefix("pub fn ") {
+        } else if let Some(l) = line.strip_prefix("pub fn ").or_else(|| line.strip_prefix("pub safe fn ")) {
             let (name, rest) = l.trim_end_matches(';').split_once('(').unwrap();
             let (args, ret) = rest.rsplit_once(')').unwrap();
             let ret = ret.trim().strip_prefix("-> ").map_or("void", c_type);
@@ -392,6 +392,7 @@ fn c_type(rust: &str) -> &'static str {
         "isize" => "Py_ssize_t",
         "*mut isize" => "Py_ssize_t *",
         "c_int" => "int",
+        "c_ulong" => "unsigned long",
         "i64" => "long long",
         "*const c_char" => "const char *",
         "*mut c_char" => "char *",

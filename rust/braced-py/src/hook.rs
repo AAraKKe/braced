@@ -3,52 +3,81 @@
 //! message of that exception. It allocates nothing: the default hook would write to stderr, and
 //! allocate to do so the first time.
 //!
-//! One place for the process is enough: the module's Rust code runs only on a thread that holds the
-//! GIL, and from the hook to the wrapper that catches the panic it runs no Python code and does not
-//! release the GIL, so no other thread can panic in between. A panic inside a callback of `dumps` is
-//! caught by the wrapper of the inner call before the outer call goes on.
+//! Each thread that panics uses one of [`PLACES`] from the hook until the wrapper has caught the panic. If more
+//! do at the same moment, the messages of the others do not say where it was. One place for each thread is
+//! enough: a panic inside a callback of `dumps` is caught by the wrapper of the inner call before the outer call
+//! goes on. A `thread_local!` would need memory.
 #![forbid(unsafe_code)]
 use core::fmt::{self, Write};
 use core::sync::atomic::{AtomicU8, AtomicU32, AtomicUsize, Ordering};
 
 /// Bytes of the file name that are kept; a longer name keeps its end.
 const FILE: usize = 96;
-static NAME: [AtomicU8; FILE] = [const { AtomicU8::new(0) }; FILE];
-/// Bytes in `NAME`, 0 if there is no place.
-static LENGTH: AtomicUsize = AtomicUsize::new(0);
-static LINE: AtomicU32 = AtomicU32::new(0);
+struct Slot {
+    /// The thread that uses the rest, 0 if none does.
+    thread: AtomicUsize,
+    name: [AtomicU8; FILE],
+    /// Bytes in `name`.
+    length: AtomicUsize,
+    line: AtomicU32,
+}
+static PLACES: [Slot; 4] = [const {
+    Slot {
+        thread: AtomicUsize::new(0),
+        name: [const { AtomicU8::new(0) }; FILE],
+        length: AtomicUsize::new(0),
+        line: AtomicU32::new(0),
+    }
+}; 4];
+
+fn slot_of(thread: usize) -> Option<&'static Slot> {
+    PLACES.iter().find(|s| s.thread.load(Ordering::Relaxed) == thread)
+}
 
 #[inline(never)]
 pub fn hook(info: &std::panic::PanicHookInfo<'_>) {
     if let Some(at) = info.location() {
-        keep(at.file(), at.line());
+        keep(this_thread(), at.file(), at.line());
     }
 }
 
 /// Keeps `file` and `line` as the place of the panic: the end of `file` that fits, from a character on,
 /// with `/` between its parts on every system (rustc joins them with `\` on Windows).
-fn keep(file: &str, line: u32) {
+fn keep(thread: usize, file: &str, line: u32) {
+    let free = |s: &&Slot| s.thread.compare_exchange(0, thread, Ordering::Acquire, Ordering::Relaxed).is_ok();
+    let Some(slot) = slot_of(thread).or_else(|| PLACES.iter().find(free)) else { return };
     let mut start = file.len().saturating_sub(FILE);
     while !file.is_char_boundary(start) {
         start += 1;
     }
     let file = &file.as_bytes()[start..];
-    for (cell, &b) in NAME.iter().zip(file) {
+    for (cell, &b) in slot.name.iter().zip(file) {
         cell.store(if b == b'\\' { b'/' } else { b }, Ordering::Relaxed);
     }
-    LINE.store(line, Ordering::Relaxed);
-    LENGTH.store(file.len(), Ordering::Release);
+    slot.line.store(line, Ordering::Relaxed);
+    slot.length.store(file.len(), Ordering::Relaxed);
 }
 
-/// Where the last panic happened, if the hook saw it. Forgets it.
+/// Where the last panic of this thread happened, if the hook saw it and there was room. Forgets it.
 #[inline(never)]
 pub fn caught() -> Option<Place> {
-    let length = LENGTH.swap(0, Ordering::Acquire);
-    let mut place = Place { name: [0; FILE], length, line: LINE.load(Ordering::Relaxed) };
-    for (b, cell) in place.name.iter_mut().zip(&NAME[..length]) {
+    caught_on(this_thread())
+}
+
+fn caught_on(thread: usize) -> Option<Place> {
+    let slot = slot_of(thread)?;
+    let length = slot.length.load(Ordering::Relaxed);
+    let mut place = Place { name: [0; FILE], length, line: slot.line.load(Ordering::Relaxed) };
+    for (b, cell) in place.name.iter_mut().zip(&slot.name[..length]) {
         *b = cell.load(Ordering::Relaxed);
     }
+    slot.thread.store(0, Ordering::Release);
     (length > 0).then_some(place)
+}
+
+/// Never 0.
+fn this_thread() -> usize {
+    crate::sys::PyThread_get_thread_ident() as usize | 1 // a pointer, or a multiple of 4 on Windows, so no two become equal
 }
 
 pub struct Place {
@@ -106,10 +135,12 @@ mod tests {
         assert_eq!(m.as_str().len(), 64 + 4 + FILE + 11);
     }
 
-    /// Both cases in one test, as the place is one for the process.
+    /// Both cases in one test, as the places are those of the process.
     #[test]
     fn kept() {
         let _one = crate::reserve::tests::ONE.lock().unwrap_or_else(|e| e.into_inner());
+        let me = this_thread();
+        let keep = |file: &str, line| keep(me, file, line);
         keep("rust\\braced-py\\src\\dumps.rs", 7);
         assert_eq!(Message::new("e", caught()).as_str(), "e at rust/braced-py/src/dumps.rs:7");
         assert!(caught().is_none());
@@ -119,5 +150,21 @@ mod tests {
         let place = caught().unwrap();
         assert_eq!(place.length, FILE - 1);
         assert_eq!(&place.name[..place.length], format!("{}/x.rs", "é".repeat(45)).as_bytes());
+    }
+
+    /// Threads that panic at the same time do not see the places of each other.
+    #[test]
+    fn two_threads() {
+        let _one = crate::reserve::tests::ONE.lock().unwrap_or_else(|e| e.into_inner());
+        let line = |thread| caught_on(thread).map(|p| p.line);
+        keep(101, "a.rs", 1);
+        keep(103, "b.rs", 2);
+        keep(101, "a.rs", 3); // a panic in a destructor, say
+        assert_eq!((line(101), line(101)), (Some(3), None));
+        (0..PLACES.len()).for_each(|i| keep(201 + i, "c.rs", i as u32));
+        assert_eq!(line(103), Some(2));
+        assert_eq!(line(200 + PLACES.len()), None, "there was no room");
+        (1..PLACES.len()).for_each(|i| assert_eq!(line(200 + i), Some(i as u32 - 1)));
+        assert!(PLACES.iter().all(|s| s.thread.load(Ordering::Relaxed) == 0));
     }
 }

@@ -367,8 +367,7 @@ the stack pointer with the end of the thread's stack and raises `RecursionError`
 ([`stack.rs`](../rust/braced-py/src/stack.rs)). A Rust panic, which would be a bug in braced, is caught and becomes
 `SystemError`, whose message gives the file and line of the panic: a path in the repository, or in the standard library.
 The module installs a panic hook that prints nothing and keeps that place, without allocating
-([`hook.rs`](../rust/braced-py/src/hook.rs)). One place for the process suffices because the module's Rust code runs
-only with the GIL, and from the hook until the panic is caught it runs no Python code. When the system refuses a request
+([`hook.rs`](../rust/braced-py/src/hook.rs)). There is room for the places of four threads at once. When the system refuses a request
 that is small and the thread panics (`std::thread::panicking()`, true from the start of the panic until it is caught),
 the module's allocator serves it from a small reserve ([`reserve.rs`](../rust/braced-py/src/reserve.rs)), so that the
 text of the panic's message, its payload and the unwinder's exception object exist also when memory runs out. A larger

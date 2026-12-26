@@ -14,6 +14,7 @@
 //! they are read anew after that. An array that NumPy itself was told to place on memory that does not
 //! exist (`as_strided`, `__array_interface__` with any address) cannot be told from others.
 use super::*;
+use crate::once::Once;
 use braced_core::host::{Array, ArrayView, Dtype, Elements, MAX_DIMENSIONS, Refusal, Scalar};
 use braced_core::time::Unit;
 use core::ffi::{c_int, c_long, c_longlong, c_short};
@@ -82,13 +83,13 @@ impl Types {
     }
 
     #[inline]
-    pub fn find<'q>(&self, gil: &'q Gil, o: Ref<'q, Any>) -> Found<'q> {
+    pub fn find<'q>(&self, o: Ref<'q, Any>) -> Found<'q> {
         let ty = o.type_of();
         if ty.flags() & FLAG_HEAPTYPE != 0 {
             return Found::No;
         }
         for slot in &self.0 {
-            match slot.get(gil) {
+            match slot.get() {
                 Some((address, class)) if *address == o.ty().addr() => {
                     return match *class {
                         // R5 for all of them
@@ -107,13 +108,13 @@ impl Types {
 
     /// The value of a scalar of a type that is known.
     #[inline(always)]
-    pub fn scalar(&self, gil: &Gil, o: Ref<Any>) -> Option<Scalar> {
+    pub fn scalar(&self, o: Ref<Any>) -> Option<Scalar> {
         if o.type_of().flags() & FLAG_HEAPTYPE != 0 {
             return None; // made by Python code, like most other types that get here
         }
         let address = o.ty().addr();
         for slot in &self.0 {
-            match slot.get(gil) {
+            match slot.get() {
                 // SAFETY: R5.
                 Some(&(a, Some(Class::Scalar(dtype)))) if a == address => return Some(unsafe { o.scalar(dtype) }),
                 Some(&(a, _)) if a != address => {}
@@ -134,10 +135,10 @@ impl Types {
         let mut v = (address, r?.then_some(class));
         for slot in &self.0 {
             // looking at it may have run Python code, and with it a nested `dumps`
-            if slot.get(gil).is_some_and(|known| known.0 == address) {
+            if slot.get().is_some_and(|known| known.0 == address) {
                 break;
             }
-            match slot.set(gil, v) {
+            match slot.set(v) {
                 Ok(()) => break,
                 Err(same) => v = same,
             }

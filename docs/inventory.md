@@ -60,7 +60,8 @@ in the script covers them, and the exceptions are in the last table of this sect
 | [`braced-py/lib.rs`](../rust/braced-py/src/lib.rs) | 21 | 10 | 1 | 1 |
 | [`braced-py/object/dict310.rs`](../rust/braced-py/src/object/dict310.rs) | 7 | 4 | 2 | 0 |
 | [`braced-py/object/numpy.rs`](../rust/braced-py/src/object/numpy.rs) | 21 | 3 | 0 | 0 |
-| [`braced-py/object.rs`](../rust/braced-py/src/object.rs) | 83 | 9 | 3 | 0 |
+| [`braced-py/object.rs`](../rust/braced-py/src/object.rs) | 81 | 9 | 2 | 0 |
+| [`braced-py/once.rs`](../rust/braced-py/src/once.rs) | 2 | 0 | 1 | 0 |
 | [`braced-py/reserve.rs`](../rust/braced-py/src/reserve.rs) | 9 | 4 | 2 | 0 |
 | [`braced-py/stack.rs`](../rust/braced-py/src/stack.rs) | 7 | 0 | 0 | 0 |
 | [`braced-py/sys.rs`](../rust/braced-py/src/sys.rs) | 13 | 8 | 0 | 0 |
@@ -192,8 +193,6 @@ Files without any: [`braced-core/array.rs`](../rust/braced-core/src/array.rs), [
 
 | Where | What | Relies on |
 | --- | --- | --- |
-| `Once::get` | block | Nobody writes at the same time, as that takes a `Gil`, too, and that write is the only one, so it cannot happen during the lifetime of a reference to a value. |
-| `Once::set` | block | There is no reference to a value, see `get`, and none to the empty option: it does not leave `get`. Nothing is dropped, so no other code runs. |
 | `incref` | block | The count is the first word of the object, and only touched under the GIL. |
 | `incref` | block | Given. |
 | `decref_shared` | block | As in `incref`. |
@@ -277,7 +276,6 @@ Files without any: [`braced-core/array.rs`](../rust/braced-core/src/array.rs), [
 | `self_check` | block | R2, R3. |
 | `unsafe impl<K> Send for Owned<K>` | `impl` | Every use goes through a `Gil`, which is neither `Send` nor `Sync`. |
 | `unsafe impl<K> Sync for Owned<K>` | `impl` | As above. |
-| `unsafe impl<T: Send + Sync> Sync for Once<T>` | `impl` | Every use goes through a `Gil`, which only the attached thread has. |
 | `incref` | `fn` | `o` is alive and the thread is attached. |
 | `decref_shared` | `fn` | The thread is attached. The caller gives away a reference to `o` if this returns true. |
 | `Ref<'q, Any>::new` | `fn` | `p` is null or points to an object that satisfies R1 for `'q`. |
@@ -287,6 +285,14 @@ Files without any: [`braced-core/array.rs`](../rust/braced-core/src/array.rs), [
 | `Gil::assume` | `fn` | The thread is attached, and until it returns to Python no Python code runs except through the result. `owed` outlives the result; it may be shared with other `Gil`s, of other threads, too. |
 | `Gil::at_exit` | `fn` | `f` can be called with the thread attached and any pointer. |
 | `attempt` | `fn` | The thread is attached. There is no current exception. `f` does not panic, and all it does is to call a function of CPython that can neither release the GIL nor run Python code, except through the garbage collector, and that sets an exception of a built-in type if the result is `None`. |
+
+#### [`braced-py/once.rs`](../rust/braced-py/src/once.rs)
+
+| Where | What | Relies on |
+| --- | --- | --- |
+| `Once::get` | block | Nobody writes any more once the state is `SET`. Otherwise this thread has the GIL, `set` runs no Python code, and it writes only if there is no value and hence no reference to one. |
+| `Once::set` | block | Only one thread gets here, and there are no references yet, see `get`. The old value is `None`, so nothing is dropped. |
+| `unsafe impl<T: Send + Sync> Sync for Once<T>` | `impl` | A value is written once, by the thread that has changed the state from `EMPTY`, and read only after that, see `get`. So this gives out shared references to a value that came from any thread, like `OnceLock`. |
 
 #### [`braced-py/reserve.rs`](../rust/braced-py/src/reserve.rs)
 
@@ -350,7 +356,7 @@ Files without any: [`braced-core/array.rs`](../rust/braced-core/src/array.rs), [
 | `has_attr` | `fn` | Attached thread, valid objects. |
 | `take_raised` | `fn` | Attached thread. |
 | `set_raised` | `fn` | Attached thread; `e` is an exception instance, and the caller gives away a reference to it. |
-| `(module)` | `extern` | Declares 82 functions and objects of CPython; `build.rs` has the C compiler compare them with `Python.h` |
+| `(module)` | `extern` | Declares 83 functions and objects of CPython; `build.rs` has the C compiler compare them with `Python.h` |
 | `drop in stopping` | `extern` | Declares `pause`, `usleep`, `write` |
 | `stopping!` | `extern` | Declares `$name` |
 | `(module)` | `extern` | Declares `PyObject_CallFunctionObjArgs`, `PyObject_CallMethodObjArgs` |
@@ -363,7 +369,6 @@ Files without any: [`braced-core/array.rs`](../rust/braced-core/src/array.rs), [
 | `give_back` | gives back a reference that is not the last one; `settle` comes before the one that may be |
 | `enter_recursive` | `settle` only before 3.12, where the failure can start the garbage collector, and only if the counter does not show that the call cannot fail; later it runs no Python code |
 | `leave_recursive` | changes a counter |
-| `Once::set` | writes to a place of its own; nothing is dropped |
 | `self_check` | runs at import, when nothing is owed; frees its objects through `Gil` |
 | `register` | `Gil::at_exit`, the only call, does |
 | `set_known` | runs at import; only takes back memory of its own |

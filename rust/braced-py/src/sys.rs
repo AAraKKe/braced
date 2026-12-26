@@ -5,7 +5,7 @@ use crate::layout::DictObject;
 #[cfg(not(py312))]
 use crate::layout::ThreadState;
 use crate::layout::{ModuleDef, Object, Type};
-use core::ffi::{c_char, c_int, c_void};
+use core::ffi::{c_char, c_int, c_ulong, c_void};
 use core::ptr::null_mut;
 
 pub type Ptr = *mut Object;
@@ -133,6 +133,8 @@ mod declared {
         pub fn _Py_IsFinalizing() -> c_int;
         pub fn PyGILState_GetThisThreadState() -> *mut ThreadState;
         pub fn Py_AtExit(f: ExitFunction) -> c_int;
+        // Safe because it can be called at any time, also without the GIL.
+        pub safe fn PyThread_get_thread_ident() -> c_ulong;
         pub fn PyInterpreterState_Main() -> *mut Interpreter;
         pub fn PyInterpreterState_GetDict(interp: *mut Interpreter) -> Ptr;
         pub fn PyCapsule_New(p: *mut c_void, name: *const c_char, f: PyCapsule_Destructor) -> Ptr;

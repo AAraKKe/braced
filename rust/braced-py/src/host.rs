@@ -2,9 +2,10 @@
 #![forbid(unsafe_code)]
 use crate::dumps::{Local, TOO_DEEP};
 use crate::layout::{DICT_ENTRIES, DictEntry};
+use crate::once::Once;
 use crate::stack;
 use crate::object::numpy::{Data, Found, Types};
-use crate::object::{Ascii, BytesMemory, DateTimeTypes, DictLayout, Exc, Gil, Member, Moment, NoMemory, Once, Owned, RecursionCounter, Ref, Subclass, TypeVersion};
+use crate::object::{Ascii, BytesMemory, DateTimeTypes, DictLayout, Exc, Gil, Member, Moment, NoMemory, Owned, RecursionCounter, Ref, Subclass, TypeVersion};
 use core::ffi::CStr;
 use core::fmt::{self, Write};
 use braced_core::flag;
@@ -110,7 +111,7 @@ impl Lazy {
     }
     #[inline(always)]
     fn get(&self, gil: &mut Gil) -> Result<Option<&Owned<Any>>, NoMemory> {
-        match self.value.get(gil) {
+        match self.value.get() {
             None => self.find(gil),
             v => Ok(v),
         }
@@ -124,7 +125,7 @@ impl Lazy {
         let value = gil.get_attr(&module, &self.attr);
         let failed = match value {
             Some(v) => {
-                if let Err(v) = self.value.set(gil, v) {
+                if let Err(v) = self.value.set(v) {
                     gil.discard(v);
                 }
                 Ok(())
@@ -133,14 +134,14 @@ impl Lazy {
         };
         gil.discard(module);
         failed?;
-        Ok(self.value.get(gil))
+        Ok(self.value.get())
     }
 }
 
 impl Known {
     #[inline(always)]
     fn datetime(&self, gil: &mut Gil) -> Result<Option<&DateTimeTypes>, NoMemory> {
-        match self.datetime.get(gil) {
+        match self.datetime.get() {
             None => self.find_datetime(gil),
             v => Ok(v),
         }
@@ -153,7 +154,7 @@ impl Known {
         let types = capsule.as_ref().and_then(|c| gil.datetime_types(c));
         let failed = match types {
             Some(v) => {
-                if let Err(v) = self.datetime.set(gil, v) {
+                if let Err(v) = self.datetime.set(v) {
                     v.into_array().into_iter().for_each(|v| gil.discard(v));
                 }
                 Ok(())
@@ -162,7 +163,7 @@ impl Known {
         };
         capsule.into_iter().chain([module]).for_each(|v| gil.discard(v));
         failed?;
-        Ok(self.datetime.get(gil))
+        Ok(self.datetime.get())
     }
 
     /// `None`: a Python exception is set.
@@ -439,17 +440,17 @@ impl PyHost {
                 return Err(e);
             }
         };
-        if let Err(extra) = known.field.set(&mut self.gil, types) {
+        if let Err(extra) = known.field.set(types) {
             self.gil.discard(extra.regular);
             extra.kind.into_iter().for_each(|m| self.gil.discard(m.into_type()));
         }
-        known.field.get(&self.gil).ok_or_else(|| self.unsupported(obj))
+        known.field.get().ok_or_else(|| self.unsupported(obj))
     }
 
     /// The result of `utcoffset`, if it was called. An exception stays set.
     fn offset_delta(&mut self, obj: &Owned<Any>) -> Result<Option<Owned<Any>>, NoMemory> {
         let gil = &mut self.gil;
-        let tz = self.known.datetime.get(gil).and_then(|types| types.zone(obj.borrow(gil))).map(Ref::to_owned);
+        let tz = self.known.datetime.get().and_then(|types| types.zone(obj.borrow(gil))).map(Ref::to_owned);
         let Some(tz) = tz else { return Ok(None) };
         let r = self.offset_by(&tz, obj);
         let gil = &mut self.gil;
@@ -632,7 +633,7 @@ impl Host for PyHost {
     }
     #[inline(always)]
     fn scalar<'q>(&'q self, r: Ref<'q, Any>) -> Option<Scalar> {
-        self.known.numpy.scalar(&self.gil, r)
+        self.known.numpy.scalar(r)
     }
     fn array<'q>(&'q self, array: &'q Owned<Array>, dtype: Option<&Owned<Any>>) -> Result<ArrayView<'q, Self>, Refusal> {
         let r = array.borrow(&self.gil);
@@ -684,7 +685,7 @@ impl Host for PyHost {
             return Ok(Kind::Uuid);
         }
         if flags & flag::SERIALIZE_NUMPY != 0
-            && !matches!(known.numpy.find(&self.gil, obj.borrow(&self.gil)), Found::No)
+            && !matches!(known.numpy.find(obj.borrow(&self.gil)), Found::No)
         {
             return Ok(Kind::Numpy);
         }
@@ -717,12 +718,12 @@ impl Host for PyHost {
     #[inline(never)]
     fn numpy(&mut self, obj: &Owned<Any>) -> Result<Numpy<Self>, HostError> {
         let types = &self.known.numpy;
-        if let Found::New(class) = types.find(&self.gil, obj.borrow(&self.gil))
+        if let Found::New(class) = types.find(obj.borrow(&self.gil))
             && types.verify(&mut self.gil, obj, class).is_none()
         {
             return Err(self.unsupported(obj));
         }
-        let array = match types.find(&self.gil, obj.borrow(&self.gil)) {
+        let array = match types.find(obj.borrow(&self.gil)) {
             Found::Scalar(v) => return Ok(Numpy::Scalar(v)),
             Found::Array(a) => a,
             Found::No | Found::New(_) => return Ok(Numpy::No),
@@ -758,7 +759,7 @@ impl Host for PyHost {
                 None
             }
         };
-        match types.find(&self.gil, obj.borrow(&self.gil)) {
+        match types.find(obj.borrow(&self.gil)) {
             Found::Array(a) => Ok(Numpy::Array(self.gil.hold(a), units)),
             _ => {
                 if let Some(units) = units {
@@ -787,7 +788,7 @@ impl Host for PyHost {
 
     fn utcoffset(&mut self, obj: &Owned<Any>) -> Result<i32, HostError> {
         let delta = self.offset_delta(obj)?;
-        let parts = delta.as_ref().and_then(|d| self.known.datetime.get(&self.gil)?.delta(d.borrow(&self.gil)));
+        let parts = delta.as_ref().and_then(|d| self.known.datetime.get()?.delta(d.borrow(&self.gil)));
         let no_memory = delta.is_none() && self.gil.no_memory();
         let error = if delta.is_none() { self.gil.take_error() } else { None };
         if let Some(d) = delta {
@@ -849,7 +850,7 @@ impl Host for PyHost {
         field: &Owned<Any>,
     ) -> Result<Option<Owned<Any>>, HostError> {
         let known = self.known;
-        let types = match known.field.get(&self.gil) {
+        let types = match known.field.get() {
             Some(types) => types,
             None => self.field_types(obj)?,
         };
