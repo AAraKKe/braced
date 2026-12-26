@@ -299,13 +299,17 @@ static int split_as_expected(void)
     enum { N = 3 };
     int ok = 0;
     PyObject *v[N] = {NULL}, *copy = NULL, *d = NULL, *obj = NULL;
-    PyObject *type = PyObject_CallFunction((PyObject *)&PyType_Type, "s(){}", "probe");
-    if (type == NULL || (obj = PyObject_CallNoArgs(type)) == NULL) {
+    PyObject *type = NULL, *name = NULL, *bases = NULL, *dict = NULL;
+    /* One by one: a format like "s(){}" goes on with the next object after one could not be made. */
+    if ((name = PyUnicode_FromString("probe")) == NULL || (bases = PyTuple_New(0)) == NULL ||
+        (dict = PyDict_New()) == NULL ||
+        (type = PyObject_CallFunctionObjArgs((PyObject *)&PyType_Type, name, bases, dict, NULL)) == NULL ||
+        (obj = PyObject_CallNoArgs(type)) == NULL) {
         goto done;
     }
     for (int i = 0; i < N; i++) {
-        const char name[2] = {(char)('a' + i), 0};
-        if ((v[i] = PyLong_FromLong(100000 + i)) == NULL || PyObject_SetAttrString(obj, name, v[i]) < 0) {
+        const char attribute[2] = {(char)('a' + i), 0};
+        if ((v[i] = PyLong_FromLong(100000 + i)) == NULL || PyObject_SetAttrString(obj, attribute, v[i]) < 0) {
             goto done;
         }
     }
@@ -330,6 +334,9 @@ done:
     Py_XDECREF(d);
     Py_XDECREF(obj);
     Py_XDECREF(type);
+    Py_XDECREF(name);
+    Py_XDECREF(bases);
+    Py_XDECREF(dict);
     for (int i = 0; i < N; i++) {
         Py_XDECREF(v[i]);
     }
@@ -520,6 +527,22 @@ static int succeeds(PyObject *f, PyObject *args)
     return 1;
 }
 
+/* Not Py_BuildValue, which goes on with the next object after one could not be made. */
+static PyObject *tuple_of_three(long a, long b, long c)
+{
+    const long values[3] = {a, b, c};
+    PyObject *t = PyTuple_New(3);
+    for (int i = 0; t != NULL && i < 3; i++) {
+        PyObject *v = PyLong_FromLong(values[i]);
+        if (v == NULL) {
+            Py_CLEAR(t);
+        } else {
+            PyTuple_SET_ITEM(t, i, v);
+        }
+    }
+    return t;
+}
+
 /* Every field that br_gc_begin, br_gc_end and splice use, against what the gc module says,
  * with a change of each value made by the gc module. Reads only. */
 static int gc_as_expected(PyObject *gc)
@@ -535,7 +558,7 @@ static int gc_as_expected(PyObject *gc)
         (disable = PyObject_GetAttrString(gc, "disable")) == NULL ||
         (on = PyObject_CallMethod(gc, "isenabled", NULL)) == NULL ||
         (old = PyObject_CallMethod(gc, "get_threshold", NULL)) == NULL ||
-        (new = Py_BuildValue("iii", 50021, 50023, 50027)) == NULL ||
+        (new = tuple_of_three(50021, 50023, 50027)) == NULL ||
         (get = PyObject_GetAttrString(gc, "get_count")) == NULL || !PyArg_ParseTuple(old, "iii", &t0, &t1, &t2)) {
         goto done;
     }

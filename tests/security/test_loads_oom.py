@@ -273,7 +273,8 @@ assert injected > 4 * 20        # every allocation; few if the self-tests do not
 
 # With an exception set, nothing may be called that allocates: it could fail, too, or run code.
 LATE = r"""
-import _imp, ctypes, importlib.machinery, importlib.util, os, sys, types
+import _imp, ctypes, gc, importlib.machinery, importlib.util, os, sys, types
+import json                             # which _braced imports, and for which CPython also raises other exceptions
 lib = ctypes.PyDLL(HOOK)
 lib.oom_call.restype = ctypes.py_object
 lib.oom_call.argtypes = [ctypes.py_object, ctypes.py_object, ctypes.py_object, ctypes.c_long, ctypes.c_int]
@@ -281,38 +282,58 @@ lib.oom_late.restype = ctypes.c_long
 ONCE, STRICT = 1, 8
 def reported(info): global ignored; ignored = True      # by CPython itself, which allocates to do so
 sys.unraisablehook = reported
-def step(spec, k):
+def step(f, args, k):
     global ignored
     ignored = False
-    m, exc, failures = lib.oom_call(_imp.create_dynamic, (spec,), {}, k, ONCE | STRICT)
+    gc.collect()                        # which empties the free lists: otherwise some calls allocate only now and then
+    m, exc, failures = lib.oom_call(f, args, {}, k, ONCE | STRICT)
     assert exc is None or failures and type(exc) is MemoryError, repr(exc)
-    if lib.oom_late() and not ignored: late.append(k)
-    return failures
+    return failures, bool(lib.oom_late()) and not ignored
+def steps_and_late(f, *args):
+    late, k = [], 0
+    while True:
+        failures, is_late = step(f, args, k)
+        if not failures: return k, late
+        if is_late: late.append(k)
+        k += 1
+def in_children(every, f, *args):       # each step in a process of its own, as if it were the first call
+    late, k = [], 0
+    while True:
+        pid = os.fork()
+        if pid == 0:
+            r = 1
+            try:
+                failures, is_late = step(f, args, k)
+                r = 100 if not failures else 2 if is_late else 0
+            finally: os._exit(r)
+        r = os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
+        if r == 100: return k, late
+        assert r in (0, 2), (k, r)
+        if r == 2: late.append(k)
+        k += every
+def spec(name):
+    loader = importlib.machinery.ExtensionFileLoader("braced." + name, FILES[name])
+    return importlib.util.spec_from_file_location("braced." + name, FILES[name], loader=loader)
+# If CPython cannot make one of the objects for a tuple of arguments or results, it goes on with the next, at least up to
+# 3.15. These of its functions do that during an import:
+allowed_first = 2                       # PyErr_NewException, once for each of the two classes
+if sys.version_info < (3, 11): allowed_first += 1       # what makes the name of the module, before its code runs
+allowed = 0
+if sys.version_info >= (3, 12):         # the test of the garbage collector; how often differs by version, so it is counted
+    many = [[] for _ in range(300)]     # a count that needs an object of its own
+    allowed = sum(len(steps_and_late(f)[1]) for f in (gc.get_threshold, gc.get_count))
+    del many
+def check(what, least, allowed, result):
+    print(what, *result, "allowed", allowed)
+    assert result[0] > least and len(result[1]) <= allowed, (what, result, allowed)
 braced = sys.modules["braced"] = types.ModuleType("braced")     # whose own code would import _dumps_rs
 braced.__path__ = [os.path.dirname(FILES["_braced"])]
-import braced._braced                   # and with it json, for which CPython also raises other exceptions
-for name, file in FILES.items():
-    loader = importlib.machinery.ExtensionFileLoader("braced." + name, file)
-    spec = importlib.util.spec_from_file_location("braced." + name, file, loader=loader)
-    late, steps = [], 0
-    if name == "_dumps_rs":         # which tests CPython's dicts in the first import only
-        while True:
-            pid = os.fork()
-            if pid == 0:
-                r = 1
-                try: r = 100 if not step(spec, steps) else 2 if late else 0
-                finally: os._exit(r)
-            r = os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
-            if r == 100: break
-            assert r in (0, 2), (steps, r)
-            if r == 2: late.append(steps)
-            steps += 1
-    else:
-        while step(spec, steps): steps += 1
-    # Py_BuildValue makes the rest of its objects after a failure. It is used in the test of the garbage collector, by that
-    # itself, and to make a class.
-    assert steps > 20 and len(late) <= (3 if name == "_braced" and sys.version_info >= (3, 12) else 0), (name, steps, late)
-    print(name, steps, late)
+if hasattr(os, "fork"):                 # also makes the exception classes and what else stays for the whole process
+    check("_braced, first import", 100, allowed_first + allowed, in_children(STEP, _imp.create_dynamic, spec("_braced")))
+import braced._braced
+if "_dumps_rs" in FILES:                # tests CPython's dicts in the first import only
+    check("_dumps_rs", 20, 0, in_children(1, _imp.create_dynamic, spec("_dumps_rs")))
+check("_braced, again", 20, allowed, steps_and_late(_imp.create_dynamic, spec("_braced")))
 """
 
 # The first import in a process also creates the exception classes: one process per step.
@@ -385,7 +406,9 @@ def test_no_calls_after_an_allocation_failure_during_import(tmp_path):
     files = {"_braced": braced._braced.__file__}
     if braced.dumps.__module__ == "braced._dumps_rs" and hasattr(os, "fork"):
         files = {"_dumps_rs": braced._dumps_rs.__file__, **files}
-    print(run_child(LATE.replace("HOOK", repr(str(build_hook(tmp_path)))).replace("FILES", repr(files))))
+    step = os.environ.get("BRACED_OOM_STEP", "7")
+    code = LATE.replace("HOOK", repr(str(build_hook(tmp_path)))).replace("FILES", repr(files)).replace("STEP", step)
+    print(run_child(code))
 
 
 def test_allocation_failures_during_import(tmp_path):
