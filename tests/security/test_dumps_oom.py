@@ -6,6 +6,7 @@ import sys
 
 import pytest
 
+import braced
 import needs
 from test_dumps_hostile import PRELUDE, run
 from test_loads_common import SANITIZER
@@ -123,7 +124,9 @@ if sys.version_info < (3, 12):
         return {E.A: 1}
     docs += [(legacy, {}), (lambda: braced.Fragment(legacy()), {}), (key, {"option": braced.OPT_NON_STR_KEYS}),
              (key, {"option": braced.OPT_NON_STR_KEYS | OPT_SORT_KEYS})]
-stacks.run(0, dumps, 1)
+# The C dumps keeps 128 KiB free, and with musl a thread of older Pythons has no more by default.
+size = 0 if dumps.__module__ == "braced._dumps_rs" else 1 << 20
+stacks.run(size, dumps, 1)
 injected = 0
 for make, kwargs in docs:
     try: want = dumps(make(), **kwargs)
@@ -132,7 +135,7 @@ for make, kwargs in docs:
         for k in range(400):
             doc = make()
             got = []
-            stacks.run(0, lambda: got.append(lib.oom_call(dumps, (doc,), kwargs, k, once)))
+            stacks.run(size, lambda: got.append(lib.oom_call(dumps, (doc,), kwargs, k, once)))
             (result, exc, failures), = got
             if failures == 0:
                 assert (result if exc is None else str(exc)) == want, (result, exc)
@@ -422,13 +425,20 @@ def test_collection_when_memory_runs_out(body, tmp_path):
 
 @pytest.mark.skipif(sys.platform == "win32", reason="malloc cannot be replaced from outside")
 @pytest.mark.skipif(bool(SANITIZER), reason="the sanitizer has replaced malloc")
-@pytest.mark.parametrize("name", ("calls", "first", "threads", "import"))
+@pytest.mark.parametrize("name", ("calls", "first", "threads", "import", "threads, C dumps"))
 def test_malloc_failures(name, tmp_path):
     """The same for all of malloc, where the allocations of Rust and of the C library come from, too."""
+    extra = {}
+    if name == "first" and braced.dumps.__module__ != "braced._dumps_rs":
+        pytest.skip("the C dumps knows no dates, enums, dataclasses and UUIDs")
+    if name == "threads, C dumps":
+        if not hasattr(braced._braced, "dumps"):
+            pytest.skip("built without the C dumps")
+        name, extra = "threads", {"BRACED_DUMPS": "c"}
     library = needs.library(os.path.join(ROOT, "fuzz", "alloc_failures.c"), tmp_path, "-DFAIL_MALLOC")
     setup = BODY.partition("class Y")[0]
     body = {"calls": BODY, "first": setup + FIRST, "threads": setup + MORE, "import": setup + IMPORT}[name]
     prelude = "import sys\n" if name == "import" else PRELUDE
     # Freed memory is overwritten, on macOS and with glibc.
     run(body % library, prelude=prelude, PYTHONMALLOC="malloc", MallocScribble="1", MALLOC_PERTURB_="85",
-        **needs.preload(library))
+        **needs.preload(library), **extra)

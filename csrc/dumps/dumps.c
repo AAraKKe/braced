@@ -48,6 +48,8 @@ typedef struct {
     unsigned opts;
     int depth;          /* open containers */
     int default_calls;  /* nested default() results being written */
+    uintptr_t stack_limit; /* 0: not asked yet; 1: unknown. Not _Thread_local: if there is no memory for that, the
+                            * first use in a thread ends the process on some systems. */
     /* OPT_SORT_KEYS: stack of snapshots, one run per open dict */
     sort_item *items;
     size_t nitems, capitems;
@@ -397,7 +399,7 @@ static BR_NOINLINE uint8_t *put_newline(ser *s, uint8_t *p, uint8_t first, int s
     return p;
 }
 
-static int stack_exhausted(void);
+static int stack_exhausted(ser *s);
 
 /* Opens a non-empty container and takes a reference to it for the duration. Enforces the depth
  * limit and checks the C stack every 16 levels: a frame here is small, but `default` can nest
@@ -408,7 +410,7 @@ BR_INLINE int enter(ser *s, PyObject *o)
         fail("Recursion limit reached");
         return -1;
     }
-    if (BR_UNLIKELY((s->depth & 15) == 15) && (stack_exhausted() || Py_EnterRecursiveCall(" in braced.dumps"))) {
+    if (BR_UNLIKELY((s->depth & 15) == 15) && (stack_exhausted(s) || Py_EnterRecursiveCall(" in braced.dumps"))) {
         return -1;
     }
     s->depth++;
@@ -797,9 +799,8 @@ static BR_NOINLINE uint8_t *write_fragment(ser *s, uint8_t *p, PyObject *o, uint
  * stack pointer but leaves less room than one nested dumps() can need (~60 KiB). */
 #define BR_STACK_RESERVE_MIN ((size_t)128 << 10)
 #define BR_STACK_RESERVE_MAX ((size_t)1 << 20)
-static _Thread_local uintptr_t stack_limit; /* 0: not asked yet; 1: unknown */
 
-static BR_COLD void find_stack_limit(void)
+static BR_COLD uintptr_t find_stack_limit(void)
 {
     uintptr_t low = 0;
     size_t size = 0;
@@ -837,21 +838,20 @@ static BR_COLD void find_stack_limit(void)
 #endif
 #endif
     if (low == 0) {
-        stack_limit = 1;
-        return;
+        return 1;
     }
     size_t reserve = size / 8;
     reserve = reserve < BR_STACK_RESERVE_MIN ? BR_STACK_RESERVE_MIN : reserve;
     reserve = reserve > BR_STACK_RESERVE_MAX ? BR_STACK_RESERVE_MAX : reserve;
-    stack_limit = low + reserve;
+    return low + reserve;
 }
 
-static int stack_exhausted(void)
+static int stack_exhausted(ser *s)
 {
-    if (BR_UNLIKELY(stack_limit == 0)) {
-        find_stack_limit();
+    if (BR_UNLIKELY(s->stack_limit == 0)) {
+        s->stack_limit = find_stack_limit();
     }
-    if (BR_UNLIKELY((uintptr_t)__builtin_frame_address(0) < stack_limit)) {
+    if (BR_UNLIKELY((uintptr_t)__builtin_frame_address(0) < s->stack_limit)) {
         PyErr_SetString(PyExc_RecursionError, "maximum recursion depth exceeded in braced.dumps");
         return 1;
     }
@@ -870,7 +870,7 @@ static BR_COLD uint8_t *write_default(ser *s, uint8_t *p, PyObject *o, uint8_t p
     if (Py_EnterRecursiveCall(" in braced.dumps default")) {
         return fail_type(o);
     }
-    if (stack_exhausted()) {
+    if (stack_exhausted(s)) {
         Py_LeaveRecursiveCall();
         return fail_type(o);
     }
@@ -1004,6 +1004,7 @@ PyObject *br_dumps(PyObject *module, PyObject *const *args, Py_ssize_t nargs, Py
     s.default_ = dflt == Py_None ? NULL : dflt;
     s.depth = 0;
     s.default_calls = 0;
+    s.stack_limit = 0;
     s.items = NULL;
     s.nitems = s.capitems = 0;
 
