@@ -2,8 +2,8 @@
 # by hand, for example for a change to code that differs there. ci.yml itself only runs the tests on i686 with one
 # Python. The wheels for 32-bit systems are built and tested by wheels.yml like all others.
 #
-# The systems are containers with the official image of Python. In a fork, GitHub keeps the weekly run off
-# until the owner of the fork enables it.
+# The systems are containers with the official image of Python. In a fork this runs only when it is started
+# by hand.
 name: linux-32bit
 
 on:
@@ -22,6 +22,7 @@ concurrency:
 
 jobs:
   test:
+    if: github.event_name != 'schedule' || !github.event.repository.fork
     name: ${{ matrix.arch }} cp${{ matrix.python }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 180 # some of GitHub's Arm machines have to emulate 32-bit Arm, see tools/ci/arm32.sh
@@ -79,6 +80,7 @@ jobs:
 
   miri:
     # Miri can act as another machine than the one it runs on.
+    if: github.event_name != 'schedule' || !github.event.repository.fork
     name: miri i686 cp3${{ matrix.minor }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60

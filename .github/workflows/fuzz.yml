@@ -59,6 +59,7 @@ jobs:
           python verify/run_all.py --asan --seconds $((MINUTES * 60)) --seed "$GITHUB_RUN_NUMBER" --workers 4
 
   linux-32bit:
+    if: github.event_name != 'schedule' || !github.event.repository.fork
     name: ${{ matrix.build }} ${{ matrix.platform }} cp${{ matrix.python }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 350
