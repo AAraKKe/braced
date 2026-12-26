@@ -31,16 +31,21 @@ UTF-8 `bytes`, without spaces and without escaping what does not need it.
 |---|---|---|
 | orjson | `loads` | `dumps` |
 | ssrJSON | `loads` | `dumps_to_bytes` |
-| msgspec | `msgspec.json.decode`, without a type | `msgspec.json.encode` |
+| msgspec | `msgspec.json.Decoder().decode`, without a type | `msgspec.json.Encoder().encode` |
 | jiter | `from_json` | `to_json` |
-| pydantic-core | `from_json` | `to_json` |
+| pydantic-core | `from_json` | `SchemaSerializer(any_schema()).to_json` |
 | ujson | `loads` | `dumps(…, ensure_ascii=False, escape_forward_slashes=False).encode()` |
-| python-rapidjson | `loads` | `dumps(…, ensure_ascii=False, number_mode=NM_NATIVE).encode()` |
-| simplejson, Python's `json` | `loads` | `dumps(…, ensure_ascii=False, separators=(",", ":")).encode()` |
+| python-rapidjson | `loads` | `Encoder(ensure_ascii=False, number_mode=NM_NATIVE)(…).encode()` |
+| simplejson | `JSONDecoder().decode` | `JSONEncoder(ensure_ascii=False, separators=(",", ":")).encode(…).encode()` |
+| Python's `json` | `loads` | `JSONEncoder(ensure_ascii=False, separators=(",", ":")).encode(…).encode()` |
 
-The last four return a `str`. A program that stores or sends the result has to encode it, so the `.encode()` is part of the measured time.
-Without these arguments they escape everything that is not ASCII, which is another output and can be faster; Python's `json` needs less time
-that way for the real documents. simplejson and `json` are called as a program usually does, not through an encoder object that is made once.
+Where a library has both functions and classes, both were measured and the faster one is used. The objects of the classes are created once, before the
+measurement. For very small documents that makes a large difference: `json.dumps` with these arguments creates an encoder in every call. An
+exception is `json.loads`: `JSONDecoder` does not read `bytes`.
+
+The last four write a `str`. A program that stores or sends the result has to encode it, so the `.encode()` is part of the measured time.
+Without `ensure_ascii=False` they escape everything that is not ASCII, which is another output and can be faster; Python's `json` needs less time
+that way for the real documents.
 
 **This comparison covers plain Python objects only,** and some of these libraries are made for more than that:
 
@@ -53,10 +58,15 @@ A program that validates its data should compare the whole task, not the numbers
 
 orjson, ssrJSON, msgspec, jiter, pydantic-core and python-rapidjson store the UTF-8 form of a string in the string object. `dumps` serializes the same
 objects again and again, so it shows them at their best for text that is not ASCII; braced does that only
-[on request](compatibility.md#opt_cache_utf8). To measure them with fresh objects as well, add `--other-ops loads,dumps,dumps_fresh`.
+[on request](compatibility.md#opt_cache_utf8). Fresh objects are measured for orjson and braced only.
 
-If a library cannot handle a document, or its result differs from that of Python's `json`, the tables name the case with the reason, and there is no
-mean over the real documents if one of these is missing. A library without a wheel for a system is not measured there, and the tables say so.
+The table by document compares braced with all of the libraries at once and names the one that was fastest; "A / B" means A in one job and B in
+another. Its value is that of the fastest library, and each end of the bar is the lowest one that any library has. ▲ therefore means faster than
+every library in every job, and ▼ that in every job some library is faster. With several libraries that are about as fast as braced, chance picks the
+fastest one, so the value is on average a little too low for braced.
+
+If a library cannot handle a document, or its result differs from that of Python's `json`, the tables name the case with the reason. The
+mean of the real documents is only shown if all four were measured. A library without a wheel for a system is not measured there, and the tables say so.
 
 pysimdjson is not in the tables. It is made for reading parts of a document without converting the rest, which this benchmark does
 not measure, and it writes JSON with Python's `json`.
@@ -236,7 +246,6 @@ python bench/bench.py --libs all
 | `--libs` | libraries to compare, `orjson,braced` by default: `all` for every one that is installed, or names: modules with the interface of orjson, those in [`libraries.py`](../bench/libraries.py), `braced_c` (the C `dumps` of a development build). `NAME=PATH` takes orjson or braced from a wheel or a directory. `orjson` must be among them |
 | `--base PATH` | another build of braced to compare with: a wheel, or a directory that contains the package |
 | `--ops` | some of `loads,dumps,dumps_fresh,numpy` |
-| `--other-ops` | the operations that the other libraries are measured for, `loads,dumps` by default |
 | `--filter` | only documents whose name contains this text |
 | `--processes`, `--rounds` | more processes make the error bars shorter; more rounds do so only if the rounds differ more than the processes |
 | `--seed` | repeats the random orders of an earlier run; they are in its JSON file. By default every run has its own, so that several jobs do not share a bias |

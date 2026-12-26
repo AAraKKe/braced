@@ -20,6 +20,7 @@ from test_loads_common import child_env
 
 ROOT = Path(__file__).resolve().parent.parent
 BENCH = ROOT / "bench"
+REAL = ("twitter", "github", "citm_catalog", "canada")
 
 
 def sanitized():
@@ -174,8 +175,8 @@ def test_merge(tmp_path):
 
 def test_merge_with_arrays(tmp_path):
     """Arrays have a column of their own, but not next to the real documents, of which none is an array."""
-    (tmp_path / "bench-good-cp315-1.json").write_text(json.dumps(made_up(1, effect=2.0, arrays=("np_i64", "np_f64"))))
-    (tmp_path / "bench-without-cp315-1.json").write_text(json.dumps(made_up(2)))
+    (tmp_path / "bench-good-cp315-1.json").write_text(json.dumps(made_up(1, effect=2.0, documents=REAL, arrays=("np_i64", "np_f64"))))
+    (tmp_path / "bench-without-cp315-1.json").write_text(json.dumps(made_up(2, documents=REAL)))
     subprocess.run([sys.executable, BENCH / "merge.py", tmp_path, tmp_path / "out.md", tmp_path / "out.html"], check=True)
     every, real = (tmp_path / "out.md").read_text(encoding="utf-8").split("Geometric mean of the four real documents:")
     real, rest = real.split("Single documents:")
@@ -201,9 +202,6 @@ def test_merge_says_what_is_missing(tmp_path):
     assert "Wrong results" not in text and "in doubt" not in text
 
 
-REAL = ("twitter", "github", "citm_catalog", "canada")
-
-
 def test_merge_with_other_libraries(tmp_path):
     """What a library cannot do, or where it has no wheel, is shown, and no mean leaves out a document."""
     deep = ["jiter", "loads", "deep_nesting", "ValueError: too deep"]
@@ -217,7 +215,7 @@ def test_merge_with_other_libraries(tmp_path):
     text = text[text.index("### braced against each library"):text.index("### Noise")]
     assert "three-cp310" not in text
     means = [line for line in text.splitlines() if line.startswith(("| ssrJSON", "| msgspec", "| jiter"))]
-    assert means[0].startswith("| ssrJSON | ▼ 0.5") and means[0].endswith("| no wheel |")
+    assert means[0].startswith("| ssrJSON | ▼ 0.5") and means[0].endswith("| not installed |")
     assert means[1].count("▲ ") == 2 and means[2].count("▲ ") == 2      # loads
     assert means[4] == "| msgspec | missing | missing |" and means[5].count("▲ ") == 2
     assert "- jiter, `loads`, `deep_nesting`: ValueError: too deep\n" in text
@@ -237,6 +235,35 @@ def test_merge_with_another_fastest_library_in_each_job(tmp_path):
     rows = [line for line in text.splitlines() if line.startswith("| `canada`")]
     assert len(rows) == 2 and all(row.startswith("| `canada` | = 0.8") and row.endswith(" ssrJSON / msgspec |") for row in rows)
     assert text.count("| one-cp315 | loads | none | msgspec `twitter` ") == 1 and "ssrJSON `" not in text
+
+
+@pytest.mark.parametrize("bars, verdict, nearest", [
+    # faster than one, no measurable difference from the other
+    ({"a": [(1.03, 1.01, 1.05)], "b": [(1.04, 0.99, 1.09)]}, "no measurable difference", ["a"]),
+    # slower than one, no measurable difference from the one that looks faster
+    ({"a": [(0.97, 0.90, 1.05)], "b": [(0.98, 0.97, 0.99)]}, "slower", ["a"]),
+    ({"a": [(1.03, 1.01, 1.05)], "b": [(1.04, 1.02, 1.09)]}, "faster", ["a"]),
+    # another one is faster in each job
+    ({"a": [(0.8, 0.7, 0.9), (2, 1.9, 2.1)], "b": [(2, 1.9, 2.1), (0.8, 0.7, 0.9)]}, "slower", ["a", "b"]),
+    ({"a": [(0.8, 0.7, 0.9), (2, 1.9, 2.1)], "b": [(2, 1.9, 2.1), (2, 1.9, 2.1)]}, "no measurable difference", ["a", "a"]),
+])
+def test_against_all(bars, verdict, nearest):
+    """Faster is faster than every library, and one that is faster than braced is not hidden by another one."""
+    import stats
+    ratio, names = stats.against_all({lib: [stats.Ratio(*r) for r in jobs] for lib, jobs in bars.items()})
+    assert (ratio.verdict, names) == (verdict, nearest) and ratio.low <= ratio.value <= ratio.high
+
+
+def test_mean_of_the_real_documents_needs_all():
+    import stats
+    whole, part = made_up(1, documents=REAL), made_up(2, documents=REAL)
+    for case in part["cases"]:
+        if (case["op"], case["document"]) == ("loads", "canada"):
+            del case["ns"]["braced"]
+    assert ("loads", "real") in stats.compare([whole], "orjson", "braced")
+    for runs in ([part], [whole, part], [made_up(3, documents=REAL[:3])]):
+        found = stats.compare(runs, "orjson", "braced")
+        assert ("loads", "real") not in found and ("loads", "all") in found
 
 
 def test_no_wheel_agrees_with_the_markers():
@@ -290,10 +317,17 @@ DOCUMENTS = ("twitter", "github", "citm_catalog", "canada", *(f"made_up_{i}" for
 ARRAYS = tuple(f"np_{i}" for i in range(26))
 
 
+def forget(run, lib, op, document=None):
+    """As if this library had not been measured."""
+    for case in run["cases"]:
+        if case["op"] == op and document in (None, case["document"]):
+            del case["ns"][lib]
+
+
 MACHINES = ("macos-arm64", "macos-x86_64", "manylinux-aarch64", "manylinux-x86_64", "windows-arm64", "windows-x86_64")
 
 
-def results(folder, machines=MACHINES, jobs=3, sizes=8, last=lambda r: r, without=None, **kw):
+def results(folder, machines=MACHINES, jobs=3, sizes=8, last=lambda r: r, every=lambda r: r, without=None, **kw):
     """The files of a whole CI run."""
     kw = {"documents": DOCUMENTS, "arrays": ARRAYS, "processes": 3, "rounds": 2, **kw}
     names = [f"{m}-{python}" for m in machines for python in ("cp311" if m == "windows-arm64" else "cp310", "cp315")]
@@ -303,6 +337,8 @@ def results(folder, machines=MACHINES, jobs=3, sizes=8, last=lambda r: r, withou
             missing = without if without is not None else ["ssrjson"] if name in ("windows-arm64-cp315", "macos-x86_64-cp315") else []
             others = {lib: 1.0 for lib in stats.OTHERS if lib not in missing}
             run = made_up(100 * k + i, **kw, **{"others": others, "absent": missing} if "cp315" in name else {})
+            if "cp315" in name:
+                every(run)
             if (k, i) == (len(names) - 1, jobs - 1):
                 last(run)
             (folder / f"bench-{name}-{i + 1}.json").write_text(json.dumps(run))
@@ -325,6 +361,9 @@ def results(folder, machines=MACHINES, jobs=3, sizes=8, last=lambda r: r, withou
     ({"last": lambda r: r.update(commit="other")}, "different commits"),
     ({"without": ["ssrjson"]}, "without \\['ssrjson'\\]"),
     ({"without": []}, "windows-arm64-cp315|macos-x86_64-cp315"),
+    ({"every": lambda r: forget(r, "msgspec", "dumps")}, "no result of msgspec for dumps, canada"),
+    ({"every": lambda r: forget(r, "json", "loads", "canada")}, "no result of json for loads, canada"),
+    ({"every": lambda r: (forget(r, "jiter", "dumps"), r["unable"].extend(["jiter", "dumps", d, "no"] for d in DOCUMENTS))}, "jiter for dumps, any document"),
 ])
 def test_publish_refuses(tmp_path, monkeypatch, change, message):
     """A run that is wrong, in doubt or incomplete is not published."""
@@ -414,8 +453,9 @@ assert repr(loads(b'{"a":[1,1.0,true,null,0.1,-0.0,"\\\\u00e9"]}')) == repr({"a"
     p = subprocess.run([sys.executable, "-c", code, BENCH, name], capture_output=True, text=True, env=sanitized())
     if p.returncode == 77:
         import publish
-        no_wheel = name == "ssrjson" and platform.machine() == "ARM64"      # Windows
-        if f"cp3{sys.version_info[1]}" == publish.PYTHON and not no_wheel:      # CI installs them for this one
+        system = {"win32": "windows", "darwin": "macos"}.get(sys.platform, "manylinux")
+        machine = f"{system}-{platform.machine().lower().replace('amd64', 'x86_64')}"
+        if f"cp3{sys.version_info[1]}" == publish.PYTHON and name not in publish.NO_WHEEL.get(machine, ()):     # CI installs them for this one
             needs.missing(f"{name} (pip install --group bench)")
         pytest.skip(f"{name} is not installed")
     assert p.returncode == 0, p.stderr
@@ -462,7 +502,7 @@ sys.exit(bench.main())
     assert calls["orjson"] == calls["braced"] > calls["json"] > 0      # batches of about the same length
     calls = cases["loads"]["calls"]
     assert calls["simplejson"] > calls["orjson"] == calls["braced"] > calls["json"] > 0
-    assert "as fast as each library" in p.stdout and "ssrjson is not installed" in p.stdout
+    assert "braced: how many times as fast as json\n" in p.stdout and "not measured: simplejson dumps tiny_doc" in p.stdout and "ssrjson is not installed" in p.stdout
 
 
 @pytest.mark.parametrize("libs, message", [("orjson,json", "json: how many times as fast as orjson"), ("orjson,json=.", "only orjson and braced")])

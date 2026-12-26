@@ -79,8 +79,8 @@ def logs(run, over, slot):
             out[case["op"], case["document"]] = [statistics.median(r) for r in rounds(case, over, slot)]
     for op in dict.fromkeys(op for op, _ in out):
         mine = {doc: v for (o, doc), v in out.items() if o == op}
-        for kind, docs in (("all", mine), ("real", [d for d in REAL if d in mine])):
-            if docs:
+        for kind, docs in (("all", list(mine)), ("real", REAL)):
+            if mine.keys() >= set(docs):        # no mean of some of the real documents under the name of all
                 out[op, kind] = [statistics.fmean(v) for v in zip(*(mine[d] for d in docs))]
     return out
 
@@ -93,11 +93,17 @@ def compare(runs, over, slot):
 
 
 def against(runs, lib):
-    """braced against another library: `compare` without the means of a library that cannot do all of the documents."""
-    documents = {(case["op"], case["document"]) for case in runs[0]["cases"]}
-    lacking = {op for op, doc in documents if any((case["op"], case["document"]) == (op, doc) and lib not in case["ns"]
-                                                  for run in runs for case in run["cases"] if doc in REAL)}
-    return {(op, k): v for (op, k), v in compare(runs, lib, CANDIDATE).items() if k not in MEANS or k == "real" and op not in lacking}
+    """braced against another library. There is no mean of all documents, because the libraries cannot all do the same ones."""
+    return {(op, k): v for (op, k), v in compare(runs, lib, CANDIDATE).items() if k != "all"}
+
+
+def against_all(ratios):
+    """braced against several libraries at once, from {library: [ratio of each job]}, and the fastest library of each job.
+    Of each job it takes the smallest value and the smallest ends of all the bars. So "faster" means faster than every
+    library in every job, and "slower" that in every job some library is faster."""
+    jobs = list(zip(*ratios.values()))
+    return (span([Ratio(*(min(ends) for ends in zip(*job))) for job in jobs]),
+            [min(ratios, key=lambda lib: ratios[lib][i].value) for i in range(len(jobs))])
 
 
 def measured(results, kind="all"):
@@ -177,37 +183,23 @@ def noise(runs):
     }
 
 
-def others(run):
-    """For the output of bench.py: braced against all the others in one table for each operation."""
-    libs = [lib for lib in TITLES if lib in run["libs"]]
-    if CANDIDATE not in run["libs"] or not set(libs) & OTHERS.keys():
-        return []
-    results = {lib: against([run], lib) for lib in libs}
-    lines = [f"# {lib} is not installed" for lib in run["absent"]]
-    lines += [f"# not measured: {' '.join(f)}" for f in run["unable"]]
-    for op in dict.fromkeys(op for lib, r in results.items() if lib in OTHERS for op, _ in r):
-        lines += ["", f"braced: how many times as fast as each library, {OPS[op]}", f"{'':<20}" + "".join(f"{lib:>15}" for lib in libs)]
-        for doc in dict.fromkeys(doc for r in results.values() for o, doc in r if o == op):
-            cells = [results[lib].get((op, doc)) for lib in libs]
-            lines.append(f"{MEANS.get(doc, doc):<20}" + "".join(f"{f'{MARK[c[0].verdict]} {c[0].value:.2f}' if c else 'missing':>15}" for c in cells))
-    return lines + ["", LEGEND]
-
-
 def report(run):
     """The output of bench.py."""
     lines = [f"# CPython {run['python']}, {run['system']} {run['machine']}, {run['processor'] or 'processor unknown'}",
              "# " + ", ".join(f"{slot} {v['version']}" for slot, v in run["libs"].items() if CONTROL not in slot),
              f"# {run['processes']} processes, {run['rounds']} rounds in each; in brackets: 95 % confidence interval"]
     lines += [f"!! WRONG RESULT {' '.join(f)}" for f in run["failures"]]
+    lines += [f"# {lib} is not installed" for lib in run.get("absent", ())]
+    lines += [f"# not measured: {' '.join(f)}" for f in run.get("unable", ())]
     lines += [f"!! DO NOT USE THIS RUN: {p}" for p in problems([run]) if not p.startswith(NO_CONTROL)]
     pairs = [(OLD, CANDIDATE)] * (OLD in run["libs"])
-    pairs += [(BASELINE, slot) for slot in run["libs"] if slot != BASELINE and CONTROL not in slot
-              and (slot not in OTHERS or CANDIDATE not in run["libs"])]      # `others` compares them with braced
+    pairs += [(BASELINE, slot) for slot in run["libs"] if slot != BASELINE and slot not in OTHERS and CONTROL not in slot]
+    pairs += [(lib, CANDIDATE) if CANDIDATE in run["libs"] else (BASELINE, lib) for lib in OTHERS if lib in run["libs"]]
     pairs += [(lib, lib + CONTROL) for lib in controls(run)]
     times = {(c["op"], c["document"]): {slot: statistics.median(t for p in v for t in p) for slot, v in c["ns"].items()}
              for c in run["cases"]}
     for over, slot in pairs:
-        results = {k: r for k, (r, _) in compare([run], over, slot).items()}
+        results = {k: r for k, (r, _) in (against([run], over) if over in OTHERS else compare([run], over, slot)).items()}
         lines += ["", f"{slot}: how many times as fast as {over}",
                   f"{'':<12}{'document':<30}{over + ' us':>14}{'us':>12}   ratio"]
         for op in OPS:
@@ -219,7 +211,6 @@ def report(run):
         names = {v: [f"{op} {doc}" for (op, doc), r in single.items() if r.verdict == v] for v in (FASTER, SLOWER, SAME)}
         lines.append("; ".join(f"{v}: {len(n)}" + (f" ({', '.join(n)})" if n and v == SLOWER else "") for v, n in names.items())
                      + f". By chance alone, about {len(single) * 0.05:.1f} of {len(single)} equal cases would get a verdict.")
-    lines += others(run)
     if any(DAGGER in line for line in lines):
         lines += ["", HARNESS]
     return "\n".join(lines)

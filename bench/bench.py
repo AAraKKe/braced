@@ -309,7 +309,7 @@ class Slot:
 
     def can(self, op, config):
         if self.name in OTHERS:
-            return op in config["other_ops"]
+            return op in ("loads", "dumps")
         return op != "numpy" or self.numpy is not None
 
     def prepare(self, op, raw, shared=None):
@@ -475,7 +475,6 @@ def run(args, ops, work):
         libs = [BASELINE, CANDIDATE] + [lib for lib in OTHERS if lib not in absent]
     config = {"slots": slots(libs, args.base, not args.no_control, work),
               "documents": list(documents), "arrays": arrays, "filter": args.filter, "ops": ops, "rounds": args.rounds,
-              "other_ops": args.other_ops.split(","),
               # A new one for each run. With the same orders in every job, the jobs would repeat each other's bias.
               "seed": args.seed if args.seed is not None else random.SystemRandom().getrandbits(32)}
     config_file, out = os.path.join(work, "config.json"), os.path.join(work, "out.json")
@@ -521,7 +520,6 @@ def main():
                          "wheel or a directory instead of the installed one")
     ap.add_argument("--base", metavar="PATH", help="another build of braced to compare with: a wheel, or a directory with the package")
     ap.add_argument("--ops", default=",".join(OPS))
-    ap.add_argument("--other-ops", default="loads,dumps", help="what the libraries other than orjson and braced are measured for")
     ap.add_argument("--filter", default="", help="only documents with this text in their name")
     ap.add_argument("--processes", type=int, default=PROCESSES)
     ap.add_argument("--rounds", type=int, default=ROUNDS, help="batches of each library in one process")
@@ -532,8 +530,6 @@ def main():
     ops = args.ops.split(",")
     if set(ops) - set(OPS):
         ap.error(f"--ops must be some of {','.join(OPS)}")
-    if set(args.other_ops.split(",")) - set(OPS[:3]):
-        ap.error(f"--other-ops must be some of {','.join(OPS[:3])}")
     names = [BASELINE, CANDIDATE] if args.libs == "all" else [n.partition("=")[0] for n in args.libs.split(",")]
     if BASELINE not in names or args.base and CANDIDATE not in names:
         ap.error(f"--libs must contain {BASELINE}, and {CANDIDATE} for --base")

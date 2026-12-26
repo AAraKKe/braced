@@ -74,6 +74,20 @@ def replace(file, name, text):
     path.write_text(new, encoding="utf-8")
 
 
+def check_others(m, no_wheel):
+    """Every library with a wheel has a result for every document, or a reason why not."""
+    if set(m.absent) != no_wheel:
+        sys.exit(f"{m.name}: without {sorted(m.absent)}, not {sorted(no_wheel)}")
+    for lib in OTHERS.keys() - no_wheel:
+        for op in ("loads", "dumps"):
+            unable = {doc for name, o, doc, _ in m.unable if (name, o) == (lib, op)}
+            for run in m.runs:
+                found = {c["document"]: lib in c["ns"] for c in run["cases"] if c["op"] == op}
+                lacking = {doc for doc, measured in found.items() if not measured}
+                if lacking - unable or not any(found.values()):
+                    sys.exit(f"{m.name}: no result of {lib} for {op}, {', '.join(sorted(lacking - unable)) or 'any document'}")
+
+
 def check(machines, sizes):
     """Only a complete run is published, or what is missing would silently disappear from the tables."""
     for m in machines:
@@ -87,8 +101,8 @@ def check(machines, sizes):
             if len(measured) != expected or op != "numpy" and not measured.issuperset(REAL):
                 sys.exit(f"{m.name}: {len(measured)} documents for {op}, not {expected}")
         machine, _, python = m.name.rpartition("-")
-        if python == PYTHON and (m.absent != NO_WHEEL.get(machine, []) or set(m.libraries) & OTHERS.keys() != OTHERS.keys() - set(m.absent)):
-            sys.exit(f"{m.name}: measured {sorted(m.libraries)}, without {m.absent}")
+        if python == PYTHON:
+            check_others(m, set(NO_WHEEL.get(machine, ())))
     expected = {f"{name}-{python}" for name in MACHINES for python in (OLDEST.get(name, "cp310"), PYTHON)}
     if {m.name for m in machines} != expected:
         sys.exit(f"machines without a result, or unknown ones: {sorted({m.name for m in machines} ^ expected)}")
@@ -121,7 +135,7 @@ def main(src):
     replace("README.md", "bench", "\n\n".join([
         f"All {DOCUMENTS} documents:", summary("all"), "The four real documents among them:", summary("real"), f"{LEGEND}. In brackets: the error bar."]))
 
-    text = "\n\n".join(merge.other_libraries(shown, [MACHINES[m.machine] for m in shown]))
+    text = "\n\n".join(merge.other_libraries(shown, [MACHINES[m.machine] for m in shown], "no wheel"))
     replace("docs/benchmarks.md", "libraries", text + f"\n\n{HARNESS}" * (DAGGER in text))
 
     details = []
