@@ -143,6 +143,10 @@ pub fn put_i64(t: &mut [u8], at: usize, v: i64) -> usize {
     if abs < 1000 {
         return put1_3(t, at, abs as u32).unwrap_or(at);
     }
+    // all digits at once there; on AArch64 it makes no difference
+    if cfg!(target_arch = "x86_64") && abs >= 100_000_000 {
+        return put_u64_apart(t, at, abs);
+    }
     put_u64(t, at, abs)
 }
 
