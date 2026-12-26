@@ -306,7 +306,7 @@ def platform_tag(machine):
     system, processor = machine.split("-")
     if system == "windows":
         return {"x86_64": "win_amd64", "arm64": "win_arm64"}[processor]
-    return {"manylinux": r"manylinux(?:1|2010|2014|_\d+_\d+)", "musllinux": r"musllinux_\d+_\d+", "macos": r"macosx_\d+_\d+"}[system] + "_" + processor
+    return {"manylinux": r"manylinux(?:2014|_\d+_\d+)", "musllinux": r"musllinux_\d+_\d+", "macos": r"macosx_\d+_\d+"}[system] + "_" + processor
 
 
 def bundle(version, expected, machines, artifacts, out):

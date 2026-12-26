@@ -127,3 +127,9 @@ musllinux-aarch64-image = "musllinux_1_2"
 # rustup-init, checked against its SHA-256.
 before-all = "sh {project}/tools/ci/install_rust.sh 1.100.1"
 environment = { BRACED_RUST_STD = "private", BRACED_RUST_TARGET = "/tmp/braced-rust", RUSTUP_TOOLCHAIN = "1.100.1", PATH = "$HOME/.cargo/bin:$PATH" }
+
+# auditwheel would also name glibc 2.5 to 2.16, as the modules use no newer functions. But Rust supports 2.17 and later only,
+# and that is what CI tests.
+[[tool.cibuildwheel.overrides]]
+select = "*-manylinux_i686"
+repair-wheel-command = "auditwheel repair --plat manylinux_2_17_i686 --only-plat -w {dest_dir} {wheel}"

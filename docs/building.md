@@ -231,8 +231,7 @@ Released wheels are built with [cibuildwheel](https://cibuildwheel.pypa.io), con
 
 | Platform | Architectures |
 |---|---|
-| manylinux 2.17 (manylinux2014) | x86-64, AArch64 |
-| manylinux 2.5 (manylinux1), tested from 2.17 on | i686 |
+| manylinux 2.17 (manylinux2014) | x86-64, AArch64, i686 |
 | manylinux 2.31 | armv7l |
 | musllinux 1.2 | x86-64, AArch64 |
 | macOS | arm64, x86-64 |
@@ -243,10 +242,10 @@ The oldest macOS that a wheel works on is that of the Python it is for, and at l
 is no limit in the name; braced needs what Python and Rust need.
 
 The manylinux wheels for x86-64, AArch64 and i686 are built in the manylinux_2_28 image, with its compilers, but use only functions
-that glibc 2.17 has. auditwheel therefore also gives them tags for older versions, `manylinux2014` and `manylinux_2_17` on 64-bit
-systems, and pip installs them on glibc 2.17 and newer. Those for i686 get `manylinux1` and `manylinux_2_5`, because the names of their
-functions allow it. They are tested on 2.17, the oldest version that Rust supports. The armv7l wheels are built in the manylinux_2_31
-image and use functions of glibc 2.30.
+that glibc 2.17 has. So they get the tags `manylinux2014` and `manylinux_2_17`, too, and pip installs them on glibc 2.17 and newer. That
+is the oldest version that Rust supports, and they are tested on it. The functions that the i686 modules use exist since glibc 2.5; the
+configuration keeps auditwheel from adding tags for versions before 2.17. The armv7l wheels are built in the manylinux_2_31 image and
+use functions of glibc 2.30.
 
 There is one wheel for each Python version from 3.10 to 3.15. The stable ABI is not used, because both modules depend on
 structures that it does not cover. After the build,
@@ -296,8 +295,8 @@ alignment of segments that [the compiler options](#compiler-options) describe.
 | `braced-*.dist-info/` | metadata, `LICENSE` and `THIRD-PARTY-NOTICES.md` |
 
 `check_wheel.py` refuses any other file in the package, a missing one, a C module that contains the C `dumps` or another version
-number, a path of the build machine in a module, a Linux wheel without a manylinux or musllinux tag, a manylinux wheel for
-x86-64, AArch64 or i686 without a tag for glibc 2.17 or older or with a module that needs a newer glibc, for Windows a library that
+number, a path of the build machine in a module, a Linux wheel without a manylinux or musllinux tag, a manylinux wheel
+whose oldest tag is not for glibc 2.17 (2.31 for armv7l) or with a module that needs a newer glibc, for Windows a library that
 does not come with Python or the system, and modules that are not linked as the next section describes. On Linux that is
 code on a page that also holds headers or sections that are not code, a segment that is writable and executable, RELRO that
 does not end on a page boundary, symbols that are bound lazily, relocations in the code, an executable stack or none marked as

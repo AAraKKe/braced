@@ -201,6 +201,26 @@ def test_unwinding_of_this_build():
     assert list(check_wheel.unwinding(b"\0" * 64)) != []
 
 
+@pytest.mark.parametrize("platforms, needs_glibc, problems", [
+    ("manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64", 17, []),
+    ("manylinux2014_i686.manylinux_2_17_i686", 4, []),
+    ("manylinux_2_31_armv7l", 30, []),
+    ("manylinux1_i686.manylinux_2_28_i686.manylinux_2_5_i686", 4, ["2.5, not 2.17"]),
+    ("manylinux2010_x86_64", 12, ["2.12, not 2.17"]),
+    ("manylinux_2_28_aarch64", 17, ["2.28, not 2.17"]),
+    ("manylinux2014_i686.manylinux_2_17_i686", 28, ["needs GLIBC_2.28, which glibc 2.17"]),
+    ("manylinux2014_armv7l.manylinux_2_17_armv7l", 17, ["2.17, not 2.31"]),
+    ("manylinux_2_31_armv7l", 34, ["needs GLIBC_2.34, which glibc 2.31"]),
+])
+def test_glibc_of_a_wheel(tmp_path, platforms, needs_glibc, problems):
+    path = tmp_path / f"braced-1-cp314-cp314-{platforms}.whl"
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr("braced-1.dist-info/METADATA", "Name: braced\nVersion: 1\n\n")
+        z.writestr("braced/_braced.so", b"\0GLIBC_2.4\0GLIBC_2.%d\0" % needs_glibc)
+    found = [p for p in check_wheel.problems(str(path)) if "glibc" in p.lower()]
+    assert len(found) == len(problems) and all(p in f for p, f in zip(problems, found)), found
+
+
 def wheel(folder, tag, size):
     path = folder / f"braced-1-{tag}.whl"
     with zipfile.ZipFile(path, "w") as z:

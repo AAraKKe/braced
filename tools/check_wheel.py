@@ -1,6 +1,6 @@
 """Check that wheels contain what is meant to ship: two extension modules, the licenses, and nothing
 unexpected, no C `dumps`, one version number, a description whose links work on PyPI, no path of the machine that built them, for the
-manylinux wheels on x86-64, AArch64 and i686 nothing that glibc 2.17 lacks, and for Windows no libraries
+manylinux wheels nothing that the glibc in their name lacks (2.17, on ARMv7 2.31) and no older one there, for Windows no libraries
 that a computer with Python may not have. On Linux the modules must keep code on pages of its own and
 protect all of RELRO with the largest pages of the processor; on macOS they must have no local symbols.
 The Rust module must have the tables through which a panic unwinds, as the panic becomes SystemError
@@ -216,15 +216,22 @@ def problems(path):
                 yield f"{n}: __version__ is not {version}"
     if re.search(r"linux_(x86_64|aarch64|i686|armv7l)\.whl$", path) and "manylinux" not in path and "musllinux" not in path:
         yield "not a manylinux or musllinux wheel"
-    # Built on glibc 2.28, but only with symbols that glibc 2.17 has, so that pip installs it there too.
-    name = os.path.basename(path)
-    if re.search(r"manylinux.*_(x86_64|aarch64|i686)\.whl$", name):
-        if min(map(int, re.findall(r"manylinux_2_(\d+)_", name)), default=99) > 17:
-            yield "no tag manylinux_2_17 or older: the wheel would not install on glibc 2.17"
-        for n, data in files.items():
-            newer = sorted({int(v) for v in re.findall(rb"(?<=\0)GLIBC_2\.(\d+)(?=\0)", data) if int(v) > 17})
-            if n.endswith(".so") and newer:
-                yield f"{n}: needs GLIBC_2.{newer[-1]}, which glibc 2.17 does not have"
+    # Built on glibc 2.28, but only with symbols that glibc 2.17 has, so that pip installs it there too. The name promises
+    # no older one: Rust does not support it, and it is not tested. For ARMv7 there is no image with 2.17.
+    if m := re.search(r"manylinux.*_(x86_64|aarch64|i686|armv7l)\.whl$", os.path.basename(path)):
+        yield from glibc(os.path.basename(path), 31 if m[1] == "armv7l" else 17, files)
+
+
+def glibc(name, oldest, files):
+    """What is wrong with a manylinux wheel that is meant for glibc 2.`oldest` and later."""
+    old = {"manylinux1": 5, "manylinux2010": 12, "manylinux2014": 17}
+    versions = [int(m[1]) if m[1] else old.get(m[0], 0) for m in re.finditer(r"manylinux(?:_2_(\d+)(?=_)|\d+)", name)]
+    if min(versions, default=99) != oldest:
+        yield f"the oldest glibc in the name is 2.{min(versions, default='?')}, not 2.{oldest}"
+    for n, data in files.items():
+        newer = sorted({int(v) for v in re.findall(rb"(?<=\0)GLIBC_2\.(\d+)(?=\0)", data) if int(v) > oldest})
+        if n.endswith(".so") and newer:
+            yield f"{n}: needs GLIBC_2.{newer[-1]}, which glibc 2.{oldest} does not have"
 
 
 def main():
