@@ -222,7 +222,7 @@ impl<'b, H: Host> Sink<'b, H> {
 
     /// Writes `a`, a run of spaces and `b`.
     #[inline(never)]
-    fn line(&mut self, mut free: Free<'b>, a: &[u8], spaces: usize, b: &[u8]) -> Step<'b> {
+    pub fn line(&mut self, mut free: Free<'b>, a: &[u8], spaces: usize, b: &[u8]) -> Step<'b> {
         let size = a.len() + spaces + b.len();
         if free.len() < size {
             free = self.out.grow(free, size)?;

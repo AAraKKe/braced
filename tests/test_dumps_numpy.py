@@ -681,7 +681,7 @@ def test_indentation_of_nested_arrays():
     """Lines that begin with few and with many spaces, which are written differently."""
     for depth in (0, 1, 13, 14, 15, 16, 17, 40, 250):
         for shape in ((3,), (2, 2), (1, 2, 1), (2, 0), (2, 1, 0, 3)):
-            for dtype in ("i8", "u8", "f4", "f8", "bool", "M8[s]"):
+            for dtype in ("bool", *INTS, *FLOATS, "M8[s]"):
                 o = np.ones(shape, dtype)
                 for _ in range(depth):
                     o = [1, o, 2]

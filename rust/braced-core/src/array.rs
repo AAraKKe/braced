@@ -6,7 +6,7 @@ use crate::Aligned;
 use crate::decimals::decimal;
 use crate::float::{MAX_FLOAT, put_element, put_float32};
 use crate::host::{ArrayView, Dtype, Elements, Host, MAX_DIMENSIONS};
-use crate::int::{put_i64_short, put_sign, put_u64_large, put_u64_short};
+use crate::int::{put_i64_short, put_sign, put_u64, put_u64_large, put_u64_short};
 use crate::out::{Fail, Free, Step, put, token};
 use crate::time::{Ticks, Unit};
 use crate::write::{Error, MAX_DEPTH, Sink, flag};
@@ -17,20 +17,18 @@ const BLOCK: usize = 64;
 /// the time for them.
 const FEW: usize = 8;
 
+/// Room for a comma, a line break and the indentation of an element, if it is not deeper than that.
+const LINE: usize = 34;
+
 /// An array of shape `(2**40, 0)` has no elements and takes no memory, but its text is 2^40 times `[]`.
 /// The text of such arrays must not be longer than this.
 const MAX_EMPTY: usize = 1 << 26;
 
 /// What elements are widened to. One loop for each of these.
 trait Number64: Copy + Default {
-    /// The shortest indented rows for which numbers of 7 and 8 digits are special.
-    const LONG_LINE: usize = 0;
     /// Whether [`Position::advance`] takes its short way after a row, which changes the code that the compiler makes for the
     /// numbers. Chosen by measurements for floats and integers.
-    #[inline(always)]
-    fn quickly<const LINES: bool>() -> bool {
-        true
-    }
+    const QUICKLY: bool = true;
     /// Writes `pre` and the number, at most `1 + MAX_FLOAT` bytes; returns the position after it.
     fn put(self, t: &mut [u8], pre: u8) -> usize;
     /// Whether a JavaScript number holds it, if it is an integer.
@@ -41,24 +39,18 @@ trait Number64: Copy + Default {
     /// Whether [`Number64::put_special`], a call for each row, is likely to be quicker for `values`, which are of rows of
     /// the length `row`.
     #[inline(always)]
-    fn special<const LINES: bool>(_values: &[Self], _row: usize) -> bool {
+    fn special(_values: &[Self], _row: usize) -> bool {
         false
     }
-    /// Loads a block with `load`, and returns `special` for it.
-    #[inline(always)]
-    fn load<const LINES: bool>(load: &impl Fn(usize, &mut [Self]), first: usize, to: &mut [Self], row: usize) -> bool {
-        load(first, to);
-        Self::special::<LINES>(to, row)
-    }
     /// Writes `values` like the loop of `rows`, which is for all other numbers.
-    fn put_special<'b, H: Host, const LINES: bool>(s: &mut Sink<'b, H>, free: Free<'b>, values: &[Self], c: u8) -> Step<'b> {
-        s.numbers::<_, LINES>(free, values, c, Self::put)
+    fn put_special<'b, H: Host>(s: &mut Sink<'b, H>, free: Free<'b>, values: &[Self], c: u8) -> Step<'b> {
+        s.numbers(free, values, c, Self::put)
     }
 }
 /// Whether `put_u64_large` is likely to be quicker, judged by four numbers. Some columns of a table may have
 /// large numbers and others short ones, for which `put` is quicker, so all four have to be large.
 #[inline(always)]
-fn large<T: Number64, const LINES: bool>(values: &[T], row: usize, abs: impl Fn(T) -> u64) -> bool {
+fn large<T: Number64>(values: &[T], row: usize, abs: impl Fn(T) -> u64) -> bool {
     let Some(first) = values.first().map(|&v| abs(v)) else { return false };
     if first < LARGE || first >= HUGE {
         return first >= HUGE;
@@ -68,24 +60,11 @@ fn large<T: Number64, const LINES: bool>(values: &[T], row: usize, abs: impl Fn(
         0..3 => return false,
         3..8 if SERVER => return false,
         3..8 => 100_000_000_000,
-        // the indentation takes most of the time, and up to 8 digits are one conversion in `put`, too
-        8.. if LINES && row < T::LONG_LINE => LARGE.max(100_000_000),
         _ => LARGE,
     };
     let last = values.len() - 1;
     let others = [last / 3 + 1, 2 * last / 3 + 1, last];
     first >= least && others.into_iter().filter_map(|i| values.get(i)).all(|&v| abs(v) >= least)
-}
-/// [`Number64::load`] outside of the loop of `rows`: with indentation that loop is slower with this in it.
-#[inline(never)]
-fn load_apart<T: Number64, const LINES: bool>(
-    load: &impl Fn(usize, &mut [T]),
-    first: usize,
-    to: &mut [T],
-    row: usize,
-) -> bool {
-    load(first, to);
-    T::special::<LINES>(to, row)
 }
 /// The processors for AArch64 other than Apple's. The vector operations of `put_u64_large` take them longer.
 const SERVER: bool = cfg!(target_arch = "aarch64") && !cfg!(target_vendor = "apple");
@@ -101,12 +80,6 @@ const LARGE: u64 = if SERVER {
 const HUGE: u64 = 1 << 53;
 
 impl Number64 for i64 {
-    const LONG_LINE: usize = 16;
-    /// With indentation and the short way, these took up to 15 % longer.
-    #[inline(always)]
-    fn quickly<const LINES: bool>() -> bool {
-        !LINES
-    }
     #[inline(always)]
     fn put(self, t: &mut [u8], pre: u8) -> usize {
         put_i64_short(t, pre, self)
@@ -116,32 +89,18 @@ impl Number64 for i64 {
         self.unsigned_abs() < 1 << 53
     }
     #[inline(always)]
-    fn special<const LINES: bool>(values: &[Self], row: usize) -> bool {
-        large::<_, LINES>(values, row, i64::unsigned_abs)
-    }
-    #[inline(always)]
-    fn load<const LINES: bool>(load: &impl Fn(usize, &mut [Self]), first: usize, to: &mut [Self], row: usize) -> bool {
-        if LINES {
-            return load_apart::<_, LINES>(load, first, to, row);
-        }
-        load(first, to);
-        Self::special::<LINES>(to, row)
+    fn special(values: &[Self], row: usize) -> bool {
+        large(values, row, i64::unsigned_abs)
     }
     #[inline(never)]
-    fn put_special<'b, H: Host, const LINES: bool>(s: &mut Sink<'b, H>, free: Free<'b>, values: &[Self], c: u8) -> Step<'b> {
-        s.numbers::<_, LINES>(free, values, c, |v, t, pre| {
+    fn put_special<'b, H: Host>(s: &mut Sink<'b, H>, free: Free<'b>, values: &[Self], c: u8) -> Step<'b> {
+        s.numbers(free, values, c, |v, t, pre| {
             let (at, abs) = put_sign(t, pre, v);
             put_u64_large(t, at, abs)
         })
     }
 }
 impl Number64 for u64 {
-    const LONG_LINE: usize = 28;
-    /// With indentation and the short way, these took up to 15 % longer.
-    #[inline(always)]
-    fn quickly<const LINES: bool>() -> bool {
-        !LINES
-    }
     #[inline(always)]
     fn put(self, t: &mut [u8], pre: u8) -> usize {
         t[0] = pre;
@@ -152,20 +111,12 @@ impl Number64 for u64 {
         self < 1 << 53
     }
     #[inline(always)]
-    fn special<const LINES: bool>(values: &[Self], row: usize) -> bool {
-        large::<_, LINES>(values, row, |v| v)
-    }
-    #[inline(always)]
-    fn load<const LINES: bool>(load: &impl Fn(usize, &mut [Self]), first: usize, to: &mut [Self], row: usize) -> bool {
-        if LINES {
-            return load_apart::<_, LINES>(load, first, to, row);
-        }
-        load(first, to);
-        Self::special::<LINES>(to, row)
+    fn special(values: &[Self], row: usize) -> bool {
+        large(values, row, |v| v)
     }
     #[inline(never)]
-    fn put_special<'b, H: Host, const LINES: bool>(s: &mut Sink<'b, H>, free: Free<'b>, values: &[Self], c: u8) -> Step<'b> {
-        s.numbers::<_, LINES>(free, values, c, |v, t, pre| {
+    fn put_special<'b, H: Host>(s: &mut Sink<'b, H>, free: Free<'b>, values: &[Self], c: u8) -> Step<'b> {
+        s.numbers(free, values, c, |v, t, pre| {
             t[0] = pre;
             put_u64_large(t, 1, v)
         })
@@ -173,23 +124,20 @@ impl Number64 for u64 {
 }
 impl Number64 for f64 {
     /// With the short way, rows of ten numbers and more took 1 to 3 % longer on a Neoverse-N2.
-    #[inline(always)]
-    fn quickly<const LINES: bool>() -> bool {
-        false
-    }
+    const QUICKLY: bool = false;
     #[inline(always)]
     fn put(self, t: &mut [u8], pre: u8) -> usize {
         put_element(t, pre, self)
     }
     #[inline(always)]
-    fn special<const LINES: bool>(values: &[Self], row: usize) -> bool {
+    fn special(values: &[Self], row: usize) -> bool {
         // the other loop is quicker for 0
         row >= 8 && values.first().is_some_and(|&v| v != 0.0 && decimal(v).is_some())
     }
     /// Converts some numbers before it writes the first of them. Where a number goes depends on the length of those
     /// before, and some processors read nothing until they know where all earlier stores go.
     #[inline(never)]
-    fn put_special<'b, H: Host, const LINES: bool>(
+    fn put_special<'b, H: Host>(
         s: &mut Sink<'b, H>,
         mut free: Free<'b>,
         values: &[Self],
@@ -205,9 +153,6 @@ impl Number64 for f64 {
                 n += 1;
             }
             for (&(text, len), v) in texts[..n].iter().zip(rest) {
-                if LINES {
-                    (free, c) = s.item(free, c)?;
-                }
                 free = token!(s.out, free, 2 + 16, |t| {
                     t[0] = c;
                     t[1] = b'-';
@@ -223,7 +168,7 @@ impl Number64 for f64 {
                 break;
             }
         }
-        s.numbers::<_, LINES>(free, rest, c, Self::put)
+        s.numbers(free, rest, c, Self::put)
     }
 }
 impl Number64 for f32 {
@@ -243,6 +188,14 @@ fn load<T, const SIZE: usize, const N: usize>(from: impl Elements, first: usize,
     for (to, raw) in to.iter_mut().zip(raw) {
         *to = convert(*raw);
     }
+}
+
+/// The bytes of element `i` of a block.
+#[inline(always)]
+fn element<const SIZE: usize>(block: &[u8; BLOCK * 8], i: usize) -> [u8; SIZE] {
+    let mut to = [0; SIZE];
+    to.copy_from_slice(&block[i * SIZE..(i + 1) * SIZE]);
+    to
 }
 
 /// For signed integers, and unsigned ones of less than 64 bits.
@@ -396,8 +349,7 @@ impl<'b, H: Host> Sink<'b, H> {
             return self.fail(Error::Depth);
         }
         if let Some(i) = empty {
-            let shape = &shape[..i];
-            return if self.pretty() { self.empty_array::<true>(free, shape, pre) } else { self.empty_array::<false>(free, shape, pre) };
+            return self.empty_array(free, &shape[..i], pre);
         }
         let moments = match (view.dtype, units) {
             (Dtype::Moment, Some((unit, multiple))) => {
@@ -408,41 +360,113 @@ impl<'b, H: Host> Sink<'b, H> {
             _ => None,
         };
         if self.pretty() {
-            self.elements::<true>(free, view, &moments, pre)
-        } else {
-            self.elements::<false>(free, view, &moments, pre)
+            return self.lines(free, view, &moments, pre);
         }
+        self.elements(free, view, &moments, pre)
     }
 
-    /// `LINES`: with indentation. The loops are compiled for both, because even a test that always
-    /// gives the same result takes a tenth of the time of short rows.
+    /// Without indentation. Each kind of elements has a loop of its own.
     #[inline(always)]
-    fn elements<const LINES: bool>(&mut self, free: Free<'b>, view: &ArrayView<H>, moments: &Option<Moments>, pre: u8) -> Step<'b> {
+    fn elements(&mut self, free: Free<'b>, view: &ArrayView<H>, moments: &Option<Moments>, pre: u8) -> Step<'b> {
         let (dtype, shape, from) = (view.dtype, view.shape, view.elements);
         let few = shape.iter().product::<usize>() <= FEW; // fits, see `ArrayView`
         match dtype {
-            Dtype::Bool => self.bools::<LINES>(free, view, pre),
-            Dtype::U64 if few => self.few::<_, LINES>(free, shape, pre, |i, to| load::<_, _, FEW>(from, i, to, u64::from_ne_bytes)),
-            Dtype::U64 => self.rows::<_, LINES>(free, shape, pre, |i, to| load::<_, _, BLOCK>(from, i, to, u64::from_ne_bytes)),
-            Dtype::F64 => self.rows::<_, LINES>(free, shape, pre, |i, to| load::<_, _, BLOCK>(from, i, to, f64::from_ne_bytes)),
-            Dtype::F32 | Dtype::F16 => self.rows::<_, LINES>(free, shape, pre, |i, to| load_f32(dtype, from, i, to)),
+            Dtype::Bool => self.bools(free, view, pre),
+            Dtype::U64 if few => self.few(free, shape, pre, |i, to| load::<_, _, FEW>(from, i, to, u64::from_ne_bytes)),
+            Dtype::U64 => self.rows(free, shape, pre, |i, to| load::<_, _, BLOCK>(from, i, to, u64::from_ne_bytes)),
+            Dtype::F64 => self.rows(free, shape, pre, |i, to| load::<_, _, BLOCK>(from, i, to, f64::from_ne_bytes)),
+            Dtype::F32 | Dtype::F16 => self.rows(free, shape, pre, |i, to| load_f32(dtype, from, i, to)),
             Dtype::Moment => match moments {
-                Some(m) => self.moment_rows::<LINES>(free, view, m, pre),
+                Some(m) => self.moment_rows(free, view, m, pre),
                 None => Err(Fail),
             },
-            _ if few => self.few::<_, LINES>(free, shape, pre, |i, to| load_i64::<FEW>(dtype, from, i, to)),
-            _ => self.rows::<_, LINES>(free, shape, pre, |i, to| load_i64::<BLOCK>(dtype, from, i, to)),
+            _ if few => self.few(free, shape, pre, |i, to| load_i64::<FEW>(dtype, from, i, to)),
+            _ => self.rows(free, shape, pre, |i, to| load_i64::<BLOCK>(dtype, from, i, to)),
         }
+    }
+
+    /// With indentation. All types share this loop, which writes one element at a time: a loop for each of them, as in
+    /// [`Sink::elements`], would almost double the code for arrays, for a layout that is rarely used for large ones.
+    #[inline(never)]
+    fn lines(&mut self, mut free: Free<'b>, view: &ArrayView<H>, moments: &Option<Moments>, pre: u8) -> Step<'b> {
+        let (dtype, size) = (view.dtype, view.dtype.size());
+        let Some((&columns, outer)) = view.shape.split_last() else { return Err(Fail) };
+        let mut position = Position::new(outer);
+        let total: usize = view.shape.iter().product(); // fits, see `ArrayView`
+        let strict = self.flags & flag::STRICT_INTEGER != 0;
+        free = self.open_lines(free, outer.len(), pre)?;
+        // What is in front of each element, without the last space, which is written with the element.
+        let spaces = 2 * self.depth as usize - 1;
+        let mut line = [b' '; LINE];
+        line[1] = b'\n';
+        let indent = if spaces <= LINE - 2 { 2 + spaces } else { 0 };
+        let mut block = [0; BLOCK * 8];
+        let (mut left, mut c) = (columns, b'[');
+        for i in 0..total {
+            if i % BLOCK == 0 {
+                view.elements.read(i * size, &mut block[..BLOCK.min(total - i) * size]);
+            }
+            let i = i % BLOCK;
+            if indent == 0 {
+                free = self.line(free, &[c, b'\n'], spaces, b"")?;
+            }
+            let int = match dtype {
+                Dtype::I8 => i8::from_ne_bytes(element(&block, i)) as i64,
+                Dtype::Bool | Dtype::U8 => u8::from_ne_bytes(element(&block, i)) as i64,
+                Dtype::I16 => i16::from_ne_bytes(element(&block, i)) as i64,
+                Dtype::F16 | Dtype::U16 => u16::from_ne_bytes(element(&block, i)) as i64,
+                Dtype::I32 => i32::from_ne_bytes(element(&block, i)) as i64,
+                Dtype::F32 | Dtype::U32 => u32::from_ne_bytes(element(&block, i)) as i64,
+                Dtype::I64 | Dtype::U64 | Dtype::F64 | Dtype::Moment => i64::from_ne_bytes(element(&block, i)),
+            };
+            free = token!(self.out, free, LINE + 1 + MAX_FLOAT, |t| {
+                put(t, 0, line);
+                t[0] = c;
+                let Some(t) = t[indent..].first_chunk_mut::<{ 1 + MAX_FLOAT }>() else { return Err(Fail) };
+                indent + match dtype {
+                    Dtype::Bool => {
+                        // no branch, which processors would often predict wrongly
+                        let no = (int == 0) as usize;
+                        put(t, 0, [*b" true   ", *b" false  "][no]);
+                        5 + no
+                    }
+                    Dtype::F16 => f32::put(widen(int as u16), t, b' '),
+                    Dtype::F32 => f32::put(f32::from_bits(int as u32), t, b' '),
+                    Dtype::F64 => f64::put(f64::from_bits(int as u64), t, b' '),
+                    Dtype::Moment => 0,
+                    _ => {
+                        let negative = int < 0 && dtype != Dtype::U64;
+                        let abs = if negative { int.unsigned_abs() } else { int as u64 };
+                        if strict && abs >= 1 << 53 {
+                            return self.fail(Error::IntRange53);
+                        }
+                        put(t, 0, *b" -");
+                        let at = 1 + negative as usize;
+                        if abs >= LARGE { put_u64_large(t, at, abs) } else { put_u64(t, at, abs) }
+                    }
+                }
+            });
+            if let Some(m) = moments {
+                free = self.moment(free, m, int, b' ')?;
+            }
+            (left, c) = (left - 1, b',');
+            if left == 0 {
+                let ended = position.advance(false);
+                free = self.next_lines(free, ended, ended != outer.len())?;
+                (left, c) = (columns, b'[');
+            }
+        }
+        Ok(free)
     }
 
     /// An array that consists of empty lists, as many as an array of the given shape has elements.
     #[inline(never)]
-    fn empty_array<const LINES: bool>(&mut self, free: Free<'b>, shape: &[usize], pre: u8) -> Step<'b> {
+    fn empty_array(&mut self, free: Free<'b>, shape: &[usize], pre: u8) -> Step<'b> {
         // the length of the text, from the inside out, with a comma after each item
         let size = shape.iter().enumerate().rev().try_fold(2usize, |item, (i, &n)| {
             let depth = self.depth as usize + i;
             // the line break and the indentation before an item and before the closing bracket
-            let (line, end) = if LINES { (2 * depth + 3, 2 * depth + 1) } else { (0, 0) };
+            let (line, end) = if self.pretty() { (2 * depth + 3, 2 * depth + 1) } else { (0, 0) };
             item.checked_add(line + 1)?.checked_mul(n)?.checked_add(end + 2)
         });
         if size.is_none_or(|size| size > MAX_EMPTY) {
@@ -453,7 +477,7 @@ impl<'b, H: Host> Sink<'b, H> {
             None => return self.empty(free, pre, *b"[]"),
         };
         let mut position = Position::new(outer);
-        let mut free = self.open::<LINES>(free, outer.len(), pre)?;
+        let mut free = if self.pretty() { self.open_lines(free, outer.len(), pre) } else { self.open(free, outer.len(), pre) }?;
         for _ in 0..outer.iter().product() {
             let mut c = b'[';
             for _ in 0..n {
@@ -462,7 +486,9 @@ impl<'b, H: Host> Sink<'b, H> {
                 free = self.empty(free, pre, *b"[]")?;
                 c = b',';
             }
-            free = self.next_row::<LINES>(free, &mut position, true)?;
+            let ended = position.advance(false);
+            let more = ended != outer.len();
+            free = if self.pretty() { self.next_lines(free, ended, more) } else { self.next_rows(free, ended, more) }?;
         }
         Ok(free)
     }
@@ -472,10 +498,7 @@ impl<'b, H: Host> Sink<'b, H> {
 
     /// `pre` and the brackets of the outer dimensions.
     #[inline(always)]
-    fn open<const LINES: bool>(&mut self, free: Free<'b>, outer: usize, pre: u8) -> Step<'b> {
-        if LINES {
-            return self.open_lines(free, outer, pre);
-        }
+    fn open(&mut self, free: Free<'b>, outer: usize, pre: u8) -> Step<'b> {
         Ok(token!(self.out, free, 1 + MAX_DIMENSIONS, |t| {
             *t = [b'['; 1 + MAX_DIMENSIONS];
             t[0] = pre;
@@ -495,11 +518,8 @@ impl<'b, H: Host> Sink<'b, H> {
 
     /// Ends a row and begins the next one, up to its own bracket. After the last one, ends the array.
     #[inline(always)]
-    fn next_row<const LINES: bool>(&mut self, free: Free<'b>, position: &mut Position, quickly: bool) -> Step<'b> {
+    fn next_row(&mut self, free: Free<'b>, position: &mut Position, quickly: bool) -> Step<'b> {
         let ended = position.advance(quickly);
-        if LINES {
-            return self.next_lines(free, ended, ended != position.outer.len());
-        }
         if ended == 0 && !position.outer.is_empty() {
             return Ok(token!(self.out, free, 2, |t| {
                 *t = *b"],";
@@ -536,7 +556,7 @@ impl<'b, H: Host> Sink<'b, H> {
     }
 
     #[inline(never)]
-    fn rows<T: Number64, const LINES: bool>(
+    fn rows<T: Number64>(
         &mut self,
         free: Free<'b>,
         shape: &[usize],
@@ -548,19 +568,19 @@ impl<'b, H: Host> Sink<'b, H> {
         // enough to look at some of a block.
         let special = Cell::new(false);
         let row = shape.last().copied().unwrap_or(0);
-        let load = |first, to: &mut [T]| special.set(T::load::<LINES>(&load, first, to, row));
-        self.blocks::<_, LINES, BLOCK>(free, shape, pre, load, T::quickly::<LINES>(), |s, mut free, values, mut c| {
+        let load = |first, to: &mut [T]| {
+            load(first, to);
+            special.set(T::special(to, row));
+        };
+        self.blocks::<_, BLOCK>(free, shape, pre, load, T::QUICKLY, |s, mut free, values, mut c| {
             if strict && !values.iter().all(|v| v.strict()) {
                 return s.fail(Error::IntRange53);
             }
             if special.get() {
-                return T::put_special::<_, LINES>(s, free, values, c);
+                return T::put_special(s, free, values, c);
             }
             // not a call of `numbers`, which makes this loop slower
             for &v in values {
-                if LINES {
-                    (free, c) = s.item(free, c)?;
-                }
                 free = token!(s.out, free, 1 + MAX_FLOAT, |t| v.put(t, c));
                 c = b',';
             }
@@ -570,7 +590,7 @@ impl<'b, H: Host> Sink<'b, H> {
 
     /// `rows` for at most [`FEW`] integers.
     #[inline(never)]
-    fn few<T: Number64, const LINES: bool>(
+    fn few<T: Number64>(
         &mut self,
         free: Free<'b>,
         shape: &[usize],
@@ -578,20 +598,20 @@ impl<'b, H: Host> Sink<'b, H> {
         load: impl Fn(usize, &mut [T]),
     ) -> Step<'b> {
         let strict = self.flags & flag::STRICT_INTEGER != 0;
-        self.blocks::<_, LINES, FEW>(free, shape, pre, load, true, |s, free, values, c| {
+        self.blocks::<_, FEW>(free, shape, pre, load, true, |s, free, values, c| {
             if strict && !values.iter().all(|v| v.strict()) {
                 return s.fail(Error::IntRange53);
             }
-            if T::special::<LINES>(values, values.len()) {
-                return T::put_special::<_, LINES>(s, free, values, c);
+            if T::special(values, values.len()) {
+                return T::put_special(s, free, values, c);
             }
-            s.numbers::<_, LINES>(free, values, c, T::put)
+            s.numbers(free, values, c, T::put)
         })
     }
 
     /// Writes `values` with `put`, which gets the byte in front of the number; that of the first is `c`.
     #[inline(always)]
-    fn numbers<T: Number64, const LINES: bool>(
+    fn numbers<T: Number64>(
         &mut self,
         mut free: Free<'b>,
         values: &[T],
@@ -599,9 +619,6 @@ impl<'b, H: Host> Sink<'b, H> {
         put: impl Fn(T, &mut [u8], u8) -> usize,
     ) -> Step<'b> {
         for &v in values {
-            if LINES {
-                (free, c) = self.item(free, c)?;
-            }
             free = token!(self.out, free, 1 + MAX_FLOAT, |t| put(v, t, c));
             c = b',';
         }
@@ -610,7 +627,7 @@ impl<'b, H: Host> Sink<'b, H> {
 
     /// `write` writes some elements of one row, with the given byte in front of the first.
     #[inline(always)]
-    fn blocks<T: Copy + Default, const LINES: bool, const BLOCK: usize>(
+    fn blocks<T: Copy + Default, const BLOCK: usize>(
         &mut self,
         mut free: Free<'b>,
         shape: &[usize],
@@ -622,7 +639,7 @@ impl<'b, H: Host> Sink<'b, H> {
         let Some((&columns, outer)) = shape.split_last() else { return Err(Fail) };
         let mut position = Position::new(outer);
         let total: usize = shape.iter().product(); // fits, see `ArrayView`
-        free = self.open::<LINES>(free, outer.len(), pre)?;
+        free = self.open(free, outer.len(), pre)?;
         let mut block = [T::default(); BLOCK];
         let (mut first, mut left, mut c) = (0, columns, b'[');
         while first < total {
@@ -637,7 +654,7 @@ impl<'b, H: Host> Sink<'b, H> {
                 left -= now.len();
                 block = rest;
                 if left == 0 {
-                    free = self.next_row::<LINES>(free, &mut position, quickly)?;
+                    free = self.next_row(free, &mut position, quickly)?;
                     (left, c) = (columns, b'[');
                 }
             }
@@ -646,12 +663,10 @@ impl<'b, H: Host> Sink<'b, H> {
     }
 
     #[inline(never)]
-    fn bools<const LINES: bool>(&mut self, free: Free<'b>, view: &ArrayView<H>, pre: u8) -> Step<'b> {
+    fn bools(&mut self, free: Free<'b>, view: &ArrayView<H>, pre: u8) -> Step<'b> {
         let from = view.elements;
-        // with indentation and the short way after a row, rows of 100 took up to 12 % longer on a Neoverse-N2
-        self.blocks::<_, LINES, BLOCK>(free, view.shape, pre, |i, to| from.read(i, to), !LINES, |s, mut free, values, mut c| {
-            // with indentation one by one
-            let (fours, rest) = if LINES { (&[][..], values) } else { values.as_chunks::<4>() };
+        self.blocks::<_, BLOCK>(free, view.shape, pre, |i, to| from.read(i, to), true, |s, mut free, values, mut c| {
+            let (fours, rest) = values.as_chunks::<4>();
             for &four in fours {
                 // one bit of each byte that is not 0
                 let x = u32::from_le_bytes(four);
@@ -665,7 +680,6 @@ impl<'b, H: Host> Sink<'b, H> {
                 c = b',';
             }
             for &v in rest {
-                (free, c) = s.item(free, c)?;
                 free = token!(s.out, free, 6, |t| {
                     *t = if v != 0 { *b",true " } else { *b",false" };
                     t[0] = c;
@@ -678,12 +692,11 @@ impl<'b, H: Host> Sink<'b, H> {
     }
 
     #[inline(never)]
-    fn moment_rows<const LINES: bool>(&mut self, free: Free<'b>, view: &ArrayView<H>, m: &Moments, pre: u8) -> Step<'b> {
+    fn moment_rows(&mut self, free: Free<'b>, view: &ArrayView<H>, m: &Moments, pre: u8) -> Step<'b> {
         let from = view.elements;
         let load = |i, to: &mut [i64]| load::<_, _, BLOCK>(from, i, to, i64::from_ne_bytes);
-        self.blocks::<_, LINES, BLOCK>(free, view.shape, pre, load, true, |s, mut free, values, mut c| {
+        self.blocks::<_, BLOCK>(free, view.shape, pre, load, true, |s, mut free, values, mut c| {
             for &v in values {
-                (free, c) = s.item(free, c)?;
                 free = s.moment(free, m, v, c)?;
                 c = b',';
             }

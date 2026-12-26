@@ -1,0 +1,1 @@
+The wheels are smaller, by about 10 KB to download and 30 KB installed: with `OPT_INDENT_2`, NumPy arrays of all data types now share one loop. Indented arrays of integers and of floats with few decimals take longer than before, arrays of bools less time.
