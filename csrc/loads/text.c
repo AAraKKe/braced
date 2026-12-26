@@ -337,9 +337,7 @@ BR_INLINE TARGET int decode(uint8_t *d, int width, int longest, size_t cap, cons
     }
 DEFINE(decode_latin1, 1, 2)
 DEFINE(decode_2bytes, 2, 2)
-#if BR_SSE
 DEFINE(decode_bmp, 2, 3)
-#endif
 DEFINE(decode_all, 4, 4)
 
 /* Text of characters of one length, as far as the numbers tell: runs of them, and the general code for what is left. */
@@ -371,12 +369,9 @@ int br_decode_text(void *d, size_t cap, const uint8_t *s, size_t n, uint8_t max)
     if (n == 2 * cap && max < 0xe0) {   /* not a longer one that is cut off, which the code for two bytes does not know */
         return only2(d, max < 0xc4 ? 1 : 2, cap, s, n);
     }
-#if BR_SSE
     if (max >= 0xe0) {
         return decode_bmp(d, cap, s, n);
     }
-#endif
-    BR_CHECK(max < 0xe0);
     return max < 0xc4 ? decode_latin1(d, cap, s, n) : decode_2bytes(d, cap, s, n);
 }
 #endif

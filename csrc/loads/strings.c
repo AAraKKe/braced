@@ -283,8 +283,8 @@ PyObject *br_str_from_utf8(br_ctx *c, const uint8_t *s, size_t n, const uint8_t 
         return NULL;
     }
     int bad;
-    if (st.chars == 0) {
-        bad = -1; /* only continuation bytes; u is the shared empty str */
+    if (st.max < 0xc0) {
+        bad = -1; /* continuation bytes, but nothing that they continue; u can be the shared empty str */
     }
 #if BR_SIMD
     else if (BR_UNLIKELY(n >= BR_TEXT_LEAST) && br_text_pays(n, st.chars, st.max)) {
