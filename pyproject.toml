@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "braced"
 version = "0.0.2"
 description = "Early version of a fast, hardened JSON library for Python with orjson's API, written in C and Rust."
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 license = "MIT"
 license-files = ["LICENSE", "THIRD-PARTY-NOTICES.md"]
 dynamic = ["readme"]     # README.md, with links that work on PyPI: see setup.py
@@ -21,7 +21,6 @@ classifiers = [
     "Programming Language :: Rust",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3 :: Only",
-    "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
@@ -41,14 +40,14 @@ Changelog = "https://github.com/AAraKKe/braced/blob/main/CHANGELOG.md"
 
 [dependency-groups]
 # setuptools: some tests build variants of the C module. psutil: for orjson's tests of memory use, and
-# ours on Windows. orjson has no wheel for Python 3.10 on Windows on Arm and does not build there.
+# ours on Windows.
 # numpy: its objects are tested with it; braced does not need it. Only where it has wheels, and so pandas.
 # pendulum, faker, pandas: orjson's suite skips some of its tests without them.
 test = [
     "pytest", "pytest-xdist", "setuptools>=77", "psutil", "python-dateutil", "pytz", "tzdata", "pendulum", "faker",
-    "orjson==3.13.0; python_version >= '3.11' or sys_platform != 'win32' or platform_machine != 'ARM64'",
-    "numpy; platform_machine == 'x86_64' or platform_machine == 'aarch64' or platform_machine == 'arm64' or platform_machine == 'AMD64' or platform_machine == 'ARM64' and python_version >= '3.11'",
-    "pandas; platform_machine == 'x86_64' or platform_machine == 'aarch64' or platform_machine == 'arm64' or platform_machine == 'AMD64' or platform_machine == 'ARM64' and python_version >= '3.11'",
+    "orjson==3.13.0",
+    "numpy; platform_machine == 'x86_64' or platform_machine == 'aarch64' or platform_machine == 'arm64' or platform_machine == 'AMD64' or platform_machine == 'ARM64'",
+    "pandas; platform_machine == 'x86_64' or platform_machine == 'aarch64' or platform_machine == 'arm64' or platform_machine == 'AMD64' or platform_machine == 'ARM64'",
 ]
 # What CI builds the wheels and the sdist with. maturin: builds orjson for the tests where it has no wheel.
 # CI installs these groups from the locks in tools/ci/ (`make locks`).
@@ -90,7 +89,7 @@ type = [
 [tool.cibuildwheel]
 # The versions of a release; tools/release.py reads them here, too. Free-threaded builds (cp3??t) are
 # not supported. CI sets `skip`, see wheels.yml.
-build = "cp310-* cp311-* cp312-* cp313-* cp314-* cp315-*"
+build = "cp311-* cp312-* cp313-* cp314-* cp315-*"
 archs = "auto64"
 # rust/small.toml rebuilds Rust's standard library with unstable flags, hence one exact version.
 environment = { BRACED_RUST_STD = "private", BRACED_RUST_TARGET = "/tmp/braced-rust", RUSTUP_TOOLCHAIN = "1.100.1" }
@@ -103,10 +102,10 @@ before-build = 'python -m pip install --force-reinstall --require-hashes -r "{pr
 before-test = 'python -m pip install --force-reinstall --build-constraint "{project}/tools/ci/requirements-build.txt" --require-hashes -r "{project}/tools/ci/requirements-test.txt"'
 test-command = 'python "{project}/tools/test_installed.py" --wheel'
 
-# Rust supports Intel Macs from macOS 10.12; these two Pythons would ask for 10.9. Newer ones ask
-# for more than 10.12 themselves.
+# Rust supports Intel Macs from macOS 10.12; this Python would ask for 10.9. Newer ones ask for more
+# than 10.12 themselves.
 [[tool.cibuildwheel.overrides]]
-select = "cp31[01]-macosx_x86_64"
+select = "cp311-macosx_x86_64"
 inherit.environment = "append"
 environment = { MACOSX_DEPLOYMENT_TARGET = "10.12" }
 

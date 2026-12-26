@@ -1,11 +1,11 @@
 """Print the job matrix of a workflow as a GitHub Actions output line.
 
     python tools/ci/matrix.py wheels PLATFORMS
-    python tools/ci/matrix.py builds|benchmarks PLATFORMS [--pythons 310,315] [--jobs 3]
+    python tools/ci/matrix.py builds|benchmarks PLATFORMS [--pythons 311,315] [--jobs 3]
 
 PLATFORMS is `linux`, `linux-macos`, `windows` or `all`. One list for all workflows, so the benchmarks
 run on exactly the machines that have a wheel. `builds` gives one job for each machine that is measured,
-to build wheels for those Pythons only. A machine that has no CPython 3.10 gets its oldest one instead.
+to build wheels for those Pythons only.
 """
 import argparse
 import json
@@ -24,24 +24,18 @@ MACHINES = [
     {"name": "windows-arm64", "runner": "windows-11-arm", "os": "windows"},
 ]
 SYSTEMS = {"linux": {"linux"}, "linux-macos": {"linux", "macos"}, "windows": {"windows"}, "all": {"linux", "macos", "windows"}}
-# Where the benchmarks cannot run on CPython 3.10: actions/setup-python has none, and neither does orjson.
-OLDEST = {"windows-arm64": "311"}
-
-
-def available(machine, pythons):
-    return list(dict.fromkeys(max(p, OLDEST.get(machine["name"], p)) for p in pythons))
 
 
 def main():
     ap = argparse.ArgumentParser(usage=__doc__)
     ap.add_argument("what", choices=["wheels", "builds", "benchmarks"])
     ap.add_argument("platforms", choices=SYSTEMS)
-    ap.add_argument("--pythons", default="310,315")     # the oldest and the newest supported CPython
+    ap.add_argument("--pythons", default="311,315")     # the oldest and the newest supported CPython
     ap.add_argument("--jobs", type=int, default=1)      # for each machine and Python
     args = ap.parse_args()
     pythons = args.pythons.split(",")
     if not all(re.fullmatch(r"3\d\d", p) for p in pythons) or len(set(pythons)) < len(pythons):
-        ap.error("--pythons takes versions like 310,315, each once")
+        ap.error("--pythons takes versions like 311,315, each once")
     if args.jobs < 1:
         ap.error("--jobs must be at least 1")
     machines = [m for m in MACHINES if m["os"] in SYSTEMS[args.platforms]]
@@ -49,9 +43,9 @@ def main():
         # The runners use glibc, so the musllinux wheels are not measured.
         machines = [m for m in machines if not m["name"].startswith("musllinux")]
     if args.what == "builds":
-        machines = [dict(m, build=" ".join(f"cp{p}-*" for p in available(m, pythons))) for m in machines]
+        machines = [dict(m, build=" ".join(f"cp{p}-*" for p in pythons)) for m in machines]
     if args.what == "benchmarks":
-        machines = [dict(m, python=p, job=j + 1) for m in machines for p in available(m, pythons) for j in range(args.jobs)]
+        machines = [dict(m, python=p, job=j + 1) for m in machines for p in pythons for j in range(args.jobs)]
     print("matrix=" + json.dumps({"include": machines}, separators=(",", ":")))
 
 

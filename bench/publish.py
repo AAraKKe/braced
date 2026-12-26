@@ -18,7 +18,7 @@ from stats import LEGEND, OPS, HARNESS, DAGGER, REAL, documents
 
 ROOT = Path(__file__).resolve().parent.parent
 PYTHON = "cp315"        # the one in the README
-OLDEST = {"windows-arm64": "cp311"}      # elsewhere cp310; as in tools/ci/matrix.py
+OLDEST = "cp311"        # as in tools/ci/matrix.py
 DOCUMENTS = 19
 NUMPY = 26              # the cases of numpy_cases.py
 JOBS = 3                # for each machine, or the error bars do not show how much runs differ
@@ -84,7 +84,7 @@ def check(machines, sizes):
             expected = NUMPY if op == "numpy" else DOCUMENTS
             if len(measured) != expected or op != "numpy" and not measured.issuperset(REAL):
                 sys.exit(f"{m.name}: {len(measured)} documents for {op}, not {expected}")
-    expected = {f"{name}-{python}" for name in MACHINES for python in (OLDEST.get(name, "cp310"), PYTHON)}
+    expected = {f"{name}-{python}" for name in MACHINES for python in (OLDEST, PYTHON)}
     if {m.name for m in machines} != expected:
         sys.exit(f"machines without a result, or unknown ones: {sorted({m.name for m in machines} ^ expected)}")
     if len({r["commit"] for m in machines for r in m.runs}) > 1:
@@ -128,9 +128,9 @@ def main(src):
     rows = []
     for key, label in WHEELS.items():
         s = wheel_size(sizes, key)
-        rows.append([label] + [f"{s[who][what] / 1000:.0f} KB" for what in ("compressed", "installed") for who in ("ours", "other")])
+        rows.append([label] + [f"{s['ours'][what] / 1000:.0f} KB" for what in ("compressed", "installed")])
     replace("README.md", "sizes", merge.table(
-        ["Wheel", "Download", "orjson", "Installed", "orjson"], rows, 4))
+        ["Wheel", "Download", "Installed"], rows, 2))
 
 
 if __name__ == "__main__":

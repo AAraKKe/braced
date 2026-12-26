@@ -504,131 +504,7 @@ fn hostile_callbacks((share, share_new): (bool, bool)) {
     }
 }
 
-/// On 3.10, the test at import has to find every way in which tables may differ, without reading anything that is not
-/// there (Miri checks that), and to accept those of CPython.
-#[cfg(all(dict_entries, not(py311)))]
-#[test]
-fn dict_layout_of_310() {
-    use crate::object::{DictLayout, Gil, Owed};
-    use Change::*;
-    let _s = Session::new();
-    let owed = Owed::new();
-    unsafe {
-        let mut gil = Gil::assume(&owed);
-        // Whether the layout was found, or `None` if the test ended with `MemoryError`.
-        let mut check = |change, memory| {
-            CHANGE.set(change);
-            MEMORY.set(memory);
-            let alive_before = alive();
-            let size = PyDict_Type.basicsize;
-            PyDict_Type.basicsize += 8 * (change == LargerDict) as isize;
-            let r = DictLayout::check(&mut gil);
-            PyDict_Type.basicsize = size;
-            let error = take_error();
-            assert_eq!(alive(), alive_before, "leaked by the test of {change:?}");
-            assert_eq!(error.as_deref(), r.is_none().then_some("MemoryError"));
-            CHANGE.set(Nothing);
-            MEMORY.set(usize::MAX);
-            r.map(|found| found.is_some())
-        };
-        assert_eq!(check(Nothing, usize::MAX), Some(true));
-        for change in [
-            FieldMore, FieldLess, SizeAndCountSwapped, Log2Size, WideIndices, WideIndicesFrom32768, HashLast, ValueFirst,
-            NoHash, NoHashFrom(256), NoHashFrom(1024), NoHashFrom(65536), MoreRoom, OtherHash, OtherHashEverywhere, NoUsable, LargerDict,
-            DeletedKeepKey, Backwards, OneLookup, NoLookup, Shared, OwnEmpty, EmptyWithoutValues, InstancesAreNotSplit,
-            NoInstanceDict,
-        ] {
-            assert_eq!(check(change, usize::MAX), Some(false), "{change:?} was not found");
-        }
-        // No memory for one of the objects: `MemoryError`, unless a call that can run Python code failed, whose
-        // exception counts as a difference.
-        let step = if cfg!(miri) { 97 } else { 1 };
-        let short: Vec<_> = (0..).step_by(step).map(|n| check(Nothing, n)).take_while(|&r| r != Some(true)).collect();
-        assert!(short.len() * step > 200, "{}", short.len() * step);
-        // Under Miri only some of the points are tried.
-        assert!(short.contains(&None) && (cfg!(miri) || short.contains(&Some(false))), "{short:?}");
-    }
-}
-
-/// A panic during that test releases nothing, because that could run Python code: `Py_DecRef` looks for it.
-#[cfg(all(dict_entries, not(py311)))]
-#[test]
-#[cfg_attr(miri, ignore)] // which reports what stays
-fn panic_in_the_test_of_310() {
-    use crate::object::{DictLayout, Gil, Owed};
-    let mut s = Session::new();
-    let owed = Owed::new();
-    let mut gil = unsafe { Gil::assume(&owed) };
-    for n in [1, 5, 50, 200] {
-        MEMORY.set(n);
-        PANIC.set(true);
-        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| DictLayout::check(&mut gil).is_some()));
-        assert!(r.is_err() && !PANIC.get());
-        MEMORY.set(usize::MAX);
-        assert_eq!(DictLayout::check(&mut gil).map(|found| found.is_some()), Some(true));
-    }
-    assert!(alive() > s.0);
-    s.0 = alive();
-}
-
-/// And later each table is looked at before it is used.
-#[cfg(all(dict_entries, not(py311)))]
-#[test]
-fn tables_of_310_that_make_no_sense() {
-    use crate::layout::{DictKeys, DictObject};
-    use crate::object::{DictLayout, Gil, Owed, Owned};
-    let _s = Session::new();
-    let owed = Owed::new();
-    unsafe {
-        let mut gil = Gil::assume(&owed);
-        let layout = DictLayout::check(&mut gil).unwrap().unwrap();
-        let d = Owned::new(dict(&[(str("a"), int(1)), (int(2), str("c")), (str("d"), none())])).unwrap();
-        let o = d.borrow(&gil).as_dict().unwrap();
-        assert_eq!(o.entries(&layout).unwrap().len(), 4);
-        let keys = (*d.borrow(&gil).address().cast::<DictObject>()).keys.cast_mut();
-        let good = keys.read();
-        let wrong = [
-            DictKeys { refcnt: 2, ..good },
-            DictKeys { refcnt: 0, ..good },
-            DictKeys { refcnt: -1, ..good },
-            DictKeys { size: 0, ..good },
-            DictKeys { size: -8, ..good },
-            DictKeys { size: isize::MIN, ..good },
-            DictKeys { size: 4, ..good },
-            DictKeys { size: 12, ..good },
-            DictKeys { size: 1 << 31, ..good },
-            DictKeys { lookup: core::ptr::null(), ..good },
-            DictKeys { lookup: (&raw const good).cast(), ..good },
-            DictKeys { usable: -1, ..good },
-            DictKeys { usable: good.usable + 1, ..good },
-            DictKeys { entries: -1, ..good },
-            DictKeys { entries: 2, ..good }, // fewer than there are items
-            DictKeys { entries: 6, ..good },
-        ];
-        for (i, w) in wrong.into_iter().enumerate() {
-            keys.write(w);
-            assert!(o.entries(&layout).is_none(), "{i}");
-        }
-        keys.write(good);
-        let head = d.borrow(&gil).address().cast::<DictObject>();
-        let used = (*head).used;
-        for wrong in [-1, isize::MIN, 5] {
-            (*head).used = wrong;
-            assert!(o.entries(&layout).is_none(), "{wrong}");
-        }
-        (*head).used = used;
-        let table = core::mem::replace(&mut (*head).keys, core::ptr::null());
-        assert!(o.entries(&layout).is_none());
-        (*head).keys = table;
-        keys.write(DictKeys { usable: 0, ..good }); // as after `popitem`
-        assert_eq!(o.entries(&layout).unwrap().len(), 4);
-        keys.write(good);
-        gil.discard(d);
-    }
-}
-
 /// Dicts are only read directly if `_braced` says so, and if that finds what the exported function does.
-#[cfg(py311)]
 #[test]
 fn dict_layout() {
     use crate::layout::{DICT_ENTRIES, DictObject, SHARED_ENTRIES};
@@ -963,10 +839,10 @@ fn recursion_limit_with_owed_references() {
         set_recursion_limit(limit);
         let ran = Rc::new(Cell::new(0));
         let (taken, owed) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
-        let sizes = [15, 16, 17, 18, 31, 32, 33, 47, 48, 49];
+        let sizes: &[usize] = if cfg!(miri) { &[16, 17, 18, 33] } else { &[15, 16, 17, 18, 31, 32, 33, 47, 48, 49] };
         // `alone`: each list has only the dict in it, and one function writes both. The call that can fail first is for
         // the dict of such a pair if `n` is odd, and for the list if it is even; with 16 for the innermost list.
-        let cases = sizes.into_iter().flat_map(|n| {
+        let cases = sizes.iter().flat_map(|&n| {
             let last = ["[1,\"gone\"]", "[1,2]", "[1,\"gone\",2]"];
             [(n, last[0], false), (n, last[1], false), (n, last[2], false), (n, last[0], true), (n, last[2], true)]
         });

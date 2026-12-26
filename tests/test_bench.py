@@ -216,7 +216,7 @@ MACHINES = ("macos-arm64", "macos-x86_64", "manylinux-aarch64", "manylinux-x86_6
 def results(folder, machines=MACHINES, jobs=3, sizes=8, last=lambda r: r, **kw):
     """The files of a whole CI run."""
     kw = {"documents": DOCUMENTS, "arrays": ARRAYS, "processes": 3, "rounds": 2, **kw}
-    names = [f"{m}-{python}" for m in machines for python in ("cp311" if m == "windows-arm64" else "cp310", "cp315")]
+    names = [f"{m}-{python}" for m in machines for python in ("cp311", "cp315")]
     for k, name in enumerate(names):
         for i in range(jobs):
             run = made_up(100 * k + i, **kw)
@@ -226,14 +226,14 @@ def results(folder, machines=MACHINES, jobs=3, sizes=8, last=lambda r: r, **kw):
     wheels = ["win_arm64", "win_amd64", "macosx_11_0_arm64", "macosx_11_0_x86_64", "manylinux_2_28_aarch64", "manylinux_2_28_x86_64",
               "musllinux_1_2_aarch64", "musllinux_1_2_x86_64"][:sizes]
     one = {"compressed": 1000, "installed": 2000}
-    (folder / "sizes.json").write_text(json.dumps([{"ours": {"file": f"braced-1-cp315-cp315-{w}.whl", **one}, "other": one} for w in wheels]))
+    (folder / "sizes.json").write_text(json.dumps([{"ours": {"file": f"braced-1-cp315-cp315-{w}.whl", **one}, "other": None} for w in wheels]))
 
 
 @pytest.mark.parametrize("change, message", [
     ({"control": 1.1}, "itself"),
     ({"failures": [["braced", "loads", "canada", "wrong"]]}, "wrong"),
     ({"jobs": 2}, "2 jobs"),
-    ({"machines": [m for m in MACHINES if m != "macos-x86_64"]}, "macos-x86_64-cp310"),
+    ({"machines": [m for m in MACHINES if m != "macos-x86_64"]}, "macos-x86_64-cp311"),
     ({"machines": [m for m in MACHINES if m != "windows-arm64"]}, "windows-arm64-cp311"),
     ({"documents": DOCUMENTS[:-1]}, "18 documents"),
     ({"arrays": ARRAYS[:-1]}, "25 documents"),
@@ -262,6 +262,7 @@ def test_publish(tmp_path, monkeypatch):
     publish.main(tmp_path)
     text = readme.read_text(encoding="utf-8")
     assert "old" not in text and text.startswith("Text.\n") and text.endswith("More.\n")
+    assert "| Alpine Linux, Arm | 1 KB | 2 KB |" in text
     assert text.count("| macOS, Intel |") == text.count("| Windows, Arm |") == 3 and "missing" not in text
     assert text.count("–") == 2 * 6 * 3       # an error bar for each mean, machine and operation
     assert "`made_up_14`" in page.read_text(encoding="utf-8") and "`np_25`" in page.read_text(encoding="utf-8")
@@ -361,7 +362,7 @@ def test_machines_agree(tmp_path):
     expected = {p.stem.removeprefix("bench-").rpartition("-")[0] for p in tmp_path.glob("bench-*.json")}
     assert {f"{m['name']}-cp{m['python']}" for m in matrix("benchmarks", "all")} == expected
     assert {m["name"] for m in matrix("wheels", "all")} == publish.WHEELS.keys()
-    for pythons in ("310,315", "310,311", "310"):
+    for pythons in ("311,315", "311,312", "311"):
         built = {(m["name"], p[:5]) for m in matrix("builds", "all", "--pythons", pythons) for p in m["build"].split()}
         measured = [(m["name"], "cp" + m["python"]) for m in matrix("benchmarks", "all", "--pythons", pythons)]
         assert sorted(built) == sorted(measured)

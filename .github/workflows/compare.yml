@@ -4,7 +4,7 @@
 #
 # Runs for pull requests that change the code, and by hand for any branch:
 #
-#     gh workflow run compare.yml --ref BRANCH [-f base=COMMIT] [-f platforms=linux] [-f pythons=310,315]
+#     gh workflow run compare.yml --ref BRANCH [-f base=COMMIT] [-f platforms=linux] [-f pythons=311,315]
 name: compare
 
 on:
@@ -21,7 +21,7 @@ on:
         options: [linux-macos, linux, windows, all]
         default: linux-macos
       pythons:
-        description: For example 310,315
+        description: For example 311,315
         type: string
         default: "315"
       jobs:
