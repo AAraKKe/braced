@@ -1354,6 +1354,7 @@ fn several_first_imports() {
     for _ in 0..if cfg!(miri) { 5 } else { 1000 } {
         let (step, mut calls) = (Step::new(), 0);
         let place = std::sync::atomic::AtomicPtr::new(&raw mut calls);
+        let start = std::sync::Barrier::new(4);
         let import = || {
             let room = Room::new();
             // SAFETY: nothing here touches Python. Only one thread at a time uses `calls`.
@@ -1366,6 +1367,7 @@ fn several_first_imports() {
                     *calls = n;
                     n > 2
                 };
+                start.wait();
                 while !gil.once(&step, f) {}
                 assert_eq!(*place.load(Ordering::Relaxed), 3);
             }
