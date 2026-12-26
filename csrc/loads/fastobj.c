@@ -432,15 +432,26 @@ static int table_as_expected(PyObject *o, PyObject *const *k, PyObject *const *v
     return 1;
 }
 
+/* The key table of a dict that was made empty. NULL if it does not look like one, or another thread has filled it. */
+static const PyDictKeysObject *empty_table(PyObject *o)
+{
+    const PyDictObject *d = (const PyDictObject *)o;
+    const PyDictKeysObject *t;
+    BR_BEGIN_SECTION(o);
+    t = d->ma_used == 0 && d->ma_values == NULL ? d->ma_keys : NULL;
+    BR_END_SECTION();
+    return t;
+}
+
 /* Does the key table of d, which CPython just filled with the n items k[i]: v[i], look like
  * the headers say? Reads only. */
 static int dict_as_expected(PyObject *o, PyObject *const *k, PyObject *const *v, Py_ssize_t n)
 {
     PyObject *e1 = NULL, *e2 = NULL, *size = NULL;
     int ok = 0;
-    if ((e1 = PyDict_New()) == NULL || (e2 = PyDict_New()) == NULL ||
-        PyDict_Type.tp_basicsize != (Py_ssize_t)sizeof(PyDictObject) ||
-        (size = PyObject_CallMethod(o, "__sizeof__", NULL)) == NULL) {
+    if (PyDict_Type.tp_basicsize != (Py_ssize_t)sizeof(PyDictObject) ||
+        (size = PyObject_CallMethod(o, "__sizeof__", NULL)) == NULL ||
+        (e1 = PyDict_New()) == NULL || (e2 = PyDict_New()) == NULL) {
         goto done;
     }
 #ifdef Py_GIL_DISABLED
@@ -449,12 +460,11 @@ static int dict_as_expected(PyObject *o, PyObject *const *k, PyObject *const *v,
     }
 #endif
     /* All empty dicts share one key table; that tells ma_keys from the other fields. */
-    const PyDictObject *a = (const PyDictObject *)e1, *b = (const PyDictObject *)e2;
-    if (a->ma_used != 0 || a->ma_values != NULL || a->ma_keys == NULL || a->ma_keys != b->ma_keys) {
+    const PyDictKeysObject *const empty = empty_table(e1);
+    if (empty == NULL || empty != empty_table(e2)) {
         goto done;
     }
     const Py_ssize_t bytes = PyLong_AsSsize_t(size);
-    const PyDictKeysObject *const empty = a->ma_keys;
     BR_TEST_STOP();
     BR_BEGIN_SECTION(o);
     ok = table_as_expected(o, k, v, n, bytes, empty);

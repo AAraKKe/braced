@@ -558,7 +558,7 @@ for i in range(2000):
 
 # Code that the collector calls in the middle of a parse, before 3.12, at each of its allocations in turn.
 IN_THE_MIDDLE = r"""
-import _imp, gc, importlib.machinery, importlib.util, json, os, sys
+import _imp, gc, importlib.machinery, importlib.util, json, os, sys, sysconfig
 import braced
 native = braced._braced
 loader = importlib.machinery.ExtensionFileLoader("braced._braced", native.__file__)
@@ -596,7 +596,7 @@ def test_imported_again_during_the_call():
     run_child(IN_THE_MIDDLE + """
 doc = "[" + ",".join(["[1,2,3]"] * 20 + ['{"a":[1,[2]],"b":{"c":3}}'] * 5) + "]"
 want = json.loads(doc)
-first = native.fast_objects if getattr(sys, "_is_gil_enabled", lambda: True)() is False else None
+first = native.fast_objects if sysconfig.get_config_var("Py_GIL_DISABLED") else None
 def without():
     os.environ["BRACED_SAFE_OBJECTS"] = "1"
     try: assert again().fast_objects == (() if first is None else first)

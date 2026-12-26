@@ -428,6 +428,7 @@ for m in got:
 
 
 @pytest.mark.skipif(not FREE_THREADED, reason="with the GIL, other threads can only run between two calls")
+@pytest.mark.skipif(not braced._braced.fast_objects, reason="without fast objects there are no self-tests")
 def test_first_import_while_others_change_its_objects(lib):
     """The self-tests of the fast objects build lists and dicts, which other threads can find. If those spoil a test, the
     feature stays off, and nothing else happens."""
@@ -451,9 +452,10 @@ def swap(x):
     else: x["probe 0"] = None
 threads = [threading.Thread(target=meddle, args=(f,)) for f in (lambda x: x.clear(), grow, swap)]
 for t in threads: t.start()
-ready.wait()
-import braced
-stop.set()
+try:
+    ready.wait()
+    import braced
+finally: stop.set()
 for t in threads: t.join()
 for _ in range(5):
     assert braced.loads(b'[[1,2,3],{"a":[1],"b":2},[1,2,3],{"a":[1],"b":2}]') == [[1, 2, 3], {"a": [1], "b": 2}] * 2
