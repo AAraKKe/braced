@@ -73,7 +73,7 @@ def nested(depth, total=20_000):
 
 def documents():
     out = {}
-    for d in (1, 2, 4, 8, 12, 16, 24, 32, 50, 75, 100, 120):
+    for d in (1, 4, 8, 16, 32, 100):
         out[f"depth{d}"] = nested(d)
     flat = [{"k": [], "n": 1} for _ in range(10_000)]
     out["flat_dicts"] = (flat, 20_000)

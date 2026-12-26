@@ -1411,25 +1411,14 @@ const RECURSION_MARGIN: i64 = 64;
 pub struct RecursionCounter(());
 
 impl RecursionCounter {
-    /// Whether "list" is in `fast`, which is `_braced.fast_objects`: then this is a release on which the public structs
-    /// were tested, or `BRACED_UNTESTED_OBJECTS` is set, and `BRACED_SAFE_OBJECTS` is not, as for the other layouts.
-    /// Listing a release as tested includes reading the functions named in [`Self::far_from_limit`] again.
-    pub fn tested(fast: Ref<Any>) -> bool {
-        let Value::Tuple(names) = fast.value() else { return false };
-        (0..).map_while(|i| names.get(i)).any(|s| matches!(s.value(), Value::Ascii(s) if s.bytes() == b"list"))
-    }
-    /// Made at import, before 3.12 only, on a release that is [`tested`](Self::tested): a call of
+    /// Made at import, before 3.12 only, where `_braced.layouts_allowed` is true: on a release that was tested, or with
+    /// `BRACED_UNTESTED_OBJECTS`, and not with `BRACED_SAFE_OBJECTS`, as for the other layouts. A call of
     /// `Py_EnterRecursiveCall` has to move the counter by one level and `Py_LeaveRecursiveCall` back. Without the
     /// proof the owed references are taken before every call. A Python exception is never left.
-    pub fn check(gil: &mut Gil) -> Option<Self> {
-        Self::compare(gil)
-    }
-    #[cfg(py312)]
-    fn compare(_: &mut Gil) -> Option<Self> {
-        None
-    }
+    ///
+    /// Listing a release as tested includes reading the functions named in [`Self::far_from_limit`] again.
     #[cfg(not(py312))]
-    fn compare(gil: &mut Gil) -> Option<Self> {
+    pub fn check(gil: &mut Gil) -> Option<Self> {
         gil.settle();
         // SAFETY: attached, so there is a thread state, which stays the same and alive while this thread is in braced.
         // The layout of its start is checked by build.rs against the headers of this version. Nothing in between
@@ -1479,7 +1468,7 @@ impl RecursionCounter {
     /// Both are read here, right before the call, because Python code can change the limit whenever it runs.
     #[cfg(not(py312))]
     fn far_from_limit(&self) -> bool {
-        // SAFETY: as in `compare`; `self` proves the layout. Neither function runs Python code.
+        // SAFETY: as in `check`; `self` proves the layout. Neither function runs Python code.
         unsafe {
             let count = i64::from((&raw const (*PyThreadState_Get()).recursion).read());
             if cfg!(py311) {

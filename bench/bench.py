@@ -502,12 +502,17 @@ def lab():
     out = sys.argv[sys.argv.index("--json") + 1]
     with open(out, "w") as f:
         f.write("{}")
-    if platform.machine() == "x86_64" and sys.maxsize > 2**32:
-        subprocess.check_call([sys.executable, os.path.join(HERE, "lab_cpuid.py"), "build/cpuid"])
-        for name in ("citm_catalog", "twitter", "github", "str_ascii"):
-            subprocess.call([sys.executable, os.path.abspath(__file__), "--lab", "--ops", "dumps", "--filter", name,
-                             "--libs", "orjson,braced,oj_masked=build/cpuid,oj_same=build/cpuid",
-                             "--json", out.replace("bench-", f"bench-avx512-{name}-")])
+    where = os.path.dirname(os.path.dirname(importlib.util.find_spec("orjson").origin))
+    for name in ("orjson", "braced"):
+        subprocess.call([sys.executable, os.path.join(HERE, "stk.py"), name, where])
+    if sys.maxsize < 2**32:
+        subprocess.call([sys.executable, os.path.join(HERE, "tls32.py")])
+        # how the C library keeps the vector registers during a lookup of a thread-local variable
+        for off in ("-XSAVEC", "-XSAVEC,-XSAVE"):
+            print("TUNABLES", off, flush=True)
+            env = dict(os.environ, GLIBC_TUNABLES="glibc.cpu.hwcaps=" + off)
+            subprocess.call([sys.executable, counters, "--label", "tun" + str(off.count(","))], env=env)
+            subprocess.call([sys.executable, os.path.join(HERE, "tls32.py")], env=env)
     return 0
 
 

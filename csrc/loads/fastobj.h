@@ -27,7 +27,14 @@
 
 #if defined(BRACED_NO_FAST_OBJECTS) || defined(Py_GIL_DISABLED) || defined(Py_DEBUG) || \
     defined(Py_REF_DEBUG) || defined(Py_TRACE_REFS) || defined(Py_LIMITED_API) || \
-    defined(PYPY_VERSION) || defined(GRAALVM_PYTHON) || SIZEOF_VOID_P != 8
+    defined(PYPY_VERSION) || defined(GRAALVM_PYTHON)
+#define BR_KNOWN_LAYOUTS 0
+#else
+#define BR_KNOWN_LAYOUTS 1 /* the conditions below can hold at all */
+#endif
+
+/* The features of this file are for 64-bit systems. */
+#if !BR_KNOWN_LAYOUTS || SIZEOF_VOID_P != 8
 #define BR_WHITELIST(first, end) 0
 #else
 #define BR_WHITELIST(first, end) (PY_VERSION_HEX >= (first) && PY_VERSION_HEX < (end))
