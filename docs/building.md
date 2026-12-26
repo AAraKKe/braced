@@ -279,13 +279,13 @@ not by this check. The tests check the same of the modules they use (`tests/test
 | | C module | Rust module |
 |---|---|---|
 | Defined in | [`setup.py`](../setup.py) | [`rust/Cargo.toml`](../rust/Cargo.toml), [`rust/build.py`](../rust/build.py), `setup.py`; for the small build also [`rust/small.toml`](../rust/small.toml) |
-| Optimization | `-O3 -flto` | `opt-level = 3`, link-time optimization over all crates, one codegen unit |
+| Optimization | `-O3 -flto` over all files | `opt-level = 3`, link-time optimization over all crates, one codegen unit |
 | Processor | the baseline of the platform, on x86-64 at least SSE2 | on x86-64 `-Ctarget-cpu=x86-64-v2`, otherwise the baseline |
 | Start of functions | where the compiler puts them | for Intel Macs at multiples of 64 bytes, see below; otherwise where the compiler puts them |
 | Semantics | `-std=c11 -fno-strict-aliasing` | panics unwind, and become a `SystemError` |
 | Visible names | only the init function (`-fvisibility=hidden`) | only the init function |
 | Debug information | none (`-g0`); on Linux no symbol table, on macOS no local symbols | none, stripped |
-| Linux linker | GNU ld with `-z relro -z now -z separate-code`, pages as below | the same options, from `rust/build.py`; on x86-64 with glibc rustc links with the lld that comes with Rust, and so does the small build on 64-bit Arm |
+| Linux linker | GNU ld with `-z relro -z now -z separate-code`, pages as below; in the small build on 64-bit Arm, with GCC, the lld that comes with Rust | the same options, from `rust/build.py`; on x86-64 with glibc rustc links with the lld that comes with Rust, and so does the small build on 64-bit Arm |
 
 **How the modules are laid out on Linux.** Code is on pages of its own (`-z separate-code`), so that no other bytes of a module
 can be executed. After loading, the dynamic loader makes the relocated pointers read-only (`-z relro -z now`); it can only do that
@@ -293,11 +293,12 @@ for whole pages, so this part ends on a page boundary. Both hold for the largest
 where some systems use them (`-z max-page-size=65536 -z common-page-size=65536`), and on 32-bit Arm, whose programs can run under
 the same kernels; 4 KiB on x86-64 and 32-bit x86. On other processors the linker's default stays. The alignment costs bytes in the file, not memory: up to a page before and
 after the code. GNU ld adds up to another page of zeros to end RELRO on a page
-boundary; lld does that with padding in memory only, so on 64-bit Arm the small build links the Rust module with the lld that
+boundary; lld does that with padding in memory only, so on 64-bit Arm the small build links both modules with the lld that
 comes with Rust. On processors with 4 KiB pages that saves little; rustc uses that lld anyway on x86-64 with glibc, while on
 Alpine for x86-64 it cannot read the startup files and `libgcc_eh.a`, whose debug information is compressed, so GNU ld links
-there. The C module stays with GNU ld, because lld cannot read the objects of GCC's link-time optimization. On 64-bit Arm this
-padding is 110 to 130 KB of the C module and 30 to 70 KB of the Rust module, all zeros, which take almost no space in the
+there. lld cannot read the objects of GCC's link-time optimization, so GCC first turns those of the C module into one ordinary
+object (`-r -flinker-output=nolto-rel`). On 64-bit Arm the padding is 45 to 50 KB
+of the C module, with GNU ld 110 to 130 KB, and 30 to 70 KB of the Rust module, all zeros, which take almost no space in the
 compressed wheel. On x86-64, lld fills the gap after the code with breakpoint instructions instead.
 
 **Why functions begin at multiples of 64 on Intel Macs.** Many Intel Macs have a processor of the family that began

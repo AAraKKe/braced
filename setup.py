@@ -20,6 +20,7 @@ import importlib.util
 import os
 import platform
 import re
+import subprocess
 import sys
 import sysconfig
 
@@ -46,6 +47,24 @@ c_dumps = env.get("BRACED_C_DUMPS") == "1"
 rust = env.get("BRACED_NO_RUST") != "1"
 if not (rust or c_dumps):
     raise SystemExit("BRACED_NO_RUST=1 needs BRACED_C_DUMPS=1: there would be no dumps at all")
+
+
+def small_lld(build_env):
+    """Whether both modules are linked with the lld that comes with Rust: in the small build for Linux on 64-bit Arm.
+    It ends RELRO on a page boundary with padding in memory, where GNU ld puts up to a page of zeros into the file,
+    64 KiB here. On processors with 4 KiB pages the difference is small, and on Alpine for x86-64 the startup files have
+    compressed debug information, which this lld cannot read."""
+    return (env.get("BRACED_RUST_STD") == "private" and sys.platform.startswith("linux")
+            and rust_build.target(build_env).startswith("aarch64"))
+
+
+def rust_lld(build_env):
+    """The options with which the C compiler links with it."""
+    sysroot = rust_build.ask_rustc(build_env, "--print", "sysroot").strip()
+    gcc_ld = os.path.join(sysroot, "lib", "rustlib", rust_build.target(build_env), "bin", "gcc-ld")
+    if not os.path.exists(os.path.join(gcc_ld, "ld.lld")):
+        raise SystemExit(f"{gcc_ld}/ld.lld is missing: the Rust toolchain has no lld")
+    return ["-fuse-ld=lld", "-B" + gcc_ld]
 
 
 class RustExtension(Extension):
@@ -83,7 +102,30 @@ class BuildExt(build_ext):
         else:
             version = self.distribution.get_version()  # from pyproject.toml
             ext.define_macros.append(("BRACED_VERSION", f'"{version}"'))
+            if rust and not sanitize and small_lld(build_env := rust_build.toolchain_env(env)):
+                self.use_rust_lld(ext, build_env)
             super().build_extension(ext)
+
+    def use_rust_lld(self, ext, build_env):
+        """The C module with the linker of the Rust module. lld cannot read the objects of GCC's link-time optimization,
+        so GCC first makes one ordinary object of them (`-r`), with the optimization over all files as before. What it
+        otherwise hears from the linker, `-fwhole-program` tells it: only the init function is called from outside.
+        Other compilers have no such step; for them the linker stays."""
+        compiler = self.compiler.compiler_so
+        if "Free Software Foundation" not in subprocess.run([*compiler, "--version"], capture_output=True, text=True).stdout:
+            return
+        link = self.compiler.link_shared_object
+
+        def link_with_lld(objects, *args, **kw):
+            whole = os.path.join(self.build_temp, "braced.o")
+            # The files have been compiled with all warnings; here, GCC only misses that br_shape_fill_slow() sets its keys.
+            command = [*compiler, *ext.extra_compile_args, "-Wno-maybe-uninitialized", "-fwhole-program", "-r", "-nostdlib",
+                       "-flinker-output=nolto-rel", *objects, "-o", whole]
+            print(*command, flush=True)
+            subprocess.run(command, check=True)
+            link([whole], *args, **kw)
+        self.compiler.link_shared_object = link_with_lld
+        ext.extra_link_args = [a for a in ext.extra_link_args if a != "-flto"] + ["-fno-lto", *rust_lld(build_env)]
 
     def build_rust(self, ext):
         build_env = rust_build.toolchain_env(env)
@@ -95,7 +137,6 @@ class BuildExt(build_ext):
         build_env.update(STD="private" if private else "prebuilt", TRIPLE=triple,
                          BUILD=os.path.abspath(self.build_temp),
                          CARGO_ARGS="" if private else "--locked --offline")
-        sysroot = rust_build.ask_rustc(build_env, "--print", "sysroot").strip()
         if sys.platform == "darwin":
             archs = env.get("ARCHFLAGS", "").replace("-arch", "").split()
             if archs not in ([], [platform.machine()]):
@@ -119,15 +160,8 @@ class BuildExt(build_ext):
             with open(os.path.join(libs, "libgcc_s.so"), "w") as f:
                 f.write("INPUT(-lgcc_eh -lgcc)\n")
             link.append("-L" + libs)
-        if private and sys.platform.startswith("linux") and triple.startswith("aarch64"):
-            # The lld that comes with Rust: it ends RELRO on a page boundary with padding in memory, where
-            # GNU ld puts up to a page of zeros into the file, 64 KiB here. On processors with 4 KiB pages
-            # the difference is small, and on Alpine for x86-64 the startup files have compressed debug
-            # information, which this lld cannot read. rust/build.py adds the other options for Linux.
-            gcc_ld = os.path.join(sysroot, "lib", "rustlib", triple, "bin", "gcc-ld")
-            if not os.path.exists(os.path.join(gcc_ld, "ld.lld")):
-                raise SystemExit(f"{gcc_ld}/ld.lld is missing: the Rust toolchain has no lld")
-            link += ["-fuse-ld=lld", "-B" + gcc_ld]
+        if small_lld(build_env):
+            link += rust_lld(build_env)
         if link:
             build_env["BRACED_LINK_ARGS"] = "\n".join(link)
         build_env["RUSTFLAGS"] = " ".join(flags)

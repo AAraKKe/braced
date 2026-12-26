@@ -290,6 +290,9 @@ static struct PyModuleDef moduledef = {
     .m_slots = slots,
 };
 
+#if defined(__GNUC__) && !defined(__clang__)
+__attribute__((externally_visible))   /* with -fwhole-program, see setup.py */
+#endif
 PyMODINIT_FUNC PyInit__braced(void)
 {
     return PyModuleDef_Init(&moduledef);
