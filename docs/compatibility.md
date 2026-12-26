@@ -154,7 +154,7 @@ size, arrays of it are supported, and scalars go to `default`.
   case.
 - **`datetime64`** has no time zone. `OPT_NAIVE_UTC`, `OPT_UTC_Z` and `OPT_OMIT_MICROSECONDS` apply as they do to a
   `datetime.datetime`. Digits after the microseconds are dropped. Units from years to nanoseconds work, with multiples such as
-  `datetime64[15m]`; smaller units are an error. Years 0 to 9999 can be written, with nanoseconds only 1677 to 2262, the range of 64 bits. `NaT` and
+  `datetime64[15m]`; smaller units are an error. Years 0 to 9999 can be written, in single nanoseconds only 1677 to 2262, the range of 64 bits. `NaT` and
   values outside of these are an error, also if there is a `default`.
 - **Keys** of dicts cannot be NumPy scalars, not even with `OPT_NON_STR_KEYS`.
 - **Arrays without elements** are written as the lists that they correspond to. One whose empty brackets would
@@ -173,7 +173,9 @@ NumPy is not a dependency. braced never imports it, and recognizes its types whe
 | `Fragment` | has a read-only attribute `contents`; the type annotations do not call it a tuple |
 | `JSONEncodeError` | a class of its own, derived from `TypeError`. In orjson it is another name for `TypeError`, so an `except` clause with it catches more there |
 | Input of `loads` | subclasses of `bytes` and other objects with a contiguous buffer are accepted as well |
-| Options | `OPT_CACHE_UTF8` exists only in braced; orjson does not know its value |
+| Options | `OPT_CACHE_UTF8` exists only in braced; orjson does not know its value. A value with a bit that stands for no option is an error, where orjson may ignore it |
+| Nesting limit | tuples count towards the 254 levels of `dumps` like all other containers. orjson writes tuples that are nested more deeply |
+| Dicts that change | if a dict changes its size during the call, for example in `default`, `dumps` raises `RuntimeError`, which `except TypeError` does not catch |
 
 ### Details that braced defines
 

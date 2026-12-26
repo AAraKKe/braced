@@ -2,9 +2,10 @@
 unexpected, no C `dumps`, one version number, a description whose links work on PyPI, no path of the machine that built them, for the
 manylinux wheels on x86-64 and AArch64 nothing that glibc 2.17 lacks, and for Windows no libraries
 that a computer with Python may not have. On Linux the modules must keep code on pages of its own and
-protect all of RELRO with the largest pages of the processor; on macOS they must have no local symbols.
+protect all of RELRO with the largest pages of the processor; on macOS they must be for the processor in the name
+of the wheel, and have no local symbols.
 The Rust module must have the tables through which a panic unwinds, as the panic becomes SystemError
-only then.
+only then, and its functions begin at multiples of 64 bytes in the wheels for Intel Macs.
 
     python tools/check_wheel.py dist/*.whl
 """
@@ -122,6 +123,53 @@ def local_symbols(macho):
     return 0
 
 
+def function_starts(macho):
+    """Where the functions of a 64-bit Mach-O file begin, relative to the start of the file in memory. An exception if the
+    load commands or the table of the functions are damaged."""
+    count, = struct.unpack_from("<I", macho, 16)
+    at, starts = 32, []
+    for _ in range(count):
+        command, size = struct.unpack_from("<II", macho, at)
+        if size < 8 or at + size > len(macho):
+            raise ValueError("a load command has a wrong size")
+        if command == 0x26:                                         # LC_FUNCTION_STARTS: differences, in ULEB128
+            if size != 16:
+                raise ValueError("the load command of the table of functions has a wrong size")
+            offset, length = struct.unpack_from("<II", macho, at + 8)
+            table = macho[offset:offset + length]
+            if len(table) != length or table[-1:] != b"\0":         # the linker ends it with 0, then padding
+                raise ValueError("the table of functions is cut off")
+            address = value = shift = 0
+            for byte in table:
+                value |= (byte & 0x7F) << shift
+                shift += 7
+                if byte < 0x80:
+                    if value == 0:                                  # the end, then padding
+                        break
+                    address += value
+                    starts.append(address)
+                    value = shift = 0
+        at += size
+    return starts
+
+
+MACHO = b"\xcf\xfa\xed\xfe"                                        # a 64-bit Mach-O file for one processor
+PROCESSORS = {"x86_64": MACHO + b"\7\0\0\1", "arm64": MACHO + b"\x0c\0\0\1"}      # by the tag of the wheel
+
+
+def alignment(module):
+    """Whether the functions of the Rust module for Intel Macs begin at multiples of 64, for the reason in
+    docs/building.md. The option for that is an internal one of LLVM, and rust/build.py leaves it out if LLVM does not
+    know it."""
+    if module[:8] != PROCESSORS["x86_64"]:
+        return
+    starts = function_starts(module)
+    if len(starts) < 100:
+        yield f"only {len(starts)} functions found, so the table of functions was not read correctly"
+    if off := sum(start % 64 != 0 for start in starts):
+        yield f"{off} of {len(starts)} functions do not begin at a multiple of 64"
+
+
 def unwinding(module):
     """What is missing in a module for a panic to unwind through its frames, which needs a table that
     describes them: .eh_frame, found through PT_GNU_EH_FRAME, on Linux, or .ARM.exidx and PT_ARM_EXIDX on
@@ -190,6 +238,10 @@ def problems(path):
     for n in inside:
         if not any(re.fullmatch(f"{name}/{p}", n) for p in expected):
             yield f"unexpected file {n}"
+    for tag in sorted(set(re.findall(r"[-.]macosx_\d+_\d+_(\w+)", os.path.basename(path)))):      # a wheel can have several
+        for n, data in files.items():
+            if n.endswith(".so") and data[:8] != PROCESSORS.get(tag):
+                yield f"{n}: not a module for {tag} alone, which the wheel is for"
     for n, data in files.items():
         if n.endswith((".so", ".pyd")):
             if re.search(rb"/(Users|home|project|work|root)/|[A-Z]:[\\/][\w .-]{2,40}[\\/]", data):
@@ -207,7 +259,7 @@ def problems(path):
             if not any(re.fullmatch(r"python3\d\d\.dll", dll, re.I) for dll in needs):
                 yield f"{n}: does not need Python, so its imports were not read correctly"
         if "/_dumps_rs." in n:
-            for problem in unwinding(data):
+            for problem in (*unwinding(data), *alignment(data)):
                 yield f"{n}: {problem}"
         if "/_braced." in n:
             if b"dumps(obj, /, default=None" in data:
