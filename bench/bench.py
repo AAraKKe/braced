@@ -488,9 +488,35 @@ def run(args, ops, work):
     }
 
 
+def lab():
+    """Lab: hardware counters instead of the benchmark, and orjson without AVX-512."""
+    import glob
+    counters = os.path.join(HERE, "perf_lab.py")
+    subprocess.call([sys.executable, counters, "--label", "head"])
+    base = sys.argv[sys.argv.index("--base") + 1] if "--base" in sys.argv else None
+    for wheel in glob.glob(base) if base else []:
+        where = tempfile.mkdtemp(prefix="braced-base-")
+        with zipfile.ZipFile(wheel) as z:
+            z.extractall(where)
+        subprocess.call([sys.executable, counters, "--label", "base", "--path", where], cwd=where)
+    out = sys.argv[sys.argv.index("--json") + 1]
+    with open(out, "w") as f:
+        f.write("{}")
+    if platform.machine() == "x86_64" and sys.maxsize > 2**32:
+        subprocess.check_call([sys.executable, os.path.join(HERE, "lab_cpuid.py"), "build/cpuid"])
+        for name in ("citm_catalog", "twitter", "github", "str_ascii"):
+            subprocess.call([sys.executable, os.path.abspath(__file__), "--lab", "--ops", "dumps", "--filter", name,
+                             "--libs", "orjson,braced,oj_masked=build/cpuid,oj_same=build/cpuid",
+                             "--json", out.replace("bench-", f"bench-avx512-{name}-")])
+    return 0
+
+
 def main():
     if sys.argv[1:2] == ["--child"]:
         return child(sys.argv[2], int(sys.argv[3]), sys.argv[4])
+    if "--lab" not in sys.argv:
+        return lab()
+    sys.argv.remove("--lab")
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--libs", default=f"{BASELINE},{CANDIDATE}",
                     help="names of libraries; NAME=PATH takes it from a wheel or a directory instead of the installed one")

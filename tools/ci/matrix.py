@@ -28,7 +28,7 @@ MACHINES = [
     {"name": "windows-x86_64", "runner": "windows-2025", "os": "windows"},
     {"name": "windows-arm64", "runner": "windows-11-arm", "os": "windows"},
 ]
-SYSTEMS = {"linux": {"linux"}, "linux-macos": {"linux", "macos"}, "linux-32bit": {"linux-32bit"},
+SYSTEMS = {"linux": {"linux", "linux-32bit"}, "linux-macos": {"linux", "macos"}, "linux-32bit": {"linux-32bit"},
            "windows": {"windows"}, "all": {"linux", "linux-32bit", "macos", "windows"}}
 # Where the benchmarks cannot run on CPython 3.10: actions/setup-python has none, and neither does orjson.
 OLDEST = {"windows-arm64": "311"}
