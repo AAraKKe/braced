@@ -287,7 +287,7 @@ PyObject *br_str_from_utf8(br_ctx *c, const uint8_t *s, size_t n, const uint8_t 
         bad = -1; /* only continuation bytes; u is the shared empty str */
     }
 #if BR_SIMD
-    else if (n >= BR_TEXT_LEAST && br_text_pays(n, st.chars, st.max)) {
+    else if (BR_UNLIKELY(n >= BR_TEXT_LEAST) && br_text_pays(n, st.chars, st.max)) {
         bad = br_decode_text(PyUnicode_DATA(u), st.chars, s, n, st.max);
     }
 #endif

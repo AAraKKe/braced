@@ -142,29 +142,12 @@ BR_INLINE TARGET uint8_t *run4(uint8_t *d, const uint8_t *dend, const uint8_t **
     return d;
 }
 
+#if BR_SSE
 /* Runs of characters of the same length, 8 at a time: *s is at the start of a character and behind the last one
  * that was written afterwards. A block that is not entirely valid and of that length is left to the caller. */
 BR_INLINE TARGET uint8_t *run3(uint8_t *d, const uint8_t *dend, int width, const uint8_t **ps, const uint8_t *e)
 {
     const uint8_t *s = *ps;
-#if BR_NEON
-    while (e - s >= 24 && dend - d >= 8 * width && (s[21] & 0xf0) == 0xe0) {
-        const uint8x8x3_t v = vld3_u8(s);
-        const uint8x8_t lo = vorr_u8(vand_u8(v.val[2], vdup_n_u8(0x3f)), vshl_n_u8(v.val[1], 6));
-        const uint8x8_t hi = vsli_n_u8(vand_u8(vshr_n_u8(v.val[1], 2), vdup_n_u8(0xf)), v.val[0], 4);
-        const uint8x8_t block = vand_u8(hi, vdup_n_u8(0xf8));
-        uint8x8_t ok = vceq_u8(vand_u8(v.val[0], vdup_n_u8(0xf0)), vdup_n_u8(0xe0));
-        ok = vand_u8(ok, vclt_s8(vreinterpret_s8_u8(vmax_u8(v.val[1], v.val[2])), vdup_n_s8(-64)));
-        ok = vand_u8(ok, vclt_s8(vreinterpret_s8_u8(vmin_u8(v.val[1], v.val[2])), vdup_n_s8(-64)));
-        ok = vbic_u8(ok, vorr_u8(vceqz_u8(block), vceq_u8(block, vdup_n_u8(0xd8))));
-        if (vget_lane_u64(vreinterpret_u64_u8(ok), 0) != UINT64_MAX) {
-            break;
-        }
-        store_bmp(d, width, vzip1q_u8(vcombine_u8(lo, lo), vcombine_u8(hi, hi)));
-        d += 8 * width;
-        s += 24;
-    }
-#else
     for (; e - s >= 28 && dend - d >= 8 * width && (s[21] & 0xf0) == 0xe0; s += 24, d += 8 * width) {
         /* the three bytes of each character, last one first, in 32 bits */
         const __m128i order = _mm_setr_epi8(2, 1, 0, -1, 5, 4, 3, -1, 8, 7, 6, -1, 11, 10, 9, -1);
@@ -183,10 +166,10 @@ BR_INLINE TARGET uint8_t *run3(uint8_t *d, const uint8_t *dend, int width, const
         }
         store_bmp(d, width, cp);
     }
-#endif
     *ps = s;
     return d;
 }
+#endif
 
 /* s[0..n) for n < 16, then zeros; reads nothing outside the range. */
 BR_INLINE TARGET vec load_partial(const uint8_t *s, size_t n)
@@ -310,6 +293,7 @@ BR_INLINE TARGET int decode(uint8_t *d, int width, int longest, size_t cap, cons
         const vec more = EQ(AND(here, SPLAT(0xc0)), 0x80);
         error = OR(error, XOR(more, inside));
         const unsigned set = ~bits(more) & (n >= 16 ? 0xffffu : (1u << n) - 1);
+#if BR_SSE
         if (longest == 3 && (set == 0x9249 || set == 0x2492 || set == 0x4924)) {
             /* 16 bytes of three-byte characters: probably more of them follow. The bytes before the first one belong
              * to one that is written and have been checked above. */
@@ -323,6 +307,7 @@ BR_INLINE TARGET int decode(uint8_t *d, int width, int longest, size_t cap, cons
                 continue;
             }
         }
+#endif
         const unsigned low = set & 0xff, high = set >> 8;
         const size_t first = (size_t)width * number[low], size = first + (size_t)width * number[high];
         uint8_t last[64];
@@ -353,7 +338,9 @@ BR_INLINE TARGET int decode(uint8_t *d, int width, int longest, size_t cap, cons
     }
 DEFINE(decode_latin1, 1, 2)
 DEFINE(decode_2bytes, 2, 2)
+#if BR_SSE
 DEFINE(decode_bmp, 2, 3)
+#endif
 DEFINE(decode_all, 4, 4)
 
 /* Text of characters of one length, as far as the numbers tell: runs of them, and the general code for what is left. */
@@ -385,6 +372,12 @@ int br_decode_text(void *d, size_t cap, const uint8_t *s, size_t n, uint8_t max)
     if (n == 2 * cap && max < 0xe0) {   /* not a longer one that is cut off, which the code for two bytes does not know */
         return only2(d, max < 0xc4 ? 1 : 2, cap, s, n);
     }
-    return max < 0xc4 ? decode_latin1(d, cap, s, n) : max < 0xe0 ? decode_2bytes(d, cap, s, n) : decode_bmp(d, cap, s, n);
+#if BR_SSE
+    if (max >= 0xe0) {
+        return decode_bmp(d, cap, s, n);
+    }
+#endif
+    BR_CHECK(max < 0xe0);
+    return max < 0xc4 ? decode_latin1(d, cap, s, n) : decode_2bytes(d, cap, s, n);
 }
 #endif
