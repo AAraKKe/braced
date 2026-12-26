@@ -11,16 +11,40 @@ use std::alloc::{Layout, alloc, dealloc};
 use std::cell::{Cell, RefCell, UnsafeCell};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(gil_disabled)]
+use crate::object::biased::thread_id;
+#[cfg(gil_disabled)]
+use std::sync::atomic::{AtomicIsize, AtomicU32, AtomicUsize};
 
 pub type Ptr = *mut Object;
 
 const IMMORTAL: isize = 1 << 40;
+/// The head of an object with `count` references, all of them this thread's own in builds without the GIL.
+#[cfg(not(gil_disabled))]
+const fn head(count: isize, ty: *mut Type) -> Object {
+    Object { refcnt: count, ty }
+}
+#[cfg(gil_disabled)]
+const fn head(count: isize, ty: *mut Type) -> Object {
+    let fixed = Object::fixed(ty);
+    if count == IMMORTAL { fixed } else { Object { local: count as u32, flags: 0, ..fixed } }
+}
+/// The number of references to `o`.
+#[cfg(not(gil_disabled))]
+pub unsafe fn count(o: Ptr) -> isize {
+    unsafe { (*o).refcnt }
+}
+/// While no other thread uses it.
+#[cfg(gil_disabled)]
+pub unsafe fn count(o: Ptr) -> isize {
+    unsafe { (*o).local as isize + ((*o).shared >> SHARED_SHIFT) }
+}
 const fn ty(name: &'static CStr, flags: c_ulong, meta: *mut Type) -> Type {
     sized(name, 0, flags, meta)
 }
 const fn sized(name: &'static CStr, basicsize: usize, flags: c_ulong, meta: *mut Type) -> Type {
     Type {
-        ob: Var { ob: Object { refcnt: IMMORTAL, ty: meta }, size: 0 },
+        ob: Var { ob: head(IMMORTAL, meta), size: 0 },
         name: name.as_ptr(),
         basicsize: basicsize as isize,
         to_flags: [null(); 16],
@@ -76,7 +100,7 @@ static mut FieldMemberDef: MemberDef = MemberDef {
     flags: 0,
 };
 static mut FieldMember: MemberDescr = MemberDescr {
-    ob: Object { refcnt: IMMORTAL, ty: &raw mut PyMemberDescr_Type },
+    ob: head(IMMORTAL, &raw mut PyMemberDescr_Type),
     ty: &raw mut FieldType,
     names: [null(); 2],
     member: &raw const FieldMemberDef,
@@ -109,11 +133,11 @@ pub static mut HeapInt64: Type = sized(c"numpy.int64", size_of::<ScalarObject<i6
 #[cfg(py315)]
 pub static mut PyFrozenDict_Type: Type = ty(c"frozendict", FLAG_DICT, &raw mut TypeType);
 
-pub static mut _Py_NoneStruct: Object = Object { refcnt: IMMORTAL, ty: &raw mut NoneType };
-pub static mut _Py_TrueStruct: Object = Object { refcnt: IMMORTAL, ty: &raw mut PyBool_Type };
-pub static mut _Py_FalseStruct: Object = Object { refcnt: IMMORTAL, ty: &raw mut PyBool_Type };
+pub static mut _Py_NoneStruct: Object = head(IMMORTAL, &raw mut NoneType);
+pub static mut _Py_TrueStruct: Object = head(IMMORTAL, &raw mut PyBool_Type);
+pub static mut _Py_FalseStruct: Object = head(IMMORTAL, &raw mut PyBool_Type);
 /// `datetime.timezone.utc`
-pub static mut Utc: Object = Object { refcnt: IMMORTAL, ty: &raw mut NoneType };
+pub static mut Utc: Object = head(IMMORTAL, &raw mut NoneType);
 pub static mut PyExc_RuntimeError: Ptr = null_mut();
 pub static mut PyExc_RecursionError: Ptr = null_mut();
 pub static mut PyExc_SystemError: Ptr = null_mut();
@@ -283,6 +307,8 @@ unsafe fn dict_table(entries: &[(Ptr, Ptr)]) -> (*const DictKeys, Vec<(Ptr, Ptr)
         let keys = alloc(table_layout(all.len())).cast::<DictKeys>();
         keys.write(DictKeys {
             refcnt: 1,
+            #[cfg(gil_disabled)]
+            mutex: 0,
             log2_size: 3,
             log2_index_bytes: index_bytes(all.len()).trailing_zeros() as u8,
             kind: if exact { KEYS_UNICODE } else { 2 * is_split(entries) as u8 },
@@ -458,7 +484,13 @@ unsafe fn new(size: usize, ty: *mut Type) -> Ptr {
     unsafe {
         ALIVE.with_borrow_mut(|a| *a += 1);
         let p = alloc(Layout::from_size_align(size, 8).unwrap()).cast::<Object>();
-        p.write(Object { refcnt: 1, ty });
+        #[allow(unused_mut)]
+        let mut head = head(1, ty);
+        #[cfg(gil_disabled)]
+        {
+            head.owner = thread_id();
+        }
+        p.write(head);
         p
     }
 }
@@ -479,7 +511,7 @@ pub unsafe fn str_of(text: &str, ty: *mut Type) -> Ptr {
         let a = o.cast::<Ascii>();
         (&raw mut (*a).length).write(n as isize);
         (&raw mut (*a).hash).write(-1);
-        let mut state = (kind as u32) << STATE_KIND_SHIFT;
+        let mut state = (kind as State) << STATE_KIND_SHIFT;
         state |= if max < 0x80 { STATE_ASCII } else { 0 };
         state |= if compact { STATE_COMPACT } else { 0 };
         #[cfg(not(py312))]
@@ -488,6 +520,8 @@ pub unsafe fn str_of(text: &str, ty: *mut Type) -> Ptr {
             (&raw mut (*a).wstr).write(null());
         }
         (&raw mut (*a).state).write(state);
+        #[cfg(gil_disabled)]
+        (&raw mut (*a).interned).write(0);
         if max >= 0x80 || !compact {
             (&raw mut (*o.cast::<Unicode>()).utf8_length).write(0);
             (&raw mut (*o.cast::<Unicode>()).utf8).write(null());
@@ -697,15 +731,57 @@ pub unsafe fn delta(days: i32, seconds: i32) -> Ptr {
     }
 }
 
+#[cfg(not(gil_disabled))]
 pub unsafe fn Py_IncRef(o: Ptr) {
     unsafe { (*o).refcnt += 1 }
+}
+#[cfg(gil_disabled)]
+pub unsafe fn Py_IncRef(o: Ptr) {
+    unsafe {
+        let (local, shared, mine) = counts(o);
+        match local.load(Ordering::Relaxed) {
+            IMMORTAL_LOCAL => {}
+            n if mine => local.store(n + 1, Ordering::Relaxed),
+            _ => _ = shared.fetch_add(1 << SHARED_SHIFT, Ordering::SeqCst),
+        }
+    }
+}
+/// The count of the owner, that of the others, and whether this thread is the owner.
+#[cfg(gil_disabled)]
+unsafe fn counts<'a>(o: Ptr) -> (&'a AtomicU32, &'a AtomicIsize, bool) {
+    unsafe {
+        let owner = AtomicUsize::from_ptr(&raw mut (*o).owner).load(Ordering::Relaxed);
+        let local = AtomicU32::from_ptr(&raw mut (*o).local);
+        (local, AtomicIsize::from_ptr(&raw mut (*o).shared), owner == thread_id())
+    }
+}
+/// Gives up a reference. Returns whether it was the last one.
+#[cfg(not(gil_disabled))]
+unsafe fn last(o: Ptr) -> bool {
+    unsafe {
+        (*o).refcnt -= 1;
+        (*o).refcnt <= 0
+    }
+}
+/// The same. In CPython the owner adds up the counts. Here everybody does, as the owner may have been the thread of another
+/// test. So two threads must not give up the last two references at the same time.
+#[cfg(gil_disabled)]
+unsafe fn last(o: Ptr) -> bool {
+    unsafe {
+        let (local, shared, mine) = counts(o);
+        match local.load(Ordering::Relaxed) {
+            IMMORTAL_LOCAL => return false,
+            n if mine => local.store(n - 1, Ordering::Relaxed),
+            _ => _ = shared.fetch_sub(1 << SHARED_SHIFT, Ordering::SeqCst),
+        }
+        local.load(Ordering::Relaxed) as isize + (shared.load(Ordering::SeqCst) >> SHARED_SHIFT) == 0
+    }
 }
 
 pub unsafe fn Py_DecRef(o: Ptr) {
     assert!(!std::thread::panicking(), "can run Python code, and is called during a panic");
     unsafe {
-        (*o).refcnt -= 1;
-        if (*o).refcnt > 0 {
+        if !last(o) {
             return;
         }
         let t = (*o).ty;
@@ -778,7 +854,7 @@ pub unsafe fn Py_DecRef(o: Ptr) {
             core::ptr::drop_in_place(&raw mut (*e).text);
             size_of::<Exception>()
         } else {
-            (*o).refcnt = 1; // alive for its finaliser
+            Py_IncRef(o); // alive for its finaliser
             if let Some(f) = attr(o, "__del__") {
                 Py_DecRef(f(null_mut()));
             }
@@ -1076,7 +1152,7 @@ pub unsafe fn PyBytes_FromStringAndSize(p: *const c_char, n: isize) -> Ptr {
 }
 pub unsafe fn _PyBytes_Resize(o: *mut Ptr, n: isize) -> c_int {
     unsafe {
-        assert_eq!((**o).refcnt, 1);
+        assert_eq!(count(*o), 1);
         let new = PyBytes_FromStringAndSize(null(), n);
         if new.is_null() {
             Py_DecRef(*o);

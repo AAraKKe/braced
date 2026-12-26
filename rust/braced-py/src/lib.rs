@@ -3,6 +3,9 @@
 // A build that does not read the tables of dicts does not need the functions that test them.
 #![cfg_attr(not(dict_entries), allow(dead_code))]
 
+#[cfg(all(gil_disabled, not(test)))]
+compile_error!("builds without the GIL are not supported");
+
 mod dumps;
 mod host;
 #[allow(dead_code)]
@@ -180,7 +183,7 @@ static SLOTS: Static<[Slot; 3]> = Static(UnsafeCell::new([
 ]));
 
 static MODULE: Static<ModuleDef> = Static(UnsafeCell::new(ModuleDef {
-    ob: Object { refcnt: 1, ty: null_mut() },
+    ob: Object::fixed(null_mut()),
     init: core::ptr::null(),
     index: 0,
     copy: null_mut(),

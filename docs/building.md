@@ -158,6 +158,7 @@ For the first two, an empty value and `0` count as not set.
 | `BRACED_LEAK_ROUNDS` | rounds of the slow test of memory use in `loads` |
 | `BRACED_MIRI_TOOLCHAIN` | toolchain for `rust/test.sh miri`, `nightly` by default |
 | `BRACED_MIRI_MINOR` | minor version of the Python that Miri simulates; by default 14, and 10 for the tests about its dicts |
+| `BRACED_MIRI_GIL_DISABLED` | 1 for a simulated Python without the GIL, with `BRACED_MIRI_MINOR` |
 
 ### `rust/build.py`
 
@@ -174,8 +175,8 @@ calls it, and so does `make rust`. It reads:
 | `TRIPLE`, `RUSTFLAGS`, `CARGO_ARGS` | passed on to cargo |
 
 `rust/build.py` passes the directory of Python's headers to the crate's build script in `BRACED_PYTHON_INCLUDE` and, for
-Windows, that of `python3XX.lib` in `BRACED_PYTHON_LIBS`. `BRACED_PYTHON_GIL_DISABLED` is 1 for a free-threaded Python, for which the
-build stops. To run `cargo` by hand, set them. On Windows also set `CC` if
+Windows, that of `python3XX.lib` in `BRACED_PYTHON_LIBS`. `BRACED_PYTHON_GIL_DISABLED` is 1 for a free-threaded Python, for which
+only the unit tests can be built so far. To run `cargo` by hand, set them. On Windows also set `CC` if
 `clang-cl` is not on the `PATH`.
 
 If the directory `.rust/` exists in the repository, the scripts use the Rust toolchain in it instead of the one on the

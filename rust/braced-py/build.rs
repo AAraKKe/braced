@@ -1,6 +1,7 @@
 //! Ties the crate to one Python version, using its headers.
 //!
-//! 1. Sets `cfg(py311)`, `cfg(py312)`, ... for every version up to the target's. Stops for a build without the GIL.
+//! 1. Sets `cfg(py311)`, `cfg(py312)`, ... for every version up to the target's, and `cfg(gil_disabled)` for a build without
+//!    the GIL.
 //! 2. Has the C compiler evaluate every constant that `src/layout.rs` assumes and writes them to
 //!    `layout_c.rs`, which `layout.rs` compares with its own structs at compile time.
 //! 3. Has the C compiler check the declarations in `src/sys.rs`.
@@ -17,6 +18,14 @@ const CONSTANTS: &[(&str, &str)] = &[
     ("POINTER", "sizeof(void *)"),
     ("OBJECT", "sizeof(PyObject)"),
     ("OBJECT_TYPE", "offsetof(PyObject, ob_type)"),
+    ("OBJECT_OWNER", "OBJECT_OWNER_VALUE"),
+    ("OBJECT_FLAGS", "OBJECT_FLAGS_VALUE"),
+    ("OBJECT_LOCAL", "OBJECT_LOCAL_VALUE"),
+    ("OBJECT_SHARED", "OBJECT_SHARED_VALUE"),
+    ("OBJECT_FIELD_SIZES", "OBJECT_FIELD_SIZES_VALUE"),
+    ("IMMORTAL_LOCAL", "IMMORTAL_LOCAL_VALUE"),
+    ("STATICALLY_ALLOCATED", "STATICALLY_ALLOCATED_VALUE"),
+    ("SHARED_SHIFT", "SHARED_SHIFT_VALUE"),
     ("VAR_SIZE", "offsetof(PyVarObject, ob_size)"),
     ("TYPE_NAME", "offsetof(PyTypeObject, tp_name)"),
     ("TYPE_BASICSIZE", "offsetof(PyTypeObject, tp_basicsize)"),
@@ -38,8 +47,12 @@ const CONSTANTS: &[(&str, &str)] = &[
     ("DIGIT_SIZE", "sizeof(digit)"),
     ("DIGIT_BITS", "PyLong_SHIFT"),
     ("ASCII_LENGTH", "offsetof(PyASCIIObject, length)"),
-    ("ASCII_STATE", "offsetof(PyASCIIObject, state)"),
     ("ASCII", "sizeof(PyASCIIObject)"),
+    ("STATE_KIND", "BITS(kind)"),
+    ("STATE_COMPACT", "BITS(compact)"),
+    ("STATE_ASCII", "BITS(ascii)"),
+    ("STATE_READY", "STATE_READY_VALUE"),
+    ("STATE_INTERNED", "STATE_INTERNED_VALUE"),
     ("UNICODE_UTF8_LENGTH", "offsetof(PyCompactUnicodeObject, utf8_length)"),
     ("UNICODE_UTF8", "offsetof(PyCompactUnicodeObject, utf8)"),
     ("UNICODE", "sizeof(PyCompactUnicodeObject)"),
@@ -89,8 +102,8 @@ const CONSTANTS: &[(&str, &str)] = &[
 /// The same for what is in CPython's private headers; written to `layout_dict.rs`. These can change in any release,
 /// so here is what `layout.rs` expects. Where the headers differ, dicts are read through the API.
 const DICT_CONSTANTS: &[(&str, &str, usize)] = &[
-    ("DICT_KEYS", "offsetof(PyDictObject, ma_keys)", 32),
-    ("DICT_VALUES", "offsetof(PyDictObject, ma_values)", 40),
+    ("DICT_KEYS", "offsetof(PyDictObject, ma_keys) - sizeof(PyObject)", 16),
+    ("DICT_VALUES", "offsetof(PyDictObject, ma_values) - sizeof(PyObject)", 24),
     ("KEYS", "sizeof(PyDictKeysObject)", 32),
     ("KEYS_INDICES", "offsetof(PyDictKeysObject, dk_indices)", 32),
     ("KEYS_LOG2_INDEX_BYTES", "offsetof(PyDictKeysObject, dk_log2_index_bytes)", 9),
@@ -170,7 +183,57 @@ const PRELUDE: &str = r#"
 #include <datetime.h>
 #include <structmember.h>
 #ifdef Py_GIL_DISABLED
-#error "builds without the GIL are not supported"
+#define OBJECT_OWNER_VALUE offsetof(PyObject, ob_tid)
+#define OBJECT_FLAGS_VALUE offsetof(PyObject, ob_flags)
+#define OBJECT_LOCAL_VALUE offsetof(PyObject, ob_ref_local)
+#define OBJECT_SHARED_VALUE offsetof(PyObject, ob_ref_shared)
+#define SIZE(field) sizeof(((PyObject *)0)->field)
+#define OBJECT_FIELD_SIZES_VALUE (SIZE(ob_tid) << 24 | SIZE(ob_flags) << 16 | SIZE(ob_ref_local) << 8 | SIZE(ob_ref_shared))
+#define IMMORTAL_LOCAL_VALUE _Py_IMMORTAL_REFCNT_LOCAL
+#define STATICALLY_ALLOCATED_VALUE _Py_STATICALLY_ALLOCATED_FLAG
+#define SHARED_SHIFT_VALUE _Py_REF_SHARED_SHIFT
+#else
+#define OBJECT_OWNER_VALUE 0
+#define OBJECT_FLAGS_VALUE 0
+#define OBJECT_LOCAL_VALUE 0
+#define OBJECT_SHARED_VALUE 0
+#define OBJECT_FIELD_SIZES_VALUE 0
+#define IMMORTAL_LOCAL_VALUE 0
+#define STATICALLY_ALLOCATED_VALUE 0
+#define SHARED_SHIFT_VALUE 0
+#endif
+/* Where a bit-field of a string's state is, which depends on the compiler as well: found by setting it in an object of zeros.
+   The number of its first bit in the object, and above that the number of its bits. */
+static size_t bits_of(const PyASCIIObject *o)
+{
+    size_t first = 0, n = 0;
+    for (size_t i = 8 * sizeof(*o); i-- > 0;)
+        if (((const unsigned char *)o)[i / 8] >> i % 8 & 1) first = i, n++;
+    return first | n << 16;
+}
+#define DEFINE_BITS(field) \
+    static size_t bits_of_##field(void) \
+    { \
+        PyASCIIObject o; \
+        memset(&o, 0, sizeof(o)); \
+        o.state.field = ~0; \
+        return bits_of(&o); \
+    }
+#define BITS(field) bits_of_##field()
+DEFINE_BITS(kind)
+DEFINE_BITS(compact)
+DEFINE_BITS(ascii)
+#if PY_VERSION_HEX < 0x030C0000
+DEFINE_BITS(ready)
+#define STATE_READY_VALUE BITS(ready)
+#else
+#define STATE_READY_VALUE 0
+#endif
+#ifdef Py_GIL_DISABLED
+DEFINE_BITS(interned)
+#define STATE_INTERNED_VALUE BITS(interned)
+#else
+#define STATE_INTERNED_VALUE 0
 #endif
 #if PY_VERSION_HEX >= 0x030C0000
 #define LONG_DIGIT_FIELD long_value.ob_digit
@@ -220,22 +283,23 @@ fn main() {
         println!("cargo::rustc-cdylib-link-arg=-undefined");
         println!("cargo::rustc-cdylib-link-arg=dynamic_lookup");
     }
+    // The headers do not say it on Windows.
+    let gil_disabled = env::var("BRACED_PYTHON_GIL_DISABLED").as_deref() == Ok("1");
+    if gil_disabled {
+        println!("cargo::rustc-cfg=gil_disabled");
+    }
     if env::var_os("CARGO_CFG_MIRI").is_some() {
         // The tests run against fake_sys.rs, which uses layout.rs itself.
         println!("cargo::rustc-cfg=dict_entries");
-        return set_version(env::var("BRACED_MIRI_MINOR").map_or(14, |v| v.parse().expect("BRACED_MIRI_MINOR")));
+        let minor = env::var("BRACED_MIRI_MINOR").map_or(14, |v| v.parse().expect("BRACED_MIRI_MINOR"));
+        return set_version(minor, gil_disabled);
     }
 
-    // Other systems say it in the headers, too, see `PRELUDE`, but not Windows.
-    if env::var("BRACED_PYTHON_GIL_DISABLED").as_deref() == Ok("1") {
-        println!("cargo::rustc-cfg=gil_disabled");
-        panic!("builds without the GIL are not supported");
-    }
     let include = env::var("BRACED_PYTHON_INCLUDE").expect("set BRACED_PYTHON_INCLUDE, see rust/build.py");
     let header = fs::read_to_string(format!("{include}/patchlevel.h")).expect("patchlevel.h");
     let minor = header.lines().find_map(|l| l.strip_prefix("#define PY_MINOR_VERSION"));
     let minor = minor.and_then(|v| v.trim().parse().ok()).expect("PY_MINOR_VERSION");
-    set_version(minor);
+    set_version(minor, gil_disabled);
     let is = |what: &str, value: &str| env::var(format!("CARGO_CFG_TARGET_{what}")).as_deref() == Ok(value);
     if is("OS", "linux") && is("ENV", "gnu") && minor < 14 {
         println!("cargo::rustc-cfg=stop_threads"); // see src/sys.rs
@@ -243,7 +307,8 @@ fn main() {
     let windows = env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc");
     let libs = env::var("BRACED_PYTHON_LIBS");
     if windows {
-        println!("cargo::rustc-link-lib=pythonXY:python3{minor}"); // see src/sys.rs
+        let t = if gil_disabled { "t" } else { "" };
+        println!("cargo::rustc-link-lib=pythonXY:python3{minor}{t}"); // see src/sys.rs
         println!("cargo::rustc-link-search=native={}", libs.as_ref().expect("set BRACED_PYTHON_LIBS, see rust/build.py"));
     }
 
@@ -251,9 +316,12 @@ fn main() {
     let out = Path::new(&out);
     let cc = env::var("CC").unwrap_or(if windows { "clang-cl" } else { "cc" }.into());
     let target = format!("--target={}", env::var("TARGET").unwrap());
+    // As in `pyconfig.h` elsewhere, where a second definition has to be the same.
+    let define = gil_disabled.then_some("-DPy_GIL_DISABLED=1");
     // optimised, so that unused inline functions of the headers disappear
     let compile = |source: &Path, program: &Path| {
         let mut cmd = Command::new(&cc);
+        cmd.args(define);
         if windows {
             cmd.args(["/nologo", &target, "/std:c11", "/O1", "/w", "/I", &include, "-fuse-ld=lld"]).arg(source);
             cmd.arg(format!("/Fo{}", source.with_extension("obj").display())).arg(format!("/Fe{}", program.display()));
@@ -290,6 +358,7 @@ fn main() {
 
     fs::write(out.join("sys.c"), format!("{PRELUDE}\n{}", declarations())).unwrap();
     let mut cmd = Command::new(&cc);
+    cmd.args(define);
     if windows {
         cmd.args(["/nologo", &target, "/std:c11", "/Zs", "/w"]);
     } else {
@@ -334,8 +403,9 @@ fn evaluate<'a>(
     Some(values)
 }
 
-fn set_version(minor: u32) {
+fn set_version(minor: u32, gil_disabled: bool) {
     assert!((OLDEST..=NEWEST).contains(&minor), "unsupported Python 3.{minor}");
+    assert!(!gil_disabled || minor >= 14, "braced does not support the free-threaded build of Python 3.{minor}");
     for v in OLDEST..=minor {
         println!("cargo::rustc-cfg=py3{v}");
     }

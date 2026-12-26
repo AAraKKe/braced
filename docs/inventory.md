@@ -58,14 +58,15 @@ in the script covers them, and the exceptions are in the last table of this sect
 | [`braced-simd/neon.rs`](../rust/braced-simd/src/neon.rs) | 32 | 1 | 0 | 0 |
 | [`braced-simd/sse.rs`](../rust/braced-simd/src/sse.rs) | 33 | 1 | 0 | 0 |
 | [`braced-py/lib.rs`](../rust/braced-py/src/lib.rs) | 21 | 10 | 1 | 1 |
+| [`braced-py/object/biased.rs`](../rust/braced-py/src/object/biased.rs) | 5 | 4 | 0 | 0 |
 | [`braced-py/object/dict310.rs`](../rust/braced-py/src/object/dict310.rs) | 7 | 4 | 2 | 0 |
 | [`braced-py/object/numpy.rs`](../rust/braced-py/src/object/numpy.rs) | 21 | 3 | 0 | 0 |
-| [`braced-py/object.rs`](../rust/braced-py/src/object.rs) | 81 | 9 | 2 | 0 |
+| [`braced-py/object.rs`](../rust/braced-py/src/object.rs) | 85 | 13 | 2 | 0 |
 | [`braced-py/once.rs`](../rust/braced-py/src/once.rs) | 2 | 0 | 1 | 0 |
 | [`braced-py/reserve.rs`](../rust/braced-py/src/reserve.rs) | 9 | 4 | 2 | 0 |
 | [`braced-py/stack.rs`](../rust/braced-py/src/stack.rs) | 7 | 0 | 0 | 0 |
 | [`braced-py/sys.rs`](../rust/braced-py/src/sys.rs) | 13 | 8 | 0 | 0 |
-| Total | 227 | 41 | 8 | 3 |
+| Total | 236 | 49 | 8 | 3 |
 
 Files without any: [`braced-core/array.rs`](../rust/braced-core/src/array.rs), [`braced-core/decimals.rs`](../rust/braced-core/src/decimals.rs), [`braced-core/float/direct.rs`](../rust/braced-core/src/float/direct.rs), [`braced-core/float/late.rs`](../rust/braced-core/src/float/late.rs), [`braced-core/float.rs`](../rust/braced-core/src/float.rs), [`braced-core/host.rs`](../rust/braced-core/src/host.rs), [`braced-core/int.rs`](../rust/braced-core/src/int.rs), [`braced-core/lib.rs`](../rust/braced-core/src/lib.rs), [`braced-core/out.rs`](../rust/braced-core/src/out.rs), [`braced-core/string.rs`](../rust/braced-core/src/string.rs), [`braced-core/time.rs`](../rust/braced-core/src/time.rs), [`braced-core/write.rs`](../rust/braced-core/src/write.rs), [`braced-simd/portable.rs`](../rust/braced-simd/src/portable.rs), [`braced-py/dumps.rs`](../rust/braced-py/src/dumps.rs), [`braced-py/hook.rs`](../rust/braced-py/src/hook.rs), [`braced-py/host.rs`](../rust/braced-py/src/host.rs), [`braced-py/layout.rs`](../rust/braced-py/src/layout.rs).
 
@@ -142,6 +143,20 @@ Files without any: [`braced-core/array.rs`](../rust/braced-core/src/array.rs), [
 | `PyInit__dumps_rs` | `fn` | To be called by CPython's import system. |
 | `unsafe(no_mangle)` | attribute | Gives the function the name by which CPython looks for it |
 
+#### [`braced-py/object/biased.rs`](../rust/braced-py/src/object/biased.rs)
+
+| Where | What | Relies on |
+| --- | --- | --- |
+| `thread_id` | block | Reads a register, or the field of the thread's storage that has its own address, and nothing else. |
+| `local` | block | Given, and other threads access both fields as atomics only, too. The answer stays true: only this thread changes the owner if it is the owner, or CPython while it has stopped all threads, which it cannot do to one that is attached before that waits for something. Nobody makes this thread the owner. |
+| `incref` | block | Given. |
+| `decref_shared` | block | Given: the object is alive as long as the reference is not given away. |
+| `count` | block | Given. |
+| `local` | `fn` | `o` is alive throughout `'a`, and the thread is attached as long as it relies on the answer. |
+| `incref` | `fn` | `o` is alive and the thread is attached. |
+| `decref_shared` | `fn` | The thread is attached. The caller gives away a reference to `o` if this returns true. |
+| `count` | `fn` | `o` is alive and the thread is attached. |
+
 #### [`braced-py/object/dict310.rs`](../rust/braced-py/src/object/dict310.rs)
 
 | Where | What | Relies on |
@@ -196,6 +211,10 @@ Files without any: [`braced-core/array.rs`](../rust/braced-core/src/array.rs), [
 | `incref` | block | The count is the first word of the object, and only touched under the GIL. |
 | `incref` | block | Given. |
 | `decref_shared` | block | As in `incref`. |
+| `count` | block | Given, R3. |
+| `load` | block | Given. |
+| `load` | block | Given; aligned, as it is a field. |
+| `load` | block | Given. |
 | `Ref::fetch` | block | Every x86-64 processor has SSE, to which the instruction belongs. It is a hint, which is allowed for any address: it does not fault and has no effect on what the program sees. |
 | `Ref::to_owned` | block | R1: the object is alive and the thread attached. |
 | `Ref::ty` | block | R1, R3. |
@@ -273,13 +292,17 @@ Files without any: [`braced-core/array.rs`](../rust/braced-core/src/array.rs), [
 | `RecursionCounter::far_from_limit` | block | As in `compare`; `self` proves the layout. Neither function runs Python code. |
 | `self_check` | block | Attached. |
 | `self_check` | block | Attached; pointer and length come from a str. |
-| `self_check` | block | R2, R3. |
+| `self_check` | block | R2, attached. |
 | `unsafe impl<K> Send for Owned<K>` | `impl` | Every use goes through a `Gil`, which is neither `Send` nor `Sync`. |
 | `unsafe impl<K> Sync for Owned<K>` | `impl` | As above. |
 | `incref` | `fn` | `o` is alive and the thread is attached. |
 | `decref_shared` | `fn` | The thread is attached. The caller gives away a reference to `o` if this returns true. |
+| `count` | `fn` | `o` is alive and the thread is attached. |
+| `load` | `fn` | `p` can be read, and in a build without the GIL nobody writes to it at the same time but with atomic operations. |
+| `load` | `fn` | As declared. |
+| `load` | `fn` | As for [`Field::load`]. |
 | `Ref<'q, Any>::new` | `fn` | `p` is null or points to an object that satisfies R1 for `'q`. |
-| `Ref<'q, host::Dict>::table` | `fn` | `keys` is the table of a dict that stays as it is for `'q`, with keys that are exactly `str`. |
+| `Ref<'q, host::Dict>::table` | `fn` | `keys` is the table of a dict that stays as it is for `'q`, with keys that are exactly `str`. Without the GIL, other dicts can add entries to a table that is shared, so only those that this dict uses may be read. |
 | `Owned<Any>::new` | `fn` | `p` is null or a reference that the caller owns and gives away. |
 | `Args::new` | `fn` | The arguments CPython passed to such a function, which has just been entered. `get` and `name` are not called after the first use of the `Gil` by `&mut`, other than to raise. |
 | `Gil::assume` | `fn` | The thread is attached, and until it returns to Python no Python code runs except through the result. `owed` outlives the result; it may be shared with other `Gil`s, of other threads, too. |
@@ -450,6 +473,9 @@ The names with a leading underscore or from CPython's internal headers, for `dum
 | `_PyBytes_Resize` | exported function, documented | all | `dumps`, [`sys.rs`](../rust/braced-py/src/sys.rs) | cuts the `bytes` object of the output to its final size |
 | `_PyLong_NON_SIZE_BITS` | constant | 3.12 and later | the build of `dumps`, [`build.rs`](../rust/braced-py/build.rs) | compared with the one that `dumps` uses, see below |
 | `_PyLong_SIGN_MASK` | constant | 3.12 and later | the build of `dumps`, [`build.rs`](../rust/braced-py/build.rs) | the same |
+| `_Py_IMMORTAL_REFCNT_LOCAL` | constant | 3.14 and later without the GIL | the build of `dumps`, [`build.rs`](../rust/braced-py/build.rs) | the same |
+| `_Py_STATICALLY_ALLOCATED_FLAG` | constant | 3.14 and later without the GIL | the build of `dumps`, [`build.rs`](../rust/braced-py/build.rs) | the same |
+| `_Py_REF_SHARED_SHIFT` | constant | 3.14 and later without the GIL | the build of `dumps`, [`build.rs`](../rust/braced-py/build.rs) | the same |
 | `DICT_KEYS_UNICODE` | constant | 3.11 and later | the build of `dumps`, [`build.rs`](../rust/braced-py/build.rs) | the same |
 | `DICT_KEYS_SPLIT` | constant | 3.13 and later | the build of `dumps`, [`build.rs`](../rust/braced-py/build.rs) | the same |
 | `get_insertion_order_array` | inline function | 3.13 and later | the build of `dumps`, [`build.rs`](../rust/braced-py/build.rs) | to compare where `dumps` looks for the order of a dict that shares its keys |
@@ -467,14 +493,14 @@ CPython's installed headers, and [`build.rs`](../rust/braced-py/build.rs) has th
 sizes, which `layout.rs` compares with its own when it is compiled:
 
 <!-- layouts:start -->
-| Structure | Offsets compared | Size compared |
+| Structure | Places compared | Size compared |
 | --- | --- | --- |
-| `PyObject` | `ob_type` | yes |
+| `PyObject` | `ob_type`, `ob_tid`, `ob_flags`, `ob_ref_local`, `ob_ref_shared` | yes |
 | `PyVarObject` | `ob_size` |  |
 | `PyTypeObject` | `tp_name`, `tp_basicsize`, `tp_flags`, `tp_dict`, `tp_version_tag` |  |
 | `PyFloatObject` | `ob_fval` |  |
 | `PyLongObject` | `ob_digit`, `lv_tag` |  |
-| `PyASCIIObject` | `length`, `state` | yes |
+| `PyASCIIObject` | `length`, `state.kind`, `state.compact`, `state.ascii`, `state.ready`, `state.interned` | yes |
 | `PyCompactUnicodeObject` | `utf8_length`, `utf8` | yes |
 | `PyUnicodeObject` | `data` |  |
 | `PyListObject` | `ob_item` |  |
@@ -493,7 +519,7 @@ sizes, which `layout.rs` compares with its own when it is compiled:
 | `PyModuleDef_Slot` | `value` | yes |
 | `PyThreadState` | `recursion_remaining` |  |
 
-Besides structures, these values are compared: `sizeof(void *)`, `sizeof(((PyTypeObject *)0)->tp_flags)`, `sizeof(((PyTypeObject *)0)->tp_version_tag)`, `Py_TPFLAGS_VALID_VERSION_TAG`, `Py_TPFLAGS_HEAPTYPE`, `Py_TPFLAGS_LONG_SUBCLASS`, `Py_TPFLAGS_LIST_SUBCLASS`, `Py_TPFLAGS_UNICODE_SUBCLASS`, `Py_TPFLAGS_DICT_SUBCLASS`, `_PyLong_NON_SIZE_BITS \| _PyLong_SIGN_MASK << 8`, `sizeof(digit)`, `PyLong_SHIFT`, `sizeof(((struct PyMemberDef *)0)->type)`, `sizeof(((struct PyMemberDef *)0)->flags)`, `T_OBJECT_EX`, `sizeof(long double) == sizeof(double) && LDBL_MANT_DIG == DBL_MANT_DIG`, `METH_FASTCALL \| METH_KEYWORDS`, `Py_mod_create`, `Py_mod_multiple_interpreters + (size_t)Py_MOD_MULTIPLE_INTERPRETERS_NOT_SUPPORTED`, `sizeof(((PyThreadState *)0)->recursion_remaining)`.
+Besides structures, these values are compared: `sizeof(void *)`, `SIZE(ob_tid) << 24 \| SIZE(ob_flags) << 16 \| SIZE(ob_ref_local) << 8 \| SIZE(ob_ref_shared)`, `_Py_IMMORTAL_REFCNT_LOCAL`, `_Py_STATICALLY_ALLOCATED_FLAG`, `_Py_REF_SHARED_SHIFT`, `sizeof(((PyTypeObject *)0)->tp_flags)`, `sizeof(((PyTypeObject *)0)->tp_version_tag)`, `Py_TPFLAGS_VALID_VERSION_TAG`, `Py_TPFLAGS_HEAPTYPE`, `Py_TPFLAGS_LONG_SUBCLASS`, `Py_TPFLAGS_LIST_SUBCLASS`, `Py_TPFLAGS_UNICODE_SUBCLASS`, `Py_TPFLAGS_DICT_SUBCLASS`, `_PyLong_NON_SIZE_BITS \| _PyLong_SIGN_MASK << 8`, `sizeof(digit)`, `PyLong_SHIFT`, `sizeof(((struct PyMemberDef *)0)->type)`, `sizeof(((struct PyMemberDef *)0)->flags)`, `T_OBJECT_EX`, `sizeof(long double) == sizeof(double) && LDBL_MANT_DIG == DBL_MANT_DIG`, `METH_FASTCALL \| METH_KEYWORDS`, `Py_mod_create`, `Py_mod_multiple_interpreters + (size_t)Py_MOD_MULTIPLE_INTERPRETERS_NOT_SUPPORTED`, `sizeof(((PyThreadState *)0)->recursion_remaining)`.
 <!-- layouts:end -->
 
 `lv_tag` is the number of digits and the sign of an `int` since Python 3.12; before, `ob_size` is compared in its place. The
@@ -505,7 +531,7 @@ guards:
 | | The functions and objects of CPython that `sys.rs` declares must have the types that the headers give them. |
 | Import | `self_check` reads integers of different sizes, strings of each width and a reference count through the structures. A difference raises `ImportError`. |
 
-Not compared during the build are the place of the reference count, which `self_check` covers, and those members of `PyMethodDef` and
+Not compared during the build are the place of the reference count in builds with the GIL, which `self_check` covers, and those members of `PyMethodDef` and
 `PyModuleDef` that the table does not name; `_dumps_rs` only fills them in, for its own module. An object whose count has reached
 2^31 may be immortal, so `dumps` leaves counting it to `Py_IncRef`.
 
@@ -527,8 +553,8 @@ private headers, and are the same that the feature `dict` of `loads` uses. `buil
 `layout.rs` is written for:
 
 <!-- dicts:start -->
-- `offsetof(PyDictObject, ma_keys)`
-- `offsetof(PyDictObject, ma_values)`
+- `offsetof(PyDictObject, ma_keys) - sizeof(PyObject)`
+- `offsetof(PyDictObject, ma_values) - sizeof(PyObject)`
 - `sizeof(PyDictKeysObject)`
 - `offsetof(PyDictKeysObject, dk_indices)`
 - `offsetof(PyDictKeysObject, dk_log2_index_bytes)`

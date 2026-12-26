@@ -207,7 +207,7 @@ Four crates separate the logic from the code that touches Python:
 | [`braced-core`](../rust/braced-core) | traversal, options, strings, numbers, dates, output buffer | `#![forbid(unsafe_code)]` |
 | [`braced-tables`](../rust/braced-tables) | constant tables | denied, except for the attribute that places two tables in a section |
 | [`braced-simd`](../rust/braced-simd) | a 16-byte vector type with a safe interface: NEON, SSE4.1 or portable | the code for NEON and SSE4.1, and one block in `lib.rs` |
-| [`braced-py`](../rust/braced-py) | the extension module: everything that touches CPython | in eight files |
+| [`braced-py`](../rust/braced-py) | the extension module: everything that touches CPython | in nine files |
 
 ```mermaid
 flowchart TD
@@ -315,8 +315,9 @@ structures, which are part of its stable C interface, are known only to
 
 `braced-py` reads a number of CPython structures. [`build.rs`](../rust/braced-py/build.rs) has the C compiler
 evaluate the same offsets from the headers of the target Python, and the build fails if they differ from
-[`layout.rs`](../rust/braced-py/src/layout.rs). The C compiler checks the declared functions as well. What it
-cannot evaluate is compared at import, and a difference raises `ImportError`.
+[`layout.rs`](../rust/braced-py/src/layout.rs). For a bit-field, a C function sets it and looks which bits of the object
+changed. The C compiler checks the declared functions as well. In addition, a few objects are read at import, and a difference
+raises `ImportError`.
 
 The tables with the entries of dicts are the only private structures among them. `PyDict_Next`, the exported function
 for reading it, costs more than writing a short key. So entries are read directly if the table is of the kind for
@@ -410,7 +411,22 @@ good. If it holds the GIL, all of Python waits for it. `loads` needs nothing of 
 as C has no destructors.
 
 **Without the GIL** none of that would hold. The build of `_dumps_rs` stops for a free-threaded Python, and
-subinterpreters are refused at import, also those that share the GIL of the main one.
+subinterpreters are refused at import, also those that share the GIL of the main one. The source already has the structures and
+the reference counts of free-threaded builds of 3.14 and 3.15 ([`biased.rs`](../rust/braced-py/src/object/biased.rs)), and the unit tests of the
+crate run with them, but no module can be built from it yet.
+
+In such a build another thread can change an object while `dumps` reads it. What `dumps` reads falls into three groups. For
+the third it will have to lock containers, which it does not do yet:
+
+| How it is read | What |
+|---|---|
+| Without a lock, as it does not change while a thread that is attached to the interpreter has a reference | the type of an object; all of an `int`, `float`, `bytes`, `date`, `time`, `datetime` and `timedelta`; the items of a tuple; the length, kind and characters of a string; the kind and size of a key table; members and their descriptions in types |
+| With an atomic operation | the flags and the version of a type; the UTF-8 form of a string, which appears later and is complete once its address is there; the number of entries in a key table, because other dicts can add keys to a table that they share (this is only a limit, and says nothing about which keys the reader can see yet); the owner and the counts of references |
+| Only inside of the object's critical section | the items and the length of a list; the number of items, the key table, the values and their order of a dict, and the entries of a table of its own; in a shared table, the entries that this order names, as they were there before the dict used them; what is stored in the `__slots__` of an instance, and its `__dict__` |
+
+Two fields next to these are written at any time and never read: the hash of a string, and whether it is interned. So the
+characters of a string of up to 8 bytes are loaded without the bytes in front of them, unlike in builds with the GIL. For the
+data of a NumPy array there is no lock; how `dumps` will read it is not decided.
 
 ## Build variants
 

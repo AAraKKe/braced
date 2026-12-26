@@ -2,7 +2,8 @@
 # Rust tests: rust/test.sh [cargo arguments], or rust/test.sh miri [cargo arguments].
 # PY selects the Python whose layouts are used, python3 by default. Miri (needs a nightly toolchain with
 # the component miri) runs no C code and takes the minor version in BRACED_MIRI_MINOR. Without that and without
-# arguments it runs everything for 14, and then what concerns the dicts of 10, which have another layout.
+# arguments it runs everything for 14, then what concerns the dicts of 10, which have another layout, and then what
+# concerns the reference counts and objects of 14 without the GIL, which BRACED_MIRI_GIL_DISABLED=1 selects.
 # BRACED_MIRI_TOOLCHAIN names another toolchain for it than `nightly`.
 set -e
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -26,11 +27,13 @@ if [ "$1" = miri ]; then
     shift
     nightly="${BRACED_MIRI_TOOLCHAIN:-nightly}"
     export MIRI_SYSROOT="$CARGO_TARGET_DIR/miri-sysroot"
+    export BRACED_PYTHON_GIL_DISABLED="${BRACED_MIRI_GIL_DISABLED:-0}"
     [ -d "$MIRI_SYSROOT" ] || cargo "+$nightly" miri setup
     if [ $# = 0 ] && [ -z "${BRACED_MIRI_MINOR:-}" ]; then
         cargo "+$nightly" miri test
-        export BRACED_MIRI_MINOR=10
-        set -- -p braced-py -- 310 hostile
+        BRACED_MIRI_MINOR=10 cargo "+$nightly" miri test -p braced-py -- 310 hostile
+        export BRACED_MIRI_MINOR=14 BRACED_PYTHON_GIL_DISABLED=1
+        set -- -p braced-py -- biased values moments keys numpy_scalars ends_of_strings
     fi
     exec cargo "+$nightly" miri test "$@"
 fi
