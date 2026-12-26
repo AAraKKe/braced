@@ -47,11 +47,14 @@ def load(name):
         def dumps(obj):
             return m.dumps(obj, ensure_ascii=False, escape_forward_slashes=False).encode()
         loads = m.loads
-    elif name == "rapidjson":   # its NM_NATIVE is faster and changes the last digit of some floats
+    elif name == "rapidjson":   # NM_NATIVE is faster; `loads` would change the last digit of some floats with it
         def dumps(obj):
-            return m.dumps(obj, ensure_ascii=False).encode()
+            return m.dumps(obj, ensure_ascii=False, number_mode=m.NM_NATIVE).encode()
         loads = m.loads
     else:
+        if name == "simplejson":        # there is also a wheel without the compiled part, which is much slower
+            importlib.import_module("simplejson._speedups")
+
         def dumps(obj):
             return m.dumps(obj, ensure_ascii=False, separators=(",", ":")).encode()
         loads = m.loads
