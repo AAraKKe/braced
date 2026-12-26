@@ -12,11 +12,12 @@ static struct {
 } slots[BR_POOL_SLOTS];
 static int keep = 0; /* between br_pool_open and br_pool_release; only with atomic operations */
 
-/* Where this thread starts to look. The ids of threads are often addresses, so all of their bits have to take part. */
+/* Where this thread starts to look. The ids of threads are often addresses that differ in a few bits somewhere in the
+ * middle. A bit of the product depends on those of the id that are not above it, so take high ones. */
 static size_t first_slot(void)
 {
     const uint64_t x = (uint64_t)PyThread_get_thread_ident() * 0x9e3779b97f4a7c15ULL;
-    return (size_t)(x >> 32);
+    return (size_t)(x >> 48);
 }
 
 /* PyMem_RawCalloc aligns to 16 bytes, so there is room for its address in front of the state. The system provides the

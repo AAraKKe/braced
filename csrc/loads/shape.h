@@ -78,7 +78,7 @@ BR_INLINE void br_shape_earn(br_shapes *t, uint32_t points) { t->earned += point
 br_shape *br_shape_step(br_shapes *t, uint64_t seed, br_shape *nd, PyObject *k, const br_key_entry *src, int *credit);
 
 /* Fill the empty dict d with the keys of nd and the values v[0..nd->depth) item by item, and
- * make a template the second time. Contract of br_dict_fill. */
+ * make a template the second time. Takes over the references on success (0); on failure returns -1. */
 int br_shape_fill_slow(PyObject *d, br_shape *nd, PyObject *const *v);
 #else
 typedef struct { char unused; } br_shapes;

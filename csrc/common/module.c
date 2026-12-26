@@ -14,16 +14,32 @@ PyObject *br_JSONEncodeError = NULL;
 PyObject *br_JSONDecodeError = NULL;
 
 /* Without the GIL several threads can import the module at the same time, although not through an import statement: that
- * lets one thread do it while others wait. So whatever the import changes for the whole process is either done once by an
- * atomic operation, or can be done twice. */
+ * lets one thread do it while others wait. What the import changes for the whole process is done once, either by an atomic
+ * operation (PUBLISH) or with the lock.
+ *
+ * The lock is only for calls that run no Python code, or a thread that has it could ask for it again. And not for when
+ * Python is ending: then there is only one thread, and one that is gone can have had the lock. */
 #ifdef Py_GIL_DISABLED
-typedef _Atomic int once_flag;
 #define PUBLISH(at, new) __atomic_compare_exchange_n((at), &(PyObject *){NULL}, (new), 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)
-#define PUBLISHED(at) __atomic_load_n((at), __ATOMIC_ACQUIRE)
+static PyMutex import_lock;
+static int lock_import(void)
+{
+    if (Py_IsFinalizing()) {
+        return 0;
+    }
+    PyMutex_Lock(&import_lock);
+    return 1;
+}
+static void unlock_import(int locked)
+{
+    if (locked) {
+        PyMutex_Unlock(&import_lock);
+    }
+}
 #else
-typedef int once_flag;
 #define PUBLISH(at, new) (*(at) == NULL ? (*(at) = (new), 1) : 0)
-#define PUBLISHED(at) (*(at))
+static int lock_import(void) { return 0; }
+static void unlock_import(int locked) {}
 #endif
 
 /* ---- Fragment ---------------------------------------------------------- */
@@ -67,9 +83,9 @@ static const PyTypeObject pristine_fragment_type = FRAGMENT_TYPE; /* as it is be
 
 /* ---- end of the interpreter --------------------------------------------- */
 
-static once_flag registered = 0;   /* forget() will be called */
-static once_flag capsule_made = 0; /* release() will be called */
-static int released = 0;           /* between release() and forget(); then there is only one thread */
+static int registered = 0;   /* forget() will be called; only with import_lock */
+static int capsule_made = 0; /* release() will be called; only with import_lock */
+static int released = 0;     /* between release() and forget(); then there is only one thread */
 
 /* Called by CPython when the interpreter is gone, and nothing can prevent that. If there still is an object that is
  * referred to here, it is a leak, but nothing of it is used in the next interpreter. */
@@ -79,6 +95,9 @@ static void forget(void)
     br_JSONEncodeError = br_JSONDecodeError = NULL;
     br_Fragment_Type = pristine_fragment_type;
     registered = capsule_made = released = 0;
+#ifdef Py_GIL_DISABLED
+    import_lock = (PyMutex){0};
+#endif
 }
 
 /* The destructor of the capsule in the dict of the interpreter. Clearing that dict is one of the last steps of
@@ -104,21 +123,27 @@ static void release(PyObject *capsule)
     }
 }
 
-/* Each of the two once for every interpreter. If two threads do it at the same time, forget() is called twice, and the
- * second capsule takes the place of the first in the dict; release() does nothing then, because Python is not ending. */
+/* Each of the two once for every interpreter, except that two threads can both make a capsule: the second one then takes the
+ * place of the first in the dict, and release() does nothing, because Python is not ending. */
 static int register_end(void)
 {
-    if (!registered) {
-        if (Py_AtExit(forget) < 0) {
-            PyErr_SetString(PyExc_ImportError, "braced cannot be imported: no room for another function of Py_AtExit");
-            return -1;
-        }
+    PyObject *dict = NULL;
+    const int locked = lock_import();
+    if (!registered && Py_AtExit(forget) == 0) {
         registered = 1;
     }
-    if (capsule_made) {
+    const int will_forget = registered, will_release = capsule_made;
+    if (will_forget && !will_release) {
+        dict = PyInterpreterState_GetDict(PyInterpreterState_Main());
+    }
+    unlock_import(locked);
+    if (!will_forget) {
+        PyErr_SetString(PyExc_ImportError, "braced cannot be imported: no room for another function of Py_AtExit");
+        return -1;
+    }
+    if (will_release) {
         return 0;
     }
-    PyObject *dict = PyInterpreterState_GetDict(PyInterpreterState_Main());
     if (dict == NULL) {
         PyErr_NoMemory();
         return -1;
@@ -126,12 +151,23 @@ static int register_end(void)
     /* With an address, because a process can have loaded several copies of this library. */
     PyObject *key = PyUnicode_FromFormat("braced._braced %p", (void *)&registered);
     PyObject *capsule = key == NULL ? NULL : PyCapsule_New(&registered, NULL, release);
-    const int r = capsule == NULL ? -1 : PyDict_SetItem(dict, key, capsule);
+    const int r = capsule == NULL ? -1 : PyDict_SetItem(dict, key, capsule); /* can run Python code: other keys */
     Py_XDECREF(key);
     Py_XDECREF(capsule);
     if (r == 0) {
+        const int again = lock_import();
         capsule_made = 1;
+        unlock_import(again);
     }
+    return r;
+}
+
+/* Not PyType_Ready alone: it changes the flags of the type before it takes a lock of its own. */
+static int make_fragment_type(void)
+{
+    const int locked = lock_import();
+    const int r = PyType_Ready(&br_Fragment_Type);
+    unlock_import(locked);
     return r;
 }
 
@@ -177,7 +213,7 @@ static int cpu_is_supported(void)
  * too; then its class stays. */
 static int make_exception(PyObject **at, const char *name, PyObject *base)
 {
-    if (PUBLISHED(at) == NULL) {
+    if (BR_PUBLISHED(at) == NULL) {
         PyObject *made = PyErr_NewException(name, base, NULL);
         if (made == NULL) {
             return -1;
@@ -217,7 +253,7 @@ static PyObject *new_module(void)
      * A second import gets the classes of the first: _dumps_rs and the code that imported the
      * module before still refer to them. */
     if (make_exception(&br_JSONEncodeError, "braced.JSONEncodeError", PyExc_TypeError) < 0 ||
-        PyModule_AddObjectRef(m, "JSONEncodeError", br_JSONEncodeError) < 0) {
+        PyModule_AddObjectRef(m, "JSONEncodeError", BR_PUBLISHED(&br_JSONEncodeError)) < 0) {
         goto fail;
     }
     PyObject *json = PyImport_ImportModule("json");
@@ -232,11 +268,11 @@ static PyObject *new_module(void)
     const int made = make_exception(&br_JSONDecodeError, "braced.JSONDecodeError", base);
     Py_DECREF(base);
     if (made < 0 ||
-        PyModule_AddObjectRef(m, "JSONDecodeError", br_JSONDecodeError) < 0) {
+        PyModule_AddObjectRef(m, "JSONDecodeError", BR_PUBLISHED(&br_JSONDecodeError)) < 0) {
         goto fail;
     }
 
-    if (PyType_Ready(&br_Fragment_Type) < 0 ||
+    if (make_fragment_type() < 0 ||
         PyModule_AddObjectRef(m, "Fragment", (PyObject *)&br_Fragment_Type) < 0) {
         goto fail;
     }

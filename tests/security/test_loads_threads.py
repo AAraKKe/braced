@@ -21,14 +21,15 @@ SECONDS = float(os.environ.get("BRACED_THREAD_SECONDS", "1.5"))
 FREE_THREADED = bool(sysconfig.get_config_var("Py_GIL_DISABLED"))
 
 # Builds in which threads get in each other's way more often: caches where all strings share a slot, a trie that is
-# emptied all the time, and fewer slots than threads. And one in which a parse stops at each container that it begins, so
-# that others run, look at all objects or collect garbage in the middle of it.
+# emptied all the time, and fewer slots than threads. And one in which a parse stops at each container that it begins, and
+# wherever an allocator of the program's own could wait, so that others run, look at all objects or collect garbage in the
+# middle of it.
 VARIANTS = {
     "usual": None,
     "crowded": "BRACED_TEST_HASH=0 BR_SHAPE_NODES=16 BR_SHAPE_MAX_PAUSE=0 BR_POOL_SLOTS=4",
 }
 if FREE_THREADED:
-    VARIANTS["stopping"] = "BRACED_TEST_STOPS=1 BR_SHAPE_NODES=16 BR_POOL_SLOTS=4"
+    VARIANTS["stopping"] = "BRACED_TEST_STOPS=0 BR_SHAPE_NODES=16 BR_POOL_SLOTS=4"
 
 START = """
 import gc, json, os, random, sys, threading, time
@@ -41,9 +42,10 @@ N = 8
 failures = []
 stop = threading.Event()
 
-def run(*functions, seconds=SECONDS):
-    '''Each function in a loop, in a thread of its own, until the time is over or one has failed.'''
-    gate = threading.Barrier(len(functions))
+def run(*functions, seconds=SECONDS, until=lambda: True):
+    '''Each function in a loop, in a thread of its own, until the time is over or one has failed. until: what has to have
+    happened by then, or this goes on for up to a minute.'''
+    gate = threading.Barrier(len(functions), timeout=60)
     def loop(f, i):
         try:
             r = random.Random(i)
@@ -53,13 +55,22 @@ def run(*functions, seconds=SECONDS):
         except BaseException as e:
             failures.append(e)
             stop.set()
+            gate.abort()
             raise
     threads = [threading.Thread(target=loop, args=(f, i)) for i, f in enumerate(functions)]
-    for t in threads: t.start()
-    stop.wait(seconds)
-    stop.set()
+    try:
+        for t in threads: t.start()
+        stop.wait(seconds)
+        end = time.monotonic() + 60
+        while not until() and not stop.wait(0.05) and time.monotonic() < end: pass
+    except BaseException:
+        gate.abort()
+        raise
+    finally:
+        stop.set()
     for t in threads: t.join()
     assert not failures, failures
+    assert until(), "it never happened"
 
 def value(r, depth=0):
     '''Something with the same keys, numbers and strings again and again, and some new ones.'''
@@ -82,6 +93,7 @@ def value(r, depth=0):
 def child(code, lib=None, **env):
     lib = lib or str(Path(braced.__file__).resolve().parent.parent)
     start = START.replace("FREE_THREADED", str(FREE_THREADED)).replace("SECONDS", str(SECONDS))
+    start += "STOPPING = %r\n" % ("threads-stopping" in lib)
     if FREE_THREADED:
         env["PYTHON_GIL"] = "0"         # also for a build with the C dumps, which asks for the GIL
     return run_variant(lib, ["-c", start + code], **env)
@@ -140,7 +152,9 @@ assert grown[-1] < 16 << 10, grown      # 800 threads with caches of their own w
 
 
 def test_containers_found_by_other_threads(lib):
-    """gc.get_objects() gives other threads every container, also those of a parse that is not done."""
+    """gc.get_objects() gives other threads every container, also those of a parse that is not done.
+
+    What they do with one must not get into the caches, which is where the last part looks."""
     child("""
 raw = [json.dumps([{"mark": 1, "v": [value(random.Random(i), 0)], "w": [[1, 2], [3.5], {"mark": 2, "v": []}]} for i in range(j, j + 60)]).encode()
        for j in range(20)]
@@ -160,29 +174,44 @@ def meddle(r):
             x["new"] = r.random()
             x.pop("v", None)
             if r.random() < 0.3: x.clear()
-run(*[parse] * (N - 2), meddle, meddle)
-print(found)
+run(*[parse] * (N - 2), meddle, meddle, until=lambda: found[0] > 5 or not STOPPING)
+stop.clear()
+def compare(r):
+    for x in raw: assert braced.loads(x) == json.loads(x)
+run(*[compare] * N)
 """, lib)
 
 
 @pytest.mark.skipif(not FREE_THREADED, reason="with the GIL, containers are made before what is in them")
-def test_no_container_is_found_before_it_is_filled(lib):
-    """Otherwise the thread that found it could change it while the parser fills it without a lock."""
-    child("""
-raw = json.dumps(["mark", ["mark", [1, 2], {"mark": 1, "v": ["mark", {"mark": {"mark": 2}}], "w": list(range(40))}]] * 30).encode()
-def parse(r):
-    for _ in range(20): braced.loads(raw)
-rounds, found = [0], [0]
+@pytest.mark.parametrize("tracing", (False, True), ids=("", "tracemalloc"))
+@pytest.mark.parametrize("raw", ('[["mark",1],["mark",[1,2],["mark"]]]', '[{"mark":1},{"mark":{"mark":2}}]'), ids=("list", "dict"))
+def test_no_container_is_found_before_it_is_filled(raw, tracing):
+    """Otherwise the thread that found it could change it while the parser fills it without a lock.
+
+    The parser waits for a millisecond before each allocation, as it could with an allocator of the program's own. That is
+    long enough to look at all objects. CPython fills the first two dicts with the same keys, with the lock, and those can
+    be found half full: hence the first few calls."""
+    child("raw, tracing = %r, %r" % (raw, tracing) + """
+import tracemalloc
+if tracing: tracemalloc.start()
+def parse(r): braced.loads(raw)
+def learn():
+    for _ in range(10): braced.loads(raw)
+for t in (threads := [threading.Thread(target=learn) for _ in range(2 * N)]): t.start()
+for t in threads: t.join()
+gc.collect()
+gc.freeze()         # leaves less to look at
+kind = type(json.loads(raw)[0])
+filled = [0]
 def look(r):
-    empty = [x for x in gc.get_objects() if type(x) in (list, dict) and not x]
-    found[0] += any(type(x) is list and x and x[0] == "mark" for x in gc.get_objects())
-    time.sleep(0.002)
-    for x in empty:
-        assert not (x and (x[0] == "mark" if type(x) is list else "mark" in x)), x
-    rounds[0] += 1
-run(*[parse] * (N - 1), look)
-assert rounds[0] > 5 and found[0] > 5, (rounds, found)
-""", lib)
+    found = [x for x in gc.get_objects() if type(x) is kind]
+    empty = [x for x in found if not x]
+    filled[0] += any("mark" in x for x in found)
+    del found
+    time.sleep(0.003)
+    for x in empty: assert "mark" not in x, x
+run(*[parse] * 4, look, until=lambda: filled[0] > 20)
+""", build_variant("threads-waiting", "BRACED_TEST_STOPS=1"))
 
 
 def test_dicts_with_the_same_keys(lib):
@@ -240,6 +269,37 @@ run(*[read] * 4, *[change] * 3, replace)
 """, lib)
 
 
+def test_input_changed_by_others(lib):
+    """A bytearray has a lock, so its contents are those before a change or after it. What has none can be a mixture."""
+    child("""
+import array, mmap
+a = json.dumps(["%06d" % i for i in range(20000)]).encode()
+b = json.dumps([[i] for i in range(100000, 100020)] * 1000, separators=(",", ":")).encode()
+b += b" " * (len(a) - len(b))
+assert len(a) == len(b)
+locked, want = bytearray(a), (json.loads(a), json.loads(b))
+others = bytearray(a), array.array("B", a), mmap.mmap(-1, len(a))
+others[2][:] = a
+def change(r):
+    locked[:] = r.choice((a, b))
+def spoil(r):
+    x = r.choice(others)
+    with memoryview(x) as m: m[:] = r.choice((a, b))
+seen = [0, 0]
+def read(r):
+    got = braced.loads(locked)
+    assert got in want
+    seen[want.index(got)] += 1
+def read_others(r):
+    x = r.choice(others)
+    with memoryview(x) as m:
+        try: got = braced.loads(m if r.random() < 0.5 else x)
+        except braced.JSONDecodeError: return
+    assert type(got) is list
+run(change, change, *[read] * 3, spoil, *[read_others] * 2, until=lambda: min(seen) > 2)
+""", lib)
+
+
 def test_errors(lib):
     child("""
 bad = [b"[1,", b'{"a":1,}', b'["\\\\ud800"]', b"[1] 2", b'{"a":[{"b":nul}]}', b"[" * 2000, b'["\\xff"]', b""]
@@ -294,12 +354,17 @@ def test_threads_that_never_end(lib):
     """Daemon threads are in the middle of a parse, or of an import, when Python ends."""
     for _ in range(5):
         out = child("""
+from importlib.machinery import ExtensionFileLoader
+from importlib.util import module_from_spec, spec_from_file_location
 raw = json.dumps([value(random.Random(i), 0) for i in range(200)]).encode()
+path = braced._braced.__file__
 class Late:
     def __del__(self, loads=braced.loads, write=os.write, str=str): write(1, str(loads(b'{"late":[1,{"a":2}]}')).encode())
 def parse():
     while True: braced.loads(raw)
-for _ in range(N): threading.Thread(target=parse, daemon=True).start()
+def load():
+    while True: module_from_spec(spec_from_file_location("braced._braced", path, loader=ExtensionFileLoader("braced._braced", path)))
+for i in range(N): threading.Thread(target=load if i % 4 == 0 else parse, daemon=True).start()
 sys.late = Late()
 time.sleep(0.05)
 """, lib)
@@ -334,10 +399,14 @@ warnings.simplefilter("ignore")
 from importlib.machinery import ExtensionFileLoader
 from importlib.util import module_from_spec, spec_from_file_location
 path, = glob.glob(%r + "/braced/_braced*%s")
-gate, got = threading.Barrier(8), []
+gate, got = threading.Barrier(8, timeout=60), []
 def load():
-    spec = spec_from_file_location("braced._braced", path, loader=ExtensionFileLoader("braced._braced", path))
-    gate.wait()
+    try:
+        spec = spec_from_file_location("braced._braced", path, loader=ExtensionFileLoader("braced._braced", path))
+        gate.wait()
+    except BaseException:
+        gate.abort()
+        raise
     got.append(module_from_spec(spec))
 threads = [threading.Thread(target=load) for _ in range(8)]
 for t in threads: t.start()
@@ -345,6 +414,8 @@ for t in threads: t.join()
 assert len(got) == 8
 for name in ("JSONDecodeError", "JSONEncodeError", "Fragment"):
     assert len({id(getattr(m, name)) for m in got}) == 1, name
+assert len({(m.fast_objects, str(m.fast_objects_off)) for m in got}) == 1
+assert got[0].Fragment.__flags__ & 1 << 12      # ready
 for m in got:
     assert m.loads(b"[1]") == [1]
     try: m.loads(b"[")
@@ -354,3 +425,44 @@ for m in got:
     env = {"PYTHON_GIL": "0"} if FREE_THREADED else {}
     for _ in range(10):
         run_variant(package, ["-c", code], **env)
+
+
+@pytest.mark.skipif(not FREE_THREADED, reason="with the GIL, other threads can only run between two calls")
+def test_first_import_while_others_change_its_objects(lib):
+    """The self-tests of the fast objects build lists and dicts, which other threads can find. If those spoil a test, the
+    feature stays off, and nothing else happens."""
+    package = lib or str(Path(braced.__file__).resolve().parent.parent)
+    code = """
+import gc, sys, threading, warnings
+warnings.simplefilter("ignore")
+ready, stop, found = threading.Barrier(4, timeout=60), threading.Event(), [0]
+def meddle(change):
+    ready.wait()
+    while not stop.is_set():
+        for x in gc.get_objects():
+            if type(x) is list and x[:1] == [100000] or type(x) is dict and "probe 0" in x:
+                found[0] += 1
+                change(x)
+def grow(x):
+    if type(x) is list: x.extend(range(100))
+    else: x.update(dict.fromkeys(range(100)))
+def swap(x):
+    if type(x) is list: x[:] = [None] * 9
+    else: x["probe 0"] = None
+threads = [threading.Thread(target=meddle, args=(f,)) for f in (lambda x: x.clear(), grow, swap)]
+for t in threads: t.start()
+ready.wait()
+import braced
+stop.set()
+for t in threads: t.join()
+for _ in range(5):
+    assert braced.loads(b'[[1,2,3],{"a":[1],"b":2},[1,2,3],{"a":[1],"b":2}]') == [[1, 2, 3], {"a": [1], "b": 2}] * 2
+print(found[0])
+"""
+    found = 0
+    for i in range(100):
+        found += int(run_variant(package, ["-c", code], PYTHON_GIL="0"))
+        if i >= 9 and (found > 5 or "threads-stopping" not in package):
+            break
+    else:
+        raise AssertionError("no thread has ever found one")

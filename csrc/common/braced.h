@@ -43,6 +43,46 @@
 #define BR_LIKELY(x)   __builtin_expect(!!(x), 1)
 #define BR_UNLIKELY(x) __builtin_expect(!!(x), 0)
 
+/* Between these two nobody else changes `object`, if everybody who does uses such a section, too, as CPython does. Only as
+ * long as this thread waits for nothing in between: then CPython gives the lock to others for that time. So no call that can
+ * wait, or allocates, or releases a reference. With the GIL they are empty. */
+#ifdef Py_GIL_DISABLED
+#define BR_BEGIN_SECTION(object) Py_BEGIN_CRITICAL_SECTION(object)
+#define BR_END_SECTION() Py_END_CRITICAL_SECTION()
+#else
+#define BR_BEGIN_SECTION(object) {
+#define BR_END_SECTION() }
+#endif
+
+/* For tests: other threads run here, at places where that is possible and hardly ever happens. The value of
+ * BRACED_TEST_STOPS is for how many milliseconds; with 0 this thread goes on as soon as it may. */
+#if defined(BRACED_TEST_STOPS) && defined(Py_GIL_DISABLED)
+#ifdef _WIN32
+#include <windows.h>
+#define BR_SLEEP(ms) Sleep(ms)
+#else
+#include <unistd.h>
+#define BR_SLEEP(ms) usleep((ms) * 1000)
+#endif
+#define BR_TEST_STOP()                    \
+    do {                                  \
+        Py_BEGIN_ALLOW_THREADS            \
+        if (BRACED_TEST_STOPS > 0) {      \
+            BR_SLEEP(BRACED_TEST_STOPS);  \
+        }                                 \
+        Py_END_ALLOW_THREADS              \
+    } while (0)
+#else
+#define BR_TEST_STOP() ((void)0)
+#endif
+
+/* A pointer that one thread sets once while others may read it. */
+#ifdef Py_GIL_DISABLED
+#define BR_PUBLISHED(at) __atomic_load_n((at), __ATOMIC_ACQUIRE)
+#else
+#define BR_PUBLISHED(at) (*(at))
+#endif
+
 /* Module-level objects, created at the first import (module.c). */
 extern PyObject *br_JSONEncodeError;
 extern PyObject *br_JSONDecodeError;

@@ -42,6 +42,7 @@ typedef struct {
 
 static PyObject **items_new(Py_ssize_t n)
 {
+    BR_TEST_STOP();
     br_list_array *a = PyMem_Malloc(sizeof(br_list_array) + (size_t)n * sizeof(PyObject *));
     if (BR_UNLIKELY(a == NULL)) {
         return NULL;
@@ -50,8 +51,9 @@ static PyObject **items_new(Py_ssize_t n)
     return a->ob_item;
 }
 
-/* items has been made by CPython. The memory in front of it can be read even if it is not what this expects: it is
- * at least the end of the page before. */
+/* items has been made by CPython. Without the number that this expects in front of it, it would be the start of a block of
+ * mimalloc, the allocator that these builds always have. What is in front of one belongs to mimalloc or to another block
+ * and can be read, too. */
 static int items_as_expected(PyObject **items, Py_ssize_t allocated)
 {
     const char *const a = (const char *)items - offsetof(br_list_array, ob_item);
@@ -69,6 +71,32 @@ static int items_as_expected(PyObject **items, Py_ssize_t allocated)
 }
 #endif
 
+#ifdef Py_GIL_DISABLED
+static void items_free(PyObject **items)
+{
+    PyMem_Free((char *)items - offsetof(br_list_array, ob_item));
+}
+
+PyObject *br_list_new(PyObject *const *v, Py_ssize_t n)
+{
+    PyObject **items = items_new(n);
+    if (BR_UNLIKELY(items == NULL)) {
+        return PyErr_NoMemory();
+    }
+    memcpy(items, v, (size_t)n * sizeof(PyObject *));
+    PyObject *l = PyList_New(0);
+    if (BR_UNLIKELY(l == NULL)) {
+        items_free(items);
+        return NULL;
+    }
+    /* From here on nothing may be called, see parser.c. */
+    PyListObject *o = (PyListObject *)l;
+    o->ob_item = items;
+    o->allocated = n;
+    Py_SET_SIZE(o, n);
+    return l;
+}
+#else
 int br_list_fill(PyObject *l, PyObject *const *v, Py_ssize_t n)
 {
     PyListObject *o = (PyListObject *)l;
@@ -82,6 +110,30 @@ int br_list_fill(PyObject *l, PyObject *const *v, Py_ssize_t n)
     o->allocated = n;
     Py_SET_SIZE(o, n);
     return 0;
+}
+
+static PyObject *br_list_new(PyObject *const *v, Py_ssize_t n)
+{
+    PyObject *l = PyList_New(0);
+    if (l != NULL && br_list_fill(l, v, n) < 0) {
+        Py_CLEAR(l);
+    }
+    return l;
+}
+#endif
+
+/* Appending over-allocates: size and capacity cannot be confused, and the struct has just one other field. Reads only,
+ * and calls nothing that could wait. */
+static int list_as_expected(PyObject *l, PyObject *const *v, Py_ssize_t n)
+{
+    const PyListObject *r = (const PyListObject *)l;
+    int ok;
+    BR_TEST_STOP();
+    BR_BEGIN_SECTION(l);
+    ok = Py_SIZE(l) == n && r->allocated > n && r->allocated <= 64 && r->ob_item != NULL &&
+         memcmp(r->ob_item, v, (size_t)n * sizeof(PyObject *)) == 0 && items_as_expected(r->ob_item, r->allocated);
+    BR_END_SECTION();
+    return ok;
 }
 
 static int test_list(void)
@@ -99,15 +151,7 @@ static int test_list(void)
             goto done;
         }
     }
-    /* Appending over-allocates: size and capacity cannot be confused, and the struct has
-     * just one other field. */
-    if (PyList_Size(ref) != 9 || Py_SIZE(ref) != 9 || r->allocated <= 9 || r->allocated > 64 ||
-        r->ob_item == NULL || memcmp(r->ob_item, v, sizeof(v)) != 0 || !items_as_expected(r->ob_item, r->allocated)) {
-        goto done;
-    }
-    a = PyList_New(0);
-    if (a == NULL || ((PyListObject *)a)->ob_item != NULL || ((PyListObject *)a)->allocated != 0 ||
-        br_list_fill(a, v, 9) < 0) {
+    if (PyList_Size(ref) != 9 || !list_as_expected(ref, v, 9) || (a = br_list_new(v, 9)) == NULL) {
         goto done;
     }
     memset(v, 0, sizeof(v)); /* now owned by a */
@@ -170,32 +214,61 @@ static void keys_release(PyDictKeysObject *k)
     }
 }
 
-static void template_make(br_template *t, PyObject *o, PyObject *const *names, Py_ssize_t n)
+/* The number of entries in a table with room for 2^log2 indices, which are bytes. */
+static Py_ssize_t entries_of(int log2)
 {
-    PyDictObject *d = (PyDictObject *)o;
+    return ((Py_ssize_t)1 << log2) * 2 / 3;
+}
+
+/* Copies the key table of o to c, which has `size` bytes, without the slots after its last entry, that have never been used.
+ * But only if it is the one that CPython makes for n inserted str keys: the smallest with room for them, 2^log2 indices.
+ * Allocates nothing and releases nothing, because of the section around it. */
+static int keys_copied(PyDictKeysObject *c, size_t size, PyObject *o, PyObject *const *names, Py_ssize_t n, int log2)
+{
+    const PyDictObject *d = (const PyDictObject *)o;
     PyDictKeysObject *k = d->ma_keys;
-    const Py_ssize_t entries = ((Py_ssize_t)1 << k->dk_log2_size) * 2 / 3;
-    BR_CHECK(t->keys == NULL);
-    if (n < 1 || n > BR_TMPL_MAX || d->ma_values != NULL || d->ma_used != n ||
-        k->dk_kind != DICT_KEYS_UNICODE || k->dk_nentries != n ||
-        k->dk_usable + n != entries || (k->dk_log2_size > 3 && entries / 2 >= n)) {
-        return; /* not the table CPython makes for n inserted str keys, which is the smallest with room for them */
+    if (d->ma_values != NULL || d->ma_used != n || k->dk_kind != DICT_KEYS_UNICODE || k->dk_log2_size != log2 ||
+        k->dk_log2_index_bytes != log2 || k->dk_nentries != n || k->dk_usable + n != entries_of(log2)) {
+        return 0;
     }
     for (Py_ssize_t i = 0; i < n; i++) {
         if (DK_UNICODE_ENTRIES(k)[i].me_key != names[i]) {
-            return;
+            return 0;
         }
     }
-    const size_t size = sizeof(PyDictKeysObject) + ((size_t)1 << k->dk_log2_index_bytes) +
-                        (size_t)entries * sizeof(PyDictUnicodeEntry);
+    memcpy(c, k, size);
+    return 1;
+}
+
+void br_template_make(br_template *t, PyObject *o, PyObject *const *names, Py_ssize_t n)
+{
+    BR_CHECK(t->keys == NULL);
+    if (n < 1 || n > BR_TMPL_MAX) {
+        return;
+    }
+    int log2 = 3;
+    while (entries_of(log2) < n) {
+        log2++;
+    }
+    const Py_ssize_t entries = entries_of(log2);
+    const size_t size = sizeof(PyDictKeysObject) + ((size_t)1 << log2) + (size_t)entries * sizeof(PyDictUnicodeEntry);
+    const size_t in_use = size - (size_t)(entries - n) * sizeof(PyDictUnicodeEntry);
+    /* First, because an allocation can wait, and then the section would not protect the dict. */
+    BR_TEST_STOP();
     PyDictKeysObject *c = KEYS_MALLOC(size);
     if (c == NULL) {
         return;
     }
-    /* The slots after the last entry have never been used: leave them out, but do not leave
-     * them undefined, because br_dict_fill copies the whole table. */
-    const size_t in_use = size - (size_t)(entries - n) * sizeof(PyDictUnicodeEntry);
-    memcpy(c, k, in_use);
+    /* br_shape_fill_slow gives other threads time to find the dict. */
+    int copied;
+    BR_BEGIN_SECTION(o);
+    copied = keys_copied(c, in_use, o, names, n, log2);
+    BR_END_SECTION();
+    if (!copied) {
+        KEYS_FREE(c);
+        return;
+    }
+    /* Do not leave the other slots undefined, because the whole table is copied for each dict. */
     memset((char *)c + in_use, 0, size - in_use);
     c->dk_refcnt = 1;
     c->dk_version = 0;
@@ -204,7 +277,7 @@ static void template_make(br_template *t, PyObject *o, PyObject *const *names, P
 #endif
     PyDictUnicodeEntry *e = DK_UNICODE_ENTRIES(c);
     for (Py_ssize_t i = 0; i < n; i++) {
-        Py_INCREF(e[i].me_key);
+        Py_INCREF(e[i].me_key); /* it is in names, too, so it is still there */
         e[i].me_value = NULL;
     }
     t->size = (uint32_t)size;
@@ -220,18 +293,6 @@ static void template_make(br_template *t, PyObject *o, PyObject *const *names, P
     t->keys = c;
 }
 
-void br_template_make(br_template *t, PyObject *o, PyObject *const *names, Py_ssize_t n)
-{
-#ifdef Py_GIL_DISABLED
-    /* br_shape_fill_slow gives other threads time to find the dict. */
-    Py_BEGIN_CRITICAL_SECTION(o);
-    template_make(t, o, names, n);
-    Py_END_CRITICAL_SECTION();
-#else
-    template_make(t, o, names, n);
-#endif
-}
-
 void br_template_clear(br_template *t)
 {
     if (t->keys != NULL) {
@@ -240,6 +301,45 @@ void br_template_clear(br_template *t)
     }
 }
 
+/* A key table for one dict, with the values v[0..t->n) and references to the keys, or NULL with MemoryError set. */
+BR_INLINE PyDictKeysObject *keys_new(const br_template *t, PyObject *const *v)
+{
+    const size_t n = t->n;
+    BR_TEST_STOP();
+    PyDictKeysObject *k = KEYS_MALLOC(t->size);
+    if (BR_UNLIKELY(k == NULL)) {
+        PyErr_NoMemory();
+        return NULL;
+    }
+    memcpy(k, t->keys, t->size);
+    k->dk_refcnt = 1;
+    PyDictUnicodeEntry *e = DK_UNICODE_ENTRIES(k);
+    for (size_t i = 0; i < n; i++) {
+        Py_INCREF(e[i].me_key);
+        e[i].me_value = v[i];
+    }
+    return k;
+}
+
+#ifdef Py_GIL_DISABLED
+PyObject *br_dict_new(const br_template *t, PyObject *const *v)
+{
+    PyDictKeysObject *k = keys_new(t, v);
+    if (BR_UNLIKELY(k == NULL)) {
+        return NULL;
+    }
+    PyObject *o = PyDict_New();
+    if (BR_UNLIKELY(o == NULL)) {
+        keys_release(k); /* the values stay with the caller */
+        return NULL;
+    }
+    /* From here on nothing may be called, see parser.c. The table that is replaced is the one of all empty dicts. */
+    PyDictObject *d = (PyDictObject *)o;
+    d->ma_keys = k;
+    d->ma_used = (Py_ssize_t)t->n;
+    return o;
+}
+#else
 int br_dict_fill(PyObject *o, const br_template *t, PyObject *const *v)
 {
     PyDictObject *d = (PyDictObject *)o;
@@ -279,17 +379,9 @@ int br_dict_fill(PyObject *o, const br_template *t, PyObject *const *v)
         return 0;
     }
 #endif
-    PyDictKeysObject *k = KEYS_MALLOC(t->size);
+    PyDictKeysObject *k = keys_new(t, v);
     if (BR_UNLIKELY(k == NULL)) {
-        PyErr_NoMemory();
         return -1;
-    }
-    memcpy(k, t->keys, t->size);
-    k->dk_refcnt = 1;
-    PyDictUnicodeEntry *e = DK_UNICODE_ENTRIES(k);
-    for (size_t i = 0; i < n; i++) {
-        Py_INCREF(e[i].me_key);
-        e[i].me_value = v[i];
     }
 #if PY_VERSION_HEX < 0x030C0000
     /* The shared table of empty dicts, which is immortal since 3.12; or a table that others made for
@@ -301,43 +393,72 @@ int br_dict_fill(PyObject *o, const br_template *t, PyObject *const *v)
     return 0;
 }
 
-/* Does the key table of d, which CPython just filled with the n items k[i]: v[i], look like
- * the headers say? Reads only. */
-static int dict_as_expected(PyObject *o, PyObject *const *k, PyObject *const *v, Py_ssize_t n)
+static PyObject *br_dict_new(const br_template *t, PyObject *const *v)
+{
+    PyObject *d = PyDict_New();
+    if (d != NULL && br_dict_fill(d, t, v) < 0) {
+        Py_CLEAR(d);
+    }
+    return d;
+}
+#endif
+
+/* The part of dict_as_expected inside of the section: calls nothing that could wait. size is what CPython says, and
+ * `empty` the table of an empty dict. */
+static int table_as_expected(PyObject *o, PyObject *const *k, PyObject *const *v, Py_ssize_t n, Py_ssize_t size,
+                             const PyDictKeysObject *empty)
 {
     const PyDictObject *d = (const PyDictObject *)o;
-    PyObject *e1 = NULL, *e2 = NULL, *size = NULL;
-    int ok = 0;
-    if ((e1 = PyDict_New()) == NULL || (e2 = PyDict_New()) == NULL ||
-        PyDict_Type.tp_basicsize != (Py_ssize_t)sizeof(PyDictObject)) {
-        goto done;
-    }
-    /* All empty dicts share one key table; that tells ma_keys from the other fields. */
-    const PyDictObject *a = (const PyDictObject *)e1, *b = (const PyDictObject *)e2;
-    if (a->ma_used != 0 || a->ma_values != NULL || a->ma_keys == NULL || a->ma_keys != b->ma_keys ||
-        d->ma_used != n || d->ma_values != NULL || d->ma_keys == NULL || d->ma_keys == a->ma_keys) {
-        goto done;
+    if (d->ma_used != n || d->ma_values != NULL || d->ma_keys == NULL || d->ma_keys == empty) {
+        return 0;
     }
     PyDictKeysObject *const t = d->ma_keys;
     if (t->dk_refcnt != 1 || t->dk_kind != DICT_KEYS_UNICODE || t->dk_log2_size > 8 ||
         t->dk_log2_index_bytes != t->dk_log2_size || t->dk_nentries != n) {
-        goto done; /* tables this small have one-byte indices */
+        return 0; /* tables this small have one-byte indices */
     }
-    const Py_ssize_t entries = ((Py_ssize_t)1 << t->dk_log2_size) * 2 / 3;
-    size = PyObject_CallMethod(o, "__sizeof__", NULL);
-    if (size == NULL || t->dk_usable + n != entries ||
-        PyLong_AsSsize_t(size) != (Py_ssize_t)(sizeof(PyDictObject) + sizeof(PyDictKeysObject) +
-                                               ((size_t)1 << t->dk_log2_index_bytes) +
-                                               (size_t)entries * sizeof(PyDictUnicodeEntry))) {
-        goto done;
+    const Py_ssize_t entries = entries_of(t->dk_log2_size);
+    if (t->dk_usable + n != entries ||
+        size != (Py_ssize_t)(sizeof(PyDictObject) + sizeof(PyDictKeysObject) + ((size_t)1 << t->dk_log2_index_bytes) +
+                             (size_t)entries * sizeof(PyDictUnicodeEntry))) {
+        return 0;
     }
     const PyDictUnicodeEntry *e = DK_UNICODE_ENTRIES(t);
     for (Py_ssize_t i = 0; i < n; i++) {
         if (e[i].me_key != k[i] || e[i].me_value != v[i]) {
-            goto done;
+            return 0;
         }
     }
-    ok = 1;
+    return 1;
+}
+
+/* Does the key table of d, which CPython just filled with the n items k[i]: v[i], look like
+ * the headers say? Reads only. */
+static int dict_as_expected(PyObject *o, PyObject *const *k, PyObject *const *v, Py_ssize_t n)
+{
+    PyObject *e1 = NULL, *e2 = NULL, *size = NULL;
+    int ok = 0;
+    if ((e1 = PyDict_New()) == NULL || (e2 = PyDict_New()) == NULL ||
+        PyDict_Type.tp_basicsize != (Py_ssize_t)sizeof(PyDictObject) ||
+        (size = PyObject_CallMethod(o, "__sizeof__", NULL)) == NULL) {
+        goto done;
+    }
+#ifdef Py_GIL_DISABLED
+    if (!PyObject_GC_IsTracked(e1)) {
+        goto done; /* br_dict_new relies on it */
+    }
+#endif
+    /* All empty dicts share one key table; that tells ma_keys from the other fields. */
+    const PyDictObject *a = (const PyDictObject *)e1, *b = (const PyDictObject *)e2;
+    if (a->ma_used != 0 || a->ma_values != NULL || a->ma_keys == NULL || a->ma_keys != b->ma_keys) {
+        goto done;
+    }
+    const Py_ssize_t bytes = PyLong_AsSsize_t(size);
+    const PyDictKeysObject *const empty = a->ma_keys;
+    BR_TEST_STOP();
+    BR_BEGIN_SECTION(o);
+    ok = table_as_expected(o, k, v, n, bytes, empty);
+    BR_END_SECTION();
 done:
     PyErr_Clear(); /* first: releasing an object can run code */
     Py_XDECREF(e1);
@@ -399,6 +520,24 @@ done:
 }
 #endif
 
+/* Copies the first `most` keys and values of d, without references, so they are only good for a comparison. Returns
+ * how many there are. */
+static int items_of(PyObject *d, PyObject **k, PyObject **v, int most)
+{
+    int n = 0;
+    BR_TEST_STOP();
+    BR_BEGIN_SECTION(d);
+    PyObject *key, *value;
+    for (Py_ssize_t pos = 0; PyDict_Next(d, &pos, &key, &value); n++) {
+        if (n < most) {
+            k[n] = key;
+            v[n] = value;
+        }
+    }
+    BR_END_SECTION();
+    return n;
+}
+
 /* One dict of n keys built from a template against the same dict built by CPython. With
  * build == 0, only look at the latter. */
 static int test_dict_n(int n, int build)
@@ -407,7 +546,7 @@ static int test_dict_n(int n, int build)
     PyObject *k[BR_TMPL_MAX] = {NULL}, *v[BR_TMPL_MAX] = {NULL};
     PyObject *ref = NULL, *d = NULL, *copy = NULL;
     br_template t = {NULL, 0, 0};
-    if ((ref = PyDict_New()) == NULL || (d = PyDict_New()) == NULL) {
+    if ((ref = PyDict_New()) == NULL) {
         goto done;
     }
     for (int i = 0; i < n; i++) {
@@ -424,7 +563,7 @@ static int test_dict_n(int n, int build)
         goto done;
     }
     br_template_make(&t, ref, k, n);
-    if (t.keys == NULL || br_dict_fill(d, &t, v) < 0) {
+    if (t.keys == NULL || (d = br_dict_new(&t, v)) == NULL) {
         goto done;
     }
     memset(v, 0, sizeof(v)); /* now owned by d */
@@ -446,17 +585,15 @@ static int test_dict_n(int n, int build)
     }
 #endif
     {
-        Py_ssize_t pos = 0;
-        PyObject *dk, *dv;
-        int i = 0;
-        for (; PyDict_Next(d, &pos, &dk, &dv); i++) {
-            if (i >= n || dk != k[i] || dv != PyDict_GetItemWithError(ref, k[i]) ||
-                PyDict_GetItemWithError(d, k[i]) != dv) {
+        PyObject *dk[BR_TMPL_MAX], *dv[BR_TMPL_MAX];
+        if (items_of(d, dk, dv, n) != n) {
+            goto done;
+        }
+        for (int i = 0; i < n; i++) {
+            if (dk[i] != k[i] || dv[i] != PyDict_GetItemWithError(ref, k[i]) ||
+                dv[i] != PyDict_GetItemWithError(d, k[i])) {
                 goto done;
             }
-        }
-        if (i != n) {
-            goto done;
         }
     }
     /* Writes, deletions and foreign keys must leave the template and the copy alone. */
@@ -814,6 +951,41 @@ int br_built_with_tested_release(void)
 #endif
 }
 
+#if BR_FAST_LIST || BR_FAST_DICT || BR_FAST_GC
+/* Why a feature may not be used, or its test failed, or NULL. */
+static const char *judge(int (*test)(void))
+{
+    const char *const no = refused();
+    return no != NULL ? no : test() ? NULL : OFF_FAILED;
+}
+#endif
+
+#ifdef Py_GIL_DISABLED
+/* What the first import has found, for each feature: `passed`, a reason, or NULL before it. If several threads import at
+ * the same time, each can run the tests, and the first one to finish decides. Later ones look at no object and at no
+ * environment variable. */
+enum { LIST, DICT, FEATURES };
+static const char *judgements[FEATURES]; /* only with atomic operations */
+
+#if BR_FAST_LIST || BR_FAST_DICT
+static const char passed[] = "on";
+
+static const char *judge_once(int feature, int (*test)(void))
+{
+    const char *known = __atomic_load_n(&judgements[feature], __ATOMIC_ACQUIRE);
+    if (known == NULL) {
+        const char *const why = judge(test), *const mine = why != NULL ? why : passed;
+        if (__atomic_compare_exchange_n(&judgements[feature], &known, mine, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+            known = mine;
+        }
+    }
+    return known == passed ? NULL : known;
+}
+#endif
+#else
+#define judge_once(feature, test) judge(test)
+#endif
+
 void br_fastobj_release(void)
 {
 #if BR_FAST_GC
@@ -824,6 +996,11 @@ void br_fastobj_release(void)
 
 void br_fastobj_forget(void)
 {
+#ifdef Py_GIL_DISABLED
+    for (int i = 0; i < FEATURES; i++) {
+        __atomic_store_n(&judgements[i], NULL, __ATOMIC_RELAXED);
+    }
+#endif
 #if BR_FAST_LIST
     br_fast_list = 0;
 #endif
@@ -843,15 +1020,12 @@ int br_fastobj_init(PyObject **on, PyObject **off)
         const char *name, *why; /* why == NULL: active */
     } f[] = {{"list", OFF_NOT_COMPILED}, {"dict", OFF_NOT_COMPILED}, {"gc", OFF_NOT_COMPILED}};
     enum { N = sizeof(f) / sizeof(f[0]) };
-#if BR_FAST_LIST || BR_FAST_DICT || BR_FAST_GC
-    const char *const no = refused();
-#endif
 #if BR_FAST_LIST
-    f[0].why = no != NULL ? no : test_list() ? NULL : OFF_FAILED;
+    f[0].why = judge_once(LIST, test_list);
     br_fast_list = f[0].why == NULL;
 #endif
 #if BR_FAST_DICT
-    f[1].why = no != NULL ? no : test_dict() ? NULL : OFF_FAILED;
+    f[1].why = judge_once(DICT, test_dict);
     br_fast_dict = f[1].why == NULL;
 #endif
 #if BR_FAST_GC
@@ -862,12 +1036,12 @@ int br_fastobj_init(PyObject **on, PyObject **off)
         }
         PyObject_GC_UnTrack(marker);
     }
-    f[2].why = no;
-    if (no == NULL && running_version() >> 16 == 0x030E && running_version() < 0x030E0500) {
+    f[2].why = refused();
+    if (f[2].why == NULL && running_version() >> 16 == 0x030E && running_version() < 0x030E0500) {
         f[2].why = OFF_UNSUPPORTED; /* running on the incremental collector */
     }
-    else if (no == NULL) {
-        f[2].why = test_gc() ? NULL : OFF_FAILED;
+    else if (f[2].why == NULL) {
+        f[2].why = judge(test_gc);
     }
     br_fast_gc = f[2].why == NULL;
 #endif

@@ -590,13 +590,16 @@ old = set()     # what was there before the call
 
 
 def test_imported_again_during_the_call():
-    """The second import can find other settings, which then apply to the parse that is going on."""
+    """The second import can find other settings, which then apply to the parse that is going on.
+
+    Without the GIL the first import decides, because others may be reading the settings."""
     run_child(IN_THE_MIDDLE + """
 doc = "[" + ",".join(["[1,2,3]"] * 20 + ['{"a":[1,[2]],"b":{"c":3}}'] * 5) + "]"
 want = json.loads(doc)
+first = native.fast_objects if getattr(sys, "_is_gil_enabled", lambda: True)() is False else None
 def without():
     os.environ["BRACED_SAFE_OBJECTS"] = "1"
-    try: assert again().fast_objects == ()
+    try: assert again().fast_objects == (() if first is None else first)
     finally: del os.environ["BRACED_SAFE_OBJECTS"]
 for before, during in ((again, without), (without, again)):
     for wait in range(62):
