@@ -236,8 +236,8 @@ A dry run from a branch does everything except the checks of the tag and the ste
   wheels has the same code with another build of Rust's standard library; the tests run on it, Valgrind and the fuzzing harness
   do not.
 - **Data races.** ThreadSanitizer is not used. With the GIL, it protects all shared state. For builds without it there are
-  tests of `loads` with several threads ([`test_loads_threads.py`](../tests/security/test_loads_threads.py)), but they
-  can only find a race that happens.
+  tests with several threads ([`test_loads_threads.py`](../tests/security/test_loads_threads.py),
+  [`test_dumps_threads.py`](../tests/security/test_dumps_threads.py)), but they can only find a race that happens.
 - **Timing.** Neither module tries to take the same time for all inputs, and nothing measures it.
 - **Code coverage** is not measured.
 - **Reproducible builds.** CI does not build twice and compare. [releases.md](releases.md#how-reproducible-the-build-is) has the result of

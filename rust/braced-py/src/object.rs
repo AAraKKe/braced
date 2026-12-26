@@ -6,7 +6,8 @@
 //!
 //! Invariants the `unsafe` blocks rely on:
 //! * **R1** A `Ref<'q, K>` points to an object of kind `K` that is alive throughout `'q`, and no
-//!   Python code runs, and the GIL is not released, during `'q`.
+//!   Python code runs, and the GIL is not released, during `'q`. Without a GIL: the thread stays attached to the
+//!   interpreter, and what keeps the object alive is a reference that this call has, or a container that it has locked.
 //! * **R2** An `Owned<K>` stands for one reference to an object of kind `K`: either one that was
 //!   taken, or one that is *owed*, which means that the object is listed in `Gil::owed`.
 //! * **R3** Layouts are those of `layout.rs` (checked by the C compiler and `self_check`).
@@ -23,6 +24,15 @@
 //!
 //! From R1: list items, dict entries and string buffers reached from a `Ref<'q, _>` stay put and
 //! alive for `'q`, because only Python code could change or free them.
+//!
+//! Without the GIL, other threads can do that at any time, and three things change:
+//! * No reference is owed. Every [`Owned`] is a reference that was taken.
+//! * The items of a list and the entries of a dict are only read while the container is locked, with [`Gil::locked`]. It is a
+//!   critical section of CPython, so the locks of all containers are given up when the thread waits for anything, and only
+//!   that of the one that was locked last is sure to come back. Whatever can wait takes the [`Gil`] by `&mut`, so that no
+//!   `Ref` from a container lives longer than its lock. That the container is locked is up to `host.rs`, which hands out its
+//!   contents only for a `Locked`, and that has to be the last one.
+//! * Fields that others can write meanwhile are read with atomic operations, see [`Field`].
 #[cfg(gil_disabled)]
 pub mod biased;
 pub mod numpy;
@@ -30,11 +40,16 @@ pub mod numpy;
 use crate::host::PyHost;
 use crate::layout::*;
 use crate::sys::*;
+#[cfg(not(gil_disabled))]
 use core::cell::Cell;
+#[cfg(gil_disabled)]
+use core::cell::UnsafeCell;
 use core::ffi::{CStr, c_ulong};
 use core::fmt;
 use core::marker::PhantomData;
 use core::mem::ManuallyDrop;
+#[cfg(gil_disabled)]
+use core::mem::MaybeUninit;
 #[cfg(any(gil_disabled, target_arch = "x86_64"))]
 use core::mem::offset_of;
 use core::num::NonZeroU32;
@@ -43,14 +58,23 @@ use core::ptr::{NonNull, null, null_mut};
 #[cfg(gil_disabled)]
 use biased::{count, decref_shared, incref};
 use core::slice;
-use braced_core::{Memory, U8x16, tail};
+#[cfg(not(gil_disabled))]
+use braced_core::tail;
+#[cfg(gil_disabled)]
+use braced_core::tail_from;
+use braced_core::{Memory, U8x16};
 use braced_core::host::{self, Any, AsciiStr, DictPos, Number, Text, Zone};
 use braced_core::time::{Date, Time};
 
 /// The attached thread state. Not `Send`; one per call from Python.
 pub struct Gil {
-    /// The first `owing` entries are the objects for R2 and R4. Valid as long as the `Gil`.
-    owed: NonNull<Owed>,
+    /// Valid as long as the `Gil`.
+    #[cfg(not(gil_disabled))]
+    room: NonNull<Room>,
+    #[cfg(gil_disabled)]
+    room: PhantomData<*const Room>, // not `Send`
+    /// The first `owing` entries are the objects for R2 and R4.
+    #[cfg(not(gil_disabled))]
     owing: Cell<usize>,
 }
 
@@ -64,10 +88,51 @@ impl Drop for Gil {
 }
 
 /// Room for the list in [`Gil`], enough for the deepest nesting of plain containers.
-pub struct Owed([Cell<Ptr>; 256]);
-impl Owed {
+#[cfg(not(gil_disabled))]
+pub struct Room([Cell<Ptr>; 256]);
+#[cfg(not(gil_disabled))]
+impl Room {
     pub const fn new() -> Self {
-        Owed([const { Cell::new(null_mut()) }; 256])
+        Room([const { Cell::new(null_mut()) }; 256])
+    }
+}
+
+/// There is no list without the GIL.
+#[cfg(gil_disabled)]
+pub struct Room(());
+#[cfg(gil_disabled)]
+impl Room {
+    pub const fn new() -> Self {
+        Room(())
+    }
+}
+
+/// A critical section of CPython, from `new` to the end of this value, which also comes after a panic.
+#[cfg(gil_disabled)]
+struct Locking<'a> {
+    section: *mut Section,
+    /// CPython uses the object until the end, and `'a` is part of the lifetime of a reference to it.
+    _borrowed: PhantomData<&'a Section>,
+}
+#[cfg(gil_disabled)]
+impl<'a> Locking<'a> {
+    #[inline(always)]
+    fn new<K>(_gil: &mut Gil, o: &'a Owned<K>, section: &'a UnsafeCell<MaybeUninit<Section>>) -> Self {
+        let section = section.get().cast();
+        // SAFETY: attached, R2. The memory stays where it is during 'a, and nothing else uses it. No `Ref` exists because the
+        // `Gil` is borrowed mutably.
+        unsafe { PyCriticalSection_Begin(section, o.0.as_ptr()) };
+        Locking { section, _borrowed: PhantomData }
+    }
+}
+#[cfg(gil_disabled)]
+impl Drop for Locking<'_> {
+    #[inline(always)]
+    fn drop(&mut self) {
+        // SAFETY: attached. `new` has begun this section, and those that were begun after it have ended, because each ends in
+        // the call of `Gil::locked` in which it began. `Owned` has no destructor, so the reference is still there after a
+        // panic, too. No `Ref` exists because `f` in `Gil::locked` had the `Gil` by `&mut`, and is over.
+        unsafe { PyCriticalSection_End(self.section) }
     }
 }
 
@@ -183,6 +248,7 @@ fields! {
     u64, AtomicU64;
     isize, AtomicIsize;
     *const u8, AtomicPtr;
+    Ptr, AtomicPtr;
 }
 /// # Safety
 /// As for [`Field::load`].
@@ -318,15 +384,17 @@ impl<'q> Ref<'q, Any> {
             Some((self.kind::<TypeObject>().version()?, (*m).offset.try_into().ok()?))
         }
     }
-    /// What the instance has at `m`, if it is an instance of that type and its attribute is set.
+    /// Whether the instance has `v` at `m`. `None`: it is not an instance of that type, or its attribute is not set.
     #[inline(always)]
-    pub fn get(self, m: &Member) -> Option<Ref<'q, Any>> {
+    pub fn has(self, m: &Member, v: &Owned<Any>) -> Option<bool> {
         if self.type_of().version() != Some(m.version) {
             return None;
         }
         // SAFETY: R1. `m.version` contains the type, which `m` keeps alive, so `self` is an instance of it, and all its
-        // instances have a reference or null at this offset. Only Python code can change it.
-        unsafe { Ref::new(self.cast::<u8>().add(m.offset).cast::<Ptr>().read()) }
+        // instances have a reference or null at this offset. Without the GIL another thread can replace it, with an atomic
+        // operation (`PyMember_SetOne`), and release the object. So it is only compared: `v` is alive, and nothing else is there.
+        let p = unsafe { load(self.cast::<u8>().add(m.offset).cast::<Ptr>()) };
+        (!p.is_null()).then_some(p == v.0.as_ptr())
     }
     /// # Safety
     /// `p` is null or points to an object that satisfies R1 for `'q`.
@@ -624,19 +692,6 @@ impl<'q> Ref<'q, host::Str> {
     }
 }
 
-/// `tail16` of up to 8 bytes, which reads nothing else.
-#[inline(always)]
-fn tail8(s: &[u8]) -> U8x16 {
-    let n = s.len() as u32;
-    // Two possibly overlapping reads; overlapping bytes are equal, so OR merges them.
-    let v = if let (Some(a), Some(b)) = (s.first_chunk(), s.last_chunk()) {
-        u64::from(u32::from_le_bytes(*a)) | u64::from(u32::from_le_bytes(*b)) << (8 * (n - 4))
-    } else {
-        s.iter().rev().fold(0, |v, &b| v << 8 | u64::from(b))
-    };
-    U8x16::from_halves(0, v.unbounded_shl(64 - 8 * n))
-}
-
 #[inline(always)]
 fn bytes_of<'q>(s: Ascii<'q>) -> &'q [u8] {
     // SAFETY: R1, R3: a compact ASCII string has `length` immutable bytes after the header.
@@ -654,19 +709,20 @@ impl AsciiStr for Ascii<'_> {
     }
     #[inline(always)]
     fn tail16(&self) -> U8x16 {
-        if cfg!(gil_disabled) && self.1 <= 8 {
-            return tail8(self.bytes()); // other threads can write to the header: the hash, and whether the string is interned
-        }
         const { assert!(size_of::<AsciiHeader>() >= 16) };
-        // Longer strings leave at most 7 bytes for the header, and neither of the two is in its last 7.
+        // SAFETY: R1, R3: the characters follow a header of at least 16 bytes in the same object.
+        // The header may end with padding that nobody has ever written to.
+        #[cfg(not(gil_disabled))]
+        return unsafe { tail(self.0.add(self.1), self.1) };
+        // Other threads can write to the header: the hash, and whether the string is interned. Neither is in its last 7 bytes.
         #[cfg(gil_disabled)]
         const {
             assert!(offset_of!(AsciiHeader, hash) + size_of::<isize>() + 7 <= size_of::<AsciiHeader>());
             assert!(offset_of!(AsciiHeader, interned) + 1 + 7 <= size_of::<AsciiHeader>());
         }
-        // SAFETY: R1, R3: the characters follow a header of at least 16 bytes in the same object.
-        // The header may end with padding that nobody has ever written to.
-        unsafe { tail(self.0.add(self.1), self.1) }
+        // SAFETY: the same, and the characters end with a zero.
+        #[cfg(gil_disabled)]
+        return unsafe { tail_from(self.0, self.1) };
     }
 }
 
@@ -845,12 +901,22 @@ impl DictLayout {
     ///
     /// Who replaces that attribute before this module is imported vouches for the layout, as with the variable
     /// `BRACED_UNTESTED_OBJECTS`.
-    pub fn check(fast: Ref<Any>, dict: Ref<Any>, attributes: Option<Ref<Any>>) -> Option<Self> {
-        let Value::Tuple(names) = fast.value() else { return None };
+    pub fn check(gil: &mut Gil, fast: &Owned<Any>, dict: &Owned<Any>, attributes: Option<&Owned<Any>>) -> Option<Self> {
+        let Value::Tuple(names) = fast.borrow(gil).value() else { return None };
         let mut names = (0..).map_while(|i| names.get(i));
         if !DICT_ENTRIES || !names.any(|s| matches!(s.value(), Value::Ascii(s) if s.bytes() == b"dict")) {
             return None;
         }
+        // one after the other, as only the last one is sure to be locked
+        Gil::locked(gil, |gil| gil, dict, |gil| Self::finds_own(dict.borrow(gil)))?;
+        let layout = DictLayout { shared: true };
+        let shared = attributes.is_some_and(|d| {
+            Gil::locked(gil, |gil| gil, d, |gil| d.borrow(gil).as_dict().is_some_and(|d| layout.finds_shared(d)))
+        });
+        Some(DictLayout { shared })
+    }
+
+    fn finds_own(dict: Ref<Any>) -> Option<()> {
         let layout = DictLayout { shared: true };
         let dict = dict.as_dict()?;
         let mut pos = DictPos::default();
@@ -863,11 +929,7 @@ impl DictLayout {
             }
             found += 1;
         }
-        if found == 0 || found != dict.len() || dict.next(&mut pos).is_some() {
-            return None;
-        }
-        let shared = attributes.and_then(Ref::as_dict).is_some_and(|d| layout.finds_shared(d));
-        Some(DictLayout { shared })
+        (found != 0 && found == dict.len() && dict.next(&mut pos).is_none()).then_some(())
     }
 
     pub fn reads_shared(&self) -> bool {
@@ -1043,42 +1105,53 @@ impl<'a> Args<'a> {
 impl Gil {
     /// # Safety
     /// The thread is attached, and until it returns to Python no Python code runs except through
-    /// the result. `owed` outlives the result; it may be shared with other `Gil`s, of other threads, too.
+    /// the result. `room` outlives the result. With the GIL it may be shared with other `Gil`s, of other threads, too;
+    /// without it, it is not used.
     #[inline(always)]
-    pub unsafe fn assume(owed: &Owed) -> Self {
+    pub unsafe fn assume(room: &Room) -> Self {
         // Sharing is fine because whatever leads to another `Gil`, or lets another thread run, empties
         // the list first.
-        Gil { owed: NonNull::from(owed), owing: Cell::new(0) }
+        #[cfg(not(gil_disabled))]
+        return Gil { room: NonNull::from(room), owing: Cell::new(0) };
+        #[cfg(gil_disabled)]
+        return {
+            let _ = room;
+            Gil { room: PhantomData }
+        };
     }
 
+    #[cfg(not(gil_disabled))]
     #[inline(always)]
     fn slot(&self, i: usize) -> Option<&Cell<Ptr>> {
         // SAFETY: the list outlives `self`, and its entries are only accessed through `Cell`.
-        unsafe { self.owed.as_ref() }.0.get(i)
+        unsafe { self.room.as_ref() }.0.get(i)
     }
 
-    /// A handle whose reference is owed, if there is room.
+    /// A handle whose reference is owed, if there is room. Without the GIL it is taken.
     #[inline(always)]
     pub fn hold<'q, K>(&'q self, r: Ref<'q, K>) -> Owned<K> {
-        let n = self.owing.get();
-        match self.slot(n) {
-            Some(slot) => {
+        #[cfg(not(gil_disabled))]
+        {
+            let n = self.owing.get();
+            if let Some(slot) = self.slot(n) {
                 slot.set(r.0.as_ptr());
                 self.owing.set(n + 1);
-                Owned(r.0, PhantomData)
+                return Owned(r.0, PhantomData);
             }
-            None => r.to_owned(),
         }
+        r.to_owned()
     }
 
     /// Takes the owed references.
     #[inline(always)]
     fn settle(&mut self) -> Settled<'_> {
+        #[cfg(not(gil_disabled))]
         if self.owing.get() != 0 {
             self.settle_all();
         }
         Settled(PhantomData)
     }
+    #[cfg(not(gil_disabled))]
     #[inline(never)]
     fn settle_all(&mut self) {
         for i in 0..self.owing.replace(0) {
@@ -1088,22 +1161,31 @@ impl Gil {
         }
     }
 
-    /// Where a build without the GIL will wait for the lock of a container, and let other threads run. So far such builds
-    /// exist only as unit tests, in which other threads seem to change containers meanwhile.
+    /// Runs `f`, and keeps other threads from changing the container until it returns or calls something that can wait. This can
+    /// wait, too, before and after `f`: for the lock, and for that of the container around it if that had been given up. Then
+    /// other threads run and can have the locks of all containers around. See `Include/cpython/critical_section.h`. With the
+    /// GIL it only runs `f`.
+    ///
+    /// `gil` finds the `Gil` in what `f` gets.
     #[inline(always)]
-    pub fn wait(&mut self) {
-        #[cfg(all(gil_disabled, test))]
-        {
-            self.settle();
-            other_threads();
-        }
+    pub fn locked<T, K, R>(t: &mut T, gil: impl FnOnce(&mut T) -> &mut Gil, o: &Owned<K>, f: impl FnOnce(&mut T) -> R) -> R {
+        #[cfg(not(gil_disabled))]
+        let _ = (gil, o);
+        #[cfg(gil_disabled)]
+        let section = UnsafeCell::new(MaybeUninit::uninit());
+        #[cfg(gil_disabled)]
+        let _section = Locking::new(gil(t), o, &section);
+        f(t)
     }
 
     #[inline(always)]
     pub fn release<K>(&mut self, o: Owned<K>) {
-        let last = self.owing.get().wrapping_sub(1);
-        if self.slot(last).is_some_and(|slot| slot.get() == o.0.as_ptr()) {
-            return self.owing.set(last);
+        #[cfg(not(gil_disabled))]
+        {
+            let last = self.owing.get().wrapping_sub(1);
+            if self.slot(last).is_some_and(|slot| slot.get() == o.0.as_ptr()) {
+                return self.owing.set(last);
+            }
         }
         self.give_back(Owned(o.0, PhantomData))
     }
@@ -1398,6 +1480,10 @@ impl Gil {
 /// in the meantime; a collection that is due starts when the next container is made. Since 3.12
 /// collections only start in the interpreter loop.
 ///
+/// Without the GIL the call must not wait either, as the locks of containers would be given up meanwhile. For a
+/// `MemoryError` it does not: `get_memory_error` and `MemoryError_dealloc` in `Objects/exceptions.c` take their lock with
+/// `_Py_LOCK_DONT_DETACH`.
+///
 /// # Safety
 /// The thread is attached. There is no current exception. `f` does not panic, and all it does is to
 /// call a function of CPython that can neither release the GIL nor run Python code, except through the
@@ -1434,6 +1520,9 @@ impl Gil {
 impl Memory for BytesMemory {
     type Block = Block;
     fn alloc(&mut self, n: usize) -> Option<Block> {
+        if cfg!(gil_disabled) && n > isize::MAX as usize / 2 {
+            return None; // CPython would make another exception than a `MemoryError`, see `attempt`
+        }
         // SAFETY: the thread is attached, as this type is not `Send` and lives no longer than the
         // call from Python. A null pointer asks for arbitrary contents; a size that does not fit
         // turns negative or is too large, which is an error. All of its errors are of built-in types.

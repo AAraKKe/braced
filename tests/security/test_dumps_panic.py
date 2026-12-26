@@ -196,6 +196,7 @@ import ctypes, sys, threading
 lib = ctypes.PyDLL(sys.argv[1])
 lib.oom_call.restype = ctypes.py_object
 lib.oom_call.argtypes = [ctypes.py_object, ctypes.py_object, ctypes.py_object, ctypes.c_long, ctypes.c_int]
+lib.oom_prepare()    # before the thread
 lib.oom_failed_size.restype = ctypes.c_size_t
 from braced import dumps
 from braced._dumps_rs import _panic_for_tests as probe
@@ -261,7 +262,7 @@ def test_malloc_failures_in_a_panic(mode, panic, tmp_path):
     first, which shows that the module's allocator knows that a panic has begun before then. The one
     exception is asserted, too, so that it cannot widen or go away unnoticed; see `limit`."""
     library = needs.library(os.path.join(ROOT, "fuzz", "alloc_failures.c"), tmp_path, "-DFAIL_MALLOC")
-    env = dict(os.environ, PYTHONMALLOC="malloc", **needs.preload(library))
+    env = dict(os.environ, **needs.FROM_MALLOC, **needs.preload(library))
     env["PYTHONPATH"] = PACKAGE
     unwinder = False
     for once in (1, 0):
@@ -302,6 +303,7 @@ import ctypes, sys, threading
 lib = ctypes.PyDLL(sys.argv[1])
 lib.oom_call.restype = ctypes.py_object
 lib.oom_call.argtypes = [ctypes.py_object, ctypes.py_object, ctypes.py_object, ctypes.c_long, ctypes.c_int]
+lib.oom_prepare()    # before the thread
 from braced import dumps, OPT_INDENT_2, OPT_SORT_KEYS
 from braced._dumps_rs import _panic_for_tests as probe
 doc = {"b": [1, {"d": 2, "c": 3}], "a": "x"}
@@ -336,7 +338,7 @@ def test_malloc_failures_outside_a_panic(before, tmp_path):
     makes small requests of Rust, while every allocation fails from the k-th on, for every k: one of them is
     the first request of Rust. "after": a panic has been caught before, in another thread."""
     library = needs.library(os.path.join(ROOT, "fuzz", "alloc_failures.c"), tmp_path, "-DFAIL_MALLOC")
-    env = dict(os.environ, PYTHONMALLOC="malloc", **needs.preload(library))
+    env = dict(os.environ, **needs.FROM_MALLOC, **needs.preload(library))
     env["PYTHONPATH"] = PACKAGE
     p = subprocess.run([sys.executable, "-c", OUTSIDE, library, before], env=env, capture_output=True, text=True,
                        timeout=300, preexec_fn=no_core)
@@ -376,7 +378,7 @@ def test_many_panics_without_memory(tmp_path):
     each gives back the blocks of the reserve that it took, or after a few the reserve would be empty and a
     panic would end the process."""
     library = needs.library(os.path.join(ROOT, "fuzz", "alloc_failures.c"), tmp_path, "-DFAIL_MALLOC")
-    env = dict(os.environ, PYTHONMALLOC="malloc", **needs.preload(library))
+    env = dict(os.environ, **needs.FROM_MALLOC, **needs.preload(library))
     env["PYTHONPATH"] = PACKAGE
     p = subprocess.run([sys.executable, "-c", MANY, library], env=env, capture_output=True, text=True,
                        timeout=300, preexec_fn=no_core)

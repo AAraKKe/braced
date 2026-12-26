@@ -2,6 +2,8 @@
 //! to C and has the compiler compare it with `Python.h`; keep to one item per line.
 #[cfg(not(py312))]
 use crate::layout::ThreadState;
+#[cfg(gil_disabled)]
+use crate::layout::Section;
 use crate::layout::{ModuleDef, Object, Type};
 use core::ffi::{c_char, c_int, c_ulong, c_void};
 use core::ptr::null_mut;
@@ -116,6 +118,10 @@ mod declared {
         pub fn PyCapsule_New(p: *mut c_void, name: *const c_char, f: PyCapsule_Destructor) -> Ptr;
         pub fn PyCapsule_GetPointer(o: Ptr, name: *const c_char) -> *mut c_void;
         pub fn PyDict_SetItemString(d: Ptr, k: *const c_char, v: Ptr) -> c_int;
+        #[cfg(gil_disabled)]
+        pub fn PyCriticalSection_Begin(c: *mut Section, o: Ptr);
+        #[cfg(gil_disabled)]
+        pub fn PyCriticalSection_End(c: *mut Section);
     }
 }
 

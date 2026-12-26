@@ -2,14 +2,18 @@
 #![forbid(unsafe_code)]
 use crate::host::{HostError, Known, PyHost, format};
 use crate::stack;
-use crate::object::{Args, Exc, Gil, NoMemory, Owed, Owned, Value};
+#[cfg(not(gil_disabled))]
+use crate::object::Room;
+use crate::object::{Args, Exc, Gil, NoMemory, Owned, Value};
 use braced_core::host::{Any, Refusal};
 use braced_core::{Error, Output, Scratch, Storage, flag, scratch};
 use std::borrow::Cow;
+#[cfg(not(gil_disabled))]
 use std::cell::Cell;
 
 /// What is kept between calls. One for all threads, as only the one with the GIL uses it, and not a
 /// `thread_local!`: for one of those, the C library or Rust ends the process if memory runs out.
+#[cfg(not(gil_disabled))]
 pub struct Local {
     /// Output buffer. A call that starts during another one, from a callback or another thread,
     /// finds it empty and allocates its own.
@@ -17,18 +21,59 @@ pub struct Local {
     /// Size of the last output that did not fit there, rounded up: a program often writes
     /// documents of about the same size, and a good guess saves copies.
     expect: Cell<usize>,
-    pub owed: Owed,
+    pub room: Room,
 }
+#[cfg(not(gil_disabled))]
 impl Local {
     pub const fn new() -> Self {
-        Local { scratch: Cell::new(None), expect: Cell::new(0), owed: Owed::new() }
+        Local { scratch: Cell::new(None), expect: Cell::new(0), room: Room::new() }
+    }
+    #[inline(always)]
+    fn take(&self) -> Option<Scratch> {
+        self.scratch.take()
+    }
+    #[inline(always)]
+    fn give(&self, scratch: Scratch) {
+        self.scratch.set(Some(scratch));
+    }
+}
+/// The same without the GIL, where threads use it at the same time.
+#[cfg(gil_disabled)]
+pub struct Local {
+    scratch: crate::pool::Pool<Scratch>,
+    expect: Expect,
+}
+#[cfg(gil_disabled)]
+impl Local {
+    pub const fn new() -> Self {
+        Local { scratch: crate::pool::Pool::new(), expect: Expect(crate::pool::Numbers::new()) }
+    }
+    #[inline(always)]
+    fn take(&self) -> Option<Scratch> {
+        self.scratch.take()
+    }
+    #[inline(always)]
+    fn give(&self, scratch: Scratch) {
+        self.scratch.give(scratch);
+    }
+}
+/// The interface of a `Cell`. Only a guess, so it does not matter whose size a thread gets.
+#[cfg(gil_disabled)]
+struct Expect(crate::pool::Numbers);
+#[cfg(gil_disabled)]
+impl Expect {
+    fn get(&self) -> usize {
+        self.0.mine().load(std::sync::atomic::Ordering::Relaxed)
+    }
+    fn set(&self, n: usize) {
+        self.0.mine().store(n, std::sync::atomic::Ordering::Relaxed)
     }
 }
 /// Panics as a bug in `dumps` would, with the output buffer taken, so that the next call finds none
 /// and allocates its own: with a fixed message, or through a bounds check, whose message has arguments
 /// and is written before the panic hook runs. For `_panic_for_tests`.
 pub fn panic_for_tests(known: &'static Known, bounds: bool) -> ! {
-    let _taken = known.local.scratch.take();
+    let _taken = known.local.take();
     if bounds {
         let one = [0u8];
         let i = std::hint::black_box(one.len());
@@ -64,7 +109,7 @@ pub fn dumps(host: &mut PyHost, args: &Args, known: &'static Known) -> Option<Ow
             }
         }
     }
-    let Some(first) = local.scratch.take().or_else(scratch) else {
+    let Some(first) = local.take().or_else(scratch) else {
         gil.raise_no_memory();
         return None;
     };
@@ -87,7 +132,7 @@ pub fn dumps(host: &mut PyHost, args: &Args, known: &'static Known) -> Option<Ow
             None
         }
     };
-    local.scratch.set(Some(storage.into_scratch()));
+    local.give(storage.into_scratch());
     bytes
 }
 
@@ -167,6 +212,7 @@ fn message(e: Error<HostError>) -> Result<Cow<'static, str>, NoMemory> {
         Error::Array(Refusal::Dimensions) => "numpy array has no dimensions; use ndarray.item() in default",
         Error::Array(Refusal::Contiguity) => "numpy array is not C contiguous; use ndarray.tolist() in default",
         Error::Array(Refusal::ByteOrder) => "numpy array is not native-endianness",
+        Error::Array(Refusal::Unprotected) => "numpy arrays are not supported on free-threaded Python; use ndarray.tolist() in default",
         Error::EmptyArray => "numpy array without elements is too large to serialize",
         Error::Unit(unit) => return made(format_args!("unsupported numpy.datetime64 unit: {}", unit.name())),
         Error::Moment(v, unit, 1) => return made(format_args!("unrepresentable numpy.datetime64: {v} {}", unit.name())),

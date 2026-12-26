@@ -60,7 +60,7 @@ impl<T, const P: bool> Once<T, P> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::object::Owed;
+    use crate::object::Room;
     use core::sync::atomic::AtomicUsize;
 
     /// Whoever sets the value, all see the same one, also those that came too late.
@@ -69,9 +69,9 @@ mod tests {
         for _ in 0..if cfg!(miri) { 5 } else { 1000 } {
             let (place, set) = (Once::<String>::new(), AtomicUsize::new(0));
             let race = |i: usize| {
-                let owed = Owed::new();
+                let room = Room::new();
                 // SAFETY: nothing here touches Python.
-                let gil = &mut unsafe { Gil::assume(&owed) };
+                let gil = &mut unsafe { Gil::assume(&room) };
                 assert!(place.get(gil).is_none_or(|v| v.starts_with("value ")));
                 match place.set(gil, format!("value {i}")) {
                     Ok(()) => assert_eq!(set.fetch_add(1, Ordering::Relaxed), 0),
@@ -90,9 +90,9 @@ mod tests {
     #[test]
     #[cfg(not(gil_disabled))]
     fn one_thread() {
-        let owed = Owed::new();
+        let room = Room::new();
         // SAFETY: nothing here touches Python.
-        let gil = &mut unsafe { Gil::assume(&owed) };
+        let gil = &mut unsafe { Gil::assume(&room) };
         let place = Once::<String, false>::new();
         assert_eq!(place.get(gil), None);
         assert_eq!(place.set(gil, "first".into()), Ok(()));

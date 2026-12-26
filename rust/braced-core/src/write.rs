@@ -2,7 +2,7 @@
 use crate::Aligned;
 use core::mem::ManuallyDrop;
 use crate::float::{MAX_FLOAT, float, put_float, put_float32};
-use crate::host::{self, Any, Around, AsciiStr, DictPos, Fields, Host, Kind, Locked, Number, Numpy, Refusal, Scalar, Text, Units, Value, Zone};
+use crate::host::{self, Any, Around, AsciiStr, DictPos, Fields, HasHost, Host, Kind, Locked, Number, Numpy, Refusal, Scalar, Text, Units, Value, Zone};
 use crate::int::{MAX_INT, int, put_i64};
 use crate::out::{Fail, Free, Out, Step, Storage, token};
 use crate::string::{self, Unit};
@@ -531,19 +531,17 @@ impl<'b, H: Host> State<'b, '_, H> {
     fn descend<const FAST: bool, const LOOK: bool>(&mut self, free: Free<'b>, v: Nested<H>, around: Around, pre: u8) -> Step<'b> {
         match v {
             Nested::List(h) => {
-                let mut list = self.host.lock(&h, around);
-                let r = if FAST {
-                    if LOOK && self.starts_with_container(&list) {
-                        self.list_of_containers(free, list.again(), pre)
-                    } else if LOOK && self.starts_with_constant(&list) {
-                        self.list_of_constants(free, list.again(), pre)
+                let r = H::locked(self, &h, around, #[inline(always)] |s, list| {
+                    if !FAST {
+                        s.sequence(free, Sequence::List(list), pre)
+                    } else if LOOK && s.starts_with_container(&list) {
+                        s.list_of_containers(free, list, pre)
+                    } else if LOOK && s.starts_with_constant(&list) {
+                        s.list_of_constants(free, list, pre)
                     } else {
-                        self.fast_list::<false>(free, list.again(), pre)
+                        s.fast_list::<false>(free, list, pre)
                     }
-                } else {
-                    self.sequence(free, Sequence::List(list.again()), pre)
-                };
-                self.host.unlock(list);
+                });
                 self.host.release(h);
                 r
             }
@@ -551,14 +549,13 @@ impl<'b, H: Host> State<'b, '_, H> {
                 let r = if self.sink.flags & (flag::SORT_KEYS | flag::NON_STR_KEYS) != 0 {
                     self.dict_by_entries(free, &h, around, pre)
                 } else {
-                    let mut dict = self.host.lock(&h, around);
-                    let r = if FAST && self.host.dict_shared(&dict).is_some() {
-                        self.dict::<FAST, SHARED>(free, dict.again(), pre)
-                    } else {
-                        self.dict::<FAST, ANY_DICT>(free, dict.again(), pre)
-                    };
-                    self.host.unlock(dict);
-                    r
+                    H::locked(self, &h, around, #[inline(always)] |s, dict| {
+                        if FAST && s.host.dict_shared(&dict).is_some() {
+                            s.dict::<FAST, SHARED>(free, dict, pre)
+                        } else {
+                            s.dict::<FAST, ANY_DICT>(free, dict, pre)
+                        }
+                    })
                 };
                 self.host.release(h);
                 r
@@ -914,9 +911,7 @@ impl<'b, H: Host> State<'b, '_, H> {
                 continue;
             }
             let h = self.host.hold(r);
-            let mut row = self.host.lock(&h, list.around());
-            let r = self.rest_of_list(free, row.again(), end);
-            self.host.unlock(row);
+            let r = H::locked(self, &h, list.around(), #[inline(always)] |s, row| s.rest_of_list(free, row, end));
             self.host.release(h);
             free = r?;
             break;
@@ -927,22 +922,21 @@ impl<'b, H: Host> State<'b, '_, H> {
 
     /// Writes a row for [`State::rows`] if threads run in parallel. Then it has to be locked, which takes a reference, and
     /// may have changed since `rows` saw it.
-    #[inline(never)]
+    #[inline(always)]
     fn locked_row(&mut self, free: Free<'b>, h: H::Held<host::List>, around: Around, pre: u8) -> Result<(Free<'b>, Row), Fail> {
-        let mut row = self.host.lock(&h, around);
-        let items = self.host.list_items(&row);
-        let (n, mut end) = (items.len(), 0);
-        let r = if n == 0 {
-            self.sink.empty(free, pre, *b"[]").map(|free| (free, Row::Numbers))
-        } else {
-            match Self::numbers(self.host, &mut self.sink, free, items, pre, &mut end) {
-                Ok(free) if end == 0 => Ok((free, Row::Other)),
-                Ok(free) if end == n => self.sink.byte(free, b']').map(|free| (free, Row::Numbers)),
-                Ok(free) => self.rest_of_list(free, row.again(), end).map(|free| (free, Row::Mixed)),
-                Err(e) => Err(e),
+        let r = H::locked(self, &h, around, #[inline(always)] |s, row| {
+            let items = s.host.list_items(&row);
+            let (n, mut end) = (items.len(), 0);
+            if n == 0 {
+                return Ok((s.sink.empty(free, pre, *b"[]")?, Row::Numbers));
             }
-        };
-        self.host.unlock(row);
+            let free = Self::numbers(s.host, &mut s.sink, free, items, pre, &mut end)?;
+            Ok(match end {
+                0 => (free, Row::Other),
+                _ if end == n => (s.sink.byte(free, b']')?, Row::Numbers),
+                _ => (s.rest_of_list(free, row, end)?, Row::Mixed),
+            })
+        });
         self.host.release(h);
         r
     }
@@ -1051,10 +1045,7 @@ impl<'b, H: Host> State<'b, '_, H> {
         // Attributes of an object have a faster loop, which does not exist for a list and its dict together. Not worth another
         // lock.
         if !H::PARALLEL {
-            let dict = self.host.lock(&only, list.around());
-            let shared = self.host.dict_shared(&dict).is_some();
-            self.host.unlock(dict);
-            if shared {
+            if H::locked(self, &only, list.around(), #[inline(always)] |s, dict| s.host.dict_shared(&dict).is_some()) {
                 self.release(only);
                 return self.fast_list::<false>(free, list, pre);
             }
@@ -1066,9 +1057,7 @@ impl<'b, H: Host> State<'b, '_, H> {
     /// to this function and take no part of the stack, and two levels of nesting take one call.
     #[inline(never)]
     fn dict_in_list(&mut self, free: Free<'b>, h: H::Held<host::Dict>, around: Around, pre: u8) -> Step<'b> {
-        let mut dict = self.host.lock(&h, around);
-        let r = self.write_dict::<true, ANY_DICT, true>(free, dict.again(), pre);
-        self.host.unlock(dict);
+        let r = H::locked(self, &h, around, #[inline(always)] |s, dict| s.write_dict::<true, ANY_DICT, true>(free, dict, pre));
         self.host.release(h);
         r
     }
@@ -1244,19 +1233,16 @@ impl<'b, H: Host> State<'b, '_, H> {
         pre: u8,
     ) -> Result<(Free<'b>, Option<usize>), Fail> {
         self.enter()?;
-        let mut dict = self.host.lock(dict, around);
-        if self.host.dict_len(&dict) == 0 {
-            self.host.unlock(dict);
-            self.leave();
-            return Ok((self.sink.empty(free, pre, *b"{}")?, None));
-        }
-        let r = self.sink.byte(free, pre).and_then(|free| {
-            let first = self.entries.len();
-            self.copy_entries(dict.again(), self.sink.flags & any_key != 0)?;
+        H::locked(self, dict, around, #[inline(always)] |s, dict| {
+            if s.host.dict_len(&dict) == 0 {
+                s.leave();
+                return Ok((s.sink.empty(free, pre, *b"{}")?, None));
+            }
+            let free = s.sink.byte(free, pre)?;
+            let first = s.entries.len();
+            s.copy_entries(dict, s.sink.flags & any_key != 0)?;
             Ok((free, Some(first)))
-        });
-        self.host.unlock(dict);
-        r
+        })
     }
 
     #[inline(never)]
@@ -1648,13 +1634,13 @@ impl<'b, H: Host> State<'b, '_, H> {
         let fields = self.host.fields(obj);
         match self.sink.check(fields)? {
             Fields::Instance(h) => {
-                let mut dict = self.host.lock(&h, around);
-                let r = if self.sink.flags & SLOW == 0 {
-                    self.dict::<true, CLASS>(free, dict.again(), pre)
-                } else {
-                    self.dict::<false, CLASS>(free, dict.again(), pre)
-                };
-                self.host.unlock(dict);
+                let r = H::locked(self, &h, around, #[inline(always)] |s, dict| {
+                    if s.sink.flags & SLOW == 0 {
+                        s.dict::<true, CLASS>(free, dict, pre)
+                    } else {
+                        s.dict::<false, CLASS>(free, dict, pre)
+                    }
+                });
                 self.release(h);
                 r
             }
@@ -1832,5 +1818,13 @@ fn sort(v: &mut [Order], spare: &mut [Order], less: impl Fn(&Order, &Order) -> b
     }
     if swapped {
         to.copy_from_slice(from);
+    }
+}
+
+impl<H: Host> HasHost for State<'_, '_, H> {
+    type Host = H;
+    #[inline(always)]
+    fn host(&mut self) -> &mut H {
+        self.host
     }
 }

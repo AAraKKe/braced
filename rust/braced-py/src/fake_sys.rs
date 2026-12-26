@@ -384,6 +384,7 @@ unsafe fn array_empty(o: Ptr) {
     }
 }
 /// Gives an array other contents, freeing the old ones.
+#[cfg(not(gil_disabled))]
 pub unsafe fn array_set(o: Ptr, shape: &[isize], strides: &[isize], descr: Ptr, bytes: &[u8]) {
     unsafe {
         array_empty(o);
@@ -575,11 +576,44 @@ pub unsafe fn list_of(items: &[Ptr], ty: *mut Type) -> Ptr {
 
 /// What other threads do while `dumps` waits for a lock.
 #[cfg(gil_disabled)]
-pub fn other_threads() {
+fn other_threads() {
     let f = ON_WAIT.with_borrow(Clone::clone);
     if let Some(f) = f {
         f();
     }
+}
+#[cfg(gil_disabled)]
+thread_local! {
+    /// The sections of this thread and what they lock, from the outside to the inside.
+    static SECTIONS: RefCell<Vec<(*mut Section, Ptr)>> = const { RefCell::new(Vec::new()) };
+}
+#[cfg(gil_disabled)]
+pub fn sections() -> usize {
+    SECTIONS.with_borrow(Vec::len)
+}
+#[cfg(gil_disabled)]
+pub unsafe fn PyCriticalSection_Begin(c: *mut Section, o: Ptr) {
+    unsafe {
+        other_threads(); // while it waits
+        assert!(alive_count(o), "a container that is gone");
+        c.write(core::mem::zeroed());
+        SECTIONS.with_borrow_mut(|s| s.push((c, o)));
+    }
+}
+/// CPython unlocks the object, so it has to be there, and then begins the next section again.
+#[cfg(gil_disabled)]
+pub unsafe fn PyCriticalSection_End(c: *mut Section) {
+    let (last, o) = SECTIONS.with_borrow_mut(|s| s.pop().expect("a section"));
+    assert_eq!(last, c, "not the section that was begun last");
+    unsafe {
+        assert!(alive_count(o), "a container that is gone");
+        drop(c.read());
+    }
+    other_threads();
+}
+#[cfg(gil_disabled)]
+unsafe fn alive_count(o: Ptr) -> bool {
+    unsafe { !(*(&raw const (*o).ty)).is_null() }
 }
 
 /// `list.clear()`: frees the items and their array.

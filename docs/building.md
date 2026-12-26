@@ -7,7 +7,7 @@ How to build braced from source, for users and packagers. To work on braced itse
 
 | | |
 |---|---|
-| Python | CPython 3.11 to 3.15 with its headers, 64-bit, with the GIL |
+| Python | CPython 3.11 to 3.15 with its headers, 64-bit. Experimental: free-threaded builds of 3.14.1 and later, and of 3.15 |
 | C compiler | Clang or GCC: C11 and some GNU extensions. On Windows clang-cl, [see below](#windows) |
 | Rust | 1.89 or newer, with `cargo` |
 | Python packages | `setuptools` 77 or newer; `pip` installs it for the build |
@@ -176,8 +176,7 @@ calls it, and so does `make rust`. It reads:
 | `TRIPLE`, `RUSTFLAGS`, `CARGO_ARGS` | passed on to cargo |
 
 `rust/build.py` passes the directory of Python's headers to the crate's build script in `BRACED_PYTHON_INCLUDE` and, for
-Windows, that of `python3XX.lib` in `BRACED_PYTHON_LIBS`. `BRACED_PYTHON_GIL_DISABLED` is 1 for a free-threaded Python, for which
-only the unit tests can be built so far. To run `cargo` by hand, set them. On Windows also set `CC` if
+Windows, that of `python3XX.lib` in `BRACED_PYTHON_LIBS`. `BRACED_PYTHON_GIL_DISABLED` is 1 for a free-threaded Python. To run `cargo` by hand, set them. On Windows also set `CC` if
 `clang-cl` is not on the `PATH`.
 
 If the directory `.rust/` exists in the repository, the scripts use the Rust toolchain in it instead of the one on the
