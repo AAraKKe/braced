@@ -596,6 +596,10 @@ impl Host for PyHost {
         entry.item
     }
     #[inline(always)]
+    fn fetch(r: Ref<'_, Any>) {
+        r.fetch()
+    }
+    #[inline(always)]
     fn dict_shared<'q>(&'q self, dict: &'q Owned<Dict>) -> Option<host::Shared<'q, Self>> {
         dict.borrow(&self.gil).shared(self.known.dict_layout.as_ref()?)
     }
