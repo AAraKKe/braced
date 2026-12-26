@@ -7,6 +7,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import tomllib
 import zipfile
 
 import needs
@@ -404,7 +405,7 @@ def wheel(folder, tag, size):
 
 @pytest.mark.parametrize("tag, platform", [
     ("cp315-cp315-manylinux_2_28_x86_64", ("cp315", "manylinux-x86_64")),
-    ("cp310-cp310-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64", ("cp310", "manylinux-aarch64")),
+    ("cp311-cp311-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64", ("cp311", "manylinux-aarch64")),
     ("cp313-cp313-musllinux_1_2_aarch64", ("cp313", "musllinux-aarch64")),
     ("cp312-cp312-macosx_11_0_arm64", ("cp312", "macos-arm64")),
     ("cp315-cp315-macosx_10_15_x86_64", ("cp315", "macos-x86_64")),
@@ -416,7 +417,6 @@ def test_platform(tag, platform):
 
 
 def test_budget(tmp_path):
-    tomllib = pytest.importorskip("tomllib")
     rows = [{"ours": size_report.measure(wheel(tmp_path, "cp315-cp315-manylinux_2_28_x86_64", 50000)), "other": None},
             {"ours": size_report.measure(wheel(tmp_path, "cp314-cp314-win_amd64", 1000)), "other": None},
             {"ours": size_report.measure(wheel(tmp_path, "cp313-cp313-musllinux_1_2_aarch64", 70000)), "other": None}]
@@ -486,7 +486,6 @@ def test_page_size_of_the_link(machine, page):
 
 def test_budget_covers_what_ci_builds():
     """Every platform that CI builds wheels for has limits for every Python that it builds them for."""
-    tomllib = pytest.importorskip("tomllib")
     budget = tomllib.loads((needs.ROOT / "tools" / "size_budget.toml").read_text(encoding="utf-8"))
     machines = re.findall(r'"name": "([\w-]+)"', (needs.ROOT / "tools" / "ci" / "matrix.py").read_text(encoding="utf-8"))
     assert "manylinux-aarch64" in machines

@@ -5,7 +5,7 @@ use crate::layout::{DICT_ENTRIES, DictEntry};
 use crate::once::Once;
 use crate::stack;
 use crate::object::numpy::{Data, Found, Types};
-use crate::object::{Ascii, BytesMemory, DateTimeTypes, DictLayout, Exc, Gil, Member, Moment, NoMemory, Owned, RecursionCounter, Ref, SharedKeys, Subclass, TypeVersion};
+use crate::object::{Ascii, BytesMemory, DateTimeTypes, DictLayout, Exc, Gil, Member, Moment, NoMemory, Owned, RecursionCounter, Ref, SharedEntries, Subclass, TypeVersion};
 use core::ffi::CStr;
 use core::fmt::{self, Write};
 use braced_core::flag;
@@ -206,18 +206,6 @@ impl Known {
         found
     }
     /// How dicts can be read directly, if they can. `None`: a Python exception is set.
-    #[cfg(not(py311))]
-    fn find_layout(gil: &mut Gil, module: &Owned<Any>, _: &Names) -> Option<Option<DictLayout>> {
-        // What `fastobj.c` says about this release, this build and the environment. The check itself clears the
-        // exceptions of the code it runs that Python code can replace: without the layout, dicts are only read
-        // otherwise. It fails only without memory.
-        let allowed = Self::get(gil, module, c"layouts_allowed")?;
-        let is_true = allowed.borrow(gil).as_const() == Some(1);
-        discard_all(gil, [allowed]);
-        if is_true { DictLayout::check(gil) } else { Some(None) }
-    }
-    /// How dicts can be read directly, if they can. `None`: a Python exception is set.
-    #[cfg(py311)]
     fn find_layout(gil: &mut Gil, module: &Owned<Any>, names: &Names) -> Option<Option<DictLayout>> {
         let [fast, dict] = all(gil, |gil, i| Self::get(gil, module, [c"fast_objects", c"__dict__"][i]))?;
         // Usually an instance of a class written in Python. Without one, only dicts with keys of their own are read
@@ -548,7 +536,7 @@ impl Host for PyHost {
     type Held<K> = Owned<K>;
     type Locked<K> = Locked<K>;
     type Entry<'q> = DictEntry<Option<Ref<'q, Any>>>;
-    type SharedKeys<'q> = SharedKeys<'q>;
+    type SharedEntries<'q> = SharedEntries<'q>;
     type Ascii<'q>
         = Ascii<'q>
     where
@@ -621,15 +609,15 @@ impl Host for PyHost {
         entry.item
     }
     #[inline(always)]
-    fn shared_entry<'q>(keys: &Self::SharedKeys<'q>, i: usize) -> Option<&'q Self::Entry<'q>> {
-        keys.get(i)
+    fn shared_next<'q>(entries: &Self::SharedEntries<'q>, pos: &mut DictPos) -> Option<(Ref<'q, Any>, Ref<'q, Any>)> {
+        entries.next(pos)
     }
     #[inline(always)]
     fn fetch(r: Ref<'_, Any>) {
         r.fetch()
     }
     #[inline(always)]
-    fn dict_shared<'q>(&'q self, dict: &'q Locked<Dict>) -> Option<host::Shared<'q, Self>> {
+    fn dict_shared<'q>(&'q self, dict: &'q Locked<Dict>) -> Option<SharedEntries<'q>> {
         self.inside(dict).shared(self.known.dict_layout.as_ref()?)
     }
     #[inline(always)]

@@ -1,7 +1,7 @@
 """The key and value caches must never substitute one string for another.
 
-In CVE-2026-111182, orjson returned a cached key on hash match alone, so a colliding key in
-a later request yielded the earlier request's key. braced compares bytes on every hit.
+If a match of the hash were enough, a colliding key in a later request would yield the earlier
+request's key. braced compares bytes on every hit.
 Real collisions are impractical to produce for a seeded hash, so these tests build a
 variant in which every string hashes to the same slot (and tag).
 """
@@ -90,7 +90,7 @@ def test_portable_build():
     assert "passed" in out and "failed" not in out
 
 
-def test_advisory_sequence():
+def test_same_key_after_many_others():
     assert braced.loads(b'{"admin":false}') == {"admin": False}
     for i in range(50_000):
         k = "k%d" % i

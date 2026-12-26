@@ -7,7 +7,7 @@ How to build braced from source, for users and packagers. To work on braced itse
 
 | | |
 |---|---|
-| Python | CPython 3.10 to 3.15 with its headers, 64-bit, with the GIL |
+| Python | CPython 3.11 to 3.15 with its headers, 64-bit, with the GIL |
 | C compiler | Clang or GCC: C11 and some GNU extensions. On Windows clang-cl, [see below](#windows) |
 | Rust | 1.89 or newer, with `cargo` |
 | Python packages | `setuptools` 77 or newer; `pip` installs it for the build |
@@ -157,7 +157,7 @@ For the first two, an empty value and `0` count as not set.
 | `BRACED_OOM_STEP` | the tests of failing allocations try every N-th one; 1 for all |
 | `BRACED_LEAK_ROUNDS` | rounds of the slow test of memory use in `loads` |
 | `BRACED_MIRI_TOOLCHAIN` | toolchain for `rust/test.sh miri`, `nightly` by default |
-| `BRACED_MIRI_MINOR` | minor version of the Python that Miri simulates; by default 14, and 10 for the tests about its dicts |
+| `BRACED_MIRI_MINOR` | minor version of the Python that Miri simulates; by default 14, and then 11 for the tests of what differs before 3.12 |
 | `BRACED_MIRI_GIL_DISABLED` | 1 for a simulated Python without the GIL, with `BRACED_MIRI_MINOR` |
 
 ### `rust/build.py`
@@ -209,13 +209,13 @@ Released wheels are built with [cibuildwheel](https://cibuildwheel.pypa.io), con
 | Windows | x86-64, arm64 |
 
 The oldest macOS that a wheel works on is that of the Python it is for, and at least what Rust needs: 11.0 on arm64, and 10.12
-(Python 3.10 and 3.11), 10.13 (3.12 and 3.13) or 10.15 (3.14 and 3.15) on x86-64. The name of the file states it. For Windows there
+(Python 3.11), 10.13 (3.12 and 3.13) or 10.15 (3.14 and 3.15) on x86-64. The name of the file states it. For Windows there
 is no limit in the name; braced needs what Python and Rust need.
 
 The manylinux wheels are built in the manylinux_2_28 image, with its compilers, but use only functions that glibc 2.17 has.
 auditwheel therefore also gives them the tags `manylinux2014` and `manylinux_2_17`, and pip installs them on glibc 2.17 and newer.
 
-There is one wheel for each Python version from 3.10 to 3.15. The stable ABI is not used, because both modules depend on
+There is one wheel for each Python version from 3.11 to 3.15. The stable ABI is not used, because both modules depend on
 structures that it does not cover. After the build,
 
 - [`tools/test_installed.py`](../tools/test_installed.py) runs the test suite and orjson's suite against the
@@ -367,7 +367,7 @@ For a new patch release of a supported minor version:
    Releases printed on the same line have the same layout. A difference has to be understood before going on. The same
    layout is not proof enough, because the meaning of a field can change; hence the next steps.
 
-   For 3.10 and 3.11, also compare `Python/ceval.c`, `Include/internal/pycore_ceval.h`, `Include/cpython/pystate.h` and
+   For 3.11, also compare `Python/ceval.c`, `Include/internal/pycore_ceval.h`, `Include/cpython/pystate.h` and
    `Include/pythonrun.h` with those of a listed release. `dumps` skips taking references before `Py_EnterRecursiveCall`
    on the strength of how `_Py_MakeRecCheck` and `_Py_CheckRecursiveCall` work there (see `RecursionCounter` in
    `rust/braced-py/src/object.rs`); a change to them has to be read against that.

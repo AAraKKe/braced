@@ -1,5 +1,5 @@
-//! Safe, typed access to Python objects. All reads of object memory are in this file, in
-//! `object/numpy.rs` and in `object/dict310.rs`.
+//! Safe, typed access to Python objects. All reads of object memory are in this file and in
+//! `object/numpy.rs`.
 //!
 //! [`Gil`] is the proof that foreign code can only run when we say so. A [`Ref<'q, K>`](Ref)
 //! exists only within a shared borrow of it; whatever can run Python code takes it by `&mut`.
@@ -25,8 +25,6 @@
 //! alive for `'q`, because only Python code could change or free them.
 #[cfg(gil_disabled)]
 pub mod biased;
-#[cfg(all(dict_entries, not(py311)))]
-mod dict310;
 pub mod numpy;
 
 use crate::host::PyHost;
@@ -668,7 +666,7 @@ impl AsciiStr for Ascii<'_> {
         // Longer strings leave at most 7 bytes for the header, and neither of the two is in its last 7.
         #[cfg(gil_disabled)]
         const {
-            assert!(offset_of!(AsciiHeader, hash) + 8 + 7 <= size_of::<AsciiHeader>());
+            assert!(offset_of!(AsciiHeader, hash) + size_of::<isize>() + 7 <= size_of::<AsciiHeader>());
             assert!(offset_of!(AsciiHeader, interned) + 1 + 7 <= size_of::<AsciiHeader>());
         }
         // SAFETY: R1, R3: the characters follow a header of at least 16 bytes in the same object.
@@ -717,30 +715,35 @@ impl<'q> Ref<'q, host::Tuple> {
     }
 }
 
-/// The keys of a table that several dicts share.
-#[cfg(not(gil_disabled))]
+/// The entries of a dict whose keys belong to several dicts. Entry `n` has the key at `order[n]` in the table and the value
+/// at the same place. Which entries of the table this dict uses, only its order says, so there is no other way to them:
+/// without the GIL, another thread can be writing the rest.
 #[derive(Clone, Copy)]
-pub struct SharedKeys<'q>(&'q [DictEntry<Option<Ref<'q, Any>>>]);
-#[cfg(not(gil_disabled))]
-impl<'q> SharedKeys<'q> {
-    /// The entry at `i`, a place that the dict's own order names.
-    #[inline(always)]
-    pub fn get(&self, i: usize) -> Option<&'q DictEntry<Option<Ref<'q, Any>>>> {
-        self.0.get(i)
-    }
+pub struct SharedEntries<'q> {
+    #[cfg(not(gil_disabled))]
+    keys: &'q [DictEntry<Option<Ref<'q, Any>>>],
+    #[cfg(gil_disabled)]
+    keys: *const DictEntry<Option<Ref<'q, Any>>>,
+    values: &'q [Option<Ref<'q, Any>>],
+    order: &'q [u8],
 }
-/// Not a slice: another thread can be writing the ones that this dict does not use, and the number, which is that of the
-/// values of the dict, may go beyond the table (`shared_keys_usable_size`: "the right value or larger").
-#[cfg(gil_disabled)]
-#[derive(Clone, Copy)]
-pub struct SharedKeys<'q>(*const DictEntry<Option<Ref<'q, Any>>>, usize);
-#[cfg(gil_disabled)]
-impl<'q> SharedKeys<'q> {
+
+impl<'q> SharedEntries<'q> {
     #[inline(always)]
-    pub fn get(&self, i: usize) -> Option<&'q DictEntry<Option<Ref<'q, Any>>>> {
-        // SAFETY: as for `Ref::shared`, the only place that makes this. The order names only entries that were there before
-        // the dict used them, and those do not change.
-        if i < self.1 { Some(unsafe { &*self.0.add(i) }) } else { None }
+    pub fn next(&self, pos: &mut DictPos) -> Option<(Ref<'q, Any>, Ref<'q, Any>)> {
+        let i = *self.order.get(pos.0 as usize)? as usize;
+        pos.0 += 1;
+        #[cfg(not(gil_disabled))]
+        let key = self.keys.get(i)?.item[0]?;
+        #[cfg(gil_disabled)]
+        if i >= self.values.len() {
+            return None;
+        }
+        // SAFETY: as for `Ref::shared`, the only place that makes this. `i` comes from the order, which names only entries
+        // that were there before the dict used them, and those do not change.
+        #[cfg(gil_disabled)]
+        let key = unsafe { (*self.keys.add(i)).item[0]? };
+        Some((key, (*self.values.get(i)?)?))
     }
 }
 
@@ -751,17 +754,7 @@ impl<'q> Ref<'q, host::Dict> {
         unsafe { load(&raw const (*self.cast::<DictObject>()).used) as usize }
     }
     /// The entries as they are stored, so `None` where one was deleted. The positions are those of
-    /// [`Self::next`]. Only for dicts with a table of their own.
-    #[cfg(not(py311))]
-    #[inline(always)]
-    pub fn entries(self, layout: &DictLayout) -> Option<host::Entries<'q, PyHost>> {
-        #[cfg(dict_entries)]
-        return dict310::entries(self, &layout.lookups);
-        #[cfg(not(dict_entries))]
-        match layout.never {}
-    }
-    /// The same since 3.11, only for the usual kind of dict: with keys of its own that are exactly `str`.
-    #[cfg(py311)]
+    /// [`Self::next`]. Only for the usual kind of dict: with keys of its own that are exactly `str`.
     #[inline(always)]
     pub fn entries(self, _: &DictLayout) -> Option<host::Entries<'q, PyHost>> {
         let d = self.cast::<DictObject>();
@@ -778,14 +771,8 @@ impl<'q> Ref<'q, host::Dict> {
         }
     }
     /// The same for a dict that shares its keys with others and has only the values for itself.
-    #[cfg(not(py311))]
     #[inline(always)]
-    pub fn shared(self, _: &DictLayout) -> Option<host::Shared<'q, PyHost>> {
-        None
-    }
-    #[cfg(py311)]
-    #[inline(always)]
-    pub fn shared(self, layout: &DictLayout) -> Option<host::Shared<'q, PyHost>> {
+    pub fn shared(self, layout: &DictLayout) -> Option<SharedEntries<'q>> {
         if !SHARED_ENTRIES || !layout.shared {
             return None;
         }
@@ -808,10 +795,10 @@ impl<'q> Ref<'q, host::Dict> {
             let values = (&raw const (*v).values).cast::<Option<Ref<'q, Any>>>();
             let capacity = (*v).capacity as usize;
             #[cfg(gil_disabled)]
-            let (keys, len) = (SharedKeys(Self::first(keys), capacity), capacity);
+            let (keys, len) = (Self::first(keys), capacity);
             #[cfg(not(gil_disabled))]
-            let (keys, len) = (SharedKeys(keys), capacity.min(keys.len()));
-            Some(host::Shared {
+            let len = capacity.min(keys.len());
+            Some(SharedEntries {
                 keys,
                 values: slice::from_raw_parts(values, len),
                 order: slice::from_raw_parts(values.add(capacity).cast(), (*v).size as usize),
@@ -820,7 +807,6 @@ impl<'q> Ref<'q, host::Dict> {
     }
     /// # Safety
     /// `keys` is the table of a dict that stays as it is for `'q`, with keys that are exactly `str`.
-    #[cfg(py311)]
     #[inline(always)]
     unsafe fn table(keys: *const DictKeys) -> host::Entries<'q, PyHost> {
         // SAFETY: see `entries`.
@@ -830,7 +816,6 @@ impl<'q> Ref<'q, host::Dict> {
     ///
     /// # Safety
     /// `keys` is the table of a dict that stays alive for `'q`, with keys that are exactly `str`.
-    #[cfg(py311)]
     #[inline(always)]
     unsafe fn first(keys: *const DictKeys) -> *const DictEntry<Option<Ref<'q, Any>>> {
         // SAFETY: see `entries`.
@@ -850,38 +835,13 @@ impl<'q> Ref<'q, host::Dict> {
     }
 }
 
-/// The same on 3.10, see `dict310`.
-#[cfg(not(py311))]
-pub struct DictLayout {
-    #[cfg(dict_entries)]
-    lookups: dict310::Lookups,
-    #[cfg(not(dict_entries))]
-    never: core::convert::Infallible,
-}
-
-#[cfg(not(py311))]
-impl DictLayout {
-    /// For a release on which this is tested. `None`: there was no memory, and the exception is set.
-    pub fn check(_gil: &mut Gil) -> Option<Option<Self>> {
-        #[cfg(dict_entries)]
-        return dict310::check(_gil).map(|found| found.map(|lookups| DictLayout { lookups }));
-        #[cfg(not(dict_entries))]
-        Some(None)
-    }
-    pub fn reads_shared(&self) -> bool {
-        false
-    }
-}
-
 /// Proof that key tables have the layout [`DictKeys`] in the CPython that this runs on. Unlike those of the
 /// other structs, it is private to CPython, so it has to be known for the release and not only for the headers.
-#[cfg(py311)]
 pub struct DictLayout {
     /// That of [`DictValues`], too.
     shared: bool,
 }
 
-#[cfg(py311)]
 impl DictLayout {
     /// `fast` is `_braced.fast_objects`: `_braced` builds dicts with the same layout, so it knows on which releases
     /// that was tested, what the environment says, and whether its test at import has passed. Then "dict" is in
@@ -920,14 +880,16 @@ impl DictLayout {
     }
 
     fn finds_shared(&self, dict: Ref<host::Dict>) -> bool {
-        let Some(host::Shared { keys, values, order }) = dict.shared(self) else { return false };
-        let mut pos = DictPos::default();
-        let same = order.iter().enumerate().all(|(n, &i)| {
-            let (Some(entry), Some(&Some(v))) = (keys.get(i as usize), values.get(i as usize)) else { return false };
-            let Some(k) = entry.item[0] else { return false };
-            dict.next(&mut pos).is_some_and(|(k2, v2)| k.0 == k2.0 && v.0 == v2.0 && pos.0 == n as isize + 1)
-        });
-        same && !order.is_empty() && order.len() == dict.len() && dict.next(&mut pos).is_none()
+        let Some(entries) = dict.shared(self) else { return false };
+        let (mut mine, mut pos) = (DictPos::default(), DictPos::default());
+        let mut n = 0;
+        while let Some((k, v)) = entries.next(&mut mine) {
+            n += 1;
+            if !dict.next(&mut pos).is_some_and(|(k2, v2)| k.0 == k2.0 && v.0 == v2.0 && pos.0 == n as isize) {
+                return false;
+            }
+        }
+        n != 0 && n == entries.order.len() && n == dict.len() && dict.next(&mut pos).is_none()
     }
 }
 
@@ -1559,7 +1521,7 @@ pub fn into_raw(o: Option<Owned<Any>>) -> Ptr {
 /// taken before instead of after the change, or `>` read as `>=`. It does not make up for a path to the function that
 /// raises that is missing there; that is why the counter is only used on the releases that were read.
 #[cfg(not(py312))]
-const RECURSION_MARGIN: i64 = 64;
+const RECURSION_MARGIN: core::ffi::c_int = 64;
 
 /// Proof that [`ThreadState::recursion`] is the counter of `Py_EnterRecursiveCall` in the CPython this runs on.
 pub struct RecursionCounter(());
@@ -1598,9 +1560,7 @@ impl RecursionCounter {
             }
             let during = count();
             Py_LeaveRecursiveCall();
-            let step = if cfg!(py311) { -1 } else { 1 };
-            let fits = cfg!(py311) || before < Py_GetRecursionLimit();
-            (fits && during == before.wrapping_add(step) && count() == before).then_some(RecursionCounter(()))
+            (during == before.wrapping_sub(1) && count() == before).then_some(RecursionCounter(()))
         }
     }
 
@@ -1611,37 +1571,26 @@ impl RecursionCounter {
     }
     /// Whether `Py_EnterRecursiveCall`, called right after this with nothing in between, cannot run Python code.
     ///
-    /// Read in CPython 3.10.11 to 3.10.22 and 3.11.9 to 3.11.18, in which `Python/ceval.c`,
-    /// `Include/internal/pycore_ceval.h`, `Include/cpython/pystate.h` and `Include/pythonrun.h` are the same within
-    /// each version:
+    /// Read in CPython 3.11.9 to 3.11.18, in which `Python/ceval.c`, `Include/internal/pycore_ceval.h`,
+    /// `Include/cpython/pystate.h` and `Include/pythonrun.h` are the same:
     /// * The exported `Py_EnterRecursiveCall` is `_Py_MakeRecCheck(tstate) && _Py_CheckRecursiveCall(tstate, where)`
     ///   with the thread state of the calling thread, the one `PyThreadState_Get` returns. It does nothing else: no
     ///   tracing, no trashcan, no frame.
-    /// * `_Py_MakeRecCheck` is `++tstate->recursion_depth > tstate->interp->ceval.recursion_limit` on 3.10 and
-    ///   `tstate->recursion_remaining-- <= 0` on 3.11. With `USE_STACKCHECK` it also calls `_Py_CheckRecursiveCall`
-    ///   every 64 calls, for `PyOS_CheckStack`; `pythonrun.h` defines that only for 32-bit Windows built with MSVC
-    ///   (`WIN32` and `_MSC_VER` without `MS_WIN64` or `_M_ARM`), and braced is not built for that (`POINTER` in
-    ///   `layout.rs` is 8). A CPython built with `USE_STACKCHECK` defined by hand is not covered.
+    /// * `_Py_MakeRecCheck` is `tstate->recursion_remaining-- <= 0`. With `USE_STACKCHECK` it also calls
+    ///   `_Py_CheckRecursiveCall` every 64 calls, for `PyOS_CheckStack`; `pythonrun.h` defines that only for 32-bit
+    ///   Windows built with MSVC (`WIN32` and `_MSC_VER` without `MS_WIN64` or `_M_ARM`), and braced is not built for
+    ///   that (`POINTER` in `layout.rs` is 8). A CPython built with `USE_STACKCHECK` defined by hand is not covered.
     /// * Only `_Py_CheckRecursiveCall` can make an exception (a `RecursionError`, or a `MemoryError` from the stack
     ///   check) or end the process (overflowing again while one is handled, `recursion_headroom`). Making an exception
     ///   can start the garbage collector, whose callbacks and the finalizers it calls are Python code. If it is not
     ///   called, no Python code runs.
-    /// * So it is not called if on 3.10 `recursion_depth + 1 <= Py_GetRecursionLimit()`, which returns
-    ///   `interp->ceval.recursion_limit`, and on 3.11 if `recursion_remaining > 0`. On 3.11 `Py_SetRecursionLimit`
-    ///   updates `recursion_remaining` of every thread.
+    /// * So it is not called if `recursion_remaining > 0`. `Py_SetRecursionLimit` updates that in every thread.
     ///
-    /// Both are read here, right before the call, because Python code can change the limit whenever it runs.
+    /// It is read here, right before the call, because Python code can change the limit whenever it runs.
     #[cfg(not(py312))]
     fn far_from_limit(&self) -> bool {
-        // SAFETY: as in `compare`; `self` proves the layout. Neither function runs Python code.
-        unsafe {
-            let count = i64::from((&raw const (*PyThreadState_Get()).recursion).read());
-            if cfg!(py311) {
-                count > RECURSION_MARGIN
-            } else {
-                count + 1 + RECURSION_MARGIN <= i64::from(Py_GetRecursionLimit())
-            }
-        }
+        // SAFETY: as in `compare`; `self` proves the layout. `PyThreadState_Get` runs no Python code.
+        unsafe { (&raw const (*PyThreadState_Get()).recursion).read() > RECURSION_MARGIN }
     }
 }
 
