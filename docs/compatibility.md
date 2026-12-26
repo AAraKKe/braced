@@ -154,7 +154,7 @@ size, arrays of it are supported, and scalars go to `default`.
   case.
 - **`datetime64`** has no time zone. `OPT_NAIVE_UTC`, `OPT_UTC_Z` and `OPT_OMIT_MICROSECONDS` apply as they do to a
   `datetime.datetime`. Digits after the microseconds are dropped. Units from years to nanoseconds work, with multiples such as
-  `datetime64[15m]`; smaller units are an error. Years 0 to 9999 can be written, with nanoseconds only 1677 to 2262, the range of 64 bits. `NaT` and
+  `datetime64[15m]`; smaller units are an error. Years 0 to 9999 can be written, in single nanoseconds only 1677 to 2262, the range of 64 bits. `NaT` and
   values outside of these are an error, also if there is a `default`.
 - **Keys** of dicts cannot be NumPy scalars, not even with `OPT_NON_STR_KEYS`.
 - **Arrays without elements** are written as the lists that they correspond to. One whose empty brackets would

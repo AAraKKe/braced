@@ -348,7 +348,6 @@ def want(v, unit):
     if unit in "YM":
         year, month = (v, 0) if unit == "Y" else divmod(v, 12)
         return "%04d-%02d-01T00:00:00" % (year + 1970, month + 1) if 0 <= year + 1970 <= 9999 else None
-    if unit == "ns" and not -2**63 < v < 2**63: return None
     micros = v * SECONDS[unit] * 10**6 if unit in SECONDS else v * 10**6 // PARTS[unit]
     # 400 years later, for year 0
     try: t = datetime.datetime(2370, 1, 1) + datetime.timedelta(days=micros // 86400_000000, microseconds=micros % 86400_000000)
