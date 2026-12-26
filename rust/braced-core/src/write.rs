@@ -707,12 +707,6 @@ impl<'b, H: Host> State<'b, '_, H> {
                         continue;
                     }
                     leaf => {
-                        // Not for numbers: small ones are in the caches anyway, and the loop for them is short.
-                        if FETCH && matches!(leaf, Value::Ascii(_)) {
-                            if let Some(&Some(later)) = items.get(i + AHEAD) {
-                                H::soon(later);
-                            }
-                        }
                         free = sink.leaf::<LIST>(host, free, leaf, c)?;
                         c = b',';
                         continue;
