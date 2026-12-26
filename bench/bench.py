@@ -516,7 +516,7 @@ def main():
     if sys.argv[1:2] == ["--child"]:
         return child(sys.argv[2], int(sys.argv[3]), sys.argv[4])
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--libs", default=f"{BASELINE},{CANDIDATE}",
+    ap.add_argument("--libs", default=f"{BASELINE},{CANDIDATE},ssrjson",
                     help="names of libraries, or `all` for every one that is installed; NAME=PATH takes orjson or braced from a "
                          "wheel or a directory instead of the installed one")
     ap.add_argument("--base", metavar="PATH", help="another build of braced to compare with: a wheel, or a directory with the package")

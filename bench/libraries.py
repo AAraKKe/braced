@@ -37,6 +37,7 @@ def load(name):
     module, package = MODULES[name]
     m = importlib.import_module(module)
     if name == "ssrjson":
+        m.write_utf8_cache(False)
         loads, dumps = m.loads, m.dumps_to_bytes
     elif name == "msgspec":     # without a type, so it returns dicts and lists like the others
         m = importlib.import_module("msgspec.json")
