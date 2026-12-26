@@ -23,7 +23,8 @@ universal2 Python on macOS gives a wheel for the machine's own architecture only
 pip install .
 ```
 
-This works with any stable Rust toolchain from 1.89 on. It uses the standard library that comes with Rust. The Rust
+This is for a copy of the repository; `pip install git+https://github.com/AAraKKe/braced` fetches and builds the newest state of
+`main`. Both work with any stable Rust toolchain from 1.89 on. It uses the standard library that comes with Rust. The Rust
 crates have no dependencies outside this repository, and `cargo` runs with `--locked --offline`, so it downloads
 nothing. (`pip` fetches `setuptools` unless it is told not to.)
 
@@ -284,6 +285,8 @@ Most of a wheel is code. What it contains beyond orjson's: two modules instead o
 and page alignment; the unwind tables and landing pads that turn a panic into an exception (on musl also the unwinder,
 about 30 KB); code compiled separately for each NumPy element type and for output with and without indentation; and on Linux the
 alignment of segments that [the compiler options](#compiler-options) describe.
+
+On Intel Macs braced's wheel is the smaller one only because orjson's contains the code for both kinds of Mac.
 
 ### What is in a wheel
 
