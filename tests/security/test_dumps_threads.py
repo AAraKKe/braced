@@ -8,6 +8,7 @@ that each of the longer ones takes.
 """
 
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -198,7 +199,10 @@ def change(r):
         if k < 5: setattr(x, name, tree(r, 2))
         elif k == 5: setattr(x, name, None)
         elif type(x) is Slots:
-            if r.random() < 0.01: delattr(x, name); setattr(x, name, leaf(r))
+            if r.random() < 0.01:
+                try: delattr(x, name)
+                except AttributeError: pass         # another thread was first
+                setattr(x, name, leaf(r))
         elif k == 6: x.__dict__ = {n: leaf(r) for n in FIELDS}
         elif k == 7: change_dict(x.__dict__, r); [x.__dict__.setdefault(n, None) for n in FIELDS]
         elif k == 8: x.__class__ = r.choice((Plain, Other))
@@ -247,7 +251,7 @@ def outer(r):
         change_list(doc, s)
         for x in list(doc):
             if type(x) is dict: change_dict(x, s)
-        braced.dumps(doc, default=lambda o: None)
+        write(doc, s, default=lambda o: None)
     def default(o):
         threads = [threading.Thread(target=inside) for _ in range(3)]
         for t in threads: t.start()
@@ -463,3 +467,36 @@ def load(r):
 def dump(r): write(tree(r), r)
 run(*[load] * (N - 2), dump, dump)
 """)
+
+
+def test_first_import(tmp_path):
+    """Several threads import a copy of the module at the same time. Each copy takes one of the 32 places of Py_AtExit, whoever
+    is first."""
+    file = Path(sys.modules["braced._dumps_rs"].__file__)
+    copies = [shutil.copy(file, tmp_path / f"copy{i}{file.suffix}") for i in range(20)]
+    code = f"copies = {list(map(str, copies))}" + """
+import _imp, ctypes, importlib.machinery, importlib.util
+def load(file, ready, modules):
+    loader = importlib.machinery.ExtensionFileLoader("braced._dumps_rs", file)
+    spec = importlib.util.spec_from_file_location("braced._dumps_rs", file, loader=loader)
+    ready.append(1)
+    while len(ready) < N: pass          # closer together than with a Barrier
+    modules.append(_imp.create_dynamic(spec))
+free = 32 - 2 - len(copies)         # two for braced itself
+for file in copies:
+    ctypes.CDLL(file)                   # so that no thread has to wait for the system's loader
+    ready, modules = [], []
+    threads = [threading.Thread(target=load, args=(file, ready, modules)) for _ in range(N)]
+    for t in threads: t.start()
+    for t in threads: t.join()
+    assert [m.dumps([1, "x"]) for m in modules] == [b'[1,"x"]'] * N
+register = ctypes.pythonapi.Py_AtExit
+register.argtypes = [ctypes.c_void_p]
+library = ctypes.CDLL(None) if sys.platform != "win32" else ctypes.WinDLL("kernel32")
+harmless = ctypes.cast(library.getpid if sys.platform != "win32" else library.GetCurrentProcessId, ctypes.c_void_p)
+found = 0
+while register(harmless) == 0: found += 1
+assert found == free, (found, free)
+"""
+    for _ in range(3):      # once finds the mistake in one of three runs
+        child(code)

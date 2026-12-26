@@ -226,7 +226,7 @@ A dry run from a branch does everything except the checks of the tag and the ste
 - **`loads` under sanitizers or Valgrind on Windows.** The build refuses sanitizers there.
 - **musl beyond the wheels.** Only the tests run there, on 64-bit Arm with Python 3.14 and a module built by Rust 1.89.
 - **Sanitizers, Valgrind, Miri, fuzzing and slow tests on Python versions other than 3.14.** The other versions have the normal
-  tests, and Miri runs a few with the layouts of 3.11 and of 3.14 without the GIL. `BRACED_MIRI_MINOR` selects another version for Miri by hand.
+  tests, and Miri runs a few with the layouts of 3.11, and all tests of `braced-py` with those of 3.14 without the GIL. `BRACED_MIRI_MINOR` selects another version for Miri by hand.
 - **Other systems and processors.** The portable code that they would use is tested on the processors above: for `loads` by a
   variant without SIMD, for `dumps` by Miri. Nothing runs on a big-endian machine, on a BSD, or on an x86-64 processor
   without SSE4.2, where the import is refused.

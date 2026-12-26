@@ -40,7 +40,8 @@ impl<T, const P: bool> Once<T, P> {
     /// Gives the value back if there is one already. After this, `get` finds one in any case.
     pub fn set(&self, _gil: &mut Gil, v: T) -> Result<(), T> {
         if self.state.compare_exchange(EMPTY, BUSY, Ordering::Acquire, Ordering::Relaxed).is_err() {
-            // Whoever is at it has only to copy the value.
+            // Whoever is at it has only to copy the value, and does so with the GIL or attached. `os.fork` waits until all
+            // other threads are detached (`PyOS_BeforeFork`), so a child process never finds this half done.
             while self.state.load(Ordering::Relaxed) == BUSY {
                 std::thread::yield_now();
             }

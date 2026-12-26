@@ -99,6 +99,7 @@ const CONSTANTS: &[(&str, &str)] = &[
     ("MOD_INTERPRETERS", "MOD_INTERPRETERS_VALUE"),
     ("MOD_GIL", "MOD_GIL_VALUE"),
     ("SECTION", "SECTION_VALUE"),
+    ("MUTEX", "MUTEX_VALUE"),
     ("THREAD_RECURSION", "THREAD_RECURSION_VALUE"),
     ("THREAD_RECURSION_SIZE", "THREAD_RECURSION_SIZE_VALUE"),
 ];
@@ -171,6 +172,7 @@ const PRELUDE: &str = r#"
 #define SHARED_SHIFT_VALUE _Py_REF_SHARED_SHIFT
 #define MOD_GIL_VALUE (Py_mod_gil | (size_t)Py_MOD_GIL_NOT_USED << 16)
 #define SECTION_VALUE (sizeof(PyCriticalSection) | _Alignof(PyCriticalSection) << 16)
+#define MUTEX_VALUE (sizeof(PyMutex) | _Alignof(PyMutex) << 16)
 #else
 #define OBJECT_OWNER_VALUE 0
 #define OBJECT_FLAGS_VALUE 0
@@ -182,6 +184,7 @@ const PRELUDE: &str = r#"
 #define SHARED_SHIFT_VALUE 0
 #define MOD_GIL_VALUE 0
 #define SECTION_VALUE 0
+#define MUTEX_VALUE 0
 #endif
 /* Where a bit-field of a string's state is, which depends on the compiler as well: found by setting it in an object of zeros.
    The number of its first bit in the object, and above that the number of its bits. */
@@ -456,6 +459,7 @@ fn c_type(rust: &str) -> &'static str {
         "*mut ThreadState" => "PyThreadState *",
         "*mut ModuleDef" => "PyModuleDef *",
         "*mut Section" => "PyCriticalSection *",
+        "*mut Mutex" => "PyMutex *",
         _ => panic!("sys.rs: no C type for {rust}"),
     }
 }

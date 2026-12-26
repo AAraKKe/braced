@@ -3,7 +3,8 @@
 # PY selects the Python whose layouts are used, python3 by default. Miri (needs a nightly toolchain with
 # the component miri) runs no C code and takes the minor version in BRACED_MIRI_MINOR. Without that and without
 # arguments it runs three parts, or those that BRACED_MIRI_PARTS names: `14` is everything for 3.14, `11` the tests of what
-# differs before 3.12, and `14t` the tests of braced-py for 3.14 without the GIL, which BRACED_MIRI_GIL_DISABLED=1 selects.
+# differs before 3.12, and `14t` the tests of braced-py for 3.14 without the GIL. BRACED_MIRI_GIL_DISABLED=1 selects the latter
+# together with arguments or a minor version, and changes nothing for the parts.
 # BRACED_MIRI_TOOLCHAIN names another toolchain for it than `nightly`.
 set -e
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -32,8 +33,8 @@ if [ "$1" = miri ]; then
     if [ $# = 0 ] && [ -z "${BRACED_MIRI_MINOR:-}" ]; then
         for part in ${BRACED_MIRI_PARTS:-14 11 14t}; do
             case "$part" in
-                14) cargo "+$nightly" miri test ;;
-                11) BRACED_MIRI_MINOR=11 cargo "+$nightly" miri test -p braced-py -- class_changes hostile no_memory owed recursi values ;;
+                14) BRACED_PYTHON_GIL_DISABLED=0 cargo "+$nightly" miri test ;;
+                11) BRACED_PYTHON_GIL_DISABLED=0 BRACED_MIRI_MINOR=11 cargo "+$nightly" miri test -p braced-py -- class_changes hostile no_memory owed recursi values ;;
                 14t) BRACED_PYTHON_GIL_DISABLED=1 cargo "+$nightly" miri test -p braced-py ;;
                 *) echo "BRACED_MIRI_PARTS: unknown part $part" >&2; exit 2 ;;
             esac

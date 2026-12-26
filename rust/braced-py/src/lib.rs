@@ -32,20 +32,35 @@ use host::{Known, PyHost};
 #[cfg(gil_disabled)]
 use layout::{GIL_NOT_USED, MOD_GIL};
 use layout::{METH_FASTCALL_KEYWORDS, MOD_CREATE, MOD_INTERPRETERS, MethodDef, ModuleDef, Object, Slot};
-use object::{Args, Exc, Gil, Owned, Room, into_raw};
+use object::{Args, Exc, Gil, Owned, Registered, Room, into_raw};
 use braced_core::host::Any;
 use braced_core::boxed;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use core::ffi::{CStr, c_void};
-use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicPtr, AtomicUsize, Ordering};
 use sys::Ptr;
 
 /// Set from the first import that succeeds until the interpreter ends, and not changed in between. What it points to is
-/// freed only if no call of `dumps` is running, see [`release_known`], and otherwise never.
+/// freed only if nobody uses it, see [`release_known`], and otherwise never. Whoever uses it has a [`Running`] from before
+/// [`known`] until after the last use.
 static KNOWN: AtomicPtr<Known> = AtomicPtr::new(null_mut());
 
+/// What `KNOWN` points to.
+///
+/// # Safety
+/// It is only used while there is a [`Running`] that was made before.
+#[inline(always)]
+unsafe fn known() -> Option<&'static Known> {
+    // Without the GIL, `release_known` changes this and then looks at the numbers, and `Running::new` changes a number before
+    // this is read. Of two threads that do that at the same time, at least one sees what the other has done, but only if all
+    // four are `SeqCst`.
+    const ORDER: Ordering = if cfg!(gil_disabled) { Ordering::SeqCst } else { Ordering::Acquire };
+    // SAFETY: given, and see `release_known`.
+    unsafe { KNOWN.load(ORDER).as_ref() }
+}
+
 /// Whether [`forget`] will be called.
-static REGISTERED: AtomicBool = AtomicBool::new(false);
+static REGISTERED: Registered = Registered::new();
 
 /// How many calls are running.
 #[cfg(not(gil_disabled))]
@@ -53,6 +68,11 @@ static RUNNING: AtomicUsize = AtomicUsize::new(0);
 /// The same as a sum of several numbers, so that threads do not have to wait for each other's.
 #[cfg(gil_disabled)]
 static RUNNING: pool::Numbers = pool::Numbers::new();
+
+/// Whether a call is running. If not, all that calls have done with `KNOWN` is visible to this thread.
+fn in_use() -> bool {
+    running().any(|n| n.load(Ordering::SeqCst) != 0)
+}
 
 fn running() -> impl Iterator<Item = &'static AtomicUsize> {
     #[cfg(not(gil_disabled))]
@@ -69,7 +89,7 @@ impl Running {
     #[inline(always)]
     fn new() -> Self {
         let mine = RUNNING.mine();
-        mine.fetch_add(1, Ordering::Relaxed);
+        mine.fetch_add(1, Ordering::SeqCst); // see `known`
         Self(mine)
     }
 }
@@ -77,7 +97,7 @@ impl Running {
 impl Drop for Running {
     #[inline(always)]
     fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::Relaxed);
+        self.0.fetch_sub(1, Ordering::Release); // after everything that was done with `KNOWN`
     }
 }
 /// One of [`RUNNING`]. Changed under the GIL only.
@@ -143,8 +163,8 @@ unsafe fn guarded(
 ) -> Ptr {
     let r = catching(|| {
         let _running = Running::new();
-        // SAFETY: see `KNOWN`.
-        let Some(known) = (unsafe { KNOWN.load(Ordering::Acquire).as_ref() }) else {
+        // SAFETY: `_running` lives longer than all uses.
+        let Some(known) = (unsafe { known() }) else {
             // SAFETY: CPython calls this with the thread attached.
             unsafe { raise(Exc::Runtime, "braced.dumps called after the end of the interpreter") };
             return None;
@@ -192,7 +212,9 @@ unsafe fn raise(exc: Exc, text: &str) {
 }
 
 struct Static<T>(UnsafeCell<T>);
-// SAFETY: handed to CPython, which accesses them under the GIL.
+// SAFETY: they are handed to CPython, which only reads them, except that `PyModuleDef_Init` completes the module definition
+// at the first import. The lock that `import` has for each module, or the GIL, lets one thread at a time do that. Without
+// either, all threads write the same, but for a number that CPython does not use for modules with `Py_mod_create`.
 unsafe impl<T> Sync for Static<T> {}
 
 static METHODS: Static<[MethodDef; 3]> = Static(UnsafeCell::new([
@@ -302,8 +324,11 @@ unsafe fn create_module() -> Ptr {
     if !set_known(&mut gil) {
         return null_mut();
     }
-    // SAFETY: see `KNOWN`; `set_known` has just made sure that it is there.
-    let fast = unsafe { KNOWN.load(Ordering::Acquire).as_ref() }.map_or([false; 2], Known::reads_dicts);
+    let fast = {
+        let _running = Running::new();
+        // SAFETY: `_running` lives until the end of the block. `set_known` has just made sure that it is there.
+        unsafe { known() }.map_or([false; 2], Known::reads_dicts)
+    };
     // SAFETY: attached; NUL-terminated. `True` and `False` are immortal or at least never freed, and the new
     // reference is taken by the function itself.
     unsafe {
@@ -328,13 +353,9 @@ fn set_known(gil: &mut Gil) -> bool {
     if !KNOWN.load(Ordering::Acquire).is_null() {
         return true;
     }
-    if !REGISTERED.load(Ordering::Relaxed) {
-        // SAFETY: attached. `forget` can be called when no thread will go on in this module.
-        if unsafe { sys::Py_AtExit(Some(forget)) } < 0 {
-            gil.raise(Exc::Import, "braced cannot be imported: no room for another function of Py_AtExit", None);
-            return false;
-        }
-        REGISTERED.store(true, Ordering::Relaxed);
+    if !gil.when_gone(&REGISTERED, forget) {
+        gil.raise(Exc::Import, "braced cannot be imported: no room for another function of Py_AtExit", None);
+        return false;
     }
     let Some(known) = Known::new(gil) else { return false };
     let mut known = Some(known);
@@ -374,7 +395,14 @@ fn register(gil: &mut Gil) -> bool {
     unsafe { gil.at_exit(CStr::from_bytes_until_nul(&key).unwrap_or_default(), release_known) }
 }
 
-/// Frees what `KNOWN` points to if this is the end of the interpreter and no call is running, and otherwise does nothing.
+/// Frees what `KNOWN` points to if this is the end of the interpreter and no call is running. Before the end, or if this
+/// happens during a call, everything stays as it is.
+///
+/// CPython lets no thread that it knew at the beginning of the end go on (`Py_FinalizeEx` stops all, and
+/// `_PyThreadState_SetShuttingDown` keeps them from coming back). But without the GIL, 3.14 lets C code make a new state for a
+/// thread after that (`PyGILState_Ensure`), so a call can begin on another thread at any moment here. If one does, the
+/// objects stay in memory.
+///
 /// CPython calls it when it clears the dict with the capsule, but `gc.get_objects()` can find that dict, always since 3.13,
 /// before if an object in it is known to the collector. So Python code can take the capsule out at any time, also a
 /// finalizer during a call.
@@ -383,13 +411,22 @@ fn register(gil: &mut Gil) -> bool {
 /// The thread is attached.
 unsafe extern "C" fn release_known(_: Ptr) {
     // SAFETY: attached, as this function requires.
-    if unsafe { sys::Py_IsFinalizing() } == 0 || running().any(|n| n.load(Ordering::Relaxed) != 0) {
+    if unsafe { sys::Py_IsFinalizing() } == 0 {
         return;
     }
+    let known = take_known();
     // A panic here leaves the objects in memory, which is safe.
-    // SAFETY: attached, as this function requires. No call is running that could use it; the swap leaves no other copy
-    // of the pointer.
-    catching(|| unsafe { release(KNOWN.swap(null_mut(), Ordering::AcqRel)) }, || drop(hook::caught()))
+    // SAFETY: attached, as this function requires, and see `take_known`.
+    catching(|| unsafe { release(known) }, || drop(hook::caught()))
+}
+
+/// What `KNOWN` pointed to, if nobody uses that or will. Null if a call is running, or if one has just begun.
+fn take_known() -> *mut Known {
+    if in_use() {
+        return null_mut();
+    }
+    let known = KNOWN.swap(null_mut(), Ordering::SeqCst); // see `known`
+    if in_use() { null_mut() } else { known }
 }
 
 /// Called by CPython when the interpreter is gone, with all objects, and nothing can prevent that. If `KNOWN` still
@@ -398,7 +435,7 @@ unsafe extern "C" fn release_known(_: Ptr) {
 extern "C" fn forget() {
     KNOWN.store(null_mut(), Ordering::Release);
     running().for_each(|n| n.store(0, Ordering::Relaxed));
-    REGISTERED.store(false, Ordering::Relaxed);
+    REGISTERED.reset();
 }
 
 /// # Safety

@@ -38,8 +38,7 @@ development build.
 ## Module life cycle
 
 Both modules work in the main interpreter only and refuse to load in a subinterpreter. The caches, the
-exception classes and the tables of type pointers are shared by the whole process and are protected by the
-global interpreter lock (GIL). Free-threaded builds of CPython are not supported for the same reason.
+exception classes and the tables of type pointers are shared by the whole process.
 
 State is released when the interpreter ends, so a program that embeds Python can finalize it and start it
 again ([`tests/test_loads_reinit.py`](../tests/test_loads_reinit.py),
@@ -210,7 +209,7 @@ Four crates separate the logic from the code that touches Python:
 |---|---|---|
 | [`braced-core`](../rust/braced-core) | traversal, options, strings, numbers, dates, output buffer | `#![forbid(unsafe_code)]` |
 | [`braced-tables`](../rust/braced-tables) | constant tables | denied, except for the attribute that places two tables in a section |
-| [`braced-simd`](../rust/braced-simd) | a 16-byte vector type with a safe interface: NEON, SSE4.1 or portable | the code for NEON and SSE4.1, and one block in `lib.rs` |
+| [`braced-simd`](../rust/braced-simd) | a 16-byte vector type with a safe interface: NEON, SSE4.1 or portable | the code for NEON and SSE4.1, and two blocks in `lib.rs` |
 | [`braced-py`](../rust/braced-py) | the extension module: everything that touches CPython | in nine files |
 
 ```mermaid
@@ -283,8 +282,8 @@ between calls; longer ones go into growing `bytes` blocks.
 
 Rust's `Box::new`, `format!` and the like end the process if an allocation fails, so `dumps` does not use them. It
 reserves memory with functions that report a failure, which becomes `MemoryError`. Thread-local variables have the same
-problem in the C library and Rust. What is kept between calls belongs to the module instead and is protected by the GIL, and
-the end of each thread's stack is kept in a slot from `pthread_key_create`.
+problem in the C library and Rust. What is kept between calls belongs to the module instead. The GIL protects it, or it is
+in a pool from which each call takes its own. The end of each thread's stack is kept in a slot from `pthread_key_create`.
 
 ### Owed references
 
@@ -449,7 +448,7 @@ works like this there:
 `dumps` reads objects that other threads can change at the same time. In a build with the GIL it owes references and locks
 nothing. Without the GIL:
 
-- **References** are taken, and never owed. The counts have an owner, who changes his part without an atomic operation
+- **References** are taken, and never owed. The counts belong to one thread, which changes its part without an atomic operation
   ([`biased.rs`](../rust/braced-py/src/object/biased.rs)). What a locked container holds is alive as long as the lock is held, so for a string or a
   number in it no reference is taken.
 - **Locks.** A list or dict is read inside of a critical section, CPython's way to lock an object, and `Host::locked`
@@ -470,6 +469,9 @@ nothing. Without the GIL:
   something that was read from a container is still in use.
 - **Memory** that calls leave for later ones, the output buffer and the estimate of its size, is in a pool of 64 places
   ([`pool.rs`](../rust/braced-py/src/pool.rs)), as in `loads`. What CPython notes about a lock is on the stack, as with its own macros.
+- **The end of Python.** CPython 3.14 lets C code attach a new thread while the interpreter ends, so a call can begin while the
+  objects of the module are being released. Each call therefore says that it runs before it looks for them, and the release takes them
+  away before it looks for calls. If there is one, they stay in memory.
 - **NumPy arrays** are refused, and go to `default` if there is one. NumPy changes an array without a lock. An exported buffer does not
   prevent that either: `resize(refcheck=False)` frees the memory, and a new shape the old one. NumPy's documentation
   warns that this can crash the interpreter. Scalars never change, so they are written.

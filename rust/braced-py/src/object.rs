@@ -9,7 +9,7 @@
 //!   Python code runs, and the GIL is not released, during `'q`. Without a GIL: the thread stays attached to the
 //!   interpreter, and what keeps the object alive is a reference that this call has, or a container that it has locked.
 //! * **R2** An `Owned<K>` stands for one reference to an object of kind `K`: either one that was
-//!   taken, or one that is *owed*, which means that the object is listed in `Gil::owed`.
+//!   taken, or one that is *owed*, which means that the object is listed in [`Room`].
 //! * **R3** Layouts are those of `layout.rs` (checked by the C compiler and `self_check`).
 //! * **R4** A listed object is alive. It was when it was listed, and everything that could change
 //!   that begins with [`Gil::settle`], which takes the owed references and empties the list.
@@ -55,6 +55,7 @@ use core::mem::offset_of;
 use core::num::NonZeroU32;
 use core::ops::{Deref, DerefMut};
 use core::ptr::{NonNull, null, null_mut};
+use core::sync::atomic::{AtomicBool, Ordering};
 #[cfg(gil_disabled)]
 use biased::{count, decref_shared, incref};
 use core::slice;
@@ -104,6 +105,29 @@ pub struct Room(());
 impl Room {
     pub const fn new() -> Self {
         Room(())
+    }
+}
+
+/// Whether [`Gil::when_gone`] has registered a function.
+pub struct Registered {
+    done: AtomicBool,
+    /// Several threads can import the module at the same time.
+    #[cfg(gil_disabled)]
+    lock: Mutex,
+}
+impl Registered {
+    pub const fn new() -> Self {
+        Registered {
+            done: AtomicBool::new(false),
+            #[cfg(gil_disabled)]
+            lock: Mutex::new(),
+        }
+    }
+    /// For the function, when there are no other threads any more.
+    pub fn reset(&self) {
+        self.done.store(false, Ordering::Relaxed);
+        #[cfg(gil_disabled)]
+        self.lock.reset();
     }
 }
 
@@ -1363,6 +1387,26 @@ impl Gil {
             Py_DecRef(capsule);
             r == 0
         }
+    }
+
+    /// Has `f` called when the interpreter is gone, once for each `done`. `false`: CPython has no room for it.
+    pub fn when_gone(&mut self, done: &Registered, f: extern "C" fn()) -> bool {
+        self.settle();
+        #[cfg(gil_disabled)]
+        let locked = {
+            // SAFETY: attached. This thread does not have the lock, as nothing below runs Python code or comes back here. At
+            // the end of the interpreter, one that CPython has stopped can have it for ever; so this does not wait then.
+            unsafe { Py_IsFinalizing() == 0 && { PyMutex_Lock(done.lock.as_ptr()); true } }
+        };
+        // SAFETY: attached.
+        let ok = done.done.load(Ordering::Relaxed) || unsafe { Py_AtExit(Some(f)) } == 0;
+        done.done.store(ok, Ordering::Relaxed);
+        #[cfg(gil_disabled)]
+        if locked {
+            // SAFETY: attached, and this thread has the lock.
+            unsafe { PyMutex_Unlock(done.lock.as_ptr()) }
+        }
+        ok
     }
 
     /// Whether this is an interpreter other than the main one.

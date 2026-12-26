@@ -333,6 +333,23 @@ pub struct Slot {
 #[cfg(gil_disabled)]
 #[repr(C)]
 pub struct Section([usize; 2]);
+/// `PyMutex`. Only CPython looks into it.
+#[cfg(gil_disabled)]
+#[repr(transparent)]
+pub struct Mutex(core::sync::atomic::AtomicU8);
+#[cfg(gil_disabled)]
+impl Mutex {
+    pub const fn new() -> Self {
+        Mutex(core::sync::atomic::AtomicU8::new(0))
+    }
+    /// Unlocks it, whoever has it. For when there are no other threads any more.
+    pub fn reset(&self) {
+        self.0.store(0, core::sync::atomic::Ordering::Relaxed);
+    }
+    pub fn as_ptr(&self) -> *mut Self {
+        (&raw const *self).cast_mut()
+    }
+}
 /// The start of `PyThreadState` on 3.11, up to the counter of `Py_EnterRecursiveCall`: the levels left, which it counts
 /// down. Only read; see `Gil::enter_recursive`.
 #[repr(C)]
@@ -444,6 +461,10 @@ mod check {
     const SECTION: usize = 0;
     #[cfg(gil_disabled)]
     const SECTION: usize = size_of::<Section>() | align_of::<Section>() << 16;
+    #[cfg(not(gil_disabled))]
+    const MUTEX: usize = 0;
+    #[cfg(gil_disabled)]
+    const MUTEX: usize = size_of::<Mutex>() | align_of::<Mutex>() << 16;
     macro_rules! same {
         ($($c:ident = $rust:expr;)*) => { $(const _: () = assert!($rust == c::$c, stringify!($c));)* };
     }
@@ -532,6 +553,7 @@ mod check {
         MOD_INTERPRETERS = MOD_INTERPRETERS as usize;
         MOD_GIL = if cfg!(gil_disabled) { MOD_GIL as usize | GIL_NOT_USED << 16 } else { 0 };
         SECTION = SECTION;
+        MUTEX = MUTEX;
         THREAD_RECURSION = if cfg!(py312) { 0 } else { offset_of!(ThreadState, recursion) };
         THREAD_RECURSION_SIZE = if cfg!(py312) { 0 } else { size_of::<c_int>() };
     }

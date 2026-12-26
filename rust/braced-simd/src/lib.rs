@@ -61,7 +61,8 @@ pub unsafe fn portable_tail(end: *const u8, n: usize) -> portable::U8x16 {
 /// The same for the `n <= 16` bytes from `start`, without reading more than 7 bytes in front of them.
 ///
 /// # Safety
-/// The `n` bytes, or one if there are none, are initialised, and they and the 7 bytes in front of them belong to one live object.
+/// `n <= 16`. The `n` bytes, or one if there are none, are initialised, and they and the 7 bytes in front of them belong to one
+/// live object.
 #[inline(always)]
 pub unsafe fn portable_tail_from(start: *const u8, n: usize) -> portable::U8x16 {
     // SAFETY: given. This reads nothing but the `n` bytes.

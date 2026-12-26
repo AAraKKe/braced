@@ -3,7 +3,7 @@
 #[cfg(not(py312))]
 use crate::layout::ThreadState;
 #[cfg(gil_disabled)]
-use crate::layout::Section;
+use crate::layout::{Mutex, Section};
 use crate::layout::{ModuleDef, Object, Type};
 use core::ffi::{c_char, c_int, c_ulong, c_void};
 use core::ptr::null_mut;
@@ -122,6 +122,10 @@ mod declared {
         pub fn PyCriticalSection_Begin(c: *mut Section, o: Ptr);
         #[cfg(gil_disabled)]
         pub fn PyCriticalSection_End(c: *mut Section);
+        #[cfg(gil_disabled)]
+        pub fn PyMutex_Lock(m: *mut Mutex);
+        #[cfg(gil_disabled)]
+        pub fn PyMutex_Unlock(m: *mut Mutex);
     }
 }
 

@@ -2,6 +2,8 @@
 use crate::layout::FLAG_VERSION;
 use crate::sys::*;
 use crate::{KNOWN, PyInit__dumps_rs, Running, create, py_dumps, release};
+#[cfg(gil_disabled)]
+use crate::{known, take_known};
 use core::ptr::null_mut;
 use braced_core::{FIRST, SCALE, flag};
 use std::cell::Cell;
@@ -1306,6 +1308,41 @@ fn ended_during_a_call() {
         import();
         Py_DecRef(default);
         Py_DecRef(o);
+    }
+}
+
+/// Without the GIL, CPython 3.14 lets C code attach a new thread while the interpreter ends. Such a call finds the objects or
+/// nothing, but never freed ones.
+#[test]
+#[cfg(gil_disabled)]
+fn begun_at_the_end() {
+    let _s = Session::new();
+    for _ in 0..if cfg!(miri) { 10 } else { 2000 } {
+        let old = KNOWN.load(Ordering::Relaxed);
+        let start = std::sync::Barrier::new(2);
+        unsafe {
+            let taken = std::thread::scope(|s| {
+                s.spawn(|| {
+                    start.wait();
+                    for _ in 0..3 {
+                        let _running = Running::new();
+                        if let Some(known) = known() {
+                            core::hint::black_box(known.reads_dicts());
+                        }
+                    }
+                });
+                start.wait();
+                let known = take_known();
+                release(known);
+                !known.is_null()
+            });
+            if !taken {
+                release(old); // for the count of objects
+            }
+            KNOWN.store(null_mut(), Ordering::Relaxed);
+            end_interpreter();
+            import();
+        }
     }
 }
 
