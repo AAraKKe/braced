@@ -424,6 +424,56 @@ static BR_NOINLINE br_row constants(const uint8_t *p, const uint8_t *lim, PyObje
     return (br_row){p, sp};
 }
 
+/* Copies s[0..n), n < BR_MARGIN, to d[0..2 * BR_MARGIN) and fills the rest with zeros. */
+#if BR_SSE && defined(_WIN32)
+/* Without memcpy and memset of the C library. Every document below BR_MARGIN bytes comes here, and on Windows with x86-64 the
+ * calls made its time depend on where the linker puts them: up to 6 % for a small document. On Linux and Intel Macs small
+ * documents gained 4 to 7 % with this, but other documents lost 1 to 5 %, because it changes how br_parse is compiled. */
+_Static_assert(2 * BR_MARGIN % 64 == 0, "copy_tail writes zeros in steps of 64 bytes");
+static BR_NOINLINE __attribute__((aligned(64))) void copy_tail(uint8_t *d, const uint8_t *s, size_t n)
+{
+    for (size_t i = 0; i < 2 * BR_MARGIN; i += 64) {
+        uint8_t *to = d + i;
+        BR_OPAQUE(to); /* or the compiler can make one call of the loop */
+        memset(to, 0, 64);
+    }
+    if (n >= 16) {
+        const uint8_t *const last = s + n - 16;
+        uint8_t *const d_last = d + n - 16;
+        for (; s < last; s += 16, d += 16) {
+            BR_OPAQUE(d); /* the same for memcpy */
+            memcpy(d, s, 16);
+        }
+        memcpy(d_last, last, 16);
+        return;
+    }
+    if (n & 8) {
+        memcpy(d, s, 8);
+        s += 8;
+        d += 8;
+    }
+    if (n & 4) {
+        memcpy(d, s, 4);
+        s += 4;
+        d += 4;
+    }
+    if (n & 2) {
+        memcpy(d, s, 2);
+        s += 2;
+        d += 2;
+    }
+    if (n & 1) {
+        *d = *s;
+    }
+}
+#else
+/* All others, also 32-bit x86. A macro, because GCC compiles br_parse in another way with an inline function. */
+#define copy_tail(d, s, n) do {                                                        \
+        memcpy(d, s, n);                                                               \
+        memset(d + n, 0, 2 * BR_MARGIN - n);                                           \
+    } while (0)
+#endif
+
 /* Aligned, or an unrelated change of the code before it can make it slower. */
 __attribute__((aligned(64))) PyObject *br_parse(br_state *state, const uint8_t *begin, size_t len, int credit,
                                                br_err *err, size_t *errpos)
@@ -468,8 +518,7 @@ __attribute__((aligned(64))) PyObject *br_parse(br_state *state, const uint8_t *
         if (BR_UNLIKELY((size_t)(lim - p) < BR_MARGIN)) {                              \
             const size_t rest = (size_t)(lim - p);                                     \
             BR_CHECK(tail_src == NULL);                                                \
-            memcpy(tail, p, rest);                                                     \
-            memset(tail + rest, 0, sizeof(tail) - rest);                               \
+            copy_tail(tail, p, rest);                                                  \
             tail_src = p;                                                              \
             p = tail;                                                                  \
             c->end = tail + rest;                                                      \
