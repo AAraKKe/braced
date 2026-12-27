@@ -21,6 +21,7 @@ if not (needs.ROOT / "tools" / "sections.py").is_file():
 sys.path.insert(0, str(needs.ROOT / "tools"))
 try:
     import check_wheel
+    import release
     import sections
     import size_report
 finally:
@@ -426,6 +427,7 @@ def wheel(folder, tag, size):
 
 @pytest.mark.parametrize("tag, platform", [
     ("cp315-cp315-manylinux_2_28_x86_64", ("cp315", "manylinux-x86_64")),
+    ("cp315-cp315t-manylinux_2_28_x86_64", ("cp315t", "manylinux-x86_64")),
     ("cp311-cp311-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64", ("cp311", "manylinux-aarch64")),
     ("cp313-cp313-musllinux_1_2_aarch64", ("cp313", "musllinux-aarch64")),
     ("cp312-cp312-macosx_11_0_arm64", ("cp312", "macos-arm64")),
@@ -479,6 +481,7 @@ def test_budget(tmp_path):
     assert new["platform_margin"] == current["platform_margin"]
     assert new["limits"]["macos-arm64"] == current["limits"]["macos-arm64"]  # platforms without a wheel keep theirs
     assert size_report.check_budget(rows, new) == []
+    assert list(new["limits"]["macos-arm64"]) == sorted(new["limits"]["macos-arm64"])
     limit = new["limits"]["manylinux-x86_64"]["cp315"][1]
     assert limit % 1000 == 0 and installed + current["margin"]["installed"] <= limit < installed + current["margin"]["installed"] + 1000
     for plat in ("manylinux-aarch64", "musllinux-aarch64"):                         # one page of 64 KiB more
@@ -528,12 +531,12 @@ def test_page_size_of_the_link(machine, page):
 def test_budget_covers_what_ci_builds():
     """Every platform that CI builds wheels for has limits for every Python that it builds them for."""
     budget = tomllib.loads((needs.ROOT / "tools" / "size_budget.toml").read_text(encoding="utf-8"))
-    machines = re.findall(r'"name": "([\w-]+)"', (needs.ROOT / "tools" / "ci" / "matrix.py").read_text(encoding="utf-8"))
-    assert "manylinux-aarch64" in machines
-    pyproject = tomllib.loads((needs.ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    pythons = {b.split("-")[0] for b in pyproject["tool"]["cibuildwheel"]["build"].split()}
+    machines = release.machines()
+    assert "manylinux-aarch64" in {m["name"] for m in machines}
+    pythons = release.pythons((needs.ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     for machine in machines:
-        assert set(budget["limits"].get(machine, {})) >= pythons, machine
+        built = {"cp" + p.replace(".", "") for p in release.wheels_of(machine, pythons)}
+        assert set(budget["limits"].get(machine["name"], {})) == built, machine["name"]
 
 
 def test_links_of_the_description():

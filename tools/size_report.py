@@ -30,8 +30,8 @@ MODULE = re.compile(r"\.(so|pyd|dylib|dll)(\.|$)")
 
 
 def platform(wheel):
-    """(python, platform) of a wheel's name, for example ("cp315", "manylinux-aarch64")."""
-    _, _, python, _, tags = Path(wheel).stem.rsplit("-", 4)
+    """(python, platform) of a wheel's name, for example ("cp315", "manylinux-aarch64"), or "cp315t" for free-threaded Python."""
+    _, _, _, python, tags = Path(wheel).stem.rsplit("-", 4)
     tag = tags.split(".")[-1]
     if m := re.fullmatch(r"(many|musl)linux_\d+_\d+_(\w+)", tag) or re.fullmatch(r"(many)linux\d+_(\w+)", tag):
         return python, f"{m[1]}linux-{m[2]}"
@@ -104,6 +104,7 @@ def sizes_table(rows, name):
 def parts_table(rows, name):
     """The modules of the newest Python of each platform, and with --other that project's next to them."""
     newest = {}
+    rows = [r for r in rows if not platform(r["ours"]["file"])[0].endswith("t")]     # the other project has none
     for row in rows:
         python, plat = platform(row["ours"]["file"])
         if plat not in newest or int(python[2:]) > int(platform(newest[plat]["ours"]["file"])[0][2:]):
@@ -176,7 +177,7 @@ def write_budget(rows, budget, text, path):
     body = [text.split("\n[limits.", 1)[0].rstrip()]
     for plat in sorted(limits):
         body.append(f"\n[limits.{plat}]")
-        body += [f"{python} = [{c}, {i}]" for python, (c, i) in sorted(limits[plat].items(), key=lambda x: int(x[0][2:]))]
+        body += [f"{python} = [{c}, {i}]" for python, (c, i) in sorted(limits[plat].items(), key=lambda x: (int(x[0][2:].rstrip("t")), x[0]))]
     path.write_text("\n".join(body) + "\n", encoding="utf-8")
 
 

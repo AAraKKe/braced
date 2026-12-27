@@ -256,8 +256,8 @@ is the oldest version that Rust supports, and they are tested on it. The functio
 configuration keeps auditwheel from adding tags for versions before 2.17. The armv7l wheels are built in the manylinux_2_31 image and
 use functions of glibc 2.30.
 
-There is one wheel for each Python version from 3.11 to 3.15. The stable ABI is not used, because both modules depend on
-structures that it does not cover. After the build,
+There is one wheel for each Python version from 3.11 to 3.15, and on 64-bit systems one more each for free-threaded 3.14 and 3.15.
+The stable ABI is not used, because both modules depend on structures that it does not cover. After the build,
 
 - [`tools/test_installed.py`](../tools/test_installed.py) runs the test suite and orjson's suite against the
   installed wheel,
