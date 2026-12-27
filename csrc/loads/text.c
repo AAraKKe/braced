@@ -2,7 +2,8 @@
  *
  * The vector code treats every one of 16 bytes as if a character ended there and computes that character from
  * the byte and the up to three before it. Then it keeps the results of the bytes that do end a character. No
- * branch depends on the text, so a mix of scripts, spaces and punctuation costs the same as a single script. */
+ * branch depends on the text before its end, so a mix of scripts, spaces and punctuation costs the same as a single
+ * script. */
 #include "text.h"
 
 #if BR_NEON
