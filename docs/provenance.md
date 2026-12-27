@@ -21,7 +21,7 @@ that braced has its own code for a method that others described. "None stated" m
 | Doubles with few decimals | [`decimals.rs`](../rust/braced-core/src/decimals.rs) | none stated; the reasoning why it is exact is at the top of the file |
 | Number of digits of an integer | [`int.rs`](../rust/braced-core/src/int.rs) | published: Daniel Lemire, "Computing the number of digits of an integer even faster" |
 | Digits of an integer, 8 and 16 at once | `bcd8` in `int.rs`, `digits16` in [`neon.rs`](../rust/braced-simd/src/neon.rs) | derived from zmij 1.0.23. `digits16` in [`sse.rs`](../rust/braced-simd/src/sse.rs) does the same for SSE4.1; none stated there |
-| Check and decoding of UTF-8 | [`strings.c`](../csrc/loads/strings.c) | none stated; it follows the definition in RFC 3629 |
+| Check and decoding of UTF-8 | [`strings.c`](../csrc/loads/strings.c), [`text.c`](../csrc/loads/text.c) | none stated; it follows the definition in RFC 3629 |
 | Search for quotes, backslashes and control characters | [`strings.h`](../csrc/loads/strings.h), [`string.rs`](../rust/braced-core/src/string.rs) | none stated |
 | Escapes in `dumps` | `string.rs` | own code; the layout of the table is known from [sonic-rs](https://github.com/cloudwego/sonic-rs) and orjson |
 | Days to dates | [`time.rs`](../rust/braced-core/src/time.rs) | published: Howard Hinnant, "chrono-Compatible Low-Level Date Algorithms" |

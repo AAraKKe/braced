@@ -104,7 +104,7 @@ least 128 bytes are readable, and anything of unbounded length checks the limit 
 zero-filled buffer on the stack and parsing goes on there. Nothing relies on the bytes behind the caller's
 object. Sanitizer builds check the rule with assertions.
 
-`loads` has SIMD code for little-endian AArch64 (NEON) and, for scanning strings and whitespace, x86 (SSE2). Elsewhere, and for decoding blocks of non-ASCII text and digits on x86, it uses portable C. `dumps` has it for AArch64 (NEON) and x86 (SSE4.1, which the C module checks for at import, on x86-64 as part of x86-64-v2).
+`loads` has SIMD code for little-endian AArch64 (NEON) and x86 (SSE2, and on x86-64 SSSE3 for non-ASCII text). Elsewhere, and for blocks of digits on x86, it uses portable C. Non-ASCII strings go through the loops in [`strings.c`](../csrc/loads/strings.c), which decode one character after the other or, on AArch64, runs of characters of the same length. On x86-64, but not on 32-bit x86, longer strings go through [`text.c`](../csrc/loads/text.c) instead, except those with emoji among other characters. That code decodes 16 bytes at a time. In mixed text its branches are always the same, so it helps most where characters of different lengths take turns, such as Greek with its spaces or German with its umlauts. It has shorter loops for runs of characters of the same length. The number of bytes and characters and the largest byte, which are known before the `str` is made, select one of the two. `dumps` has it for AArch64 (NEON) and x86 (SSE4.1, which the C module checks for at import, on x86-64 as part of x86-64-v2).
 
 ### Parser
 
