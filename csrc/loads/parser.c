@@ -388,6 +388,54 @@ static BR_NOINLINE br_row constants(const uint8_t *p, const uint8_t *lim, PyObje
     return (br_row){p, sp};
 }
 
+/* Copies s[0..n), n < BR_MARGIN, to d[0..2 * BR_MARGIN) and fills the rest with zeros. */
+#if BR_SSE
+/* Without memcpy and memset of the C library. Every document below BR_MARGIN bytes comes here, and the calls made it depend on
+ * where the linker puts them: up to 5 % for a small document on Windows. On 64-bit Arm this does not pay. */
+__attribute__((aligned(64))) static BR_NOINLINE void copy_tail(uint8_t *d, const uint8_t *s, size_t n)
+{
+    for (size_t i = 0; i < 2 * BR_MARGIN; i += 64) {
+        uint8_t *to = d + i;
+        BR_OPAQUE(to); /* or the compiler can make one call of the loop */
+        memset(to, 0, 64);
+    }
+    if (n >= 16) {
+        const uint8_t *const last = s + n - 16;
+        uint8_t *const d_last = d + n - 16;
+        for (; s < last; s += 16, d += 16) {
+            BR_OPAQUE(d);
+            memcpy(d, s, 16);
+        }
+        memcpy(d_last, last, 16);
+        return;
+    }
+    if (n & 8) {
+        memcpy(d, s, 8);
+        s += 8;
+        d += 8;
+    }
+    if (n & 4) {
+        memcpy(d, s, 4);
+        s += 4;
+        d += 4;
+    }
+    if (n & 2) {
+        memcpy(d, s, 2);
+        s += 2;
+        d += 2;
+    }
+    if (n & 1) {
+        *d = *s;
+    }
+}
+#else
+BR_INLINE void copy_tail(uint8_t *d, const uint8_t *s, size_t n)
+{
+    memcpy(d, s, n);
+    memset(d + n, 0, 2 * BR_MARGIN - n);
+}
+#endif
+
 /* Aligned, or an unrelated change of the code before it can make it slower. */
 __attribute__((aligned(64))) PyObject *br_parse(const uint8_t *begin, size_t len, int credit, br_err *err, size_t *errpos)
 {
@@ -429,8 +477,7 @@ __attribute__((aligned(64))) PyObject *br_parse(const uint8_t *begin, size_t len
         if (BR_UNLIKELY((size_t)(lim - p) < BR_MARGIN)) {                              \
             const size_t rest = (size_t)(lim - p);                                     \
             BR_CHECK(tail_src == NULL);                                                \
-            memcpy(tail, p, rest);                                                     \
-            memset(tail + rest, 0, sizeof(tail) - rest);                               \
+            copy_tail(tail, p, rest);                                                  \
             tail_src = p;                                                              \
             p = tail;                                                                  \
             c->end = tail + rest;                                                      \
