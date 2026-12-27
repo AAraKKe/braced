@@ -19,7 +19,7 @@ modules. Both are required, and there is no fallback.
 | `csrc/dumps/` | a C `dumps`, used **only** to check the Rust one. Not in the wheels |
 | `tests/`, `tests/security/` | pytest suite; hostile input, memory failures, threads |
 | `verify/` | fuzzing harness |
-| `bench/` | benchmarks against orjson |
+| `bench/` | benchmarks against orjson and other JSON libraries |
 | `tools/`, `.github/` | release checks and CI |
 
 Read [docs/architecture.md](docs/architecture.md) before you change how something works, and

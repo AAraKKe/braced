@@ -51,7 +51,9 @@ def main():
     if args.what == "builds":
         machines = [dict(m, build=" ".join(f"cp{p}-*" for p in pythons)) for m in machines]
     if args.what == "benchmarks":
-        machines = [dict(m, python=p, job=j + 1) for m in machines for p in pythons for j in range(args.jobs)]
+        # All libraries are measured with the newest Python only, the one of the tables that show them, and not on 32-bit
+        # systems, for which most of them have no wheel.
+        machines = [dict(m, python=p, job=j + 1, libs="all" if p == max(pythons) and not m["container"] else "orjson,braced") for m in machines for p in pythons for j in range(args.jobs)]
     print("matrix=" + json.dumps({"include": machines}, separators=(",", ":")))
 
 
