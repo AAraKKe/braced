@@ -103,6 +103,14 @@ path/to/non-framework/python3 -m venv .venv-asan
 make test-asan PYASAN=.venv-asan/bin/python
 ```
 
+ThreadSanitizer finds races between threads in both modules, on a Python without the GIL. It needs Linux, clang, lld, a nightly
+Rust with `rust-src`, and a Python that is built with it. The script builds that one the first time, which takes some minutes:
+
+```sh
+tools/ci/tsan.sh build/tsan
+tools/ci/tsan.sh build/tsan tests/security/test_dumps_threads.py -k callbacks
+```
+
 ## Fuzzing harness
 
 `verify/run_all.py` generates documents and objects, runs them in child processes and compares the results with Python's

@@ -112,6 +112,9 @@ static int released = 0;     /* between release() and forget(); then there is on
 static void forget(void)
 {
     br_loads_forget();
+#ifndef BRACED_NO_DUMPS
+    br_dumps_forget();
+#endif
     br_JSONEncodeError = br_JSONDecodeError = NULL;
     br_Fragment_Type = pristine_fragment_type;
     registered = capsule_made = fragment_ready = released = 0;
@@ -343,7 +346,10 @@ static PyObject *new_module(void)
     }
 
 #ifndef BRACED_NO_DUMPS
-    if (br_dumps_init(m) < 0) {
+    const int locked = lock_import();
+    const int r = br_dumps_init();
+    unlock_import(locked);
+    if (r < 0) {
         goto fail;
     }
 #endif

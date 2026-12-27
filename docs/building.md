@@ -145,6 +145,7 @@ imported.
 | `BRACED_C_DUMPS=1` | also builds the C `dumps`, the test oracle |
 | `BRACED_NO_RUST=1` | no Rust module; needs `BRACED_C_DUMPS=1`, and the package then imports only with `BRACED_DUMPS=c` |
 | `BRACED_SANITIZE=1` | builds the C module with AddressSanitizer and UndefinedBehaviorSanitizer; not on Windows |
+| `BRACED_SANITIZE=thread` | builds both modules with ThreadSanitizer, for a Python that has it, too; needs a nightly toolchain, see [`tsan.sh`](../tools/ci/tsan.sh) |
 | `BRACED_DEFINES="A B=1"` | extra preprocessor definitions for the C module, see the next table |
 
 `CC`, `CFLAGS`, `RUSTFLAGS` and `MACOSX_DEPLOYMENT_TARGET` work as usual. `ARCHFLAGS` may only name the architecture of the machine.
@@ -206,7 +207,7 @@ calls it, and so does `make rust`. It reads:
 | Variable | Effect |
 |---|---|
 | `STD=prebuilt` or `private` | standard library as above, `prebuilt` by default |
-| `PROFILE` | cargo profile: `release`, `checked` (with assertions and overflow checks), `asan`, `prof` |
+| `PROFILE` | cargo profile: `release`, `checked` (with assertions and overflow checks), `asan`, `tsan`, `prof` |
 | `BUILD` | directory for build files |
 | `BRACED_RUST_TARGET` | cargo's target directory, to share it between Python versions |
 | `BRACED_LINK_ARGS` | more linker arguments, one per line; on macOS `setup.py` replaces them with its own, on Linux this script and `setup.py` add their own |

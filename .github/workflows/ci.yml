@@ -125,9 +125,10 @@ jobs:
       - name: orjson's own test suite, without NumPy arrays
         run: PYTHONPATH=src python tools/run_orjson_suite.py -q -rs
       - name: The tests with several threads again, for longer and one at a time
+        # -v: the log then names the test that runs, even if the job is stopped
         env:
           BRACED_THREAD_SECONDS: "8"
-        run: PYTHONPATH=src python -m pytest -q -rs tests/security/test_loads_threads.py tests/security/test_dumps_threads.py
+        run: PYTHONPATH=src python -m pytest -v -rs --durations=10 tests/security/test_loads_threads.py tests/security/test_dumps_threads.py
 
   slow:
     name: slow ${{ matrix.runner }}
@@ -275,6 +276,22 @@ jobs:
       - name: Fuzzing
         run: python verify/run_all.py --asan --seconds 60 --seed "$GITHUB_RUN_NUMBER"
 
+  threads:
+    # The tests with several threads under ThreadSanitizer, on a Python without the GIL that the script builds with it.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      BRACED_TSAN_TOOLCHAIN: nightly-2026-12-11
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: sudo apt-get -qq update && sudo apt-get -qq install -y clang lld llvm libssl-dev zlib1g-dev libffi-dev
+      - run: rustup toolchain install "$BRACED_TSAN_TOOLCHAIN" --profile minimal --component rust-src
+      - name: ThreadSanitizer needs addresses that are not too random
+        run: sudo sysctl vm.mmap_rnd_bits=28
+      - run: tools/ci/tsan.sh build/tsan
+
   fuzz:
     # fuzz.yml has the long runs. To repeat a run, use the seed that is printed.
     name: fuzz ${{ matrix.runner }}
@@ -364,7 +381,7 @@ jobs:
   ok:
     # The one status to require in the rules for main.
     if: always()
-    needs: [test, free-threaded, slow, rust, oldest-rust-musl, linux-32bit, miri, sanitizers, fuzz, workflows, plan, wheels, sizes]
+    needs: [test, free-threaded, slow, rust, oldest-rust-musl, linux-32bit, miri, sanitizers, threads, fuzz, workflows, plan, wheels, sizes]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

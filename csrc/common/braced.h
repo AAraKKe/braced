@@ -103,7 +103,8 @@ PyObject *br_dumps(PyObject *module, PyObject *const *args, Py_ssize_t nargs, Py
 PyObject *br_loads(PyObject *module, PyObject *obj);
 
 /* One-time setup hooks for each half; return 0 on success, -1 with an exception set. */
-int br_dumps_init(PyObject *module);
+int br_dumps_init(void); /* not by two threads at the same time */
+void br_dumps_forget(void); /* like br_loads_forget */
 int br_loads_init(PyObject *module);
 
 /* Around everything that uses the static variables of loads while Python code can run: a parse, and the import. In between,

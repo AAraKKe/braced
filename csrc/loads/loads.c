@@ -250,6 +250,24 @@ static BR_COLD PyObject *loads_late(PyObject *str)
     return result;
 }
 
+#ifdef BRACED_SANITIZE_THREADS
+void AnnotateIgnoreReadsBegin(const char *file, int line); /* of ThreadSanitizer's runtime */
+void AnnotateIgnoreReadsEnd(const char *file, int line);
+#endif
+
+/* Copy memory that has no lock: other threads may write to it meanwhile. ThreadSanitizer is told to leave
+ * out these reads, and no others. */
+BR_INLINE void copy_unlocked(uint8_t *out, const void *memory, size_t len)
+{
+#ifdef BRACED_SANITIZE_THREADS
+    AnnotateIgnoreReadsBegin(__FILE__, __LINE__);
+#endif
+    memcpy(out, memory, len);
+#ifdef BRACED_SANITIZE_THREADS
+    AnnotateIgnoreReadsEnd(__FILE__, __LINE__);
+#endif
+}
+
 /* The caller has a reference to obj, see br_loads. */
 BR_INLINE PyObject *loads(PyObject *obj)
 {
@@ -305,7 +323,7 @@ BR_INLINE PyObject *loads(PyObject *obj)
             }
             else
 #endif
-            memcpy(snapshot, view.buf, (size_t)len);
+            copy_unlocked(snapshot, view.buf, (size_t)len);
         }
         buf = snapshot;
     }

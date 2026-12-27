@@ -12,6 +12,7 @@ The other variables are for development:
 BRACED_C_DUMPS=1     also build the C `dumps`, the test oracle that BRACED_DUMPS=c selects at import
 BRACED_NO_RUST=1     no Rust module: the package then only imports with BRACED_DUMPS=c
 BRACED_SANITIZE=1    ASan+UBSan for the C module (see Makefile)
+BRACED_SANITIZE=thread  TSan for both modules, for a Python that is built with it (see tools/ci/tsan.sh)
 BRACED_DEFINES="A B=1"  extra preprocessor defines, for test variants such as BRACED_NO_SIMD or
                       BRACED_TEST_HASH=0 (every cached string in one slot)
 """
@@ -49,6 +50,7 @@ def load(path):
 rust_build = load("rust/build.py")
 
 sanitize = env.get("BRACED_SANITIZE") == "1"
+sanitize_threads = env.get("BRACED_SANITIZE") == "thread"
 c_dumps = env.get("BRACED_C_DUMPS") == "1"
 rust = env.get("BRACED_NO_RUST") != "1"
 if not (rust or c_dumps):
@@ -104,6 +106,9 @@ class BuildExt(build_ext):
         build_env.update(STD="private" if private else "prebuilt", TRIPLE=triple,
                          BUILD=os.path.abspath(self.build_temp),
                          CARGO_ARGS="" if private else "--locked --offline")
+        if sanitize_threads:        # the standard library, too, which needs a nightly toolchain and the network
+            build_env.update(PROFILE="tsan", CARGO_ARGS="-Zbuild-std")
+            flags.append("-Zsanitizer=thread")
         sysroot = rust_build.ask_rustc(build_env, "--print", "sysroot").strip()
         if sys.platform == "darwin":
             archs = env.get("ARCHFLAGS", "").replace("-arch", "").split()
@@ -157,7 +162,7 @@ if sys.platform == "win32":  # clang-cl and lld-link, see BuildExt
               "-Wno-visibility",  # in the headers of Python 3.11
               "-fno-strict-aliasing", "/Brepro"]
     ldflags = ["/OPT:LLDLTO=3", "/Brepro"]
-    if sanitize:
+    if sanitize or sanitize_threads:
         raise SystemExit("BRACED_SANITIZE is not supported on Windows")
 else:
     cflags = ["-std=c11", "-fvisibility=hidden", "-Wall", "-Wextra", "-Wshadow",
@@ -169,6 +174,11 @@ else:
         cflags += san
         ldflags += san
         macros.append(("BRACED_SANITIZE", "1"))
+    elif sanitize_threads:
+        san = ["-fsanitize=thread", "-fno-omit-frame-pointer", "-g", "-O1"]
+        cflags += san
+        ldflags += san
+        macros.append(("BRACED_SANITIZE_THREADS", "1"))
     else:
         cflags += ["-O3", "-flto", "-g0"]
         ldflags += ["-flto"]

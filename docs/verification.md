@@ -15,6 +15,7 @@ being checked is described in [security.md](security.md); how to set up a workin
 | [Compiler checks](#compiler-checks) | part of every build | lifetimes, memory safety of `braced-core`, layouts |
 | [Miri](#miri) | `make test-rust ARGS=miri` | undefined behaviour in `unsafe` Rust |
 | [Sanitizers](#sanitizers) | `make test-asan` | memory errors and undefined behaviour in C |
+| [ThreadSanitizer](#threadsanitizer) | `tools/ci/tsan.sh build/tsan` | races between threads without the GIL, in both modules |
 | [Valgrind](#valgrind) | `make build && tools/ci/valgrind.sh` | memory errors in both modules, as released code |
 | [Fuzzing](#fuzzing) | `python verify/run_all.py --seconds 300 --seed 1` | both modules, random cases against Python's `json` |
 | [Inventory](#inventory) | `python tools/inventory.py --check` | that `unsafe` code and private CPython structures are documented |
@@ -43,6 +44,7 @@ platforms every week, and [`release.yml`](../.github/workflows/release.yml) for 
 | Tests, with a module built by Rust 1.89 | | 3.14, musl | | | |
 | Miri | | layouts of 3.14, with the GIL; those of `braced-py` also without it, and some with the layouts of 3.11 | | | |
 | Sanitizers: tests and 60 seconds of fuzzing | 3.14 | 3.14 | | | |
+| ThreadSanitizer: the tests with several threads, on a Python 3.14 that the script builds | 3.14t | | | | |
 | Valgrind | 3.14 | 3.14 | | | |
 | Fuzzing, 2 minutes | 3.14 | 3.14 | 3.14 | 3.14 | |
 
@@ -165,6 +167,28 @@ of the normal tests.
 They cover the C code only: this build has no Rust module, and `dumps` is the C version, which is not released. Python itself is
 not instrumented. Leaks are not reported by the sanitizer; tests of reference counts and memory use look for them.
 
+### ThreadSanitizer
+
+Finds two accesses to the same memory of which nothing decides the order, even if they did no harm in this run. A test alone
+can only find a race that happens. [`tools/ci/tsan.sh`](../tools/ci/tsan.sh) builds a free-threaded Python and both modules with it,
+as it has to see every lock and atomic operation, and runs the tests with several threads
+([`test_loads_threads.py`](../tests/security/test_loads_threads.py),
+[`test_dumps_threads.py`](../tests/security/test_dumps_threads.py)). In these, up to eight threads parse and
+serialize, and change what others serialize. Some run with variants of `loads` in which the thread that parses lets the other
+threads go on at each container and before allocations. In one of them it waits there for a millisecond, long enough for
+another thread to look at all containers with `gc.get_objects()`. A `loads` that creates a list or dict before it has the
+contents is reported.
+
+These things are left out:
+
+- Tests that fork, which ThreadSanitizer does not allow for in a process with several threads.
+- Changes of lists and instances that CPython itself has races with: `list.sort()`, `del` of a part of a list, and changes
+  of `x.__dict__`. The normal runs of the tests have them.
+- The one read in `loads` of memory without a lock, such as that of a `memoryview`. Other threads may write to it at that
+  moment, see [reading freed memory](security.md#reading-freed-memory).
+- Two functions of CPython's `array.array`, in [`tools/ci/tsan.supp`](../tools/ci/tsan.supp), with the reason. CPython's own
+  list of races is not used.
+
 ### Valgrind
 
 Runs the fuzzing suites `dumps`, `loads` and `hostile` on the normal build. Valgrind needs no special compilation, so this
@@ -251,9 +275,8 @@ A dry run from a branch does everything except the checks of the tag and the ste
 - **The released Rust module under Valgrind.** The default build runs there. The [small build](building.md#small-build) of the
   wheels has the same code with another build of Rust's standard library; the tests run on it, Valgrind and the fuzzing harness
   do not.
-- **Data races.** ThreadSanitizer is not used. With the GIL, it protects all shared state. For builds without it there are
-  tests with several threads ([`test_loads_threads.py`](../tests/security/test_loads_threads.py),
-  [`test_dumps_threads.py`](../tests/security/test_dumps_threads.py)), but they can only find a race that happens.
+- **Data races outside of the tests with several threads**, and on other systems than Linux. ThreadSanitizer finds races only
+  in code that a test runs in two threads.
 - **Timing.** Neither module tries to take the same time for all inputs, and nothing measures it.
 - **Code coverage** is not measured.
 - **Reproducible builds.** CI does not build twice and compare. [releases.md](releases.md#how-reproducible-the-build-is) has the result of
