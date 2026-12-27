@@ -391,8 +391,9 @@ static BR_NOINLINE br_row constants(const uint8_t *p, const uint8_t *lim, PyObje
 /* Copies s[0..n), n < BR_MARGIN, to d[0..2 * BR_MARGIN) and fills the rest with zeros. */
 #if BR_SSE
 /* Without memcpy and memset of the C library. Every document below BR_MARGIN bytes comes here, and the calls made it depend on
- * where the linker puts them: up to 5 % for a small document on Windows. On 64-bit Arm this does not pay. */
-__attribute__((aligned(64))) static BR_NOINLINE void copy_tail(uint8_t *d, const uint8_t *s, size_t n)
+ * where the linker puts them: up to 6 % for a small document on Windows. On 64-bit Arm this does not pay. */
+_Static_assert(2 * BR_MARGIN % 64 == 0, "copy_tail writes zeros in steps of 64 bytes");
+static BR_NOINLINE __attribute__((aligned(64))) void copy_tail(uint8_t *d, const uint8_t *s, size_t n)
 {
     for (size_t i = 0; i < 2 * BR_MARGIN; i += 64) {
         uint8_t *to = d + i;
@@ -403,7 +404,7 @@ __attribute__((aligned(64))) static BR_NOINLINE void copy_tail(uint8_t *d, const
         const uint8_t *const last = s + n - 16;
         uint8_t *const d_last = d + n - 16;
         for (; s < last; s += 16, d += 16) {
-            BR_OPAQUE(d);
+            BR_OPAQUE(d); /* the same for memcpy */
             memcpy(d, s, 16);
         }
         memcpy(d_last, last, 16);
