@@ -41,7 +41,7 @@ BR_INLINE unsigned bits(vec m)
     return vgetq_lane_u16(vreinterpretq_u16_u8(v), 0);
 }
 #elif BR_SSE
-#define TARGET __attribute__((target("ssse3,popcnt")))   /* checked at import: braced needs x86-64-v2 */
+#define TARGET __attribute__((target("ssse3")))   /* checked at import: braced needs x86-64-v2 */
 #include <tmmintrin.h>
 typedef __m128i vec;
 #define SPLAT(b) _mm_set1_epi8((char)(b))
@@ -113,6 +113,9 @@ BR_INLINE TARGET void store_bmp(uint8_t *d, int width, vec cp)
 #endif
 }
 
+/* run2, run3 and run4: runs of characters of 2, 3 and 4 bytes, 8 of them at a time, or 4 of the longest. *ps is at the
+ * start of a character, and afterwards behind the last one that was written. A block that is not entirely valid and of
+ * that length is left to the caller. */
 BR_INLINE TARGET uint8_t *run2(uint8_t *d, const uint8_t *dend, int width, const uint8_t **ps, const uint8_t *e)
 {
     const vec zero = SPLAT(0), first = BYTES(0x00ff00ff);
@@ -152,8 +155,6 @@ BR_INLINE TARGET uint8_t *run4(uint8_t *d, const uint8_t *dend, const uint8_t **
 }
 
 #if BR_SSE
-/* Runs of characters of the same length, 8 at a time: *s is at the start of a character and behind the last one
- * that was written afterwards. A block that is not entirely valid and of that length is left to the caller. */
 BR_INLINE TARGET uint8_t *run3(uint8_t *d, const uint8_t *dend, int width, const uint8_t **ps, const uint8_t *e)
 {
     const uint8_t *s = *ps;

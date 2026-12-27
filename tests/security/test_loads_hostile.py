@@ -295,7 +295,7 @@ def test_invalid_utf8_everywhere(bad):
 
 MIXED_TEXT = {
     "latin1": "naïve cafés à ", "latin1-only": "éàüöñçßø", "greek": "Ελληνικά κεί ", "cyrillic-only": "абвгдежз",
-    "japanese": "日本語 text, テキスト ", "cjk-only": "日本語漢字中文", "all": "aé日🚀 ж", "emoji-only": "😀😁\U0010ffff\U00010000",
+    "japanese": "日本語 text, テキスト ", "cjk-only": "日本語漢字中文", "cjk-after-two-bytes": "é" + "日本語漢字中文" * 3, "all": "aé日🚀 ж", "emoji-only": "😀😁\U0010ffff\U00010000",
     "limits": "\x7f\x80\xffĀ߿ࠀ\ud7ff\ue000\uffff\U00010000\U0010ffff",
 }
 
@@ -308,7 +308,7 @@ def test_damaged_text_at_every_place(phrase):
     for at in range(min(len(text), 70)):
         docs += [text[:at] + text[at + 1:]]
         docs += [text[:at] + bytes((b,)) + text[at + skip:] for skip in (0, 1)
-                 for b in (0x41, 0x80, 0x8F, 0x90, 0x9F, 0xA0, 0xBF, 0xC1, 0xC2, 0xDF, 0xE0, 0xED, 0xEF, 0xF0, 0xF4, 0xF5, 0xFF)]
+                 for b in (0x41, 0x80, 0x8F, 0x90, 0x9F, 0xA0, 0xBF, 0xC0, 0xC1, 0xC2, 0xDF, 0xE0, 0xED, 0xEF, 0xF0, 0xF4, 0xF5, 0xF8, 0xFF)]
     for body in docs:
         doc = b'"' + body + b'"'
         try:
