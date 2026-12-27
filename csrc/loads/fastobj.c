@@ -23,6 +23,51 @@
 #pragma GCC diagnostic pop
 #endif
 
+#ifdef Py_GIL_DISABLED
+br_flag br_careful_lists = 0;
+
+/* PyList_New(n) of these releases of CPython, if there is no memory for the items, releases the new list before the
+ * pointer to them is set: list_dealloc() follows what was in that memory before. So only an empty list is asked for here,
+ * which has nothing to allocate after the list itself. What makes it longer attaches the memory for the items only once
+ * it is there: first one None, and then n times that.
+ *
+ * The items take the place of the None when nothing can fail any more. None is immortal, so there are no references to
+ * release.
+ *
+ * Other threads must not find the list before it is complete, see the top of parser.c. They can look whenever something
+ * is allocated, so the collector does not know the list until the end. */
+PyObject *br_list_new_careful(PyObject *const *v, Py_ssize_t n)
+{
+    PyObject *l = PyList_New(0);
+    if (BR_UNLIKELY(l == NULL)) {
+        return NULL;
+    }
+    PyObject_GC_UnTrack(l);
+    PyObject *same = NULL;
+    BR_TEST_STOP();
+    if (BR_LIKELY(PyList_Append(l, Py_None) == 0)) {
+        BR_TEST_STOP();
+        same = PySequence_InPlaceRepeat(l, n);
+    }
+    if (BR_UNLIKELY(same == NULL)) {
+        Py_DECREF(l);
+        return NULL;
+    }
+    Py_DECREF(same); /* l once more */
+    for (Py_ssize_t i = 0; i < n; i++) {
+        PyList_SET_ITEM(l, i, v[i]);
+    }
+    PyObject_GC_Track(l);
+    return l;
+}
+
+/* 3.14.11 and 3.15.3 are the first without the mistake. */
+static int lists_need_care(void)
+{
+    return Py_Version < 0x030E0BF0 || (Py_Version >= 0x030F0000 && Py_Version < 0x030F03F0);
+}
+#endif
+
 /* The self-tests below have the same order: first compare what the headers say with
  * objects that CPython made, reading only, and never follow a pointer from a field that the
  * comparisons so far do not vouch for. Only then build something. A CPython whose structs
@@ -1039,6 +1084,9 @@ int br_fastobj_init(PyObject **on, PyObject **off)
         const char *name, *why; /* why == NULL: active */
     } f[] = {{"list", OFF_NOT_COMPILED}, {"dict", OFF_NOT_COMPILED}, {"gc", OFF_NOT_COMPILED}};
     enum { N = sizeof(f) / sizeof(f[0]) };
+#ifdef Py_GIL_DISABLED
+    br_careful_lists = lists_need_care(); /* stays, also at the end */
+#endif
 #if BR_FAST_LIST
     f[0].why = judge_once(LIST, test_list);
     br_fast_list = f[0].why == NULL;

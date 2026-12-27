@@ -25,6 +25,7 @@
  * So a container that is filled without its lock is created last, when the memory for what is in
  * it is there and has its contents (br_list_new, br_dict_new): after that only its fields are set.
  * An allocation in between could wait, because a program can replace the allocators of CPython.
+ * Where that is not possible, gc.get_objects() does not find it before (br_list_new_careful).
  * That is also why none is created early. */
 #include "parser.h"
 
@@ -208,6 +209,9 @@ BR_INLINE PyObject *new_list(PyObject **v, Py_ssize_t n)
 #ifdef Py_GIL_DISABLED
     if (br_fast_list) {
         return br_list_new(v, n);
+    }
+    if (BR_UNLIKELY(br_careful_lists)) {
+        return br_list_new_careful(v, n);
     }
     PyObject *l = PyList_New(n);
 #else

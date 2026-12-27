@@ -147,6 +147,10 @@ PyObject *br_list_new(PyObject *const *v, Py_ssize_t n);
 #else
 BR_INLINE PyObject *br_list_new(PyObject *const *v, Py_ssize_t n) { return NULL; }
 #endif
+/* The same without the feature, for the releases of CPython on which PyList_New(n) with n >= 1 must not simply be
+ * called: it can crash if there is no memory. Written at import. */
+extern br_flag br_careful_lists;
+PyObject *br_list_new_careful(PyObject *const *v, Py_ssize_t n);
 #else
 /* Make l, an empty list from PyList_New(0), hold v[0..n), n >= 1. Takes over the
  * references on success (0); on failure returns -1 with MemoryError set.

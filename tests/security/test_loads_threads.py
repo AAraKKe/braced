@@ -185,7 +185,8 @@ run(*[compare] * N)
 
 @pytest.mark.skipif(not FREE_THREADED, reason="with the GIL, containers are made before what is in them")
 @pytest.mark.parametrize("tracing", (False, True), ids=("", "tracemalloc"))
-@pytest.mark.parametrize("raw", ('[["mark",1],["mark",[1,2],["mark"]]]', '[{"mark":1},{"mark":{"mark":2}}]'), ids=("list", "dict"))
+@pytest.mark.parametrize("raw", ('[["mark",1],["mark",[1,2],["mark"]],["mark",1,2,3,4,5]]', '[{"mark":1},{"mark":{"mark":2}}]'),
+                         ids=("list", "dict"))
 def test_no_container_is_found_before_it_is_filled(raw, tracing):
     """Otherwise the thread that found it could change it while the parser fills it without a lock.
 
@@ -206,7 +207,7 @@ kind = type(json.loads(raw)[0])
 filled = [0]
 def look(r):
     found = [x for x in gc.get_objects() if type(x) is kind]
-    empty = [x for x in found if not x]
+    empty = [x for x in found if not x or kind is list and all(y is None for y in x)]    # None: br_list_new_careful
     filled[0] += any("mark" in x for x in found)
     del found
     time.sleep(0.003)

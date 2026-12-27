@@ -464,6 +464,12 @@ def test_gc_tracking_is_as_usual():
     assert got == [gc.is_tracked(d) for d in json.loads(doc)]
 
 
+def test_lists_are_known_to_the_collector():
+    lists = braced.loads(json.dumps([[None] * n for n in [*range(40), 1000]]))
+    assert [len(x) for x in lists] == [*range(40), 1000]
+    assert all(map(gc.is_tracked, [lists, *lists]))
+
+
 # ---- garbage collector -------------------------------------------------------
 
 GC_DOCS = int(os.environ.get("BRACED_GC_DOCS", "60"))
