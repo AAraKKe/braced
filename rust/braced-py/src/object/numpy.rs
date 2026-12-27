@@ -17,12 +17,12 @@ use super::*;
 use crate::once::Once;
 use braced_core::host::{Array, ArrayView, Dtype, Elements, MAX_DIMENSIONS, Refusal, Scalar};
 use braced_core::time::Unit;
-use core::ffi::{c_int, c_long, c_longlong, c_short};
+use core::ffi::c_int;
+#[cfg(not(gil_disabled))]
+use core::ffi::{c_long, c_longlong, c_short};
 
-/// Whether arrays are read. Without the GIL nothing keeps other threads from freeing the memory of one, or its shape: NumPy
-/// changes an array without a lock, and exporting its buffer does not prevent `resize(refcheck=False)` or a new shape. So
-/// they are refused there. The value of a scalar never changes.
-pub const ARRAYS: bool = cfg!(not(gil_disabled));
+/// How the text of a data type begins if the byte order is not that of this machine.
+pub const SWAPPED: u8 = if cfg!(target_endian = "little") { b'>' } else { b'<' };
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Class {
@@ -72,13 +72,20 @@ impl Class {
 /// They are static, so they outlive all this. More types than NumPy has names for are not supported.
 pub struct Types([Once<(usize, Option<Class>)>; 16]);
 
+/// An array of NumPy's. With the GIL that is what the core gets, without it an [`Export`].
+#[cfg(not(gil_disabled))]
+pub type NdArray = Array;
+#[cfg(gil_disabled)]
+pub enum NdArray {}
+
 /// What an object is.
 pub enum Found<'q> {
     /// Nothing of NumPy that is supported.
     No,
     /// To be verified.
     New(Class),
-    Array(Ref<'q, Array>),
+    /// Without the GIL, nothing looks into it.
+    Array(#[cfg_attr(gil_disabled, expect(dead_code))] Ref<'q, NdArray>),
     Scalar(Scalar),
 }
 
@@ -178,7 +185,11 @@ impl Types {
         let probe = probe?;
         let r = match class {
             _ if !probe.borrow(gil).type_of().is(ty) => Some(false),
-            Class::Array => gil.probe_array(&probe),
+            Class::Array => match gil.probe_array(&probe) {
+                #[cfg(gil_disabled)]
+                Some(true) => gil.numpy_locks().map_err(|NoMemory| gil.raise_no_memory()).ok(),
+                r => r,
+            },
             // SAFETY: the type has the size that this needs, see `Class::fits`.
             Class::Scalar(Dtype::Bool) => Some(unsafe { (*probe.borrow(gil).cast::<ScalarObject<u8>>()).value } == 1),
             // SAFETY: as above.
@@ -228,17 +239,19 @@ impl Gil {
         unsafe { Owned::new(call2(f.ptr(&at), a.ptr(&at), b.map_or(null_mut(), |b| b.ptr(&at)))) }
     }
 
+    /// `None`: a Python exception is set.
+    fn attr_named(&mut self, o: &Owned<Any>, name: &CStr) -> Option<Owned<Any>> {
+        let name = self.intern(name)?;
+        let v = self.get_attr(o, &name);
+        self.discard(name);
+        v
+    }
+
     /// Whether `ndarray(77, "M8[25s]")` is laid out as expected. Its type is one that passed
     /// `Class::fits`. `None`: a Python exception is set.
     fn probe_array(&mut self, probe: &Owned<Any>) -> Option<bool> {
-        let get = |gil: &mut Gil, name| {
-            let name = gil.intern(name)?;
-            let v = gil.get_attr(probe, &name);
-            gil.discard(name);
-            v
-        };
-        let dtype = get(self, c"dtype")?;
-        let Some(capsule) = get(self, c"__array_struct__") else {
+        let dtype = self.attr_named(probe, c"dtype")?;
+        let Some(capsule) = self.attr_named(probe, c"__array_struct__") else {
             let error = self.take_error();
             self.discard(dtype);
             if let Some(e) = error {
@@ -281,6 +294,59 @@ impl Gil {
         self.discard(dtype);
         Some(r.unwrap_or(false))
     }
+
+    /// Whether NumPy takes a lock when it exports an array, and never resizes one that something else has a reference to.
+    /// Then others can export the same array at the same time, and the memory stays while there is an export.
+    #[cfg(gil_disabled)]
+    fn numpy_locks(&mut self) -> Result<bool, NoMemory> {
+        let Some(name) = self.intern(c"numpy") else { return self.forgive().map(|()| false) };
+        let module = self.imported(&name);
+        self.discard(name);
+        let Some(module) = module? else { return Ok(false) };
+        let version = self.attr_named(&module, c"__version__");
+        let failed = if version.is_none() { self.forgive() } else { Ok(()) };
+        self.discard(module);
+        failed?;
+        let Some(version) = version else { return Ok(false) };
+        let r = match version.borrow(self).as_str().map(Ref::text) {
+            Some(Some(Text::Utf8(s))) => Ok(at_least(s, NUMPY_LOCKS)),
+            Some(None) => Err(NoMemory),
+            _ => Ok(false),
+        };
+        self.discard(version);
+        r
+    }
+
+    /// Whether NumPy says that an array has no gaps and is in C order. Only to choose a message: another thread can change
+    /// that at any time. `None`: it does not say.
+    #[cfg(gil_disabled)]
+    pub fn is_contiguous(&mut self, o: &Owned<Any>) -> Result<Option<bool>, NoMemory> {
+        let Some(flags) = self.attr_named(o, c"flags") else { return self.forgive().map(|()| None) };
+        let v = self.attr_named(&flags, c"c_contiguous");
+        let failed = if v.is_none() { self.forgive() } else { Ok(()) };
+        self.discard(flags);
+        failed?;
+        Ok(v.map(|v| {
+            let is_true = v.0.as_ptr() == &raw mut _Py_TrueStruct;
+            self.discard(v);
+            is_true
+        }))
+    }
+}
+
+/// The first version of NumPy for which `Gil::numpy_locks` is true.
+#[cfg(gil_disabled)]
+const NUMPY_LOCKS: [u32; 3] = [2, 4, 2];
+
+/// Whether a version such as `2.4.2` or `2.5.0.dev0` is not older than `wanted`.
+#[cfg(gil_disabled)]
+fn at_least(version: &[u8], wanted: [u32; 3]) -> bool {
+    let number = |part: &[u8]| {
+        let digits = part.iter().take_while(|c| c.is_ascii_digit());
+        digits.fold(0u32, |n, c| n.saturating_mul(10).saturating_add((c - b'0') as u32))
+    };
+    let mut parts = version.split(|&c| c == b'.').map(number);
+    [(); 3].map(|()| parts.next().unwrap_or(0)) >= wanted
 }
 
 impl Ref<'_, Any> {
@@ -340,6 +406,7 @@ fn unit_numbered(n: c_int) -> Unit {
 }
 
 /// `NPY_TYPES`: the numbers of NumPy's own data types. Not by kind and size, which others may share.
+#[cfg(not(gil_disabled))]
 fn dtype_numbered(n: c_int) -> Option<Dtype> {
     const fn signed(size: usize) -> Dtype {
         match size {
@@ -400,6 +467,7 @@ unsafe fn contiguous(shape: &[usize], strides: *const isize, item: usize) -> Res
     Ok(size)
 }
 
+#[cfg(not(gil_disabled))]
 impl<'q> Ref<'q, Array> {
     /// The data type, which the array owns.
     pub fn dtype(self) -> Option<Ref<'q, Any>> {
@@ -409,7 +477,6 @@ impl<'q> Ref<'q, Array> {
 
     /// The checks have the order of orjson's, which shows if there is more than one reason to refuse.
     pub fn view(self) -> Result<ArrayView<'q, PyHost>, Refusal> {
-        let swapped = if cfg!(target_endian = "little") { b'>' } else { b'<' };
         // SAFETY: R1, R5.
         let a = unsafe { &*self.cast::<ArrayObject>() };
         // SAFETY: as above, and the array owns a reference to its data type.
@@ -438,7 +505,7 @@ impl<'q> Ref<'q, Array> {
             None if a.flags & ARRAY_C_CONTIGUOUS == 0 => return Err(Refusal::Contiguity),
             None => 0,
         };
-        if byteorder == swapped {
+        if byteorder == SWAPPED {
             return Err(Refusal::ByteOrder);
         }
         if nd == 0 && dtype.is_some() {
@@ -446,6 +513,200 @@ impl<'q> Ref<'q, Array> {
         }
         let dtype = dtype.filter(|_| size == 0 || !a.data.is_null()).ok_or(Refusal::Dtype)?;
         Ok(ArrayView { dtype, shape, elements: Data(a.data, size, PhantomData) })
+    }
+}
+
+/// An array without the GIL: what its handle, a capsule, points to.
+///
+/// NumPy changes arrays without a lock, so the fields of one that other threads know are never read. NumPy makes the export
+/// of the buffer, which has a shape, strides and format of its own, and everything is taken from there. While it exists,
+/// NumPy keeps the memory of the elements where it is, and other threads can only change what is in it. The exceptions are
+/// calls that NumPy's documentation rules out for arrays in use: `resize(refcheck=False)`, `__setstate__`, and setting the
+/// shape, strides or data type of an array while the export is made. See "Limits" in `docs/security.md`.
+#[cfg(gil_disabled)]
+pub struct Export {
+    /// Has no owner if there is nothing to read.
+    buffer: Buffer,
+    found: Result<Dtype, Refusal>,
+}
+
+#[cfg(gil_disabled)]
+impl Export {
+    /// What `b` holds, by the letter that NumPy has for its data types and by the size. `moment`: it is `datetime64`, seen
+    /// as integers, and whether those are swapped. The checks have the same order as those of the other builds.
+    ///
+    /// # Safety
+    /// NumPy has filled `b`.
+    unsafe fn check(b: &Buffer, moment: Option<bool>) -> Result<Dtype, Refusal> {
+        let nd = usize::try_from(b.nd).ok().filter(|&n| n <= MAX_DIMENSIONS).ok_or(Refusal::Dtype)?;
+        if nd != 0 && (b.shape.is_null() || b.strides.is_null()) || b.format.is_null() {
+            return Err(Refusal::Dtype);
+        }
+        // SAFETY: given: a string.
+        let format = unsafe { CStr::from_ptr(b.format) }.to_bytes();
+        // SAFETY: given: `nd` numbers, or none.
+        let shape = unsafe { shape(b.shape, nd) };
+        if shape.iter().any(|&n| isize::try_from(n).is_err()) {
+            return Err(Refusal::Dtype);
+        }
+        let (swapped, letter) = match format {
+            [c @ (b'<' | b'>'), rest @ ..] => (*c == SWAPPED, rest),
+            [b'@' | b'=' | b'^', rest @ ..] => (false, rest),
+            rest => (false, rest),
+        };
+        let dtype = lettered(letter, b.itemsize).filter(|&d| moment.is_none() || d == Dtype::I64);
+        // SAFETY: given: `nd` strides.
+        let size = unsafe { contiguous(shape, b.strides, usize::try_from(b.itemsize).unwrap_or(0)) }?;
+        if moment.unwrap_or(swapped) {
+            return Err(Refusal::ByteOrder);
+        }
+        let dtype = dtype.ok_or(Refusal::Dtype)?;
+        if nd == 0 {
+            return Err(Refusal::Dimensions);
+        }
+        if usize::try_from(b.len) != Ok(size) || size != 0 && b.data.is_null() {
+            return Err(Refusal::Dtype);
+        }
+        Ok(if moment.is_some() { Dtype::Moment } else { dtype })
+    }
+}
+
+/// The data type for the letter of a format, without the byte order. Sizes differ between systems.
+#[cfg(gil_disabled)]
+fn lettered(letter: &[u8], size: isize) -> Option<Dtype> {
+    let dtype = match (letter, size) {
+        (b"?", _) => Dtype::Bool,
+        (b"b" | b"h" | b"i" | b"l" | b"q", 1) => Dtype::I8,
+        (b"b" | b"h" | b"i" | b"l" | b"q", 2) => Dtype::I16,
+        (b"b" | b"h" | b"i" | b"l" | b"q", 4) => Dtype::I32,
+        (b"b" | b"h" | b"i" | b"l" | b"q", 8) => Dtype::I64,
+        (b"B" | b"H" | b"I" | b"L" | b"Q", 1) => Dtype::U8,
+        (b"B" | b"H" | b"I" | b"L" | b"Q", 2) => Dtype::U16,
+        (b"B" | b"H" | b"I" | b"L" | b"Q", 4) => Dtype::U32,
+        (b"B" | b"H" | b"I" | b"L" | b"Q", 8) => Dtype::U64,
+        (b"e", _) => Dtype::F16,
+        (b"f", _) => Dtype::F32,
+        (b"d", _) => Dtype::F64,
+        (b"g", _) if LONG_DOUBLE_IS_DOUBLE => Dtype::F64,
+        _ => return None,
+    };
+    (usize::try_from(size) == Ok(dtype.size())).then_some(dtype)
+}
+
+/// # Safety
+/// `p` points to `nd` numbers, which stay the same during `'q`, unless `nd` is 0.
+#[cfg(gil_disabled)]
+unsafe fn shape<'q>(p: *const isize, nd: usize) -> &'q [usize] {
+    if nd == 0 {
+        return &[];
+    }
+    // SAFETY: given. `usize` has the same layout as `isize`.
+    unsafe { slice::from_raw_parts(p.cast::<usize>(), nd) }
+}
+
+/// Whoever drops one is attached, has no `Ref`, and owns a reference to the array or does not mind that it goes.
+#[cfg(gil_disabled)]
+impl Drop for Export {
+    fn drop(&mut self) {
+        // SAFETY: attached, as only the functions below and the end of the capsule drop one. A buffer without an owner is
+        // left alone.
+        unsafe { PyBuffer_Release(&mut self.buffer) }
+    }
+}
+
+/// # Safety
+/// CPython calls it, for a capsule of `Gil::capsule`.
+#[cfg(gil_disabled)]
+unsafe extern "C" fn end(capsule: Ptr) {
+    // SAFETY: given: the pointer is that of a box which the capsule owns.
+    drop(unsafe { Box::from_raw(PyCapsule_GetPointer(capsule, core::ptr::null()).cast::<[Export; 1]>()) });
+}
+
+#[cfg(gil_disabled)]
+impl Types {
+    /// The handle of an array, which tells why if the array cannot be written. `Ok(None)`: `o` is not an array of NumPy's, or
+    /// NumPy does not export those of this data type. `moment`: `o` has the elements of an array of `datetime64` as integers;
+    /// whether they are swapped.
+    pub fn export(&self, gil: &mut Gil, o: &Owned<Any>, moment: Option<bool>) -> Result<Option<Owned<Array>>, NoMemory> {
+        if !matches!(self.find(gil, o.borrow(gil)), Found::Array(_)) {
+            return Ok(None); // anything can be in the buffer of another object
+        }
+        let mut export = gil.nothing(Refusal::Dtype)?;
+        if !gil.fill(&mut export[0], o, moment) {
+            let no_memory = gil.no_memory();
+            gil.clear_error();
+            return if no_memory { Err(NoMemory) } else { Ok(None) };
+        }
+        gil.capsule(export).map(Some)
+    }
+}
+
+#[cfg(gil_disabled)]
+impl Gil {
+    /// The handle of an array that is not written.
+    pub fn refused(&mut self, why: Refusal) -> Result<Owned<Array>, NoMemory> {
+        let export = self.nothing(why)?;
+        self.capsule(export)
+    }
+
+    /// Has NumPy export the array `o`, and notes what that is. `moment`: see [`Types::export`]. `false`: an exception is set.
+    fn fill(&mut self, export: &mut Export, o: &Owned<Any>, moment: Option<bool>) -> bool {
+        let at = self.settle();
+        // SAFETY: attached, R2; there is room for a buffer, and none in it yet.
+        if unsafe { PyObject_GetBuffer(o.ptr(&at), &mut export.buffer, BUFFER_RECORDS_RO) } != 0 {
+            return false;
+        }
+        // SAFETY: NumPy has filled it, as `o` is an array of NumPy's.
+        export.found = unsafe { Export::check(&export.buffer, moment) };
+        true
+    }
+
+    fn nothing(&self, why: Refusal) -> Result<Box<[Export; 1]>, NoMemory> {
+        use core::ptr::null;
+        let buffer = Buffer {
+            data: null(),
+            owner: null_mut(),
+            len: 0,
+            itemsize: 0,
+            readonly: 1,
+            nd: 0,
+            format: null(),
+            shape: null(),
+            strides: null(),
+            rest: [null(); 2],
+        };
+        braced_core::boxed(core::iter::once(Export { buffer, found: Err(why) })).ok_or(NoMemory)
+    }
+
+    /// An object that the garbage collector does not know, and so does not show to other threads.
+    fn capsule(&mut self, export: Box<[Export; 1]>) -> Result<Owned<Array>, NoMemory> {
+        self.settle();
+        let p = Box::into_raw(export);
+        // SAFETY: attached. If this succeeds, the capsule owns the box.
+        match NonNull::new(unsafe { PyCapsule_New(p.cast(), core::ptr::null(), Some(end)) }) {
+            Some(capsule) => Ok(Owned(capsule, PhantomData)),
+            None => {
+                self.clear_error();
+                // SAFETY: it still belongs to this function.
+                drop(unsafe { Box::from_raw(p) });
+                Err(NoMemory)
+            }
+        }
+    }
+}
+
+#[cfg(gil_disabled)]
+impl<'q> Ref<'q, Array> {
+    /// What was found when the export was made. It does not change, whatever other threads do.
+    pub fn view(self) -> Result<ArrayView<'q, PyHost>, Refusal> {
+        // SAFETY: R1: every handle of an array is a capsule of `Gil::capsule`, which keeps the box. Runs no Python code, as the
+        // object is a capsule and has no name.
+        let export = unsafe { &(*PyCapsule_GetPointer(self.0.as_ptr(), core::ptr::null()).cast::<[Export; 1]>())[0] };
+        let dtype = export.found?;
+        let b = &export.buffer;
+        // SAFETY: checked in `Export::check`. The numbers belong to the export, which lives as long as the capsule.
+        let shape = unsafe { shape(b.shape, b.nd as usize) };
+        Ok(ArrayView { dtype, shape, elements: Data(b.data, b.len as usize, PhantomData) })
     }
 }
 
@@ -462,10 +723,13 @@ impl Elements for Data<'_> {
         if to.is_empty() {
             return; // the address may be null
         }
-        // SAFETY: R1, R5: a contiguous array has that many bytes at `data`, and only Python code can free
-        // or move them. `to` is not part of them. Threads that write to the array without the GIL, as
-        // NumPy's do, get mixed values at worst, as with NumPy's own functions. Copying bytes needs no
+        // SAFETY: R1, R5: a contiguous array has that many bytes at `data`, and only Python code can free or move them;
+        // without the GIL, NumPy does not while there is an `Export`. `to` is not part of them. Copying bytes needs no
         // alignment.
+        // Not covered by Rust's rules: other threads can write to the array at the same time, in every build, as NumPy works
+        // without the GIL. That is a data race. NumPy's own loops have the same one in C. This relies on the copy being
+        // compiled to plain loads, which give old or new bytes, and on nothing here being derived from the array but the
+        // copy. The latter is what the function boundary is for. Volatile reads of whole elements take up to 25 % longer.
         unsafe { self.0.add(at).copy_to_nonoverlapping(to.as_mut_ptr(), to.len()) }
     }
 }
@@ -494,6 +758,47 @@ mod tests {
             found.sort();
             assert_eq!(found, [8, 16, 24, 32, 40]);
         }
+    }
+
+    /// Without the GIL, arrays are written only if NumPy takes a lock to export them.
+    #[cfg(gil_disabled)]
+    #[test]
+    fn numpy_versions() {
+        use crate::sys::{NUMPY_VERSION, array, descr};
+        let _s = crate::tests::Session::new();
+        let room = Room::new();
+        // SAFETY: the session is that of this thread.
+        let gil = &mut unsafe { Gil::assume(&room) };
+        // SAFETY: a new object.
+        let o = unsafe { Owned::<Any>::new(array(&[1], &[8], descr("<i8", 9), &[0; 8])) }.unwrap();
+        let before = NUMPY_VERSION.get();
+        for (version, locks) in [
+            (Some("2.4.2"), true),
+            (Some("2.4.10"), true),
+            (Some("2.5.0.dev0+git20260101.abcdef0"), true),
+            (Some("2.10.0rc1"), true),
+            (Some("3"), true),
+            (Some("99999999999999999999.0"), true),
+            (Some("2.4.1"), false),
+            (Some("2.4"), false),
+            (Some("2.3.10"), false),
+            (Some("1.26.4"), false),
+            (Some("x.y.z"), false),
+            (Some(""), false),
+            (Some("not a string"), false),
+            (None, false), // no module
+        ] {
+            NUMPY_VERSION.set(version);
+            let types = Types::new(); // as in a new process
+            types.verify(gil, &o, Class::Array).expect("no exception");
+            match types.find(gil, o.borrow(gil)) {
+                Found::Array(_) => assert!(locks, "{version:?}"),
+                Found::No => assert!(!locks, "{version:?}"),
+                _ => panic!("not verified"),
+            }
+        }
+        NUMPY_VERSION.set(before);
+        gil.discard(o);
     }
 
     #[test]

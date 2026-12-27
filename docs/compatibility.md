@@ -160,7 +160,7 @@ size, arrays of it are supported, and scalars go to `default`.
 - **Arrays without elements** are written as the lists that they correspond to. One whose empty brackets would
   take more than 64 MiB is an error: an array of shape `(10**9, 0)` has no data but a text of 3 GB.
 
-On [free-threaded builds](#platforms), all arrays go to `default`.
+On [free-threaded builds](#platforms), arrays need NumPy 2.4.2 or newer. Those of older versions go to `default`.
 
 NumPy is not a dependency. braced never imports it, and recognizes its types when it meets them. NumPy has no
 wheels for 32-bit Linux. braced is tested there with one built from source, for Python 3.14 on i686, and on 32-bit Arm when
@@ -217,7 +217,8 @@ things are different there:
 
 - `dumps` raises `RuntimeError` if another thread adds or removes keys of a dict while it writes something in that dict. Other changes by other
   threads end up in the output or not. Each container is written as it was at one moment or another.
-- NumPy arrays are an error, or go to `default`. `default=lambda o: o.tolist()` writes them. NumPy's scalars work.
+- NumPy arrays need NumPy 2.4.2 or newer; those of older versions go to `default`. While an array is serialized, other threads may write to
+  its elements, but must not [resize it, set its `shape`, `strides` or `dtype`, or call its `__setstate__`](security.md#limits).
 
 CPython patch releases that braced does not list as tested work, more slowly: unless both the release that braced was
 built with and the one it runs on are listed, `loads` builds lists and dicts, and `dumps` reads the entries of dicts, through
@@ -246,7 +247,7 @@ wheel.
 
 The script leaves out three tests that compare a name with the string `orjson`: `test_dumps_module_str` and
 `test_loads_module_str` in `test_api.py`, and `test_fragment_repr` in `test_fragment.py`. On free-threaded Python it also
-leaves out the tests that write NumPy arrays, and two that expect `loads` to refuse a `memoryview` and a `BytesIO` buffer
+leaves out two that expect `loads` to refuse a `memoryview` and a `BytesIO` buffer
 there; braced accepts both.
 
 **12 tests are skipped** by conditions in the suite itself (4 on Python 3.15), when all packages of the dependency group

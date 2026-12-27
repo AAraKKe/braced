@@ -37,13 +37,13 @@ unsafe fn import() {
 }
 
 /// One test at a time (there is one GIL), and no object may outlive it.
-struct Session(isize, [isize; 4], #[allow(dead_code)] MutexGuard<'static, ()>);
+pub struct Session(isize, [isize; 4], #[allow(dead_code)] MutexGuard<'static, ()>);
 fn counts() -> [isize; 4] {
     // SAFETY: only the one `Session` uses the fake interpreter.
     unsafe { [&raw mut _Py_NoneStruct, &raw mut _Py_TrueStruct, &raw mut _Py_FalseStruct, &raw mut Utc].map(|o| count(o)) }
 }
 impl Session {
-    fn new() -> Self {
+    pub fn new() -> Self {
         static GIL: Mutex<()> = Mutex::new(());
         static READY: OnceLock<bool> = OnceLock::new();
         let gil = GIL.lock().unwrap_or_else(|e| e.into_inner());
@@ -1651,7 +1651,6 @@ fn numpy_scalars() {
     }
 }
 
-#[cfg(not(gil_disabled))]
 #[test]
 fn numpy_arrays() {
     let _s = Session::new();
@@ -1679,6 +1678,10 @@ fn numpy_arrays() {
         }
         let layout = "numpy array is not C contiguous; use ndarray.tolist() in default";
         let f = function(|_| str("d"));
+        let gap = |o: Ptr| {
+            (*o.cast::<crate::layout::ArrayObject>()).flags &= !1;
+            o
+        };
         for (o, msg, to_default) in [
             (numbers(&[], &[], &[1]), "numpy array has no dimensions; use ndarray.item() in default", true),
             (numbers(&[2], &[16], &[1, 2, 3]), layout, true),
@@ -1688,6 +1691,9 @@ fn numpy_arrays() {
             (numbers(&[1], &[8], &[]), "unsupported datatype in numpy array", true),
             (array(&[1], &[16], descr("<c16", 15), &[0; 16]), "unsupported datatype in numpy array", true),
             (array(&[1], &[8], descr("<M8[x]", 21), &[0; 8]), "unsupported datatype in numpy array", true),
+            (gap(array(&[2], &[16], descr("<M8[x]", 21), &[0; 24])), layout, true),
+            (gap(array(&[2], &[16], descr(">M8[x]", 21), &[0; 24])), layout, true),
+            (array(&[1], &[8], descr(">M8[x]", 21), &[0; 8]), "numpy array is not native-endianness", false),
             (array(&[1], &[8], descr(">i8", 9), &[0; 8]), "numpy array is not native-endianness", false),
             (array(&[1], &[8], descr("<M8[ps]", 21), &[0; 8]), "unsupported numpy.datetime64 unit: picoseconds", false),
         ] {
@@ -1700,27 +1706,7 @@ fn numpy_arrays() {
     }
 }
 
-/// Without the GIL no array is read. This one could not be.
-#[cfg(gil_disabled)]
-#[test]
-fn numpy_arrays() {
-    let _s = Session::new();
-    unsafe {
-        let msg = "numpy arrays are not supported on free-threaded Python; use ndarray.tolist() in default";
-        let f = function(|_| str("d"));
-        let dtype = descr("<M8[25s]", 21);
-        for o in [numbers(&[3], &[8], &[1, 2, 3]), numbers(&[isize::MAX], &[8], &[]), array(&[1], &[8], dtype, &[0; 8])] {
-            let o = list(&[o]);
-            assert_eq!(dumps(o, None, NUMPY).unwrap_err(), msg);
-            assert_eq!(dumps(o, Some(f), NUMPY).unwrap(), "[\"d\"]");
-            Py_DecRef(o);
-        }
-        Py_DecRef(f);
-    }
-}
-
 /// Arrays that change while Python code runs between two reads of them.
-#[cfg(not(gil_disabled))]
 #[test]
 fn numpy_arrays_change() {
     let _s = Session::new();
@@ -1750,21 +1736,27 @@ fn numpy_arrays_change() {
         Py_DecRef(f);
 
         // Another data type while the units are read, possibly at the address of the old one.
-        for (text, number, len) in [("<M8[ns]", 21, 8), ("<i8", 9, 8), ("<c16", 15, 0)] {
+        let f = function(|_| str("d"));
+        for (text, number, len, default) in [("<M8[ns]", 21, 8, false), ("<i8", 9, 8, false), ("<c16", 15, 0, false),
+                                             ("<M8[ns]", 21, 8, true), ("<i8", 9, 8, true), ("<c16", 15, 0, true)] {
             let a = array(&[1], &[8], descr("<M8[25s]", 21), &2i64.to_ne_bytes());
             let o = list(&[own(a)]);
             let change = move || array_set(a, &[1], &[8], descr(text, number), &vec![1; len]);
             ON_DTYPE.set(Some(Rc::new(change)));
-            let r = dumps(o, None, NUMPY);
+            let r = dumps(o, default.then_some(f), NUMPY);
             ON_DTYPE.set(None);
-            if number == 9 {
+            // without the GIL, every array that changes is refused
+            if number == 9 && cfg!(not(gil_disabled)) {
                 assert_eq!(r.unwrap(), format!("[[{}]]", 0x0101_0101_0101_0101u64));
+            } else if default {
+                assert_eq!(r.unwrap(), "[\"d\"]");
             } else {
                 assert_eq!(r.unwrap_err(), "unsupported datatype in numpy array");
             }
             Py_DecRef(o);
             Py_DecRef(a);
         }
+        Py_DecRef(f);
     }
 }
 

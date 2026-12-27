@@ -59,14 +59,14 @@ in the script covers them, and the exceptions are in the last table of this sect
 | [`braced-simd/sse.rs`](../rust/braced-simd/src/sse.rs) | 36 | 2 | 0 | 0 |
 | [`braced-py/lib.rs`](../rust/braced-py/src/lib.rs) | 22 | 11 | 1 | 1 |
 | [`braced-py/object/biased.rs`](../rust/braced-py/src/object/biased.rs) | 5 | 4 | 0 | 0 |
-| [`braced-py/object/numpy.rs`](../rust/braced-py/src/object/numpy.rs) | 21 | 3 | 0 | 0 |
+| [`braced-py/object/numpy.rs`](../rust/braced-py/src/object/numpy.rs) | 33 | 6 | 0 | 0 |
 | [`braced-py/object.rs`](../rust/braced-py/src/object.rs) | 92 | 14 | 2 | 0 |
 | [`braced-py/once.rs`](../rust/braced-py/src/once.rs) | 2 | 0 | 1 | 0 |
 | [`braced-py/pool.rs`](../rust/braced-py/src/pool.rs) | 2 | 0 | 1 | 0 |
 | [`braced-py/reserve.rs`](../rust/braced-py/src/reserve.rs) | 9 | 4 | 2 | 0 |
 | [`braced-py/stack.rs`](../rust/braced-py/src/stack.rs) | 7 | 0 | 0 | 0 |
 | [`braced-py/sys.rs`](../rust/braced-py/src/sys.rs) | 12 | 7 | 0 | 0 |
-| Total | 243 | 49 | 7 | 3 |
+| Total | 255 | 52 | 7 | 3 |
 
 Files without any: [`braced-core/array.rs`](../rust/braced-core/src/array.rs), [`braced-core/decimals.rs`](../rust/braced-core/src/decimals.rs), [`braced-core/float/direct.rs`](../rust/braced-core/src/float/direct.rs), [`braced-core/float/late.rs`](../rust/braced-core/src/float/late.rs), [`braced-core/float.rs`](../rust/braced-core/src/float.rs), [`braced-core/host.rs`](../rust/braced-core/src/host.rs), [`braced-core/int.rs`](../rust/braced-core/src/int.rs), [`braced-core/lib.rs`](../rust/braced-core/src/lib.rs), [`braced-core/out.rs`](../rust/braced-core/src/out.rs), [`braced-core/string.rs`](../rust/braced-core/src/string.rs), [`braced-core/time.rs`](../rust/braced-core/src/time.rs), [`braced-core/write.rs`](../rust/braced-core/src/write.rs), [`braced-simd/portable.rs`](../rust/braced-simd/src/portable.rs), [`braced-py/dumps.rs`](../rust/braced-py/src/dumps.rs), [`braced-py/hook.rs`](../rust/braced-py/src/hook.rs), [`braced-py/host.rs`](../rust/braced-py/src/host.rs), [`braced-py/layout.rs`](../rust/braced-py/src/layout.rs).
 
@@ -189,10 +189,25 @@ Files without any: [`braced-core/array.rs`](../rust/braced-core/src/array.rs), [
 | `Ref::view` | block | As above, and the array owns a reference to its data type. |
 | `Ref::view` | block | R1, R5: `nd` numbers, which only Python code can replace. `usize` has the same layout as `isize`. |
 | `Ref::view` | block | R5: `nd` strides. |
-| `Data::read` | block | R1, R5: a contiguous array has that many bytes at `data`, and only Python code can free or move them. `to` is not part of them. Threads that write to the array without the GIL, as NumPy's do, get mixed values at worst, as with NumPy's own functions. Copying bytes needs no alignment. |
+| `Export::check` | block | Given: a string. |
+| `Export::check` | block | Given: `nd` numbers, or none. |
+| `Export::check` | block | Given: `nd` strides. |
+| `shape` | block | Given. `usize` has the same layout as `isize`. |
+| `Export::drop` | block | Attached, as only the functions below and the end of the capsule drop one. A buffer without an owner is left alone. |
+| `end` | block | Given: the pointer is that of a box which the capsule owns. |
+| `Gil::fill` | block | Attached, R2; there is room for a buffer, and none in it yet. |
+| `Gil::fill` | block | NumPy has filled it, as `o` is an array of NumPy's. |
+| `Gil::capsule` | block | Attached. If this succeeds, the capsule owns the box. |
+| `Gil::capsule` | block | It still belongs to this function. |
+| `Ref::view` | block | R1: every handle of an array is a capsule of `Gil::capsule`, which keeps the box. Runs no Python code, as the object is a capsule and has no name. |
+| `Ref::view` | block | Checked in `Export::check`. The numbers belong to the export, which lives as long as the capsule. |
+| `Data::read` | block | R1, R5: a contiguous array has that many bytes at `data`, and only Python code can free or move them; without the GIL, NumPy does not while there is an `Export`. `to` is not part of them. Copying bytes needs no alignment. Not covered by Rust's rules: other threads can write to the array at the same time, in every build, as NumPy works without the GIL. That is a data race. NumPy's own loops have the same one in C. This relies on the copy being compiled to plain loads, which give old or new bytes, and on nothing here being derived from the array but the copy. The latter is what the function boundary is for. Volatile reads of whole elements take up to 25 % longer. |
 | `Ref<'_, Any>::scalar` | `fn` | The type of the object passes `Class::fits` for this `dtype`. (Whether the value is at the place where it is read is another matter.) |
 | `Ref<'_, Any>::value` | `fn` | `o` has the size of a `ScalarObject<T>`. |
 | `contiguous` | `fn` | `strides` points to as many numbers as `shape` has, unless there are no elements. |
+| `Export::check` | `fn` | NumPy has filled `b`. |
+| `shape` | `fn` | `p` points to `nd` numbers, which stay the same during `'q`, unless `nd` is 0. |
+| `end` | `fn` | CPython calls it, for a capsule of `Gil::capsule`. |
 
 #### [`braced-py/object.rs`](../rust/braced-py/src/object.rs)
 
@@ -383,7 +398,7 @@ Files without any: [`braced-core/array.rs`](../rust/braced-core/src/array.rs), [
 | `has_attr` | `fn` | Attached thread, valid objects. |
 | `take_raised` | `fn` | Attached thread. |
 | `set_raised` | `fn` | Attached thread; `e` is an exception instance, and the caller gives away a reference to it. |
-| `(module)` | `extern` | Declares 76 functions and objects of CPython; `build.rs` has the C compiler compare them with `Python.h` |
+| `(module)` | `extern` | Declares 78 functions and objects of CPython; `build.rs` has the C compiler compare them with `Python.h` |
 | `drop in stopping` | `extern` | Declares `pause`, `usleep`, `write` |
 | `stopping!` | `extern` | Declares `$name` |
 | `(module)` | `extern` | Declares `PyObject_CallFunctionObjArgs`, `PyObject_CallMethodObjArgs` |
@@ -518,12 +533,13 @@ sizes, which `layout.rs` compares with its own when it is compiled:
 | `PyDateTime_DateTime` | `hastzinfo`, `data`, `tzinfo` |  |
 | `PyDateTime_Delta` | `days`, `seconds` |  |
 | `PyDateTime_CAPI` | `DateType`, `DateTimeType`, `TimeType`, `DeltaType`, `TimeZone_UTC` |  |
+| `Py_buffer` | `buf`, `obj`, `len`, `itemsize`, `ndim`, `format`, `shape`, `strides` | yes |
 | `PyMethodDef` | `ml_meth`, `ml_flags` | yes |
 | `PyModuleDef` | `m_name`, `m_methods`, `m_slots` | yes |
 | `PyModuleDef_Slot` | `value` | yes |
 | `PyThreadState` | `recursion_remaining` |  |
 
-Besides structures, these values are compared: `sizeof(void *)`, `SIZE(ob_tid) << 24 \| SIZE(ob_flags) << 16 \| SIZE(ob_ref_local) << 8 \| SIZE(ob_ref_shared)`, `_Py_IMMORTAL_REFCNT_LOCAL`, `_Py_STATICALLY_ALLOCATED_FLAG`, `_Py_REF_SHARED_SHIFT`, `sizeof(((PyTypeObject *)0)->tp_flags)`, `sizeof(((PyTypeObject *)0)->tp_version_tag)`, `Py_TPFLAGS_VALID_VERSION_TAG`, `Py_TPFLAGS_HEAPTYPE`, `Py_TPFLAGS_LONG_SUBCLASS`, `Py_TPFLAGS_LIST_SUBCLASS`, `Py_TPFLAGS_UNICODE_SUBCLASS`, `Py_TPFLAGS_DICT_SUBCLASS`, `_PyLong_NON_SIZE_BITS \| _PyLong_SIGN_MASK << 8`, `sizeof(digit)`, `PyLong_SHIFT`, `sizeof(((PyASCIIObject *)0)->hash)`, `sizeof(((struct PyMemberDef *)0)->type)`, `sizeof(((struct PyMemberDef *)0)->flags)`, `T_OBJECT_EX`, `sizeof(long double) == sizeof(double) && LDBL_MANT_DIG == DBL_MANT_DIG`, `METH_FASTCALL \| METH_KEYWORDS`, `Py_mod_create`, `Py_mod_multiple_interpreters + (size_t)Py_MOD_MULTIPLE_INTERPRETERS_NOT_SUPPORTED`, `Py_mod_gil \| (size_t)Py_MOD_GIL_NOT_USED << 16`, `sizeof(PyCriticalSection) \| _Alignof(PyCriticalSection) << 16`, `sizeof(((PyThreadState *)0)->recursion_remaining)`.
+Besides structures, these values are compared: `sizeof(void *)`, `SIZE(ob_tid) << 24 \| SIZE(ob_flags) << 16 \| SIZE(ob_ref_local) << 8 \| SIZE(ob_ref_shared)`, `_Py_IMMORTAL_REFCNT_LOCAL`, `_Py_STATICALLY_ALLOCATED_FLAG`, `_Py_REF_SHARED_SHIFT`, `sizeof(((PyTypeObject *)0)->tp_flags)`, `sizeof(((PyTypeObject *)0)->tp_version_tag)`, `Py_TPFLAGS_VALID_VERSION_TAG`, `Py_TPFLAGS_HEAPTYPE`, `Py_TPFLAGS_LONG_SUBCLASS`, `Py_TPFLAGS_LIST_SUBCLASS`, `Py_TPFLAGS_UNICODE_SUBCLASS`, `Py_TPFLAGS_DICT_SUBCLASS`, `_PyLong_NON_SIZE_BITS \| _PyLong_SIGN_MASK << 8`, `sizeof(digit)`, `PyLong_SHIFT`, `sizeof(((PyASCIIObject *)0)->hash)`, `sizeof(((struct PyMemberDef *)0)->type)`, `sizeof(((struct PyMemberDef *)0)->flags)`, `T_OBJECT_EX`, `sizeof(long double) == sizeof(double) && LDBL_MANT_DIG == DBL_MANT_DIG`, `PyBUF_RECORDS_RO`, `METH_FASTCALL \| METH_KEYWORDS`, `Py_mod_create`, `Py_mod_multiple_interpreters + (size_t)Py_MOD_MULTIPLE_INTERPRETERS_NOT_SUPPORTED`, `Py_mod_gil \| (size_t)Py_MOD_GIL_NOT_USED << 16`, `sizeof(PyCriticalSection) \| _Alignof(PyCriticalSection) << 16`, `sizeof(((PyThreadState *)0)->recursion_remaining)`.
 <!-- layouts:end -->
 
 `lv_tag` is the number of digits and the sign of an `int` since Python 3.12; before, `ob_size` is compared in its place. The

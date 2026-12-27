@@ -47,7 +47,9 @@ You need `make`, a C compiler and Rust 1.89 or newer. Rebuild after every change
 
 A change that breaks one of these will not be merged, even if all tests pass.
 
-1. **A crash is never acceptable.** For any input and any object the outcome is a correct result or a Python exception.
+1. **A crash is never acceptable.** For any input and any object the outcome is a correct result or a Python exception. The one
+   exception: on free-threaded Python, a program that frees or replaces the memory of a NumPy array while another thread serializes it, see
+   [Limits](docs/security.md#limits).
 2. **`braced-core` stays free of `unsafe`.** Do not remove `#![forbid(unsafe_code)]`. New `unsafe` elsewhere needs a reason
    and a `SAFETY` comment.
 3. **Anything that can run Python code ends all borrows.** In the `Host` trait such methods take `&mut self`. In `braced-py`
