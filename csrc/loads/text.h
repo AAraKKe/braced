@@ -4,7 +4,11 @@
 
 #include "reader.h"
 
-#if BR_SIMD
+/* For x86-64 only: the loops in strings.c have vector code for 64-bit Arm. The same method with NEON made German and Russian
+ * up to twice as fast there, but text that stayed with the loops, such as Chinese with English words, 1 to 4 % slower. */
+#if BR_SSE && defined(__x86_64__)
+#define BR_TEXT 1
+
 /* Shorter texts are left to the decoders in strings.c. */
 #define BR_TEXT_LEAST 24
 
@@ -16,18 +20,7 @@ BR_INLINE int br_text_pays(size_t n, size_t chars, uint8_t max)
     if (max >= 0xf0) {
         return n == 4 * chars;      /* a few of them among others are quicker one by one */
     }
-#if BR_SSE
     return max < 0xe0 || n >= 48;
-#else
-    /* strings.c has loops for runs of ASCII and of characters of two and of three bytes there, and they are quicker if the
-     * runs are long. So only text without characters of three bytes gains, and only if there are enough characters that are
-     * not ASCII and, outside of Latin, enough that are (chars - extra, if the text is valid). The shorter the text, the more of them it takes. */
-    const size_t extra = n - chars, half = n < 40 ? 2 : 1;
-    if (max < 0xc4) {
-        return 32 * extra >= half * chars;
-    }
-    return max < 0xe0 && 32 * extra >= chars && (16 - half) * chars >= 16 * extra;
-#endif
 }
 
 /* Strict (RFC 3629). `chars` is the number of bytes in s[0..n) that are not continuation bytes, which is the number of
@@ -35,6 +28,8 @@ BR_INLINE int br_text_pays(size_t n, size_t chars, uint8_t max)
  * size of a character in d: 1 byte below 0xc4, 4 from 0xf0 on, else 2. -1 if s is not valid; then the contents of d
  * mean nothing. Reads only s[0..n) (rule J1) and writes only the `chars` characters. */
 int br_decode_text(void *d, size_t chars, const uint8_t *s, size_t n, uint8_t max);
+#else
+#define BR_TEXT 0
 #endif
 
 #endif

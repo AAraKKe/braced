@@ -6,44 +6,9 @@
  * script. */
 #include "text.h"
 
-#if BR_NEON
-#define TARGET
-typedef uint8x16_t vec;
-#define SPLAT(b) vdupq_n_u8(b)
-#define AND(a, b) vandq_u8(a, b)
-#define OR(a, b) vorrq_u8(a, b)
-#define XOR(a, b) veorq_u8(a, b)
-#define EQ_V(a, b) vceqq_u8(a, b)
-#define STORE(p, a) vst1q_u8(p, a)
-#define EQ(a, b) EQ_V(a, SPLAT(b))
-#define GE(a, b) vcgeq_u8(a, SPLAT(b))
-#define CONTINUES(a) vcltq_s8(vreinterpretq_s8_u8(a), vdupq_n_s8(-64))   /* 0x80 to 0xbf */
-#define ABOVE(a, b) GE(a, b)                      /* in bit 7: a >= b; the other bits mean nothing */
-#define SHL(a, n) vshlq_n_u8(a, n)
-#define SHR(a, n) vshrq_n_u8(a, n)
-#define SELECT(m, a, b) vbslq_u8(m, a, b)
-#define AFTER(a, b, n) vextq_u8(a, b, n)          /* n bytes further on in a, then b */
-#define UPPER(a) vcombine_u8(vget_high_u8(a), vget_high_u8(a))
-#define LOAD(p) vld1q_u8(p)
-#define PAIR(lo, hi) vreinterpretq_u8_u64(vcombine_u64(vcreate_u64(lo), vcreate_u64(hi)))
-#define BYTES(u32) vreinterpretq_u8_u32(vdupq_n_u32(u32))
-#define LOW64(a) vgetq_lane_u64(vreinterpretq_u64_u8(a), 0)
-#define HIGH64(a) vgetq_lane_u64(vreinterpretq_u64_u8(a), 1)
-BR_INLINE int all(vec m) { return vminvq_u8(m) == 0xff; }
-BR_INLINE int any(vec v) { return vmaxvq_u8(v) >= 0x80; }     /* bit 7 of any byte */
-BR_INLINE unsigned bits(vec m)
-{
-    const uint8x16_t bit = vreinterpretq_u8_u64(vdupq_n_u64(0x8040201008040201ULL));
-    uint8x16_t v = vandq_u8(m, bit);
-    v = vpaddq_u8(v, v);
-    v = vpaddq_u8(v, v);
-    v = vpaddq_u8(v, v);
-    return vgetq_lane_u16(vreinterpretq_u16_u8(v), 0);
-}
-#elif BR_SSE
+#if BR_TEXT
 #define TARGET __attribute__((target("ssse3")))   /* checked at import: braced needs x86-64-v2 */
 #include <tmmintrin.h>
-typedef __m128i vec;
 #define SPLAT(b) _mm_set1_epi8((char)(b))
 #define AND(a, b) _mm_and_si128(a, b)
 #define OR(a, b) _mm_or_si128(a, b)
@@ -64,12 +29,10 @@ typedef __m128i vec;
 #define BYTES(u32) _mm_set1_epi32((int)(u32))
 #define LOW64(a) ((uint64_t)_mm_cvtsi128_si64(a))
 #define HIGH64(a) LOW64(UPPER(a))
-BR_INLINE TARGET int all(vec m) { return _mm_movemask_epi8(m) == 0xffff; }
-BR_INLINE TARGET int any(vec v) { return _mm_movemask_epi8(v) != 0; }
-BR_INLINE TARGET unsigned bits(vec m) { return (unsigned)_mm_movemask_epi8(m); }
-#endif
+BR_INLINE TARGET int all(__m128i m) { return _mm_movemask_epi8(m) == 0xffff; }
+BR_INLINE TARGET int any(__m128i v) { return _mm_movemask_epi8(v) != 0; }
+BR_INLINE TARGET unsigned bits(__m128i m) { return (unsigned)_mm_movemask_epi8(m); }
 
-#if BR_SIMD
 /* For each set of 8 bytes, one bit for each: the indices of its members in ascending order, one in each byte. */
 #define S0(a) a, (a) << 8 | 0
 #define S1(a) S0(a), S0((a) << 8 | 1)
@@ -86,20 +49,8 @@ static const uint64_t members[256] = {S7(0ULL)};
 static const uint8_t number[256] = {N3(0), N3(1), N3(1), N3(2)};
 
 /* 8 characters of the BMP, 16 bits each */
-BR_INLINE TARGET void store_bmp(uint8_t *d, int width, vec cp)
+BR_INLINE TARGET void store_bmp(uint8_t *d, int width, __m128i cp)
 {
-#if BR_NEON
-    if (width == 1) {
-        vst1_u8(d, vmovn_u16(vreinterpretq_u16_u8(cp)));
-    }
-    else if (width == 2) {
-        vst1q_u8(d, cp);
-    }
-    else {
-        vst1q_u8(d, vreinterpretq_u8_u32(vmovl_u16(vget_low_u16(vreinterpretq_u16_u8(cp)))));
-        vst1q_u8(d + 16, vreinterpretq_u8_u32(vmovl_u16(vget_high_u16(vreinterpretq_u16_u8(cp)))));
-    }
-#else
     if (width == 1) {
         _mm_storel_epi64((__m128i *)d, _mm_packus_epi16(cp, cp));
     }
@@ -110,7 +61,6 @@ BR_INLINE TARGET void store_bmp(uint8_t *d, int width, vec cp)
         _mm_storeu_si128((__m128i *)d, _mm_unpacklo_epi16(cp, _mm_setzero_si128()));
         _mm_storeu_si128((__m128i *)(d + 16), _mm_unpackhi_epi16(cp, _mm_setzero_si128()));
     }
-#endif
 }
 
 /* run2, run3 and run4: runs of characters of 2, 3 and 4 bytes, 8 of them at a time, or 4 of the longest. *ps is at the
@@ -118,16 +68,16 @@ BR_INLINE TARGET void store_bmp(uint8_t *d, int width, vec cp)
  * that length is left to the caller. */
 BR_INLINE TARGET uint8_t *run2(uint8_t *d, const uint8_t *dend, int width, const uint8_t **ps, const uint8_t *e)
 {
-    const vec zero = SPLAT(0), first = BYTES(0x00ff00ff);
+    const __m128i zero = SPLAT(0), first = BYTES(0x00ff00ff);
     const uint8_t *s = *ps;
     /* the last lead byte first: it tells most often that the block does not qualify */
     for (; e - s >= 16 && dend - d >= 8 * width && (s[14] & 0xe0) == 0xc0; s += 16, d += 8 * width) {
-        const vec v = LOAD(s);
-        const vec ok = AND(EQ_V(AND(v, BYTES(0xc0e0c0e0)), BYTES(0x80c080c0)), OR(GE(v, 0xc2), GE(BYTES(0xff00ff00), 1)));
+        const __m128i v = LOAD(s);
+        const __m128i ok = AND(EQ_V(AND(v, BYTES(0xc0e0c0e0)), BYTES(0x80c080c0)), OR(GE(v, 0xc2), GE(BYTES(0xff00ff00), 1)));
         if (!all(ok)) {
             break;
         }
-        const vec lo = OR(AND(AFTER(v, zero, 1), SPLAT(0x3f)), SHL(v, 6)), hi = AND(SHR(v, 2), SPLAT(7));
+        const __m128i lo = OR(AND(AFTER(v, zero, 1), SPLAT(0x3f)), SHL(v, 6)), hi = AND(SHR(v, 2), SPLAT(7));
         store_bmp(d, width, SELECT(first, lo, AFTER(zero, hi, 15)));
     }
     *ps = s;
@@ -136,25 +86,24 @@ BR_INLINE TARGET uint8_t *run2(uint8_t *d, const uint8_t *dend, int width, const
 
 BR_INLINE TARGET uint8_t *run4(uint8_t *d, const uint8_t *dend, const uint8_t **ps, const uint8_t *e)
 {
-    const vec zero = SPLAT(0), first = BYTES(0xff);
+    const __m128i zero = SPLAT(0), first = BYTES(0xff);
     const uint8_t *s = *ps;
     for (; e - s >= 16 && dend - d >= 16; s += 16, d += 16) {
-        const vec v = LOAD(s), n1 = AFTER(v, zero, 1), n2 = AFTER(v, zero, 2), n3 = AFTER(v, zero, 3);
-        const vec top = AND(first, OR(AND(SHL(v, 2), SPLAT(0x1c)), AND(SHR(n1, 4), SPLAT(3))));
-        const vec ok = AND(EQ_V(AND(v, BYTES(0xc0c0c0f8)), BYTES(0x808080f0)),
+        const __m128i v = LOAD(s), n1 = AFTER(v, zero, 1), n2 = AFTER(v, zero, 2), n3 = AFTER(v, zero, 3);
+        const __m128i top = AND(first, OR(AND(SHL(v, 2), SPLAT(0x1c)), AND(SHR(n1, 4), SPLAT(3))));
+        const __m128i ok = AND(EQ_V(AND(v, BYTES(0xc0c0c0f8)), BYTES(0x808080f0)),
                            OR(GE(BYTES(0xffffff00), 1), AND(GE(top, 1), EQ_V(GE(top, 0x11), zero))));
         if (!all(ok)) {
             break;
         }
-        const vec lo = AND(first, OR(AND(n3, SPLAT(0x3f)), SHL(n2, 6)));
-        const vec hi = AND(first, OR(SHL(n1, 4), AND(SHR(n2, 2), SPLAT(0xf))));
+        const __m128i lo = AND(first, OR(AND(n3, SPLAT(0x3f)), SHL(n2, 6)));
+        const __m128i hi = AND(first, OR(SHL(n1, 4), AND(SHR(n2, 2), SPLAT(0xf))));
         STORE(d, OR(lo, OR(AFTER(zero, hi, 15), AFTER(zero, top, 14))));
     }
     *ps = s;
     return d;
 }
 
-#if BR_SSE
 BR_INLINE TARGET uint8_t *run3(uint8_t *d, const uint8_t *dend, int width, const uint8_t **ps, const uint8_t *e)
 {
     const uint8_t *s = *ps;
@@ -179,10 +128,9 @@ BR_INLINE TARGET uint8_t *run3(uint8_t *d, const uint8_t *dend, int width, const
     *ps = s;
     return d;
 }
-#endif
 
 /* s[0..n) for n < 16, then zeros; reads nothing outside the range. */
-BR_INLINE TARGET vec load_partial(const uint8_t *s, size_t n)
+BR_INLINE TARGET __m128i load_partial(const uint8_t *s, size_t n)
 {
     uint64_t lo = 0, hi = 0;
     if (n >= 8) {
@@ -199,7 +147,7 @@ BR_INLINE TARGET vec load_partial(const uint8_t *s, size_t n)
 }
 
 /* The first n bytes of v, at most 16. */
-BR_INLINE TARGET void store_part(uint8_t *d, vec v, size_t n)
+BR_INLINE TARGET void store_part(uint8_t *d, __m128i v, size_t n)
 {
     if (n >= 16) {
         STORE(d, v);
@@ -228,22 +176,8 @@ BR_INLINE TARGET void store_part(uint8_t *d, vec v, size_t n)
 
 /* Up to 8 characters: the members of `set`, one after the other, and then others. Their bytes are in lo, hi and top,
  * all in the lower 8 lanes. The second half of `out` is for 32-bit characters only. */
-BR_INLINE TARGET void gather(vec out[2], int width, vec lo, vec hi, vec top, unsigned set)
+BR_INLINE TARGET void gather(__m128i out[2], int width, __m128i lo, __m128i hi, __m128i top, unsigned set)
 {
-#if BR_NEON
-    const uint8x8_t index = vcreate_u8(members[set]);
-    const uint8x8_t l = vtbl1_u8(vget_low_u8(lo), index);
-    out[0] = vcombine_u8(l, l);
-    if (width == 1) {
-        return;
-    }
-    out[0] = vzip1q_u8(out[0], vcombine_u8(vtbl1_u8(vget_low_u8(hi), index), l));
-    if (width == 4) {
-        const uint16x8_t t = vmovl_u8(vtbl1_u8(vget_low_u8(top), index)), lh = vreinterpretq_u16_u8(out[0]);
-        out[0] = vreinterpretq_u8_u16(vzip1q_u16(lh, t));
-        out[1] = vreinterpretq_u8_u16(vzip2q_u16(lh, t));
-    }
-#else
     const __m128i index = _mm_loadl_epi64((const __m128i *)&members[set]);
     out[0] = _mm_shuffle_epi8(lo, index);
     if (width == 1) {
@@ -255,11 +189,10 @@ BR_INLINE TARGET void gather(vec out[2], int width, vec lo, vec hi, vec top, uns
         out[1] = _mm_unpackhi_epi16(out[0], t);
         out[0] = _mm_unpacklo_epi16(out[0], t);
     }
-#endif
 }
 
 /* All 8 of them; those that are no members of the set are overwritten later. */
-BR_INLINE TARGET void store_all(uint8_t *d, int width, const vec v[2])
+BR_INLINE TARGET void store_all(uint8_t *d, int width, const __m128i v[2])
 {
     if (width == 1) {
         const uint64_t low = LOW64(v[0]);
@@ -273,7 +206,7 @@ BR_INLINE TARGET void store_all(uint8_t *d, int width, const vec v[2])
 }
 
 /* The first n bytes. Not by way of a buffer on the stack: a load of bytes from more than one store has to wait. */
-BR_INLINE TARGET void store_some(uint8_t *d, int width, const vec v[2], size_t n)
+BR_INLINE TARGET void store_some(uint8_t *d, int width, const __m128i v[2], size_t n)
 {
     if (width == 4 && n > 16) {
         STORE(d, v[0]);
@@ -286,28 +219,28 @@ BR_INLINE TARGET void store_some(uint8_t *d, int width, const vec v[2], size_t n
 /* `longest`: bytes of the longest character that can occur, 2 to 4. It and `width` are constants in each caller. */
 BR_INLINE TARGET int decode(uint8_t *d, int width, int longest, size_t cap, const uint8_t *s, size_t n)
 {
-    const vec zero = SPLAT(0);
+    const __m128i zero = SPLAT(0);
     uint8_t *const dend = d + cap * (size_t)width;
-    vec before = zero, error = zero;        /* error: bit 7 of each byte */
+    __m128i before = zero, error = zero;        /* error: bit 7 of each byte */
     for (;;) {
-        const vec here = n >= 16 ? LOAD(s) : load_partial(s, n);
-        const vec b1 = AFTER(before, here, 15);         /* the byte before each */
-        const vec more = CONTINUES(here);
-        const vec lo = XOR(here, AND(more, XOR(SHL(b1, 6), SPLAT(0x80))));
-        vec hi = zero, top = zero, inside = ABOVE(b1, 0xc0);    /* bit 7: has to be a continuation byte */
+        const __m128i here = n >= 16 ? LOAD(s) : load_partial(s, n);
+        const __m128i b1 = AFTER(before, here, 15);         /* the byte before each */
+        const __m128i more = CONTINUES(here);
+        const __m128i lo = XOR(here, AND(more, XOR(SHL(b1, 6), SPLAT(0x80))));
+        __m128i hi = zero, top = zero, inside = ABOVE(b1, 0xc0);    /* bit 7: has to be a continuation byte */
         error = OR(error, EQ(AND(here, SPLAT(0xfe)), 0xc0));    /* U+0000..U+007F in two bytes */
         if (width != 1) {
             hi = AND(SHR(b1, 2), SPLAT(0xf));           /* 3 bits of a lead byte for two, 4 of a continuation byte */
         }
         if (longest >= 3) {
-            const vec b2 = AFTER(before, here, 14);
+            const __m128i b2 = AFTER(before, here, 14);
             hi = OR(hi, AND(CONTINUES(b1), SHL(b2, 4)));
             inside = OR(inside, ABOVE(b2, 0xe0));
             /* below U+0800, and surrogates */
-            const vec block = AND(hi, SPLAT(0xf8));
-            vec third = ABOVE(b2, 0xe0);
+            const __m128i block = AND(hi, SPLAT(0xf8));
+            __m128i third = ABOVE(b2, 0xe0);
             if (longest == 4) {
-                const vec b3 = AFTER(before, here, 13), fourth = GE(b3, 0xf0);
+                const __m128i b3 = AFTER(before, here, 13), fourth = GE(b3, 0xf0);
                 top = AND(fourth, OR(AND(SHL(b3, 2), SPLAT(0x1c)), AND(SHR(b2, 4), SPLAT(3))));
                 inside = OR(inside, fourth);
                 /* below U+10000 or above U+10FFFF; the caller has excluded bytes above 0xf4 */
@@ -324,7 +257,7 @@ BR_INLINE TARGET int decode(uint8_t *d, int width, int longest, size_t cap, cons
         const unsigned set = ~(bits(more) >> 1 | next << 15) & (n >= 16 ? 0xffffu : (1u << n) - 1);
         const unsigned low = set & 0xff, high = set >> 8;
         const size_t first = (size_t)width * number[low], size = first + (size_t)width * number[high];
-        vec one[2], two[2];
+        __m128i one[2], two[2];
         gather(one, width, lo, hi, top, low);
         gather(two, width, UPPER(lo), UPPER(hi), UPPER(top), high);
         if (BR_LIKELY(dend - d >= 16 * width)) {
@@ -343,7 +276,6 @@ BR_INLINE TARGET int decode(uint8_t *d, int width, int longest, size_t cap, cons
             return any(error) ? -1 : 0;
         }
         before = here;
-#if BR_SSE
         if (longest == 3 && (set == 0x9249 || set == 0x2492 || set == 0x4924)) {
             /* 16 bytes of three-byte characters: probably more of them follow the last one that ends here. */
             const uint8_t *const from = s + 16 - (set == 0x2492 ? 2 : set == 0x4924), *t = from;
@@ -355,7 +287,6 @@ BR_INLINE TARGET int decode(uint8_t *d, int width, int longest, size_t cap, cons
                 continue;
             }
         }
-#endif
         s += 16;
         n -= 16;
     }
