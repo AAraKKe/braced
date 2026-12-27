@@ -389,9 +389,10 @@ static BR_NOINLINE br_row constants(const uint8_t *p, const uint8_t *lim, PyObje
 }
 
 /* Copies s[0..n), n < BR_MARGIN, to d[0..2 * BR_MARGIN) and fills the rest with zeros. */
-#if BR_SSE
-/* Without memcpy and memset of the C library. Every document below BR_MARGIN bytes comes here, and the calls made it depend on
- * where the linker puts them: up to 6 % for a small document on Windows. On 64-bit Arm this does not pay. */
+#if BR_SSE && defined(_WIN32)
+/* Without memcpy and memset of the C library. Every document below BR_MARGIN bytes comes here, and on Windows with x86-64 the
+ * calls made its time depend on where the linker puts them: up to 6 % for a small document. On Linux and Intel Macs small
+ * documents gained 4 to 7 % with this, but other documents lost 1 to 5 %, because it changes how br_parse is compiled. */
 _Static_assert(2 * BR_MARGIN % 64 == 0, "copy_tail writes zeros in steps of 64 bytes");
 static BR_NOINLINE __attribute__((aligned(64))) void copy_tail(uint8_t *d, const uint8_t *s, size_t n)
 {
@@ -430,11 +431,11 @@ static BR_NOINLINE __attribute__((aligned(64))) void copy_tail(uint8_t *d, const
     }
 }
 #else
-BR_INLINE void copy_tail(uint8_t *d, const uint8_t *s, size_t n)
-{
-    memcpy(d, s, n);
-    memset(d + n, 0, 2 * BR_MARGIN - n);
-}
+/* A macro, because GCC compiles br_parse in another way with an inline function. */
+#define copy_tail(d, s, n) do {                                                        \
+        memcpy(d, s, n);                                                               \
+        memset(d + n, 0, 2 * BR_MARGIN - n);                                           \
+    } while (0)
 #endif
 
 /* Aligned, or an unrelated change of the code before it can make it slower. */
