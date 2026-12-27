@@ -305,12 +305,15 @@ def test_damaged_text_at_every_place(phrase):
     """Long text is decoded in blocks. Python's own decoder says what is right."""
     text = (phrase * 60)[:60].encode()
     docs = [text[start:end] for start in range(20) for end in (*range(start + 1, start + 72), len(text)) if end <= len(text)]
-    for at in range(min(len(text), 70)):
+    for at in {*range(min(len(text), 70)), *range(len(text) - 36, len(text))}:
         docs += [text[:at] + text[at + 1:]]
         docs += [text[:at] + bytes((b,)) + text[at + skip:] for skip in (0, 1)
                  for b in (0x41, 0x80, 0x8F, 0x90, 0x9F, 0xA0, 0xBF, 0xC0, 0xC1, 0xC2, 0xDF, 0xE0, 0xED, 0xEF, 0xF0, 0xF4, 0xF5, 0xF8, 0xFF)]
-    for body in docs:
-        doc = b'"' + body + b'"'
+    # far fewer characters than bytes
+    docs += [start + b"\x80" * n + end for start in (b"", b"a", phrase.encode()) for end in (b"", b"a", phrase.encode())
+             for n in (24, 31, 40, 48, 100)]
+    for i, body in enumerate(docs):
+        doc = (bytes, bytearray)[i % 2](b'"' + body + b'"')
         try:
             want = body.decode()
         except UnicodeDecodeError:

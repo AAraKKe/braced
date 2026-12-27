@@ -13,8 +13,8 @@
 #define BR_TEXT_LEAST 24
 
 /* Whether br_decode_text is quicker than the decoders in strings.c for at least BR_TEXT_LEAST bytes, from the number of
- * bytes and characters and the largest byte. Its time depends on the number of bytes only, so it pays where characters of
- * different lengths take turns. The limits are from measurements; a wrong answer costs time and nothing else. */
+ * bytes and characters and the largest byte. The limits are from measurements; a wrong answer costs time and nothing
+ * else. */
 BR_INLINE int br_text_pays(size_t n, size_t chars, uint8_t max)
 {
     if (max >= 0xf0) {

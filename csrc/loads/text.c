@@ -1,9 +1,9 @@
 /* braced loads: UTF-8 to the characters of a str (see text.h).
  *
  * The vector code treats every one of 16 bytes as if a character ended there and computes that character from
- * the byte and the up to three before it. Then it keeps the results of the bytes that do end a character. No
- * branch depends on the text before its end, so a mix of scripts, spaces and punctuation costs the same as a single
- * script. */
+ * the byte and the up to three before it. Then it keeps the results of the bytes that do end a character. In a mix of
+ * scripts, spaces and punctuation the branches are always the same, so it costs the same as a single script. Runs of
+ * characters of the same length have shorter loops of their own: run2, run3 and run4. */
 #include "text.h"
 
 #if BR_TEXT
@@ -18,6 +18,7 @@
 #define EQ(a, b) EQ_V(a, SPLAT(b))
 #define GE(a, b) _mm_cmpeq_epi8(_mm_max_epu8(a, SPLAT(b)), a)
 #define CONTINUES(a) _mm_cmpgt_epi8(_mm_set1_epi8(-64), a)
+/* in bit 7: a >= b; the other bits mean nothing */
 #define ABOVE(a, b) _mm_subs_epu8(a, SPLAT((b) - 0x80))
 #define SHL(a, n) _mm_and_si128(_mm_slli_epi16(a, n), SPLAT(0xff << (n)))
 #define SHR(a, n) _mm_and_si128(_mm_srli_epi16(a, n), SPLAT(0xff >> (n)))
@@ -48,18 +49,14 @@ static const uint64_t members[256] = {S7(0ULL)};
 #define N3(a) N2(a), N2(a + 1), N2(a + 1), N2(a + 2)
 static const uint8_t number[256] = {N3(0), N3(1), N3(1), N3(2)};
 
-/* 8 characters of the BMP, 16 bits each */
+/* 8 characters, 16 bits each in cp, `width` (1 or 2) bytes each in d */
 BR_INLINE TARGET void store_bmp(uint8_t *d, int width, __m128i cp)
 {
     if (width == 1) {
         _mm_storel_epi64((__m128i *)d, _mm_packus_epi16(cp, cp));
     }
-    else if (width == 2) {
-        _mm_storeu_si128((__m128i *)d, cp);
-    }
     else {
-        _mm_storeu_si128((__m128i *)d, _mm_unpacklo_epi16(cp, _mm_setzero_si128()));
-        _mm_storeu_si128((__m128i *)(d + 16), _mm_unpackhi_epi16(cp, _mm_setzero_si128()));
+        STORE(d, cp);
     }
 }
 
