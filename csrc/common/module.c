@@ -137,9 +137,22 @@ static int add_opt(PyObject *m, const char *name, unsigned value)
     return PyModule_AddIntConstant(m, name, (long)value);
 }
 
-#ifdef __x86_64__
-/* Whether the CPU has what the Rust module is compiled for, see rust/build.py: SSE4.2 and POPCNT. */
-static int cpu_is_supported(void)
+/* A 32-bit system can be older than SSE2, which setup.py has the compiler use: not before the check. */
+#if defined(__i386__) && defined(__clang__)
+#define BR_ANY_CPU __attribute__((noinline, target("no-sse"))) /* it ignores all if it sees fpmath= */
+#elif defined(__i386__)
+#define BR_ANY_CPU __attribute__((noinline, target("no-sse,fpmath=387")))
+#else
+#define BR_ANY_CPU
+#endif
+#if defined(__x86_64__) || defined(__i386__)
+/* Whether the CPU has what the Rust module is compiled for, see rust/build.py. */
+#ifdef __i386__
+#define BR_CPU_NEEDS "SSSE3 and SSE4.1"
+#else
+#define BR_CPU_NEEDS "SSE4.2 and POPCNT (x86-64-v2)"
+#endif
+static BR_ANY_CPU int cpu_is_supported(void)
 {
 #ifdef _MSC_VER
     int r[4]; /* EAX, EBX, ECX, EDX */
@@ -152,7 +165,12 @@ static int cpu_is_supported(void)
     return (ecx >> 20 & 1) && (ecx >> 23 & 1);
 #else
     __builtin_cpu_init();
+#ifdef __i386__
+    return __builtin_cpu_supports("sse2") && __builtin_cpu_supports("sse3") && __builtin_cpu_supports("ssse3")
+           && __builtin_cpu_supports("sse4.1");
+#else
     return __builtin_cpu_supports("sse4.2") && __builtin_cpu_supports("popcnt");
+#endif
 #endif
 }
 #endif
@@ -176,7 +194,7 @@ static int make_exception(PyObject **at, const char *name, PyObject *base)
 
 #define TOO_LATE "braced cannot be imported at the end of the interpreter"
 
-/* A module with everything in it, for create_module. */
+/* A module with everything in it, for make_module. */
 static PyObject *new_module(void)
 {
     PyObject *m = PyModule_New("braced._braced");
@@ -251,6 +269,23 @@ fail:
     return NULL;
 }
 
+/* Called by create_module only, once the processor is known to be a supported one. */
+static __attribute__((noinline)) PyObject *make_module(void)
+{
+    if (released) {
+        PyErr_SetString(PyExc_ImportError, TOO_LATE);
+        return NULL;
+    }
+    br_loads_enter();
+    PyObject *m = new_module();
+    if (m != NULL && released) {
+        Py_CLEAR(m);
+        PyErr_SetString(PyExc_ImportError, TOO_LATE);
+    }
+    br_loads_leave();
+    return m;
+}
+
 /* The only way to get a module object, called in the interpreter that does the import. Does
  * everything, so that there never is a module that is not completely set up.
  *
@@ -265,31 +300,20 @@ fail:
  * module that is created there (single-phase initialization), CPython copies the module dict
  * into later interpreters without calling anything, and since 3.13 it calls PyInit in the main
  * interpreter whoever imports. */
-static PyObject *create_module(PyObject *spec, PyModuleDef *def)
+static BR_ANY_CPU PyObject *create_module(PyObject *spec, PyModuleDef *def)
 {
     if (PyInterpreterState_Get() != PyInterpreterState_Main()) {
         PyErr_SetString(PyExc_ImportError, "braced does not support subinterpreters");
         return NULL;
     }
-#ifdef __x86_64__
+#if defined(__x86_64__) || defined(__i386__)
     /* Here, because the Rust module is imported after this one. */
     if (!cpu_is_supported()) {
-        PyErr_SetString(PyExc_ImportError, "braced needs a CPU with SSE4.2 and POPCNT (x86-64-v2)");
+        PyErr_SetString(PyExc_ImportError, "braced needs a CPU with " BR_CPU_NEEDS);
         return NULL;
     }
 #endif
-    if (released) {
-        PyErr_SetString(PyExc_ImportError, TOO_LATE);
-        return NULL;
-    }
-    br_loads_enter();
-    PyObject *m = new_module();
-    if (m != NULL && released) {
-        Py_CLEAR(m);
-        PyErr_SetString(PyExc_ImportError, TOO_LATE);
-    }
-    br_loads_leave();
-    return m;
+    return make_module();
 }
 
 static PyModuleDef_Slot slots[] = {
@@ -310,7 +334,7 @@ static struct PyModuleDef moduledef = {
     .m_slots = slots,
 };
 
-PyMODINIT_FUNC PyInit__braced(void)
+BR_ANY_CPU PyMODINIT_FUNC PyInit__braced(void)
 {
     return PyModuleDef_Init(&moduledef);
 }

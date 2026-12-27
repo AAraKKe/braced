@@ -35,7 +35,11 @@ unsafe fn import() {
 }
 
 /// One test at a time (there is one GIL), and no object may outlive it.
-struct Session(isize, #[allow(dead_code)] MutexGuard<'static, ()>);
+struct Session(isize, [isize; 4], #[allow(dead_code)] MutexGuard<'static, ()>);
+fn counts() -> [isize; 4] {
+    // SAFETY: only the one `Session` uses the fake interpreter.
+    unsafe { [_Py_NoneStruct.refcnt, _Py_TrueStruct.refcnt, _Py_FalseStruct.refcnt, Utc.refcnt] }
+}
 impl Session {
     fn new() -> Self {
         static GIL: Mutex<()> = Mutex::new(());
@@ -63,13 +67,17 @@ impl Session {
             }
             true
         });
-        Session(alive(), gil)
+        Session(alive(), counts(), gil)
     }
 }
 impl Drop for Session {
     fn drop(&mut self) {
         if !std::thread::panicking() {
             assert_eq!(alive(), self.0, "leaked references");
+            // Before 3.12 they count, and the tests give away references to them that they do not have.
+            if cfg!(py312) {
+                assert_eq!(counts(), self.1, "changed the count of an immortal object");
+            }
         }
     }
 }

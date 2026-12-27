@@ -3,7 +3,8 @@
 # PY selects the Python whose layouts are used, python3 by default. Miri (needs a nightly toolchain with
 # the component miri) runs no C code and takes the minor version in BRACED_MIRI_MINOR. Without that and without
 # arguments it runs everything for 14, and then for 11 the tests of what differs before 3.12.
-# BRACED_MIRI_TOOLCHAIN names another toolchain for it than `nightly`.
+# BRACED_MIRI_TOOLCHAIN names another toolchain for it than `nightly`, and BRACED_MIRI_TARGET another target
+# than this machine, such as i686-unknown-linux-gnu.
 set -e
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 PY="${PY:-python3}"
@@ -17,20 +18,24 @@ TARGET="${BUILD:-$ROOT/build}/rust/test"
 case "$TARGET" in /*) ;; *) TARGET="$PWD/$TARGET" ;; esac
 export CARGO_TARGET_DIR="$TARGET"
 cd "$ROOT/rust"
-case "$(rustc -vV | sed -n 's/^host: //p')" in     # as in build.py
-    x86_64-*) export RUSTFLAGS="${RUSTFLAGS:-} -Ctarget-cpu=x86-64-v2" ;;
+case "$1 $(rustc -vV | sed -n 's/^host: //p')" in     # as in build.py
+    miri\ *) ;;       # uses the portable code, perhaps for another target
+    *\ x86_64-*) export RUSTFLAGS="${RUSTFLAGS:-} -Ctarget-cpu=x86-64-v2" ;;
+    *\ i686-*) export RUSTFLAGS="${RUSTFLAGS:-} -Ctarget-feature=+sse3,+ssse3,+sse4.1" ;;
 esac
 export RUST_MIN_STACK=67108864   # 254 nested levels of unoptimised frames
 if [ "$1" = miri ]; then
     shift
     nightly="${BRACED_MIRI_TOOLCHAIN:-nightly}"
-    export MIRI_SYSROOT="$CARGO_TARGET_DIR/miri-sysroot"
-    [ -d "$MIRI_SYSROOT" ] || cargo "+$nightly" miri setup
+    [ -n "${BRACED_MIRI_MINOR:-}" ] || unset BRACED_MIRI_MINOR   # empty is the default, as in CI
+    target="${BRACED_MIRI_TARGET:-}"
+    export MIRI_SYSROOT="$CARGO_TARGET_DIR/miri-sysroot$target"
+    [ -d "$MIRI_SYSROOT" ] || cargo "+$nightly" miri setup ${target:+--target "$target"}
     if [ $# = 0 ] && [ -z "${BRACED_MIRI_MINOR:-}" ]; then
-        cargo "+$nightly" miri test
+        cargo "+$nightly" miri test ${target:+--target "$target"}
         export BRACED_MIRI_MINOR=11
         set -- -p braced-py -- class_changes hostile no_memory owed recursi values
     fi
-    exec cargo "+$nightly" miri test "$@"
+    exec cargo "+$nightly" miri test ${target:+--target "$target"} "$@"
 fi
 exec cargo test "$@"

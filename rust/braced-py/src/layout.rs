@@ -1,4 +1,4 @@
-//! CPython object layouts, as far as this crate reads them (64-bit builds with the GIL).
+//! CPython object layouts, as far as this crate reads them (builds with the GIL).
 //!
 //! Nothing here is trusted: build.rs has the C compiler evaluate the same offsets from the real
 //! headers, and the assertions at the end compare them, so a wrong layout does not compile. What C
@@ -146,7 +146,7 @@ pub const DICT_ENTRIES: bool = cfg!(dict_entries);
 #[cfg(not(miri))]
 pub const SHARED_ENTRIES: bool = cfg!(shared_entries);
 #[cfg(miri)]
-pub const SHARED_ENTRIES: bool = cfg!(py313);
+pub const SHARED_ENTRIES: bool = cfg!(all(dict_entries, py313));
 #[repr(C)]
 pub struct BytesObject {
     pub ob: Var,
@@ -294,7 +294,9 @@ pub struct Slot {
 /// down. Only read; see `Gil::enter_recursive`.
 #[repr(C)]
 pub struct ThreadState {
-    pub before: [*const c_void; 4],
+    pub before: [*const c_void; 3],
+    /// `_initialized` and `_static`, which take as much room as a pointer only on 64-bit systems
+    pub flags: [c_int; 2],
     pub recursion: c_int,
 }
 
@@ -368,7 +370,7 @@ mod check {
         ($($c:ident = $rust:expr;)*) => { $(const _: () = assert!($rust == c::$c, stringify!($c));)* };
     }
     same! {
-        POINTER = 8;
+        POINTER = size_of::<usize>();
         OBJECT = size_of::<Object>();
         OBJECT_TYPE = offset_of!(Object, ty);
         VAR_SIZE = offset_of!(Var, size);

@@ -121,6 +121,11 @@ impl<T> Once<T> {
 
 pub type Value<'q> = host::Value<'q, PyHost>;
 
+/// Reference counts below this belong to ordinary objects in every supported version. Those of
+/// immortal objects must not change: they begin at 2^31 in the low half of a 64-bit count, and at
+/// 2^30 - 1 in a 32-bit one.
+const ORDINARY: u32 = if cfg!(target_pointer_width = "64") { 1 << 31 } else { 1 << 29 };
+
 /// `Py_INCREF` without a call for ordinary counts.
 ///
 /// # Safety
@@ -129,13 +134,13 @@ pub type Value<'q> = host::Value<'q, PyHost>;
 unsafe fn incref(o: Ptr) {
     if cfg!(target_endian = "little") {
         // In every supported version the low 32 bits of the first word are the (low part of the)
-        // count. From 2^31 on, the object may be immortal or the count may carry into the upper
-        // half; both are left to CPython.
+        // count. From `ORDINARY` on, the object may be immortal or the count may carry into the
+        // upper half; both are left to CPython.
         // SAFETY: the count is the first word of the object, and only touched under the GIL.
         unsafe {
             let count = o.cast::<u32>();
             let c = count.read();
-            if (c as i32) >= 0 {
+            if c < ORDINARY {
                 return count.write(c + 1);
             }
         }
@@ -155,7 +160,7 @@ unsafe fn decref_shared(o: Ptr) -> bool {
         unsafe {
             let count = o.cast::<u32>();
             let c = count.read();
-            if (c as i32) > 1 {
+            if c > 1 && c < ORDINARY {
                 count.write(c - 1);
                 return true;
             }
@@ -269,8 +274,8 @@ impl Member {
 }
 
 /// Whether [`Ref::value`] looks for constants after floats and containers. These would have to wait
-/// for the three comparisons on x86-64; on Arm, with its conditional comparisons, that costs nothing.
-const CONSTANTS_LAST: bool = cfg!(target_arch = "x86_64");
+/// for the three comparisons on x86; on Arm, with its conditional comparisons, that costs nothing.
+const CONSTANTS_LAST: bool = cfg!(any(target_arch = "x86_64", target_arch = "x86"));
 
 impl<'q> Ref<'q, Any> {
     /// If `descr` is the descriptor of a reference in the instances of the type `self`: the version of the type, and
@@ -353,7 +358,7 @@ impl<'q> Ref<'q, Any> {
         let is_none = (o == &raw mut _Py_NoneStruct) as u32;
         let is_bool = (self.ty() == &raw mut PyBool_Type) as u32;
         let is_true = (o == &raw mut _Py_TrueStruct) as u32;
-        if cfg!(target_arch = "x86_64") {
+        if CONSTANTS_LAST {
             // Compilers turn an "or" into two branches here, but not a sum.
             (is_none + 3 * is_bool - is_true).checked_sub(1)
         } else {
@@ -1322,11 +1327,11 @@ impl Memory for BytesMemory {
     fn alloc(&mut self, n: usize) -> Option<Block> {
         // SAFETY: the thread is attached, as this type is not `Send` and lives no longer than the
         // call from Python. A null pointer asks for arbitrary contents; a size that does not fit
-        // turns negative or is too large, which is an error. All of its errors are of built-in types.
-        // The core asks for memory only while it writes, when no exception is set: one that is raised
-        // ends the writing.
+        // is an error. All of its errors are of built-in types. The core asks for memory only while it writes,
+        // when no exception is set: one that is raised ends the writing.
         unsafe {
-            let object = attempt(|| NonNull::new(PyBytes_FromStringAndSize(core::ptr::null(), n as isize)))?;
+            let size = isize::try_from(n).ok()?;
+            let object = attempt(|| NonNull::new(PyBytes_FromStringAndSize(core::ptr::null(), size)))?;
             let data = NonNull::new(PyBytes_AsString(object.as_ptr()).cast())?;
             Some(Block { object, data, len: n })
         }
@@ -1408,25 +1413,14 @@ const RECURSION_MARGIN: core::ffi::c_int = 64;
 pub struct RecursionCounter(());
 
 impl RecursionCounter {
-    /// Whether "list" is in `fast`, which is `_braced.fast_objects`: then this is a release on which the public structs
-    /// were tested, or `BRACED_UNTESTED_OBJECTS` is set, and `BRACED_SAFE_OBJECTS` is not, as for the other layouts.
-    /// Listing a release as tested includes reading the functions named in [`Self::far_from_limit`] again.
-    pub fn tested(fast: Ref<Any>) -> bool {
-        let Value::Tuple(names) = fast.value() else { return false };
-        (0..).map_while(|i| names.get(i)).any(|s| matches!(s.value(), Value::Ascii(s) if s.bytes() == b"list"))
-    }
-    /// Made at import, before 3.12 only, on a release that is [`tested`](Self::tested): a call of
+    /// Made at import, before 3.12 only, where `_braced.layouts_allowed` is true: on a release that was tested, or with
+    /// `BRACED_UNTESTED_OBJECTS`, and not with `BRACED_SAFE_OBJECTS`, as for the other layouts. A call of
     /// `Py_EnterRecursiveCall` has to move the counter by one level and `Py_LeaveRecursiveCall` back. Without the
     /// proof the owed references are taken before every call. A Python exception is never left.
-    pub fn check(gil: &mut Gil) -> Option<Self> {
-        Self::compare(gil)
-    }
-    #[cfg(py312)]
-    fn compare(_: &mut Gil) -> Option<Self> {
-        None
-    }
+    ///
+    /// Listing a release as tested includes reading the functions named in [`Self::far_from_limit`] again.
     #[cfg(not(py312))]
-    fn compare(gil: &mut Gil) -> Option<Self> {
+    pub fn check(gil: &mut Gil) -> Option<Self> {
         gil.settle();
         // SAFETY: attached, so there is a thread state, which stays the same and alive while this thread is in braced.
         // The layout of its start is checked by build.rs against the headers of this version. Nothing in between
@@ -1459,8 +1453,8 @@ impl RecursionCounter {
     ///   tracing, no trashcan, no frame.
     /// * `_Py_MakeRecCheck` is `tstate->recursion_remaining-- <= 0`. With `USE_STACKCHECK` it also calls
     ///   `_Py_CheckRecursiveCall` every 64 calls, for `PyOS_CheckStack`; `pythonrun.h` defines that only for 32-bit
-    ///   Windows built with MSVC (`WIN32` and `_MSC_VER` without `MS_WIN64` or `_M_ARM`), and braced is not built for
-    ///   that (`POINTER` in `layout.rs` is 8). A CPython built with `USE_STACKCHECK` defined by hand is not covered.
+    ///   Windows built with MSVC (`WIN32` and `_MSC_VER` without `MS_WIN64` or `_M_ARM`). build.rs refuses a Python
+    ///   whose headers define it.
     /// * Only `_Py_CheckRecursiveCall` can make an exception (a `RecursionError`, or a `MemoryError` from the stack
     ///   check) or end the process (overflowing again while one is handled, `recursion_headroom`). Making an exception
     ///   can start the garbage collector, whose callbacks and the finalizers it calls are Python code. If it is not
@@ -1470,7 +1464,7 @@ impl RecursionCounter {
     /// It is read here, right before the call, because Python code can change the limit whenever it runs.
     #[cfg(not(py312))]
     fn far_from_limit(&self) -> bool {
-        // SAFETY: as in `compare`; `self` proves the layout. `PyThreadState_Get` runs no Python code.
+        // SAFETY: as in `check`; `self` proves the layout. `PyThreadState_Get` runs no Python code.
         unsafe { (&raw const (*PyThreadState_Get()).recursion).read() > RECURSION_MARGIN }
     }
 }
@@ -1512,7 +1506,7 @@ pub fn self_check(gil: &mut Gil) -> Result<(), &'static str> {
     let o = gil.bytes(b"refcount").ok_or("out of memory")?;
     let count = |o: &Owned<Any>| {
         // SAFETY: R2, R3.
-        unsafe { (*o.0.as_ptr()).refcnt & 0xffff_ffff }
+        unsafe { (*o.0.as_ptr()).refcnt as u32 }
     };
     let before = count(&o);
     let second = o.borrow(gil).to_owned();
@@ -1520,5 +1514,13 @@ pub fn self_check(gil: &mut Gil) -> Result<(), &'static str> {
     gil.release(second);
     let ok = (before, during, count(&o)) == (1, 2, 1);
     gil.release(o);
-    if ok { Ok(()) } else { Err("reference count") }
+    // That of an immortal object stays what it is.
+    // SAFETY: `None` always exists; this handle is not given up, and stands for no reference.
+    let none = ManuallyDrop::new(unsafe { Owned::<Any>::new(&raw mut _Py_NoneStruct) }.ok_or("None")?);
+    let before = count(&none);
+    let second = none.borrow(gil).to_owned();
+    let during = count(&none);
+    gil.release(second);
+    let grows = cfg!(not(py312)) as u32;
+    if ok && (during, count(&none)) == (before + grows, before) { Ok(()) } else { Err("reference count") }
 }

@@ -259,7 +259,7 @@ unsafe fn create_module() -> Ptr {
         return null_mut();
     }
     // SAFETY: see `KNOWN`; `set_known` has just made sure that it is there.
-    let fast = unsafe { KNOWN.load(Ordering::Acquire).as_ref() }.map_or([false; 2], Known::reads_dicts);
+    let fast = unsafe { KNOWN.load(Ordering::Acquire).as_ref() }.map_or([false; 3], Known::uses_layouts);
     // SAFETY: attached; NUL-terminated. `True` and `False` are immortal or at least never freed, and the new
     // reference is taken by the function itself.
     unsafe {
@@ -267,7 +267,7 @@ unsafe fn create_module() -> Ptr {
         if module.is_null() {
             return module;
         }
-        for (name, on) in [c"fast_dicts", c"fast_attributes"].into_iter().zip(fast) {
+        for (name, on) in [c"fast_dicts", c"fast_attributes", c"fast_recursion"].into_iter().zip(fast) {
             let v = if on { &raw mut sys::_Py_TrueStruct } else { &raw mut sys::_Py_FalseStruct };
             if sys::PyObject_SetAttrString(module, name.as_ptr(), v) < 0 {
                 sys::Py_DecRef(module);
@@ -321,10 +321,10 @@ fn set_known(gil: &mut Gil) -> bool {
 fn register(gil: &mut Gil) -> bool {
     // Unique, because a process can have loaded several copies of this library.
     let mut key = *b"braced._dumps_rs ................\0";
-    let address = &raw const KNOWN as usize;
+    let address = (&raw const KNOWN).addr() as u64;
     let digits = key.len() - 17..key.len() - 1; // before the final 0, whatever the module's name
     for (i, c) in key[digits].iter_mut().enumerate() {
-        *c = b"0123456789abcdef"[address >> (4 * i) & 15];
+        *c = b"0123456789abcdef"[(address >> (4 * i) & 15) as usize];
     }
     // SAFETY: that is how it is declared.
     unsafe { gil.at_exit(CStr::from_bytes_until_nul(&key).unwrap_or_default(), release_known) }

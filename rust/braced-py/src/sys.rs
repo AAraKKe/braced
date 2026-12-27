@@ -128,6 +128,9 @@ mod declared {
 /// Then the thread can have the GIL, and to stop it would block the whole process, so the process is ended, as it would be
 /// without this function. While Python ends the two cases look the same, and the thread stops in both.
 ///
+/// On 32-bit Arm, CPython's functions have no unwind tables unless it was built with them. The unwinding ends there then, and
+/// the thread with it: nothing of this module runs.
+///
 /// The unwinding can take so long, in frames of other libraries, that a program that embeds Python has started it again when
 /// it gets here. That resets the flag which says that Python ends. But CPython also keeps a key of thread-specific data for
 /// the state of each thread. It deletes the key at the end, always before it resets the flag, and makes a new one at the next

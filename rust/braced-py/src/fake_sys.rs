@@ -14,13 +14,17 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 pub type Ptr = *mut Object;
 
-const IMMORTAL: isize = 1 << 40;
+/// The smallest count that an immortal object can have in any version, see `ORDINARY` in object.rs. It stays
+/// what it is, so that nobody else may change it either.
+const IMMORTAL: isize = if size_of::<usize>() == 8 { 1 << 31 } else { (1 << 30) - 1 };
+/// There are none before 3.12.
+const STATIC: isize = if cfg!(py312) { IMMORTAL } else { 1 << 20 };
 const fn ty(name: &'static CStr, flags: c_ulong, meta: *mut Type) -> Type {
     sized(name, 0, flags, meta)
 }
 const fn sized(name: &'static CStr, basicsize: usize, flags: c_ulong, meta: *mut Type) -> Type {
     Type {
-        ob: Var { ob: Object { refcnt: IMMORTAL, ty: meta }, size: 0 },
+        ob: Var { ob: Object { refcnt: STATIC, ty: meta }, size: 0 },
         name: name.as_ptr(),
         basicsize: basicsize as isize,
         to_flags: [null(); 16],
@@ -76,7 +80,7 @@ static mut FieldMemberDef: MemberDef = MemberDef {
     flags: 0,
 };
 static mut FieldMember: MemberDescr = MemberDescr {
-    ob: Object { refcnt: IMMORTAL, ty: &raw mut PyMemberDescr_Type },
+    ob: Object { refcnt: STATIC, ty: &raw mut PyMemberDescr_Type },
     ty: &raw mut FieldType,
     names: [null(); 2],
     member: &raw const FieldMemberDef,
@@ -109,11 +113,11 @@ pub static mut HeapInt64: Type = sized(c"numpy.int64", size_of::<ScalarObject<i6
 #[cfg(py315)]
 pub static mut PyFrozenDict_Type: Type = ty(c"frozendict", FLAG_DICT, &raw mut TypeType);
 
-pub static mut _Py_NoneStruct: Object = Object { refcnt: IMMORTAL, ty: &raw mut NoneType };
-pub static mut _Py_TrueStruct: Object = Object { refcnt: IMMORTAL, ty: &raw mut PyBool_Type };
-pub static mut _Py_FalseStruct: Object = Object { refcnt: IMMORTAL, ty: &raw mut PyBool_Type };
+pub static mut _Py_NoneStruct: Object = Object { refcnt: STATIC, ty: &raw mut NoneType };
+pub static mut _Py_TrueStruct: Object = Object { refcnt: STATIC, ty: &raw mut PyBool_Type };
+pub static mut _Py_FalseStruct: Object = Object { refcnt: STATIC, ty: &raw mut PyBool_Type };
 /// `datetime.timezone.utc`
-pub static mut Utc: Object = Object { refcnt: IMMORTAL, ty: &raw mut NoneType };
+pub static mut Utc: Object = Object { refcnt: STATIC, ty: &raw mut NoneType };
 pub static mut PyExc_RuntimeError: Ptr = null_mut();
 pub static mut PyExc_RecursionError: Ptr = null_mut();
 pub static mut PyExc_SystemError: Ptr = null_mut();
@@ -582,7 +586,7 @@ pub unsafe fn list_truncate(o: Ptr, n: usize) {
 pub unsafe fn tuple(items: &[Ptr]) -> Ptr {
     unsafe {
         let head = offset_of!(TupleObject, items);
-        let o = new(head + 8 * items.len(), &raw mut PyTuple_Type);
+        let o = new(head + size_of::<Ptr>() * items.len(), &raw mut PyTuple_Type);
         (&raw mut (*o.cast::<Var>()).size).write(items.len() as isize);
         o.cast::<u8>().add(head).cast::<Ptr>().copy_from(items.as_ptr(), items.len());
         o
@@ -678,13 +682,13 @@ pub unsafe fn delta(days: i32, seconds: i32) -> Ptr {
 }
 
 pub unsafe fn Py_IncRef(o: Ptr) {
-    unsafe { (*o).refcnt += 1 }
+    unsafe { (*o).refcnt += ((*o).refcnt < IMMORTAL) as isize }
 }
 
 pub unsafe fn Py_DecRef(o: Ptr) {
     assert!(!std::thread::panicking(), "can run Python code, and is called during a panic");
     unsafe {
-        (*o).refcnt -= 1;
+        (*o).refcnt -= ((*o).refcnt < IMMORTAL) as isize;
         if (*o).refcnt > 0 {
             return;
         }
@@ -720,7 +724,7 @@ pub unsafe fn Py_DecRef(o: Ptr) {
             for i in 0..n {
                 Py_DecRef(*o.cast::<u8>().add(head).cast::<Ptr>().add(i));
             }
-            head + 8 * n
+            head + size_of::<Ptr>() * n
         } else if flags == FLAG_DICT {
             dict_set(o, &[]);
             free_table((*o.cast::<DictObject>()).keys);
@@ -910,6 +914,7 @@ pub unsafe fn PyImport_ImportModule(name: *const c_char) -> Ptr {
                     ("JSONEncodeError", encode_error),
                     ("Fragment", object(&raw mut FragmentType)),
                     ("fast_objects", Rc::new(|_| tuple(&FAST.with_borrow(|f| f.iter().map(|s| str(s)).collect::<Vec<_>>())))),
+                    ("layouts_allowed", Rc::new(|_| &raw mut _Py_TrueStruct)),
                     ("__dict__", Rc::new(|_| dict(&[(str("a"), str("b")), (str("c"), int(1))]))),
                     ("__spec__", Rc::new(|_| instance(&raw mut OtherType, &[("__dict__", Rc::new(|_| attributes()))]))),
                 ],
@@ -947,7 +952,8 @@ unsafe fn datetime_capi() -> Ptr {
 
 thread_local! {
     // at depth 0 with the limit 1000
-    static THREAD: UnsafeCell<ThreadState> = const { UnsafeCell::new(ThreadState { before: [null(); 4], recursion: 1000 }) };
+    static THREAD: UnsafeCell<ThreadState> =
+        const { UnsafeCell::new(ThreadState { before: [null(); 3], flags: [0; 2], recursion: 1000 }) };
     /// `sys.getrecursionlimit()`
     pub static RECURSION_LIMIT: Cell<c_int> = const { Cell::new(1000) };
     /// Called when `Py_EnterRecursiveCall` fails, as if making the exception had started the garbage collector.

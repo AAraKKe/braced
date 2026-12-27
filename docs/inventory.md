@@ -56,14 +56,14 @@ in the script covers them, and the exceptions are in the last table of this sect
 | [`braced-tables/pow10.rs`](../rust/braced-tables/src/pow10.rs) | 0 | 0 | 0 | 1 |
 | [`braced-simd/lib.rs`](../rust/braced-simd/src/lib.rs) | 1 | 1 | 0 | 0 |
 | [`braced-simd/neon.rs`](../rust/braced-simd/src/neon.rs) | 32 | 1 | 0 | 0 |
-| [`braced-simd/sse.rs`](../rust/braced-simd/src/sse.rs) | 33 | 1 | 0 | 0 |
+| [`braced-simd/sse.rs`](../rust/braced-simd/src/sse.rs) | 35 | 1 | 0 | 0 |
 | [`braced-py/lib.rs`](../rust/braced-py/src/lib.rs) | 21 | 10 | 1 | 1 |
 | [`braced-py/object/numpy.rs`](../rust/braced-py/src/object/numpy.rs) | 21 | 3 | 0 | 0 |
-| [`braced-py/object.rs`](../rust/braced-py/src/object.rs) | 83 | 9 | 3 | 0 |
+| [`braced-py/object.rs`](../rust/braced-py/src/object.rs) | 84 | 9 | 3 | 0 |
 | [`braced-py/reserve.rs`](../rust/braced-py/src/reserve.rs) | 9 | 4 | 2 | 0 |
 | [`braced-py/stack.rs`](../rust/braced-py/src/stack.rs) | 7 | 0 | 0 | 0 |
 | [`braced-py/sys.rs`](../rust/braced-py/src/sys.rs) | 12 | 7 | 0 | 0 |
-| Total | 219 | 36 | 6 | 3 |
+| Total | 222 | 36 | 6 | 3 |
 
 Files without any: [`braced-core/array.rs`](../rust/braced-core/src/array.rs), [`braced-core/decimals.rs`](../rust/braced-core/src/decimals.rs), [`braced-core/float/direct.rs`](../rust/braced-core/src/float/direct.rs), [`braced-core/float/late.rs`](../rust/braced-core/src/float/late.rs), [`braced-core/float.rs`](../rust/braced-core/src/float.rs), [`braced-core/host.rs`](../rust/braced-core/src/host.rs), [`braced-core/int.rs`](../rust/braced-core/src/int.rs), [`braced-core/lib.rs`](../rust/braced-core/src/lib.rs), [`braced-core/out.rs`](../rust/braced-core/src/out.rs), [`braced-core/string.rs`](../rust/braced-core/src/string.rs), [`braced-core/time.rs`](../rust/braced-core/src/time.rs), [`braced-core/write.rs`](../rust/braced-core/src/write.rs), [`braced-simd/portable.rs`](../rust/braced-simd/src/portable.rs), [`braced-py/dumps.rs`](../rust/braced-py/src/dumps.rs), [`braced-py/hook.rs`](../rust/braced-py/src/hook.rs), [`braced-py/host.rs`](../rust/braced-py/src/host.rs), [`braced-py/layout.rs`](../rust/braced-py/src/layout.rs).
 
@@ -98,7 +98,7 @@ Files without any: [`braced-core/array.rs`](../rust/braced-core/src/array.rs), [
 
 | Where | What | Relies on |
 | --- | --- | --- |
-| `sse!` (the macro, 32 uses) | block | This module is compiled only when SSE4.1 is part of the target's baseline. Loads/stores: the pointer is derived from a reference to an array of the full width, and the instructions have no alignment requirement. |
+| `sse!` (the macro, 34 uses) | block | This module is compiled only when SSE4.1 is part of the target's baseline. Loads/stores: the pointer is derived from a reference to an array of the full width, and the instructions have no alignment requirement. |
 | `tail` | block | The bytes are readable. The compiler does not look into the instruction, so that its result is whatever is in memory, where an ordinary load of uninitialised bytes is undefined behaviour. `options` describes a plain load. |
 | `tail` | `fn` | The 16 bytes before `end` belong to one live object. Some may be uninitialised, like padding. |
 
@@ -246,16 +246,17 @@ Files without any: [`braced-core/array.rs`](../rust/braced-core/src/array.rs), [
 | `attempt` | block | Attached. |
 | `attempt` | block | Attached. The exception refers at most to the one that is being handled, which has other references, so that nothing else is freed. |
 | `attempt` | block | Attached. Starts no collection. |
-| `BytesMemory::alloc` | block | The thread is attached, as this type is not `Send` and lives no longer than the call from Python. A null pointer asks for arbitrary contents; a size that does not fit turns negative or is too large, which is an error. All of its errors are of built-in types. The core asks for memory only while it writes, when no exception is set: one that is raised ends the writing. |
+| `BytesMemory::alloc` | block | The thread is attached, as this type is not `Send` and lives no longer than the call from Python. A null pointer asks for arbitrary contents; a size that does not fit is an error. All of its errors are of built-in types. The core asks for memory only while it writes, when no exception is set: one that is raised ends the writing. |
 | `Block::finish` | block | The invariant is what `_PyBytes_Resize` asks for. It replaces the object, and on failure leaves null in its place. |
 | `Block::drop` | block | The invariant; freeing a `bytes` object runs no Python code. |
 | `Block::deref` | block | The invariant. The contents start out arbitrary, but they come from outside of Rust, so that they are some bytes. The core only reads what it has written. |
 | `Block::deref_mut` | block | As above, and nobody else has a reference. |
-| `RecursionCounter::compare` | block | Attached, so there is a thread state, which stays the same and alive while this thread is in braced. The layout of its start is checked by build.rs against the headers of this version. Nothing in between runs Python code, except a failing `Py_EnterRecursiveCall`, before which nothing is owed. |
-| `RecursionCounter::far_from_limit` | block | As in `compare`; `self` proves the layout. `PyThreadState_Get` runs no Python code. |
+| `RecursionCounter::check` | block | Attached, so there is a thread state, which stays the same and alive while this thread is in braced. The layout of its start is checked by build.rs against the headers of this version. Nothing in between runs Python code, except a failing `Py_EnterRecursiveCall`, before which nothing is owed. |
+| `RecursionCounter::far_from_limit` | block | As in `check`; `self` proves the layout. `PyThreadState_Get` runs no Python code. |
 | `self_check` | block | Attached. |
 | `self_check` | block | Attached; pointer and length come from a str. |
 | `self_check` | block | R2, R3. |
+| `self_check` | block | `None` always exists; this handle is not given up, and stands for no reference. |
 | `unsafe impl<K> Send for Owned<K>` | `impl` | Every use goes through a `Gil`, which is neither `Send` nor `Sync`. |
 | `unsafe impl<K> Sync for Owned<K>` | `impl` | As above. |
 | `unsafe impl<T: Send + Sync> Sync for Once<T>` | `impl` | Every use goes through a `Gil`, which only the attached thread has. |
@@ -477,7 +478,7 @@ guards:
 
 Not compared during the build are the place of the reference count, which `self_check` covers, and those members of `PyMethodDef` and
 `PyModuleDef` that the table does not name; `_dumps_rs` only fills them in, for its own module. An object whose count has reached
-2^31 may be immortal, so `dumps` leaves counting it to `Py_IncRef`.
+2^31, or 2^29 on 32-bit systems, may be immortal, so `dumps` leaves counting it to `Py_IncRef`.
 
 There is no list of tested patch releases for these structures and nothing to fall back to. What these guards cannot see is a field
 that keeps its place and type while its meaning changes, other than in the cases that `self_check` covers.
@@ -521,7 +522,7 @@ private headers, and are the same that the feature `dict` of `loads` uses. `buil
 
 | When | Guard |
 |---|---|
-| Compilation | Dicts that share their keys need Python 3.13 or newer. If a value differs or the header is missing, the build prints a warning and leaves the direct reading out. |
+| Compilation | A 64-bit system. Dicts that share their keys need Python 3.13 or newer. If a value differs or the header is missing, the build prints a warning and leaves the direct reading out. |
 | Import | The feature `dict` of `loads` must be on, which includes the [list of releases](#private-structures) and `BRACED_SAFE_OBJECTS`. |
 | | `DictLayout::check` reads one dict of each kind directly and with `PyDict_Next`, and compares the results. |
 | Use | Without one of these conditions, `PyDict_Next` is used. It also reads all dicts with another kind of table. |

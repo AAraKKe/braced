@@ -50,7 +50,8 @@ objects stay. When the interpreter is gone, a function registered with `Py_AtExi
 touching the objects, so nothing of one interpreter is used in the next. Finalizers that run after the release can still call
 `loads`, which then sets up its caches for that call; `dumps` raises `RuntimeError`.
 
-At import, `_braced` first refuses a subinterpreter, then an x86-64 processor without SSE4.2 and POPCNT. It creates the
+At import, `_braced` first refuses a subinterpreter, then an x86-64 processor without SSE4.2 and POPCNT, or a 32-bit x86 one
+without SSE2, SSE3, SSSE3 and SSE4.1. It creates the
 exception classes, the options and the caches, and tests which [fast objects](#fast-objects) it can use. `_dumps_rs` is imported
 second. It [checks CPython's layouts](#checking-cpythons-layouts) and looks up the objects that it needs, such as the exception
 class and `Fragment`. What is seldom needed, such as the types of `datetime`, is looked up at first use.
@@ -104,7 +105,7 @@ least 128 bytes are readable, and anything of unbounded length checks the limit 
 zero-filled buffer on the stack and parsing goes on there. Nothing relies on the bytes behind the caller's
 object. Sanitizer builds check the rule with assertions.
 
-`loads` has SIMD code for little-endian AArch64 (NEON) and, for scanning strings and whitespace, x86-64 (SSE2). Elsewhere, and for decoding blocks of non-ASCII text and digits on x86-64, it uses portable C. `dumps` has it for AArch64 (NEON) and x86-64 (SSE4.1, as part of x86-64-v2, which the C module checks for at import).
+`loads` has SIMD code for little-endian AArch64 (NEON) and, for scanning strings and whitespace, x86 (SSE2). Elsewhere, and for decoding blocks of non-ASCII text and digits on x86, it uses portable C. `dumps` has it for AArch64 (NEON) and x86 (SSE4.1, which the C module checks for at import, on x86-64 as part of x86-64-v2).
 
 ### Parser
 
@@ -124,7 +125,7 @@ of one of the two kinds, the parser stops trying that loop.
 
 Other code in the process may have set the processor to another rounding mode, or to treat subnormal numbers as zero. The results of
 `loads` and `dumps` do not depend on that: they come from integer arithmetic, or from operations that give the right result in every
-mode. The one exception is a division for short numbers on Arm, which is used only if the processor rounds to nearest.
+mode. The one exception is a division for short numbers on 64-bit Arm, which is used only if the processor rounds to nearest.
 
 Strings must be valid UTF-8, and lone surrogate escapes are rejected.
 
@@ -288,7 +289,9 @@ Before Python 3.12, when that call fails it makes the
 taken before the call if it can fail. On 3.11 `dumps` reads the counter that the call compares with the limit,
 in the thread state, and takes them only within 64 levels of the limit. Otherwise it would take them at every 16th level,
 which makes deeply nested documents slower. The counter is read only on the tested releases (or with
-`BRACED_UNTESTED_OBJECTS=1`), and only if a test at import shows that it moves as expected. Otherwise the references are always taken. Since 3.12 the collector does
+`BRACED_UNTESTED_OBJECTS=1`), on 32-bit systems too, and only if a test at import shows that it moves as expected; then
+`braced._dumps_rs.fast_recursion` is true. With `BRACED_SAFE_OBJECTS=1`, in a build with `BRACED_NO_FAST_OBJECTS` and on a
+debug build of Python it is not read. Without it the references are always taken. Since 3.12 the collector does
 not start in the middle of the call.
 
 An allocation that fails makes an exception, too, and memory for the output is asked for while objects are borrowed. Before
@@ -324,6 +327,8 @@ for reading it, costs more than writing a short key. So entries are read directl
 keys that are exactly `str` and if the feature `dict` of [`loads`](#fast-objects) is on: the same structure, with the
 same tests and switches. In addition, both ways are compared on one dict at import. `braced._dumps_rs.fast_dicts` says
 whether this is on. All other dicts are read with `PyDict_Next`.
+
+On 32-bit systems all dicts are read with `PyDict_Next`, on every version.
 
 The entries lie side by side, but the keys and values anywhere in memory. On x86-64, where `dumps` reads the entries directly, it
 therefore asks the processor to fetch the key and the value of the entry 12 places ahead while it writes one. That is a hint and
@@ -399,6 +404,8 @@ Python is not ending, `dumps` writes a message to stderr after about a second an
 3.11, a thread whose state a program made on another thread looks like one that CPython has ended, so it stops for
 good. If it holds the GIL, all of Python waits for it. `loads` needs nothing of the kind,
 as C has no destructors.
+On 32-bit Arm the functions of CPython have no unwind tables, unless it was built with them. There the unwinding ends before it gets
+to the module, and the thread is gone without having run anything there.
 
 **Without the GIL** none of that would hold. The build of `_dumps_rs` stops for a free-threaded Python, and
 subinterpreters are refused at import, also those that share the GIL of the main one.

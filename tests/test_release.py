@@ -256,6 +256,8 @@ def test_bundle_rejects(tmp_path, names):
     ("manylinux-x86_64", ["manylinux_2_24_x86_64.manylinux_2_28_x86_64", "manylinux2014_x86_64"],
      ["manylinux_2_28_aarch64", "musllinux_1_2_x86_64", "linux_x86_64", "manylinux_2_28_x86_64.musllinux_1_2_x86_64"]),
     ("manylinux-aarch64", ["manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64"], ["manylinux_2_28_x86_64"]),
+    ("manylinux-i686", ["manylinux2014_i686.manylinux_2_17_i686"], ["manylinux_2_28_x86_64", "linux_i686", "manylinux1_i686.manylinux_2_17_i686"]),
+    ("manylinux-armv7l", ["manylinux_2_31_armv7l"], ["manylinux_2_31_aarch64", "musllinux_1_2_armv7l"]),
     ("musllinux-x86_64", ["musllinux_1_2_x86_64"], ["manylinux_2_17_x86_64", "musllinux_1_2_aarch64"]),
     ("macos-arm64", ["macosx_11_0_arm64"], ["macosx_11_0_universal2", "macosx_11_0_x86_64"]),
     ("macos-x86_64", ["macosx_10_12_x86_64"], ["macosx_11_0_arm64"]),
@@ -729,14 +731,18 @@ def test_ci_yml_does_not_cancel_the_run_of_a_release(github):
     assert " --title Release 0.1.1 " in git.asked.read_text(encoding="utf-8")
 
 
-@pytest.mark.parametrize("name", ["audit.yml", "fuzz.yml", "packages.yml"])
+WEEKLY = sorted(p.name for p in (needs.ROOT / ".github" / "workflows").glob("*.yml") if "  schedule:\n" in p.read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("name", WEEKLY)
 def test_forks_run_the_weekly_workflows_only_by_hand(name):
     """The first job has the condition, and all others wait for one that has it."""
     guard = "    if: github.event_name != 'schedule' || !github.event.repository.fork\n"
     text = workflow(name)
-    jobs = re.split(r"^  (?=\w+:\n)", text.split("\njobs:\n", 1)[1], flags=re.M)[1:]
+    jobs = re.split(r"^  (?=[\w-]+:\n)", text.split("\njobs:\n", 1)[1], flags=re.M)[1:]
     first = jobs[0].split(":", 1)[0]
-    assert "  schedule:\n" in text and guard in jobs[0]
+    assert {"audit.yml", "fuzz.yml", "linux-32bit.yml", "packages.yml"} <= set(WEEKLY)
+    assert guard in jobs[0]
     assert all(guard in job or f"    needs: {first}\n" in job for job in jobs)
 
 
@@ -1024,4 +1030,30 @@ def test_changelog_yml_wants_an_entry(tmp_path, towncrier, changes, passed):
 def test_machines_are_those_of_the_matrix():
     assert {m["name"] for m in release.machines()} == {
         f"{system}-{processor}" for system in ("manylinux", "musllinux") for processor in ("x86_64", "aarch64")} | {
+        "manylinux-i686", "manylinux-armv7l"} | {
         f"{system}-{processor}" for system in ("macos", "windows") for processor in ("x86_64", "arm64")}
+
+
+@pytest.mark.parametrize("machine, processors, tested", [
+    ("x86_64", ["x86_64", "x86_64"], "x86_64"),
+    ("x86_64", ["i686", "i686"], "i686"),
+    ("x86_64", ["i686", "x86_64"], "x86_64"),       # one for i686 does not take the place of the machine's own
+    ("x86_64", ["x86_64", "i686"], "x86_64"),
+    ("aarch64", ["x86_64", "aarch64"], "aarch64"),
+    ("aarch64", ["x86_64"], None),
+    ("aarch64", ["i686"], None),                    # that would need an emulator
+    ("x86_64", [], None),
+])
+def test_wheels_that_are_tested_on_an_old_glibc(monkeypatch, machine, processors, tested):
+    old = load(needs.ROOT / "tools" / "ci" / "test_old_glibc.py")
+    commands = []
+    monkeypatch.setattr(old.platform, "machine", lambda: machine)
+    monkeypatch.setattr(old.subprocess, "call", lambda command: commands.append(command) or 0)
+    wheels = [f"braced-1-cp31{i}-cp31{i}-manylinux2014_{p}.manylinux_2_17_{p}.whl" for i, p in enumerate(processors)]
+    with pytest.raises(SystemExit) as end:
+        old.outside([str(needs.ROOT / "wheelhouse" / w) for w in wheels])
+    if tested is None:
+        assert end.value.code == f"no wheel for glibc 2.17 on {machine}" and not commands
+    else:
+        assert end.value.code == 0 and old.IMAGES[tested] in commands[0]
+        assert [os.path.basename(a) for a in commands[0] if a.endswith(".whl")] == [w for w in wheels if w.endswith(f"_{tested}.whl")]

@@ -425,7 +425,7 @@ assert braced.loads('{"a":1}') == {"a": 1}
 
 def test_value_stack_is_kept_up_to_a_limit():
     run_child("""
-import sys, tracemalloc, braced
+import struct, sys, tracemalloc, braced
 def memory(doc):    # that a call takes beyond its result, and that it keeps
     tracemalloc.reset_peak()
     before = tracemalloc.get_traced_memory()[0]
@@ -437,7 +437,8 @@ small, middle, large = ("[" + ",".join(["1"] * n) + "]" for n in (10, 50_000, 1_
 tracemalloc.start()
 braced.loads(small)
 first, kept = memory(middle)
-assert first >= 400_000 and 400_000 <= kept <= 1_100_000, (first, kept)
+values = 50_000 * struct.calcsize("P")      # a pointer for each
+assert first >= values and values <= kept <= 1_100_000, (first, kept)
 again, more = memory(middle)
 assert again < 50_000 and abs(more) < 50_000, (again, more)     # the same one
 for bad in (middle[:-1], middle[:-1] + "x", middle + "x"):      # and after an error
