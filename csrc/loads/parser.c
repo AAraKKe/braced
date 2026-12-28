@@ -14,7 +14,7 @@
  * container may start a garbage collection, hence finalizers, and so may every
  * allocation that fails, because the exception is an object, too. Such code can also put
  * keys with an __eq__ of their own into a dict that is not finished. That is harmless because
- * br_loads holds the input, and all state is per call, except the br_state: the caches and the spare
+ * br_loads holds the input, and all state is per call, except what is in state.h: the caches and the spare
  * value stack. The caches are consistent whenever something is allocated, and after a
  * failure nothing relies on their being as they were before it. The spare stack belongs to
  * one call at a time.)
