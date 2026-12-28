@@ -11,16 +11,44 @@ use std::alloc::{Layout, alloc, dealloc};
 use std::cell::{Cell, RefCell, UnsafeCell};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(gil_disabled)]
+use crate::object::biased::thread_id;
+#[cfg(gil_disabled)]
+use std::sync::atomic::{AtomicIsize, AtomicU32, AtomicUsize};
 
 pub type Ptr = *mut Object;
 
-const IMMORTAL: isize = 1 << 40;
+/// The smallest count that an immortal object can have in any version, see `ORDINARY` in object.rs. It stays
+/// what it is, so that nobody else may change it either.
+const IMMORTAL: isize = if size_of::<usize>() == 8 { 1 << 31 } else { (1 << 30) - 1 };
+/// There are none before 3.12.
+const STATIC: isize = if cfg!(py312) { IMMORTAL } else { 1 << 20 };
+/// The head of an object with `count` references, all of them this thread's own in builds without the GIL.
+#[cfg(not(gil_disabled))]
+const fn head(count: isize, ty: *mut Type) -> Object {
+    Object { refcnt: count, ty }
+}
+#[cfg(gil_disabled)]
+const fn head(count: isize, ty: *mut Type) -> Object {
+    let fixed = Object::fixed(ty);
+    if count == IMMORTAL { fixed } else { Object { local: count as u32, flags: 0, ..fixed } }
+}
+/// The number of references to `o`.
+#[cfg(not(gil_disabled))]
+pub unsafe fn count(o: Ptr) -> isize {
+    unsafe { (*o).refcnt }
+}
+/// While no other thread uses it.
+#[cfg(gil_disabled)]
+pub unsafe fn count(o: Ptr) -> isize {
+    unsafe { (*o).local as isize + ((*o).shared >> SHARED_SHIFT) }
+}
 const fn ty(name: &'static CStr, flags: c_ulong, meta: *mut Type) -> Type {
     sized(name, 0, flags, meta)
 }
 const fn sized(name: &'static CStr, basicsize: usize, flags: c_ulong, meta: *mut Type) -> Type {
     Type {
-        ob: Var { ob: Object { refcnt: IMMORTAL, ty: meta }, size: 0 },
+        ob: Var { ob: head(STATIC, meta), size: 0 },
         name: name.as_ptr(),
         basicsize: basicsize as isize,
         to_flags: [null(); 16],
@@ -76,7 +104,7 @@ static mut FieldMemberDef: MemberDef = MemberDef {
     flags: 0,
 };
 static mut FieldMember: MemberDescr = MemberDescr {
-    ob: Object { refcnt: IMMORTAL, ty: &raw mut PyMemberDescr_Type },
+    ob: head(STATIC, &raw mut PyMemberDescr_Type),
     ty: &raw mut FieldType,
     names: [null(); 2],
     member: &raw const FieldMemberDef,
@@ -109,11 +137,11 @@ pub static mut HeapInt64: Type = sized(c"numpy.int64", size_of::<ScalarObject<i6
 #[cfg(py315)]
 pub static mut PyFrozenDict_Type: Type = ty(c"frozendict", FLAG_DICT, &raw mut TypeType);
 
-pub static mut _Py_NoneStruct: Object = Object { refcnt: IMMORTAL, ty: &raw mut NoneType };
-pub static mut _Py_TrueStruct: Object = Object { refcnt: IMMORTAL, ty: &raw mut PyBool_Type };
-pub static mut _Py_FalseStruct: Object = Object { refcnt: IMMORTAL, ty: &raw mut PyBool_Type };
+pub static mut _Py_NoneStruct: Object = head(STATIC, &raw mut NoneType);
+pub static mut _Py_TrueStruct: Object = head(STATIC, &raw mut PyBool_Type);
+pub static mut _Py_FalseStruct: Object = head(STATIC, &raw mut PyBool_Type);
 /// `datetime.timezone.utc`
-pub static mut Utc: Object = Object { refcnt: IMMORTAL, ty: &raw mut NoneType };
+pub static mut Utc: Object = head(STATIC, &raw mut NoneType);
 pub static mut PyExc_RuntimeError: Ptr = null_mut();
 pub static mut PyExc_RecursionError: Ptr = null_mut();
 pub static mut PyExc_SystemError: Ptr = null_mut();
@@ -127,6 +155,8 @@ thread_local! {
     pub static ON_CACHE: RefCell<Option<Rc<dyn Fn() -> bool>>> = const { RefCell::new(None) };
     /// `_braced.fast_objects`
     pub static FAST: RefCell<Vec<&'static str>> = RefCell::new(vec!["list", "dict", "gc"]);
+    #[cfg(gil_disabled)]
+    pub static ON_WAIT: RefCell<Option<Rc<dyn Fn()>>> = const { RefCell::new(None) };
     /// Called when a data type has its attribute `str` read.
     pub static ON_DTYPE: RefCell<Option<Rc<dyn Fn()>>> = const { RefCell::new(None) };
     static ALIVE: RefCell<isize> = const { RefCell::new(0) };
@@ -263,6 +293,8 @@ unsafe fn dict_table(entries: &[(Ptr, Ptr)]) -> (*const DictKeys, Vec<(Ptr, Ptr)
         let keys = alloc(table_layout(all.len())).cast::<DictKeys>();
         keys.write(DictKeys {
             refcnt: 1,
+            #[cfg(gil_disabled)]
+            mutex: 0,
             log2_size: 3,
             log2_index_bytes: index_bytes(all.len()).trailing_zeros() as u8,
             kind: if exact { KEYS_UNICODE } else { 2 * is_split(entries) as u8 },
@@ -356,6 +388,7 @@ unsafe fn array_empty(o: Ptr) {
     }
 }
 /// Gives an array other contents, freeing the old ones.
+#[cfg(not(gil_disabled))]
 pub unsafe fn array_set(o: Ptr, shape: &[isize], strides: &[isize], descr: Ptr, bytes: &[u8]) {
     unsafe {
         array_empty(o);
@@ -438,7 +471,13 @@ unsafe fn new(size: usize, ty: *mut Type) -> Ptr {
     unsafe {
         ALIVE.with_borrow_mut(|a| *a += 1);
         let p = alloc(Layout::from_size_align(size, 8).unwrap()).cast::<Object>();
-        p.write(Object { refcnt: 1, ty });
+        #[allow(unused_mut)]
+        let mut head = head(1, ty);
+        #[cfg(gil_disabled)]
+        {
+            head.owner = thread_id();
+        }
+        p.write(head);
         p
     }
 }
@@ -447,7 +486,7 @@ pub unsafe fn str(text: &str) -> Ptr {
     unsafe { str_of(text, &raw mut PyUnicode_Type) }
 }
 
-/// Subclass instances keep their characters in a separate allocation.
+/// Subclass instances keep their characters in a separate allocation. A zero follows the characters, as in CPython.
 pub unsafe fn str_of(text: &str, ty: *mut Type) -> Ptr {
     unsafe {
         let n = text.chars().count();
@@ -455,11 +494,11 @@ pub unsafe fn str_of(text: &str, ty: *mut Type) -> Ptr {
         let kind = if max < 0x100 { 1 } else if max < 0x10000 { 2 } else { 4 };
         let compact = ty == &raw mut PyUnicode_Type;
         let head = if max < 0x80 { size_of::<Ascii>() } else { size_of::<Unicode>() };
-        let o = new(if compact { head + n * kind } else { size_of::<Legacy>() }, ty);
+        let o = new(if compact { head + (n + 1) * kind } else { size_of::<Legacy>() }, ty);
         let a = o.cast::<Ascii>();
         (&raw mut (*a).length).write(n as isize);
         (&raw mut (*a).hash).write(-1);
-        let mut state = (kind as u32) << STATE_KIND_SHIFT;
+        let mut state = (kind as State) << STATE_KIND_SHIFT;
         state |= if max < 0x80 { STATE_ASCII } else { 0 };
         state |= if compact { STATE_COMPACT } else { 0 };
         #[cfg(not(py312))]
@@ -468,6 +507,8 @@ pub unsafe fn str_of(text: &str, ty: *mut Type) -> Ptr {
             (&raw mut (*a).wstr).write(null());
         }
         (&raw mut (*a).state).write(state);
+        #[cfg(gil_disabled)]
+        (&raw mut (*a).interned).write(0);
         if max >= 0x80 || !compact {
             (&raw mut (*o.cast::<Unicode>()).utf8_length).write(0);
             (&raw mut (*o.cast::<Unicode>()).utf8).write(null());
@@ -479,7 +520,7 @@ pub unsafe fn str_of(text: &str, ty: *mut Type) -> Ptr {
             (&raw mut (*o.cast::<Legacy>()).data).write(data);
             data
         };
-        for (i, c) in text.chars().enumerate() {
+        for (i, c) in text.chars().chain(['\0']).enumerate() {
             match kind {
                 1 => data.add(i).write(c as u32 as u8),
                 2 => data.cast::<u16>().add(i).write(c as u32 as u16),
@@ -537,6 +578,48 @@ pub unsafe fn list_of(items: &[Ptr], ty: *mut Type) -> Ptr {
     }
 }
 
+/// What other threads do while `dumps` waits for a lock.
+#[cfg(gil_disabled)]
+fn other_threads() {
+    let f = ON_WAIT.with_borrow(Clone::clone);
+    if let Some(f) = f {
+        f();
+    }
+}
+#[cfg(gil_disabled)]
+thread_local! {
+    /// The sections of this thread and what they lock, from the outside to the inside.
+    static SECTIONS: RefCell<Vec<(*mut Section, Ptr)>> = const { RefCell::new(Vec::new()) };
+}
+#[cfg(gil_disabled)]
+pub fn sections() -> usize {
+    SECTIONS.with_borrow(Vec::len)
+}
+#[cfg(gil_disabled)]
+pub unsafe fn PyCriticalSection_Begin(c: *mut Section, o: Ptr) {
+    unsafe {
+        other_threads(); // while it waits
+        assert!(alive_count(o), "a container that is gone");
+        c.write(core::mem::zeroed());
+        SECTIONS.with_borrow_mut(|s| s.push((c, o)));
+    }
+}
+/// CPython unlocks the object, so it has to be there, and then begins the next section again.
+#[cfg(gil_disabled)]
+pub unsafe fn PyCriticalSection_End(c: *mut Section) {
+    let (last, o) = SECTIONS.with_borrow_mut(|s| s.pop().expect("a section"));
+    assert_eq!(last, c, "not the section that was begun last");
+    unsafe {
+        assert!(alive_count(o), "a container that is gone");
+        drop(c.read());
+    }
+    other_threads();
+}
+#[cfg(gil_disabled)]
+unsafe fn alive_count(o: Ptr) -> bool {
+    unsafe { !(*(&raw const (*o).ty)).is_null() }
+}
+
 /// `list.clear()`: frees the items and their array.
 pub unsafe fn list_clear(o: Ptr) {
     unsafe {
@@ -582,7 +665,7 @@ pub unsafe fn list_truncate(o: Ptr, n: usize) {
 pub unsafe fn tuple(items: &[Ptr]) -> Ptr {
     unsafe {
         let head = offset_of!(TupleObject, items);
-        let o = new(head + 8 * items.len(), &raw mut PyTuple_Type);
+        let o = new(head + size_of::<Ptr>() * items.len(), &raw mut PyTuple_Type);
         (&raw mut (*o.cast::<Var>()).size).write(items.len() as isize);
         o.cast::<u8>().add(head).cast::<Ptr>().copy_from(items.as_ptr(), items.len());
         o
@@ -677,15 +760,57 @@ pub unsafe fn delta(days: i32, seconds: i32) -> Ptr {
     }
 }
 
+#[cfg(not(gil_disabled))]
 pub unsafe fn Py_IncRef(o: Ptr) {
-    unsafe { (*o).refcnt += 1 }
+    unsafe { (*o).refcnt += ((*o).refcnt < IMMORTAL) as isize }
+}
+#[cfg(gil_disabled)]
+pub unsafe fn Py_IncRef(o: Ptr) {
+    unsafe {
+        let (local, shared, mine) = counts(o);
+        match local.load(Ordering::Relaxed) {
+            IMMORTAL_LOCAL => {}
+            n if mine => local.store(n + 1, Ordering::Relaxed),
+            _ => _ = shared.fetch_add(1 << SHARED_SHIFT, Ordering::SeqCst),
+        }
+    }
+}
+/// The count of the owner, that of the others, and whether this thread is the owner.
+#[cfg(gil_disabled)]
+unsafe fn counts<'a>(o: Ptr) -> (&'a AtomicU32, &'a AtomicIsize, bool) {
+    unsafe {
+        let owner = AtomicUsize::from_ptr(&raw mut (*o).owner).load(Ordering::Relaxed);
+        let local = AtomicU32::from_ptr(&raw mut (*o).local);
+        (local, AtomicIsize::from_ptr(&raw mut (*o).shared), owner == thread_id())
+    }
+}
+/// Gives up a reference. Returns whether it was the last one.
+#[cfg(not(gil_disabled))]
+unsafe fn last(o: Ptr) -> bool {
+    unsafe {
+        (*o).refcnt -= ((*o).refcnt < IMMORTAL) as isize;
+        (*o).refcnt <= 0
+    }
+}
+/// The same. In CPython the owner adds up the counts. Here everybody does, as the owner may have been the thread of another
+/// test. So two threads must not give up the last two references at the same time.
+#[cfg(gil_disabled)]
+unsafe fn last(o: Ptr) -> bool {
+    unsafe {
+        let (local, shared, mine) = counts(o);
+        match local.load(Ordering::Relaxed) {
+            IMMORTAL_LOCAL => return false,
+            n if mine => local.store(n - 1, Ordering::Relaxed),
+            _ => _ = shared.fetch_sub(1 << SHARED_SHIFT, Ordering::SeqCst),
+        }
+        local.load(Ordering::Relaxed) as isize + (shared.load(Ordering::SeqCst) >> SHARED_SHIFT) == 0
+    }
 }
 
 pub unsafe fn Py_DecRef(o: Ptr) {
     assert!(!std::thread::panicking(), "can run Python code, and is called during a panic");
     unsafe {
-        (*o).refcnt -= 1;
-        if (*o).refcnt > 0 {
+        if !last(o) {
             return;
         }
         let t = (*o).ty;
@@ -698,13 +823,14 @@ pub unsafe fn Py_DecRef(o: Ptr) {
                 dealloc((*u).utf8.cast_mut(), Layout::from_size_align(n, 1).unwrap());
             }
             let (s, n) = ((*o.cast::<Ascii>()).state, (*o.cast::<Ascii>()).length as usize);
-            let n = n * (s >> STATE_KIND_SHIFT & STATE_KIND_MASK) as usize;
+            let kind = (s >> STATE_KIND_SHIFT & STATE_KIND_MASK) as usize;
+            let n = n * kind;
             if s & STATE_COMPACT == 0 {
                 let data = (*o.cast::<Legacy>()).data.cast_mut();
                 dealloc(data, Layout::from_size_align(n + 4, 4).unwrap());
                 size_of::<Legacy>()
             } else {
-                n + if s & STATE_ASCII != 0 { size_of::<Ascii>() } else { size_of::<Unicode>() }
+                n + kind + if s & STATE_ASCII != 0 { size_of::<Ascii>() } else { size_of::<Unicode>() }
             }
         } else if flags == FLAG_LONG {
             let tag = (*o.cast::<Long>()).tag;
@@ -720,7 +846,7 @@ pub unsafe fn Py_DecRef(o: Ptr) {
             for i in 0..n {
                 Py_DecRef(*o.cast::<u8>().add(head).cast::<Ptr>().add(i));
             }
-            head + 8 * n
+            head + size_of::<Ptr>() * n
         } else if flags == FLAG_DICT {
             dict_set(o, &[]);
             free_table((*o.cast::<DictObject>()).keys);
@@ -758,7 +884,7 @@ pub unsafe fn Py_DecRef(o: Ptr) {
             core::ptr::drop_in_place(&raw mut (*e).text);
             size_of::<Exception>()
         } else {
-            (*o).refcnt = 1; // alive for its finaliser
+            Py_IncRef(o); // alive for its finaliser
             if let Some(f) = attr(o, "__del__") {
                 Py_DecRef(f(null_mut()));
             }
@@ -910,6 +1036,7 @@ pub unsafe fn PyImport_ImportModule(name: *const c_char) -> Ptr {
                     ("JSONEncodeError", encode_error),
                     ("Fragment", object(&raw mut FragmentType)),
                     ("fast_objects", Rc::new(|_| tuple(&FAST.with_borrow(|f| f.iter().map(|s| str(s)).collect::<Vec<_>>())))),
+                    ("layouts_allowed", Rc::new(|_| &raw mut _Py_TrueStruct)),
                     ("__dict__", Rc::new(|_| dict(&[(str("a"), str("b")), (str("c"), int(1))]))),
                     ("__spec__", Rc::new(|_| instance(&raw mut OtherType, &[("__dict__", Rc::new(|_| attributes()))]))),
                 ],
@@ -947,7 +1074,8 @@ unsafe fn datetime_capi() -> Ptr {
 
 thread_local! {
     // at depth 0 with the limit 1000
-    static THREAD: UnsafeCell<ThreadState> = const { UnsafeCell::new(ThreadState { before: [null(); 4], recursion: 1000 }) };
+    static THREAD: UnsafeCell<ThreadState> =
+        const { UnsafeCell::new(ThreadState { before: [null(); 3], flags: [0; 2], recursion: 1000 }) };
     /// `sys.getrecursionlimit()`
     pub static RECURSION_LIMIT: Cell<c_int> = const { Cell::new(1000) };
     /// Called when `Py_EnterRecursiveCall` fails, as if making the exception had started the garbage collector.
@@ -1044,7 +1172,7 @@ pub unsafe fn PyBytes_FromStringAndSize(p: *const c_char, n: isize) -> Ptr {
 }
 pub unsafe fn _PyBytes_Resize(o: *mut Ptr, n: isize) -> c_int {
     unsafe {
-        assert_eq!((**o).refcnt, 1);
+        assert_eq!(count(*o), 1);
         let new = PyBytes_FromStringAndSize(null(), n);
         if new.is_null() {
             Py_DecRef(*o);
@@ -1131,6 +1259,11 @@ static FINALIZING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool
 pub unsafe fn Py_IsFinalizing() -> c_int {
     FINALIZING.load(std::sync::atomic::Ordering::Acquire) as c_int
 }
+pub fn PyThread_get_thread_ident() -> core::ffi::c_ulong {
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
+    thread_local!(static MINE: u32 = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+    MINE.with(|&n| 4096 * core::ffi::c_ulong::from(n))
+}
 pub unsafe fn PyInterpreterState_Main() -> *mut Interpreter {
     null_mut()
 }
@@ -1152,6 +1285,12 @@ pub unsafe fn PyDict_SetItemString(_: Ptr, _: *const c_char, v: Ptr) -> c_int {
     assert!(old.is_null(), "registered twice");
     0
 }
+#[cfg(gil_disabled)]
+pub unsafe fn PyEval_SaveThread() -> *mut ThreadState {
+    null_mut()
+}
+#[cfg(gil_disabled)]
+pub unsafe fn PyEval_RestoreThread(_: *mut ThreadState) {}
 static AT_EXIT: std::sync::Mutex<Option<extern "C" fn()>> = std::sync::Mutex::new(None);
 pub unsafe fn Py_AtExit(f: Option<extern "C" fn()>) -> c_int {
     assert!(AT_EXIT.lock().unwrap().is_none(), "registered twice");
@@ -1210,8 +1349,8 @@ pub unsafe fn PyUnicode_AsUTF8AndSize(o: Ptr, _: *mut isize) -> *const c_char {
             let p = alloc(Layout::from_size_align(s.len() + 1, 1).unwrap());
             p.copy_from_nonoverlapping(s.as_ptr(), s.len());
             p.add(s.len()).write(0);
-            (&raw mut (*u).utf8).write(p);
             (&raw mut (*u).utf8_length).write(s.len() as isize);
+            (&raw mut (*u).utf8).write(p);
         }
         (*u).utf8.cast()
     }

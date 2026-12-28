@@ -22,12 +22,15 @@ from braced import *
 assert braced.dumps.__module__ == "braced._dumps_rs"
 N = OPT_SERIALIZE_NUMPY
 V2 = int(np.__version__.split(".")[0]) >= 2
+# Dimensions that go with others and elements of 8 bytes: NumPy limits the product without the zeros.
+BIG, SQUARE = (2**40, 2**31) if sys.maxsize > 2**32 else (2**27, 2**15)
 BOOL = "numpy.bool" if V2 else "numpy.bool_"
 def dump(o, **kw): return braced.dumps(o, option=N | kw.pop("option", 0), **kw)
 def message(o, **kw): return str(raises(JSONEncodeError, dump, o, **kw))
 NOT = "Type is not JSON serializable: "
 LAYOUT = "numpy array is not C contiguous; use ndarray.tolist() in default"
 DTYPE = "unsupported datatype in numpy array"
+REFUSED = "numpy arrays are not supported on free-threaded Python; use ndarray.tolist() in default"
 """
 
 # Objects that are not arrays, however much they look like one.
@@ -44,16 +47,16 @@ def capsule(shape=(3,), strides=(8,), nd=1, kind=b"i", size=8, flags=0x501 | 0x2
     keep.append((s, t, i))
     return new(ctypes.addressof(i), None, None)
 keep = []
-capsules = [capsule(), capsule(shape=(-1,)), capsule(shape=(2**62, 2**62), strides=(0, 0), nd=2), capsule(nd=-1),
+capsules = [capsule(), capsule(shape=(-1,)), capsule(shape=(sys.maxsize // 2 + 1,) * 2, strides=(0, 0), nd=2), capsule(nd=-1),
             capsule(nd=10**6), capsule(size=-8), capsule(size=3), capsule(flags=0), capsule(two=3), capsule(kind=b"O"),
-            capsule(shape=(2**40,), data=None), capsule(strides=(-8,)), None, 5, "x"]
+            capsule(shape=(BIG,), data=None), capsule(strides=(-8,)), None, 5, "x"]
 asked = []
 def make(name, base=object, **ns):
     def get(self, key):
         asked.append(key)
         return base.__getattribute__(self, key)
     return type(name, (base,), {"__module__": "numpy", "__getattribute__": get, **ns})
-interface = {"shape": (2**40,), "typestr": "<i8", "data": (16, False), "version": 3}
+interface = {"shape": (BIG,), "typestr": "<i8", "data": (16, False), "version": 3}
 """
 
 CASES = {
@@ -115,7 +118,7 @@ for T in (np.int64, np.float32, np.float64):
 from numpy.lib.stride_tricks import as_strided
 a = np.arange(24.0).reshape(2, 3, 4)
 for b in (a.T, a[::-1], a[:, ::-1], a[..., ::-1], a[:, :, ::2], a[:, 1:2], np.asfortranarray(a), a.swapaxes(0, 1),
-          np.broadcast_to(a, (5, 2, 3, 4)), np.broadcast_to(np.float64(1), (2**40,)),
+          np.broadcast_to(a, (5, 2, 3, 4)), np.broadcast_to(np.float64(1), (BIG,)),
           as_strided(a, (3,), (1,)), as_strided(a, (3,), (0,)), as_strided(a, (3, 3), (24, 8))[:, :2]):
     if b.flags.c_contiguous: continue
     assert message(b) == LAYOUT
@@ -138,12 +141,12 @@ if V2:
         assert message([deep], option=option) == "Recursion limit reached"
     assert dump(np.zeros((1,) * 63 + (0,))) == b"[" * 64 + b"]" * 64
 # no elements, whatever the other dimensions are
-for shape in ((0,), (0, 5), (0, 2**40), (0, 2**31, 2**31), (3, 0), (3, 0, 2**40)):
+for shape in ((0,), (0, 5), (0, BIG), (0, SQUARE, SQUARE), (3, 0), (3, 0, BIG)):
     a = np.empty(shape, "i1")
     assert dump(a) == (b"[]" if shape[0] == 0 else b"[[],[],[]]"), shape
     assert json.loads(dump(a, option=OPT_INDENT_2)) == json.loads(dump(a))
 # their text can be longer than any memory
-for shape in ((2**40, 0), (2**31, 2**31, 0), (2**20, 2**20, 0), (2**25, 0, 5)):
+for shape in ((BIG, 0), (SQUARE, SQUARE, 0), (2**20, BIG >> 20, 0), (2**25, 0, 5)):
     for option in (0, OPT_INDENT_2):
         for kw in ({}, {"default": lambda o: o.tolist()}):
             assert "without elements is too large" in message(np.empty(shape, "i1"), option=option, **kw)
@@ -393,7 +396,7 @@ assert dump({np.str_("a"): np.int64(1)}, option=OPT_NON_STR_KEYS) == b'{"a":1}'
 """,
     "references": """
 warnings.simplefilter("ignore")
-arrays = [np.arange(5), np.arange(6)[::2], np.zeros(3, ">i8"), np.zeros(3, "M8[7D]"), np.zeros(3, "M8[ps]"), np.empty((2**40, 0)),
+arrays = [np.arange(5), np.arange(6)[::2], np.zeros(3, ">i8"), np.zeros(3, "M8[7D]"), np.zeros(3, "M8[ps]"), np.empty((BIG, 0)),
           np.array([2**60]).astype("M8[s]"), np.array(1), np.array([None])]
 dtypes = [a.dtype for a in arrays]
 def call(o, **kw):
@@ -435,9 +438,57 @@ for bits, dtype in ((0x7ff0000000000001, "f8"), (0xfff8000000000000, "f8"), (0x7
 }
 
 
+# These look at how arrays are written, which they are not without the GIL.
+WRITES_ARRAYS = {"numpy_replaced", "layouts", "shapes", "first_object_of_a_type", "array_freed_in_default", "finalisers",
+                 "data_type_replaced_by_the_collector", "writers", "memory_of_others", "moments", "nested_calls", "strings_of_types"}
+assert WRITES_ARRAYS < CASES.keys()
+
+
 @pytest.mark.parametrize("name", CASES)
 def test_dumps_numpy_hostile(name):
+    if needs.FREE_THREADED and name in WRITES_ARRAYS:
+        pytest.skip("arrays are refused on free-threaded Python")
     run(TOOLS + CASES[name])
+
+
+@pytest.mark.skipif(not needs.FREE_THREADED, reason="arrays are written in this build")
+def test_arrays_are_refused():
+    """Not one of the fields is read, so another thread can resize the array meanwhile."""
+    run(TOOLS + """
+warnings.simplefilter("ignore")
+arrays = [np.arange(3), np.zeros((2, 2)), np.zeros((2, 2), order="F"), np.array(5), np.empty(0), np.empty((2**40, 0)), np.zeros(2, ">i8"),
+          np.array([None, "a"]), np.array(["a"]), np.array([0]).astype("M8[25s]"), np.zeros(1, "M8[ps]"), np.zeros(2, [("a", "i4")])]
+for a in arrays:
+    before = sys.getrefcount(a), sys.getrefcount(a.dtype)
+    for doc in (a, [a], {"a": a}, (1, [a])):
+        for option in (0, OPT_INDENT_2, OPT_SORT_KEYS):
+            assert message(doc, option=option) == REFUSED
+            assert dump(doc, option=option, default=lambda o: None if o is a else 1) == braced.dumps(
+                None if doc is a else {"a": None} if type(doc) is dict else [None] if type(doc) is list else [1, [None]], option=option)
+    del doc
+    assert (sys.getrefcount(a), sys.getrefcount(a.dtype)) == before
+assert dump([np.arange(3), np.ones((2, 1))], default=lambda o: o.tolist()) == b"[[0,1,2],[[1.0],[1.0]]]"
+assert str(raises(JSONEncodeError, dump, arrays[0], default=lambda o: o)) == "default serializer exceeds recursion limit"
+
+# scalars never change
+assert dump([np.int64(-5), np.uint64(2**64 - 1), np.float64(0.1), np.float32(0.1), np.float16(0.1), np.bool_(True), np.datetime64(0, "s")]) == \
+    b'[-5,18446744073709551615,0.1,0.1,0.099975586,true,"1970-01-01T00:00:00"]'
+
+a, stop = np.arange(10), False
+def change():
+    while not stop:
+        for n in (100_000, 10, 0, 3000): a.resize(n, refcheck=False)
+threads = [threading.Thread(target=change)]
+for t in threads: t.start()
+try:
+    end = time.monotonic() + 1
+    while time.monotonic() < end:
+        assert message([a, a]) == REFUSED
+        assert dump([1, a], default=lambda o: 2) == b"[1,2]"
+finally:
+    stop = True
+    for t in threads: t.join()
+""")
 
 
 def test_allocation_failures(tmp_path):
@@ -450,15 +501,15 @@ lib.oom_call.argtypes = [ctypes.py_object, ctypes.py_object, ctypes.py_object, c
 """ + """
 warnings.simplefilter("ignore")
 docs = [(np.array([1, 2]), b"[1,2]"), (np.array([1]).astype("M8[25s]"), b'["1970-01-01T00:00:25"]'), (np.int64(5), b"5"),
-        (np.datetime64(0, "s"), b'"1970-01-01T00:00:00"'), (np.arange(20000), dump(list(range(20000)))),
+        (np.datetime64(0, "s"), b'"1970-01-01T00:00:00"'), (np.arange(20000), braced.dumps(list(range(20000)))),
         (np.arange(4)[::2], LAYOUT), (np.zeros(1, "M8[ps]"), "unsupported numpy.datetime64 unit: picoseconds")]
-docs = [(doc, want, N) for doc, want in docs]
+docs = [(doc, REFUSED if FREE_THREADED and type(doc) is np.ndarray else want, N) for doc, want in docs]
 # the output grows while the array, and the type of its elements, are held
 moments = np.arange(3000).astype("M8[25s]")
 texts = [(datetime.datetime(1970, 1, 1) + datetime.timedelta(seconds=25 * i)).isoformat() for i in range(3000)]
 numbers = np.arange(6000).reshape(60, 50, 2)
 prices = np.arange(6000).reshape(60, 100) / 8
-for option in (N, N | braced.OPT_INDENT_2):
+for option in () if FREE_THREADED else (N, N | braced.OPT_INDENT_2):
     docs += [(moments, braced.dumps(texts, option=option), option), (numbers, braced.dumps(numbers.tolist(), option=option), option),
              (prices, braced.dumps(prices.tolist(), option=option), option)]
 injected = 0

@@ -2,6 +2,8 @@
 use crate::layout::FLAG_VERSION;
 use crate::sys::*;
 use crate::{KNOWN, PyInit__dumps_rs, Running, create, py_dumps, release};
+#[cfg(gil_disabled)]
+use crate::{known, object::{Gil, Room, Step}, take_known};
 use core::ptr::null_mut;
 use braced_core::{FIRST, SCALE, flag};
 use std::cell::Cell;
@@ -35,7 +37,11 @@ unsafe fn import() {
 }
 
 /// One test at a time (there is one GIL), and no object may outlive it.
-struct Session(isize, #[allow(dead_code)] MutexGuard<'static, ()>);
+struct Session(isize, [isize; 4], #[allow(dead_code)] MutexGuard<'static, ()>);
+fn counts() -> [isize; 4] {
+    // SAFETY: only the one `Session` uses the fake interpreter.
+    unsafe { [&raw mut _Py_NoneStruct, &raw mut _Py_TrueStruct, &raw mut _Py_FalseStruct, &raw mut Utc].map(|o| count(o)) }
+}
 impl Session {
     fn new() -> Self {
         static GIL: Mutex<()> = Mutex::new(());
@@ -63,13 +69,19 @@ impl Session {
             }
             true
         });
-        Session(alive(), gil)
+        Session(alive(), counts(), gil)
     }
 }
 impl Drop for Session {
     fn drop(&mut self) {
         if !std::thread::panicking() {
             assert_eq!(alive(), self.0, "leaked references");
+            // Before 3.12 they count, and the tests give away references to them that they do not have.
+            if cfg!(py312) {
+                assert_eq!(counts(), self.1, "changed the count of an immortal object");
+            }
+            #[cfg(gil_disabled)]
+            assert_eq!(sections(), 0, "locked containers");
         }
     }
 }
@@ -504,18 +516,262 @@ fn hostile_callbacks((share, share_new): (bool, bool)) {
     }
 }
 
+/// Whether this is one JSON value, up to the end.
+#[cfg(gil_disabled)]
+fn is_json(s: &str) -> bool {
+    fn value(s: &[u8]) -> Option<&[u8]> {
+        let s = s.trim_ascii_start();
+        let (&first, rest) = s.split_first()?;
+        let end = match first {
+            b'[' => b']',
+            b'{' => b'}',
+            b'"' => return rest.split_at_checked(rest.iter().position(|&c| c == b'"')? + 1).map(|r| r.1),
+            _ => {
+                let n = s.iter().take_while(|c| c.is_ascii_alphanumeric() || b"+-.".contains(c)).count();
+                return (n > 0).then(|| &s[n..]);
+            }
+        };
+        let mut s = rest.trim_ascii_start();
+        if s.first() == Some(&end) {
+            return Some(&s[1..]);
+        }
+        loop {
+            if end == b'}' {
+                s = value(s.trim_ascii_start().strip_prefix(b"\"").map(|_| s)?)?.trim_ascii_start().strip_prefix(b":")?;
+            }
+            s = value(s)?.trim_ascii_start();
+            let (&c, rest) = s.split_first()?;
+            s = rest;
+            if c != b',' {
+                return (c == end).then_some(s);
+            }
+        }
+    }
+    value(s.as_bytes()).is_some_and(|rest| rest.trim_ascii().is_empty())
+}
+
+/// Without the GIL, other threads can change every container while `dumps` waits for the lock of one: the one that it
+/// wants, those around it, and those that it has not seen yet.
+#[cfg(gil_disabled)]
+#[test]
+fn changes_by_other_threads() {
+    use crate::layout::ListObject;
+    /// The container at `path`, by positions in lists, or null if there is none any more. A dict ends the path.
+    unsafe fn at(mut o: Ptr, path: &[usize]) -> Ptr {
+        unsafe {
+            for &i in path {
+                if (*o).ty != &raw mut PyList_Type || i >= (*o.cast::<ListObject>()).ob.size as usize {
+                    return null_mut();
+                }
+                o = *(*o.cast::<ListObject>()).items.add(i);
+            }
+            o
+        }
+    }
+    let _s = Session::new();
+    unsafe {
+        let ints = |v: &[i128]| list(&v.iter().map(|&i| int(i)).collect::<Vec<_>>());
+        let one = |k: &str, v: Ptr| dict(&[(str(k), v)]);
+        // With the dict that a dataclass is written from, its own or that of its class. Nothing in the document leads there.
+        const FROM: &[usize] = &[usize::MAX];
+        dataclass_type(false);
+        let plain = |f: &dyn Fn() -> Ptr| (f(), null_mut());
+        let documents: [&dyn Fn() -> (Ptr, Ptr); 8] = [
+            &|| plain(&|| list(&[ints(&[1, 2]), ints(&[3]), ints(&[]), ints(&[4, 5, 6])])),
+            &|| plain(&|| list(&[list(&[int(1), str("a"), int(2)]), ints(&[3]), list(&[float(0.5), list(&[]), none()])])),
+            &|| plain(&|| list(&[list(&[one("a", ints(&[1]))]), one("b", one("c", ints(&[2, 3])))])),
+            &|| plain(&|| list(&[list(&[list(&[ints(&[1])])]), list(&[none(), none(), none(), none()])])),
+            &|| plain(&|| list(&[str("x"), tuple(&[ints(&[1]), one("a", none())]), dict(&[(str("a"), ints(&[1])), (str("é"), ints(&[]))])])),
+            &|| plain(&|| list(&[list(&[one("a", list(&[one("b", int(1))]))])])),
+            &|| {
+                let from = dict(&[(str("a"), list(&[int(1)])), (str("b"), list(&[int(2), int(3)])), (str("c"), int(4))]);
+                let d = instance(&raw mut DataclassType, &[getter("__dict__", move || own(from))]);
+                (list(&[d, ints(&[1])]), from)
+            },
+            &|| {
+                end_dataclass_type();
+                let from = dataclass_type(true);
+                let attrs = [
+                    getter("__dataclass_fields__", move || own(from)),
+                    getter("a", || list(&[int(1), list(&[])])),
+                    getter("é", || dict(&[(str("b"), int(2))])),
+                ];
+                (list(&[instance(&raw mut DataclassType, &attrs), ints(&[1])]), own(from))
+            },
+        ];
+        let paths: [&[usize]; 10] = [FROM, &[], &[0], &[1], &[2], &[0, 0], &[0, 1], &[1, 0], &[0, 0, 0], &[3]];
+        const CHANGES: usize = 5;
+        let waits = Rc::new(Cell::new(0usize));
+        let (mut found, mut refused) = ([0; 2], 0);
+        for (share, document) in documents.iter().enumerate().flat_map(|(i, d)| [(i, false, d), (i, true, d)]).map(|(_, s, d)| (s, d)) {
+            for option in [0, flag::SORT_KEYS, flag::NON_STR_KEYS | flag::INDENT_2] {
+                share_keys(share);
+                let count = |f: Option<Rc<dyn Fn()>>, root| {
+                    waits.set(0);
+                    let w = waits.clone();
+                    ON_WAIT.set(Some(Rc::new(move || {
+                        w.set(w.get() + 1);
+                        f.iter().for_each(|f| f());
+                    })));
+                    let r = dumps(root, None, option);
+                    ON_WAIT.set(None);
+                    r
+                };
+                let (root, from) = document();
+                let usual = count(None, root).unwrap();
+                assert!(is_json(&usual), "{usual}");
+                Py_DecRef(root);
+                if !from.is_null() {
+                    Py_DecRef(from);
+                }
+                let all = waits.get();
+                assert!(all >= 6 && all % 2 == 0, "{all}");
+                // Under Miri only some of them.
+                for i in (0..all * paths.len() * CHANGES).step_by(if cfg!(miri) { 199 } else { 1 }) {
+                    let (when, path, change) = (i % all, paths[i / all % paths.len()], i / all / paths.len());
+                    let (root, from) = document();
+                    let w = waits.clone();
+                    let act = move || {
+                        let o = if path == FROM { from } else { at(root, path) };
+                        if w.get() != when + 1 || o.is_null() {
+                            return;
+                        }
+                        if (*o).ty == &raw mut PyList_Type {
+                            match change {
+                                0 => list_clear(o),
+                                1 => list_truncate(o, 1),
+                                2 => (0..3).for_each(|_| list_push(o, ints(&[7, 8]))),
+                                3 => {
+                                    list_clear(o);
+                                    (0..4).for_each(|_| list_push(o, str("new")));
+                                }
+                                _ => {
+                                    list_clear(o);
+                                    (0..4).for_each(|i| list_push(o, if i % 2 == 0 { one("new", ints(&[9])) } else { float(1.5) }));
+                                }
+                            }
+                        } else if (*o).ty == &raw mut PyDict_Type {
+                            match change {
+                                0 => dict_set(o, &[]),
+                                1 => dict_set(o, &[(str("new"), ints(&[1, 2]))]),
+                                2 => dict_set(o, &[(str("new"), str("1")), (str("new2"), one("a", int(3)))]),
+                                _ => (0..change).for_each(|i| dict_set(o, &[(str("new"), int(i as i128))])),
+                            }
+                        }
+                    };
+                    match count(Some(Rc::new(act)), root) {
+                        Ok(s) => {
+                            assert!(is_json(&s), "{s}");
+                            found[(s != usual) as usize] += 1;
+                        }
+                        // The class got a field that its instance does not have.
+                        Err(e) if path == FROM && e.starts_with("Type is not JSON serializable: D") => refused += 1,
+                        Err(e) => assert_eq!(e, "dictionary changed size during iteration"),
+                    }
+                    Py_DecRef(root);
+                    if !from.is_null() {
+                        Py_DecRef(from);
+                    }
+                }
+            }
+        }
+        // Many of the changes come early enough to be seen, and many do not.
+        assert!(found.iter().all(|&n| n > if cfg!(miri) { 5 } else { 1000 }), "{found:?}");
+        assert!(cfg!(miri) || refused > 20, "{refused}");
+        share_keys(false);
+        end_dataclass_type();
+    }
+}
+
+/// A panic anywhere in a call leaves nothing locked.
+#[cfg(gil_disabled)]
+#[test]
+fn unlocked_after_a_panic() {
+    let mut session = Session::new();
+    unsafe {
+        let doc = list(&[list(&[list(&[int(1)]), dict(&[(str("a"), list(&[int(2)]))])]), list(&[int(3)])]);
+        let mut deepest = 0;
+        for at in 1.. {
+            let waits = Cell::new(0);
+            let seen = Rc::new(Cell::new(0));
+            let s = seen.clone();
+            ON_WAIT.set(Some(Rc::new(move || {
+                waits.set(waits.get() + 1);
+                if waits.get() == at {
+                    s.set(sections());
+                    panic!("a test");
+                }
+            })));
+            let r = dumps(doc, None, 0);
+            ON_WAIT.set(None);
+            assert_eq!(sections(), 0);
+            deepest = deepest.max(seen.get());
+            match r {
+                Ok(s) => {
+                    assert_eq!(s, r#"[[[1],{"a":[2]}],[3]]"#);
+                    break;
+                }
+                Err(e) => assert!(e.starts_with("braced.dumps: internal error"), "{e}"),
+            }
+        }
+        assert_eq!(deepest, 3); // while it waits for the innermost of four
+        // A panic leaks what the call had references to. What a static refers to is not a leak for Miri.
+        static LEAKED: std::sync::atomic::AtomicPtr<crate::layout::Object> = std::sync::atomic::AtomicPtr::new(null_mut());
+        LEAKED.store(doc, Ordering::Relaxed);
+        session.0 = alive();
+    }
+}
+
+/// A dict whose entries are copied is not locked while they are written. If it belongs to a class, all threads that write
+/// instances would wait for each other.
+#[cfg(gil_disabled)]
+#[test]
+fn copied_dicts_are_unlocked() {
+    let _s = Session::new();
+    unsafe {
+        let waits = Rc::new(Cell::new(0));
+        let seen = Rc::new(Cell::new(0));
+        let look = |v: fn() -> Ptr| {
+            let (waits, seen) = (waits.clone(), seen.clone());
+            move || {
+                seen.set(waits.get());
+                v()
+            }
+        };
+        let check = |o, default, option, want: &str, locks| {
+            let w = waits.clone();
+            waits.set(0);
+            ON_WAIT.set(Some(Rc::new(move || w.set(w.get() + 1))));
+            assert_eq!(dumps(o, default, option).unwrap(), want);
+            ON_WAIT.set(None);
+            assert_eq!(seen.get(), locks);
+            Py_DecRef(o);
+        };
+        let fields = dataclass_type(true);
+        let attrs = [getter("__dataclass_fields__", move || own(fields)), getter("a", look(|| int(1))), getter("é", || int(2))];
+        check(instance(&raw mut DataclassType, &attrs), None, 0, r#"{"a":1,"é":2}"#, 2);
+        end_dataclass_type();
+        let default = look(|| int(3));
+        let f = function(move |_| default());
+        for (option, locks) in [(0, 1), (flag::SORT_KEYS, 2), (flag::NON_STR_KEYS, 2)] {
+            check(dict(&[(str("a"), other())]), Some(f), option, r#"{"a":3}"#, locks);
+        }
+        Py_DecRef(f);
+    }
+}
+
 /// Dicts are only read directly if `_braced` says so, and if that finds what the exported function does.
 #[test]
 fn dict_layout() {
     use crate::layout::{DICT_ENTRIES, DictObject, SHARED_ENTRIES};
-    use crate::object::{DictLayout, Gil, Owed, Owned};
+    use crate::object::{DictLayout, Gil, Owned, Room};
     let _s = Session::new();
-    let owed = Owed::new();
+    let room = Room::new();
     unsafe {
-        let mut gil = Gil::assume(&owed);
+        let mut gil = Gil::assume(&room);
         let mut check = |fast: Ptr, d: Ptr| {
             let (fast, d) = (Owned::new(fast).unwrap(), Owned::new(d).unwrap());
-            let r = DictLayout::check(fast.borrow(&gil), d.borrow(&gil), None);
+            let r = DictLayout::check(&mut gil, &fast, &d, None);
             assert!(r.as_ref().is_none_or(|l| !l.reads_shared()));
             let r = r.is_some();
             gil.discard(fast);
@@ -554,7 +810,7 @@ fn dict_layout() {
         // the same for shared keys
         let mut check = |d: Ptr| {
             let (fast, usual, d) = (Owned::new(names()).unwrap(), Owned::new(usual()).unwrap(), Owned::new(d).unwrap());
-            let r = DictLayout::check(fast.borrow(&gil), usual.borrow(&gil), Some(d.borrow(&gil)));
+            let r = DictLayout::check(&mut gil, &fast, &usual, Some(&d));
             assert_eq!(r.is_some(), DICT_ENTRIES);
             [fast, usual, d].into_iter().for_each(|o| gil.discard(o));
             r.is_some_and(|l| l.reads_shared())
@@ -791,7 +1047,7 @@ fn owed_references() {
             for option in [flag::SORT_KEYS, flag::NON_STR_KEYS, 0] {
                 assert_eq!(dumps(o, None, option).unwrap().len(), 60 * (LONG + 15) + 110 + 1);
                 for (k, v) in &entries {
-                    assert_eq!([(**k).refcnt, (**v).refcnt], [2 + shared as isize; 2]);
+                    assert_eq!([count(*k), count(*v)], [2 + shared as isize; 2]);
                 }
             }
             others.iter().for_each(|&o| Py_DecRef(o));
@@ -879,7 +1135,7 @@ fn recursion_limit_with_owed_references() {
                         seen.set(seen.get() + 1);
                         let failing = 16 * (left as usize + 1) - 1;
                         for &c in &chain[1..failing] {
-                            assert_eq!((*c).refcnt, 2, "an open container without a reference of its own");
+                            assert_eq!(count(c), 2, "an open container without a reference of its own");
                         }
                         // from the outside in: each open one loses the reference that its parent had, and those
                         // below them go away
@@ -894,7 +1150,7 @@ fn recursion_limit_with_owed_references() {
                         // the call that enters container 16 * n - 1, inside container 16 * n - 2
                         let n = (depth - start + 1) as usize;
                         let near = limit - depth <= 64;
-                        assert_eq!((*chain[16 * n - 2]).refcnt, 1 + near as isize, "{containers} {last} {left} {n}");
+                        assert_eq!(count(chain[16 * n - 2]), 1 + near as isize, "{containers} {last} {left} {n}");
                         let c = if near { &t } else { &w };
                         c.set(c.get() + 1);
                     }))
@@ -1063,6 +1319,71 @@ fn ended_during_a_call() {
     }
 }
 
+/// Without the GIL, CPython 3.14 lets C code attach a new thread while the interpreter ends. Such a call finds the objects or
+/// nothing, but never freed ones.
+#[test]
+#[cfg(gil_disabled)]
+fn begun_at_the_end() {
+    let _s = Session::new();
+    for _ in 0..if cfg!(miri) { 10 } else { 2000 } {
+        let old = KNOWN.load(Ordering::Relaxed);
+        let start = std::sync::Barrier::new(2);
+        unsafe {
+            let taken = std::thread::scope(|s| {
+                s.spawn(|| {
+                    start.wait();
+                    for _ in 0..3 {
+                        let _running = Running::new();
+                        if let Some(known) = known() {
+                            core::hint::black_box(known.uses_layouts());
+                        }
+                    }
+                });
+                start.wait();
+                let known = take_known();
+                release(known);
+                !known.is_null()
+            });
+            if !taken {
+                release(old); // for the count of objects
+            }
+            KNOWN.store(null_mut(), Ordering::Relaxed);
+            end_interpreter();
+            import();
+        }
+    }
+}
+
+/// One thread at a time, until it works.
+#[test]
+#[cfg(gil_disabled)]
+fn several_first_imports() {
+    let _s = Session::new(); // or another test could say that this is the end
+    for _ in 0..if cfg!(miri) { 5 } else { 1000 } {
+        let (step, mut calls) = (Step::new(), 0);
+        let place = std::sync::atomic::AtomicPtr::new(&raw mut calls);
+        let start = std::sync::Barrier::new(4);
+        let import = || {
+            let room = Room::new();
+            // SAFETY: nothing here touches Python. Only one thread at a time uses `calls`.
+            unsafe {
+                let mut gil = Gil::assume(&room);
+                let f = || {
+                    let calls = place.load(Ordering::Relaxed);
+                    let n = *calls + 1;
+                    std::thread::yield_now(); // so that others come here, too, if they can
+                    *calls = n;
+                    n > 2
+                };
+                start.wait();
+                while !gil.once(&step, f) {}
+                assert_eq!(*place.load(Ordering::Relaxed), 3);
+            }
+        };
+        std::thread::scope(|s| (0..4).for_each(|_| drop(s.spawn(import))));
+    }
+}
+
 /// As often as the host likes.
 #[test]
 fn end_and_start_again() {
@@ -1178,6 +1499,73 @@ fn no_memory_for_a_legacy_string() {
     }
 }
 
+/// Without the GIL, the number of entries in a table that dicts share says nothing about the keys that one of them uses:
+/// another thread may just have added one that it already uses.
+#[cfg(gil_disabled)]
+#[test]
+fn shared_keys_without_their_number() {
+    use crate::layout::DictObject;
+    let _s = Session::new();
+    share_keys(true);
+    unsafe {
+        let o = dict(&[(str("a"), int(1)), (str("b"), list(&[int(2)])), (str("c"), int(3))]);
+        let keys = (*o.cast::<DictObject>()).keys.cast_mut();
+        let entries = (*keys).entries;
+        for n in [entries, 0, 1, entries + 1, 1 << 40] {
+            (*keys).entries = n;
+            assert_eq!(dumps(o, None, 0).unwrap(), r#"{"a":1,"b":[2],"c":3}"#);
+        }
+        (*keys).entries = entries;
+        Py_DecRef(o);
+    }
+    share_keys(false);
+}
+
+/// With the headers that this was compiled with, `dumps` reads dicts directly. Otherwise build.rs only warns, and
+/// neither the build nor another test would fail. On 32-bit systems it always leaves them to CPython.
+#[cfg(target_pointer_width = "64")]
+#[test]
+fn dicts_are_known() {
+    const { assert!(crate::layout::DICT_ENTRIES, "dicts") };
+    const { assert!(crate::layout::SHARED_ENTRIES || cfg!(not(py313)), "dicts that share their keys") };
+}
+
+/// The last characters of a string of any length. Without the GIL nothing comes from the header of a short one.
+#[test]
+fn ends_of_strings() {
+    use crate::object::{Gil, Owned, Room};
+    use braced_core::host::{AsciiStr, Value};
+    let _s = Session::new();
+    let room = Room::new();
+    unsafe {
+        let mut gil = Gil::assume(&room);
+        for n in 0..40 {
+            let text: String = (0..n).map(|i| char::from(b'0' + i as u8)).collect();
+            let o = str(&text);
+            #[cfg(gil_disabled)]
+            {
+                let a = o.cast::<crate::layout::Ascii>();
+                // What is loaded can have padding of the header, and that has whatever was in this memory before.
+                let state = (*a).state;
+                a.add(1).cast::<u8>().sub(8).write_bytes(0, 8);
+                (*a).state = state;
+                (*a).interned = 0xff; // and the hash is -1
+                const { assert!(core::mem::offset_of!(crate::layout::Ascii, interned) + 8 == size_of::<crate::layout::Ascii>()) };
+            }
+            let s = Owned::new(o).unwrap();
+            let Value::Ascii(ascii) = s.borrow(&gil).value() else { panic!("{text}") };
+            let mut end = [0; 16];
+            ascii.tail16().store(&mut end);
+            let k = n.min(16);
+            assert_eq!(&end[16 - k..], &text.as_bytes()[n - k..]);
+            if cfg!(gil_disabled) {
+                assert!(!end.contains(&0xff), "{n}: {end:x?}");
+            }
+            gil.discard(s);
+        }
+    }
+}
+
 /// A list that is still being filled has null in the places after the last item. Each loop ends there.
 #[test]
 fn rows_with_empty_places() {
@@ -1263,6 +1651,7 @@ fn numpy_scalars() {
     }
 }
 
+#[cfg(not(gil_disabled))]
 #[test]
 fn numpy_arrays() {
     let _s = Session::new();
@@ -1311,7 +1700,27 @@ fn numpy_arrays() {
     }
 }
 
+/// Without the GIL no array is read. This one could not be.
+#[cfg(gil_disabled)]
+#[test]
+fn numpy_arrays() {
+    let _s = Session::new();
+    unsafe {
+        let msg = "numpy arrays are not supported on free-threaded Python; use ndarray.tolist() in default";
+        let f = function(|_| str("d"));
+        let dtype = descr("<M8[25s]", 21);
+        for o in [numbers(&[3], &[8], &[1, 2, 3]), numbers(&[isize::MAX], &[8], &[]), array(&[1], &[8], dtype, &[0; 8])] {
+            let o = list(&[o]);
+            assert_eq!(dumps(o, None, NUMPY).unwrap_err(), msg);
+            assert_eq!(dumps(o, Some(f), NUMPY).unwrap(), "[\"d\"]");
+            Py_DecRef(o);
+        }
+        Py_DecRef(f);
+    }
+}
+
 /// Arrays that change while Python code runs between two reads of them.
+#[cfg(not(gil_disabled))]
 #[test]
 fn numpy_arrays_change() {
     let _s = Session::new();

@@ -53,6 +53,8 @@ c_dumps = env.get("BRACED_C_DUMPS") == "1"
 rust = env.get("BRACED_NO_RUST") != "1"
 if not (rust or c_dumps):
     raise SystemExit("BRACED_NO_RUST=1 needs BRACED_C_DUMPS=1: there would be no dumps at all")
+if sysconfig.get_config_var("Py_GIL_DISABLED") and sys.maxsize < 2**32:
+    raise SystemExit("braced supports free-threaded builds of Python on 64-bit systems only")
 
 
 class RustExtension(Extension):
@@ -174,6 +176,10 @@ else:
             ldflags += ["-Wl,-s"]
         if sys.platform == "darwin":  # no names of functions that are not exported
             ldflags += ["-Wl,-x"]
+    if sys.maxsize < 2**32 and platform.machine() in ("i386", "i486", "i586", "i686", "x86_64"):
+        # For the SSE2 code in csrc/loads/reader.h, which needs __SSE2__, and to keep doubles out of the x87
+        # unit. The Rust module needs more; csrc/common/module.c checks for it before either of them runs.
+        cflags += ["-msse2", "-mfpmath=sse"]
 
 modules = [
     Extension(

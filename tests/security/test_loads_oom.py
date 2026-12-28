@@ -82,6 +82,89 @@ def test_allocation_failures(tmp_path):
     print(run_child(OOM.replace("HOOK", repr(str(so))).replace("TESTS", repr(TESTS)).replace("STEPS", "3000")))
 
 
+def test_no_memory_for_a_list_at_the_end(tmp_path):
+    """CPython before 3.14.11 and 3.15.3, without the GIL, must not be asked for a list of n items, unless the list itself
+    comes from the ones that it keeps for the next request. When the last thread is cleared, it stops keeping any, and a
+    finalizer can still call loads."""
+    out = run_child(r"""
+import codecs, ctypes, os, sys
+import braced
+lib = ctypes.PyDLL(HOOK)
+lib.oom_call.restype = ctypes.py_object
+lib.oom_call.argtypes = [ctypes.py_object, ctypes.py_object, ctypes.py_object, ctypes.c_long, ctypes.c_int]
+class Late:         # everything it needs is an argument: nothing else is left when it runs
+    def __call__(self, name): return None
+    def __del__(self, call=lib.oom_call, loads=braced.loads, write=os.write, ending=sys.is_finalizing, hash=hash,
+                range=range, type=type, MemoryError=MemoryError, want=[[1, 2, 3, 4, 5, 6], [7, 8], [9]]):
+        held = []
+        for _ in range(4):
+            # Each is as large as a list, and its hash is where a list has the pointer to its items. New lists get that
+            # memory once those that CPython has kept are in use.
+            old = [(i,) for i in range(20000)]
+            for t in old: hash(t)
+            old = t = None
+            held.append([[] for _ in range(300)])
+            k = 0
+            while True:
+                result, exc, failures = call(loads, (b"[[1,2,3,4,5,6],[7,8],[9]]",), {}, k, 1)
+                if not failures: break
+                if type(exc) is not MemoryError: write(1, b"wrong exception")
+                result = exc = None
+                k += 1
+            if result == want and k and ending(): write(1, b"right ")
+codecs.register(Late())     # released after the thread
+""".replace("HOOK", repr(str(build_hook(tmp_path)))))
+    assert out == "right " * 4
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="no fork")
+def test_no_memory_for_a_list_after_a_fork(tmp_path):
+    """The same releases. After a fork the new process clears the states of the threads that it does not have, and CPython
+    then stops keeping lists for the thread that is left."""
+    out = run_child(r"""
+import ctypes, os, sys, threading, traceback, warnings
+import braced
+warnings.simplefilter("ignore", DeprecationWarning)     # a fork with several threads
+lib = ctypes.PyDLL(HOOK)
+lib.oom_call.restype = ctypes.py_object
+lib.oom_call.argtypes = [ctypes.py_object, ctypes.py_object, ctypes.py_object, ctypes.c_long, ctypes.c_int]
+def sweep():
+    held = []
+    for _ in range(4):
+        old = [(i,) for i in range(20000)]      # see the test before this one
+        for t in old: hash(t)
+        old = t = None
+        held.append([[] for _ in range(300)])
+        k = 0
+        while True:
+            result, exc, failures = lib.oom_call(braced.loads, (b"[[1,2,3,4,5,6],[7,8],[9]]",), {}, k, 1)
+            if not failures: break
+            assert type(exc) is MemoryError, exc
+            result = exc = None
+            k += 1
+        assert result == [[1, 2, 3, 4, 5, 6], [7, 8], [9]] and k
+started, done = threading.Event(), threading.Event()
+other = threading.Thread(target=lambda: (started.set(), done.wait()))
+other.start()
+started.wait()
+pid = os.fork()
+if pid == 0:
+    status = 1
+    try:
+        sweep()
+        status = 0
+    except BaseException:
+        traceback.print_exc(file=sys.stdout)
+    finally:
+        sys.stdout.flush()
+        os._exit(status)
+print(os.waitpid(pid, 0)[1])
+done.set()
+other.join()
+""".replace("HOOK", repr(str(build_hook(tmp_path)))))
+    assert out == "0\n"
+
+
 def test_spare_value_stack_keeps_its_size(tmp_path):
     """A call that takes it over allocates nothing but its result, and does not grow the stack again."""
     run_child("""

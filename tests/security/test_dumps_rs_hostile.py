@@ -264,6 +264,7 @@ for trigger in TRIGGERS:
                             return getrefcount(only), dicts, getrefcount(x) - sum(i is x for i in o)
                         before = references()
                         outcome(root, option=option, **kwargs)
+                        if FREE_THREADED and references() != before: gc.collect()  # CPython defers the release of a replaced `__dict__` there
                         assert references() == before, (trigger, option, at, m)
                         checked += 1
                         del only, attributes, references
@@ -369,7 +370,7 @@ for bad in (None, "x", 1.5, -1, 1 << 128, 1 << 500, True, type("I", (int,), {})(
     raises(JSONEncodeError, dumps, bad_key, option=OPT_NON_STR_KEYS)
 u = uuid.uuid4(); object.__delattr__(u, "int")
 raises(JSONEncodeError, dumps, u)
-for v in (0, 1, (1 << 30) - 1, 1 << 30, 1 << 120, (1 << 128) - 1):
+for v in (0, 1, 1 << 15, (1 << 30) - 1, 1 << 30, (1 << 120) - 1, 1 << 120, (1 << 128) - 1):
     assert dumps(uuid.UUID(int=v)) == b'"%s"' % str(uuid.UUID(int=v)).encode()
 # a hook that mutates the list while the UUID is being read
 class Hook:
@@ -482,7 +483,7 @@ class I(int):
     def __int__(self): raise ValueError
     def __index__(self): raise ValueError
     def __str__(self): raise ValueError
-for v in (0, 1, -1, 1 << 29, 1 << 30, -(1 << 60), (1 << 63) - 1, -(1 << 63), 1 << 63, (1 << 64) - 1):
+for v in (0, 1, -1, (1 << 15) - 1, 1 << 15, -(1 << 15), 1 << 29, 1 << 30, (1 << 45) - 1, 1 << 45, (1 << 60) - 1, -(1 << 60), (1 << 63) - 1, -(1 << 63), 1 << 63, (1 << 64) - 1):
     assert dumps([I(v)]) == b"[%d]" % v
     assert dumps({I(v): 0}, option=OPT_NON_STR_KEYS) == b'{"%d":0}' % v
 for v in (1 << 64, -(1 << 63) - 1, 1 << 90, 1 << 200):
@@ -624,13 +625,15 @@ class E(enum.Enum):
     A = 1
     @property
     def value(self): time.sleep(0); return "v"
-for _ in range(1): threading.Thread(target=mutate, daemon=True).start()
+other = threading.Thread(target=mutate, daemon=True)
+other.start()
 end = time.time() + 2
 root = [E.A, shared, E.A, shared["list"], E.A, NOON.replace(tzinfo=TZ(lambda: time.sleep(0) or datetime.timedelta(0)))]
 while time.time() < end:
     for i in range(40): shared["list"].append(E.A); shared["dict"]["e%d" % i] = E.A
     outcome(root); outcome(root, option=OPT_SORT_KEYS)
 stop = True
+other.join()
 """,
     "reentrant_through_every_callback": """
 for trigger in TRIGGERS:

@@ -2,8 +2,10 @@
 //! to C and has the compiler compare it with `Python.h`; keep to one item per line.
 #[cfg(not(py312))]
 use crate::layout::ThreadState;
+#[cfg(gil_disabled)]
+use crate::layout::Section;
 use crate::layout::{ModuleDef, Object, Type};
-use core::ffi::{c_char, c_int, c_void};
+use core::ffi::{c_char, c_int, c_ulong, c_void};
 use core::ptr::null_mut;
 
 pub type Ptr = *mut Object;
@@ -109,11 +111,21 @@ mod declared {
         pub fn _Py_IsFinalizing() -> c_int;
         pub fn PyGILState_GetThisThreadState() -> *mut ThreadState;
         pub fn Py_AtExit(f: ExitFunction) -> c_int;
+        // Safe because it can be called at any time, also without the GIL.
+        pub safe fn PyThread_get_thread_ident() -> c_ulong;
         pub fn PyInterpreterState_Main() -> *mut Interpreter;
         pub fn PyInterpreterState_GetDict(interp: *mut Interpreter) -> Ptr;
         pub fn PyCapsule_New(p: *mut c_void, name: *const c_char, f: PyCapsule_Destructor) -> Ptr;
         pub fn PyCapsule_GetPointer(o: Ptr, name: *const c_char) -> *mut c_void;
         pub fn PyDict_SetItemString(d: Ptr, k: *const c_char, v: Ptr) -> c_int;
+        #[cfg(gil_disabled)]
+        pub fn PyCriticalSection_Begin(c: *mut Section, o: Ptr);
+        #[cfg(gil_disabled)]
+        pub fn PyCriticalSection_End(c: *mut Section);
+        #[cfg(gil_disabled)]
+        pub fn PyEval_SaveThread() -> *mut ThreadState;
+        #[cfg(gil_disabled)]
+        pub fn PyEval_RestoreThread(t: *mut ThreadState);
     }
 }
 
@@ -127,6 +139,9 @@ mod declared {
 /// Anything else that unwinds the stack, such as a C++ exception that nobody catches, is a bug outside of this module.
 /// Then the thread can have the GIL, and to stop it would block the whole process, so the process is ended, as it would be
 /// without this function. While Python ends the two cases look the same, and the thread stops in both.
+///
+/// On 32-bit Arm, CPython's functions have no unwind tables unless it was built with them. The unwinding ends there then, and
+/// the thread with it: nothing of this module runs.
 ///
 /// The unwinding can take so long, in frames of other libraries, that a program that embeds Python has started it again when
 /// it gets here. That resets the flag which says that Python ends. But CPython also keeps a key of thread-specific data for

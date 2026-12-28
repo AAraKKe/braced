@@ -28,7 +28,8 @@ import braced
 
 ACTIVE = braced._braced.fast_objects
 OFF = braced._braced.fast_objects_off
-FREE_THREADED = bool(getattr(sys, "_is_gil_enabled", None)) and "free-threading" in sys.version
+FREE_THREADED = bool(sysconfig.get_config_var("Py_GIL_DISABLED"))
+DEBUG_BUILD = hasattr(sys, "gettotalrefcount")      # of Python, where objects can have other layouts
 V = sys.version_info
 TESTS = Path(__file__).resolve().parent
 
@@ -36,8 +37,9 @@ TESTS = Path(__file__).resolve().parent
 def releases_in_header():
     """BR_TESTED_RELEASES in csrc/loads/fastobj.h: minor version -> [(first, last patch number)]."""
     text = (TESTS.parent / "csrc" / "loads" / "fastobj.h").read_text(encoding="utf-8")
-    body = text.split("#define BR_TESTED_RELEASES", 1)[1].split("#endif", 1)[0]
-    if sys.platform in ("win32", "darwin"):
+    name = "BR_TESTED_FREE_THREADED" if FREE_THREADED else "BR_TESTED_RELEASES"
+    body = text.rsplit(f"#define {name} ", 1)[1].split("#", 1)[0]
+    if sys.platform in ("win32", "darwin") and not FREE_THREADED:
         body += text.split("#define BR_TESTED_INSTALLERS", 1)[1].split("#else", 1)[0]
     out = {}
     for pair in re.findall(r"\{0x(\w{8}), 0x(\w{8})\}", body):
@@ -51,14 +53,14 @@ TESTED = releases_in_header()
 
 
 def test_every_supported_version_has_releases_in_header():
-    assert list(TESTED) == [(3, minor) for minor in range(11, 16)]
+    assert list(TESTED) == [(3, minor) for minor in range(14 if FREE_THREADED else 11, 16)]
 
 
 def test_release_of_the_build():
     """Which release the module was built with, and whether that is listed. tools/test_installed.py relies on it."""
     built = braced._braced.built_with
     assert built >> 16 == sys.hexversion >> 16
-    if not supported() or os.environ.get("BRACED_EXPECT_NO_FAST"):
+    if not knows_layouts():
         assert braced._braced.built_with_tested_release is None
         return
     level, micro = built & 0xF0, built >> 8 & 0xFF
@@ -72,12 +74,22 @@ def is_tested():
 
 def supported():
     """What csrc/loads/fastobj.h whitelists. Versions outside it run on the public API."""
-    if FREE_THREADED or V[:2] < (3, 11) or V[:2] > (3, 15) or (V[:2] == (3, 15) and V.releaselevel != "final"):
+    if (sys.maxsize < 2**32 or DEBUG_BUILD or V[:2] < (3, 11) or V[:2] > (3, 15)
+            or (V[:2] == (3, 15) and V.releaselevel != "final")):
         return ()
     out = ["list", "dict"]
-    if V >= (3, 12) and not (3, 14, 0) <= V[:3] < (3, 14, 5):
+    if V >= (3, 12) and not (3, 14, 0) <= V[:3] < (3, 14, 5) and not FREE_THREADED:
         out.append("gc")
     return tuple(out)
+
+
+def knows_layouts():
+    """Whether anything depends on the list of releases: on 32-bit systems it is dumps alone."""
+    return not (DEBUG_BUILD or os.environ.get("BRACED_EXPECT_NO_FAST"))
+
+
+def switched_on(name):
+    return os.environ.get(name, "0") not in ("", "0")
 
 
 def child(code, **env):
@@ -119,9 +131,14 @@ def test_active_features():
         assert OFF == {n: "unsupported version" for n in NAMES if n not in ACTIVE}
     with pytest.raises(TypeError):
         OFF["list"] = "x"
-    # dumps reads dicts with the structure that loads writes them with, and is on and off with it.
+    # dumps reads dicts with the structure that loads writes them with, and is on and off with it. The counter of
+    # Py_EnterRecursiveCall follows the same conditions, on 32-bit systems, too. Without the GIL, dumps never reads it.
+    allowed = (knows_layouts() and not FREE_THREADED and not switched_on("BRACED_SAFE_OBJECTS")
+               and (is_tested() or V.releaselevel == "final" and switched_on("BRACED_UNTESTED_OBJECTS")))
+    assert braced._braced.layouts_allowed is allowed
     if braced.dumps.__module__ == "braced._dumps_rs":
         assert braced._dumps_rs.fast_dicts is ("dict" in ACTIVE)
+        assert braced._dumps_rs.fast_recursion is (allowed and V < (3, 12))
         assert braced._dumps_rs.fast_attributes is ("dict" in ACTIVE and sys.version_info >= (3, 13))
 
 
@@ -136,6 +153,11 @@ STATE = ("import json, sys, braced; j = braced._braced; print(json.dumps([j.fast
 def state(lib, code=STATE, **env):
     on, off = json.loads(run_variant(lib, ["-c", code], **{"BRACED_SAFE_OBJECTS": "0", "BRACED_UNTESTED_OBJECTS": "0", **env}))
     return tuple(on), off
+
+
+def allows(lib, **env):
+    """What dumps goes by for the layouts that it knows itself, see test_active_features."""
+    return state(lib, "import json, braced; print(json.dumps([[braced._braced.layouts_allowed], None]))", **env)[0][0]
 
 
 def test_wheel_check():
@@ -159,16 +181,24 @@ def test_wheel_check():
 def test_kill_switch():
     assert child(SHOW, BRACED_SAFE_OBJECTS="1") == "()"
     if braced.dumps.__module__ == "braced._dumps_rs":
-        assert child("import braced; print(braced._dumps_rs.fast_dicts, braced._dumps_rs.fast_attributes)", BRACED_SAFE_OBJECTS="1") == "False False"
+        show = "import braced; r = braced._dumps_rs; print(r.fast_dicts, r.fast_attributes, r.fast_recursion)"
+        assert child(show, BRACED_SAFE_OBJECTS="1") == "False False False"
     assert child(SHOW, BRACED_SAFE_OBJECTS="0", BRACED_EXPECT_NO_FAST="") == child(SHOW, BRACED_SAFE_OBJECTS="")
     assert child(SHOW, BRACED_SAFE_OBJECTS="1", BRACED_UNTESTED_OBJECTS="1") == "()"
+
+
+@pytest.mark.skipif(braced.dumps.__module__ != "braced._dumps_rs", reason="about the dumps in Rust")
+def test_debug_build_of_python():
+    """A wheel can be installed for one as well: its name is the same."""
+    show = "import sys; sys.gettotalrefcount = None; import braced; print(braced._braced.layouts_allowed, braced._dumps_rs.fast_recursion)"
+    assert child(show, BRACED_SAFE_OBJECTS="0", BRACED_UNTESTED_OBJECTS="1") == "False False"
 
 
 def hexv(major, minor, micro, level=0xF, serial=0):
     return major << 24 | minor << 16 | micro << 8 | level << 4 | serial
 
 
-@pytest.mark.skipif(not supported(), reason="no fast objects on this version")
+@pytest.mark.skipif(not knows_layouts() or V.releaselevel != "final", reason="this build never goes by the list")
 def test_running_version():
     """A build for a tested release that finds itself on another one."""
     defines = "BR_TEST_RUNNING_VERSION=strtoul(getenv(\"BRACED_TEST_VERSION\"),NULL,16)"
@@ -183,7 +213,16 @@ def test_running_version():
     everything = (supported(), {n: "unsupported version" for n in NAMES if n not in supported()})
     nothing = ((), reasons("untested version"))
     trust = {"BRACED_UNTESTED_OBJECTS": "1"}
+
+    def allowed(v, **env):
+        return allows(lib, BRACED_TEST_VERSION="%x" % v, **env)
     assert at(sys.hexversion) == at(sys.hexversion, **trust) == everything
+    assert allowed(sys.hexversion) is not FREE_THREADED      # never without the GIL
+    assert allowed(sys.hexversion, BRACED_SAFE_OBJECTS="1") is False
+    assert allowed(hexv(major, minor, last + 1)) is False
+    assert allowed(hexv(major, minor, last + 1), **trust) is not FREE_THREADED
+    assert allowed(hexv(major, minor, last + 1, 0xC, 1), **trust) is False
+    assert allowed(hexv(major, minor + 1, last), **trust) is False
     for v in (hexv(major, minor, last + 1), hexv(major, minor, 99)):
         assert at(v) == nothing
         assert at(v, **trust) == everything
@@ -198,6 +237,7 @@ def test_running_version():
         assert at(v) == at(v, **trust) == ((), reasons("unsupported version"))
 
 
+@pytest.mark.skipif(not supported(), reason="no fast objects on this version")
 @pytest.mark.skipif(V[:3] < (3, 14, 5) or V[:2] != (3, 14), reason="about 3.14.5 and later")
 def test_running_on_the_incremental_collector():
     """Built for 3.14.5+, running on 3.14.0 to 3.14.4, where the collector is another one."""
@@ -207,13 +247,14 @@ def test_running_on_the_incremental_collector():
         assert state(lib, BRACED_TEST_VERSION="%x" % v, BRACED_UNTESTED_OBJECTS=trust) == (("list", "dict"), {"gc": "unsupported version"})
 
 
-@pytest.mark.skipif(not supported(), reason="no fast objects on this version")
+@pytest.mark.skipif(not knows_layouts() or V.releaselevel != "final", reason="this build never goes by the list")
 def test_built_for_an_untested_release():
     lib = build_variant("untested", "BR_TESTED_RELEASES={1,2}")
     assert state(lib) == ((), reasons("untested version"))
     built = run_variant(lib, ["-c", "import braced; print(braced._braced.built_with_tested_release)"])
     assert built.strip() == "False"
     assert state(lib, BRACED_UNTESTED_OBJECTS="1")[0] == supported()
+    assert (allows(lib), allows(lib, BRACED_UNTESTED_OBJECTS="1")) == (False, not FREE_THREADED)
 
 
 # ---- layouts that differ from the headers --------------------------------------
@@ -274,7 +315,7 @@ def test_layout_drift_switches_the_feature_off(name, tmp_path):
     """The headers say one thing and the running CPython does another, as if a patch release had
     changed a struct: the self-test must notice, without writing through a wrong offset first."""
     feature, since, struct, change = DRIFT[name]
-    if feature not in supported() or V[:2] < since:
+    if feature not in supported() or V[:2] < since or FREE_THREADED and struct == "_dictvalues":
         pytest.skip("not used on this version")
     include = tmp_path / "include"
     drifted_headers(include, struct, *change)
@@ -307,6 +348,9 @@ def test_kill_switch_passes_the_suite():
 def test_build_without_fast_objects():
     lib = build_variant("nofast", "BRACED_NO_FAST_OBJECTS")
     assert state(lib) == ((), dict.fromkeys(NAMES, "build switch"))
+    assert allows(lib, BRACED_UNTESTED_OBJECTS="1") is False
+    built = run_variant(lib, ["-c", "import braced; print(braced._braced.built_with_tested_release)"])
+    assert built.strip() == "None"
     assert "passed" in run_variant(lib, QUICK, BRACED_FUZZ_N="5000")
 
 
@@ -420,6 +464,12 @@ def test_gc_tracking_is_as_usual():
     assert got == [gc.is_tracked(d) for d in json.loads(doc)]
 
 
+def test_lists_are_known_to_the_collector():
+    lists = braced.loads(json.dumps([[None] * n for n in [*range(40), 1000]]))
+    assert [len(x) for x in lists] == [*range(40), 1000]
+    assert all(map(gc.is_tracked, [lists, *lists]))
+
+
 # ---- garbage collector -------------------------------------------------------
 
 GC_DOCS = int(os.environ.get("BRACED_GC_DOCS", "60"))
@@ -446,6 +496,7 @@ print(json.dumps(out))
 """
 
 
+@pytest.mark.skipif(FREE_THREADED, reason="the collector also looks at the memory of the process, so the number varies")
 def test_same_number_of_collections():
     """Whether results are dropped or kept, every generation is collected exactly as often as
     on the public-API path: no collection is avoided, postponed or added."""

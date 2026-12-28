@@ -2,62 +2,49 @@
 #include "number.h"
 #include "pow5_table.h"
 
-PyObject *br_small_ints[BR_SMALL_INTS];
-
-static struct {
-    int64_t value;
-    PyObject *obj; /* owned; NULL = value was seen once (or never, for the initial 0) */
-} int_cache[BR_INT_SLOTS];
-
-int br_number_init(void)
+int br_ints_init(br_ints *ints)
 {
     for (int i = 0; i < BR_SMALL_INTS; i++) {
-        if (br_small_ints[i] == NULL) {
+        if (ints->small[i] == NULL) {
             PyObject *o = PyLong_FromLong(i);
             if (o == NULL) { /* another import can have set it in the meantime, see parser.c */
                 return -1;
             }
-            br_small_ints[i] = o;
+            ints->small[i] = o;
         }
     }
     return 0;
 }
 
-void br_number_forget(void)
-{
-    memset(br_small_ints, 0, sizeof(br_small_ints));
-    memset(int_cache, 0, sizeof(int_cache));
-}
-
-void br_number_release(void)
+void br_ints_release(br_ints *ints)
 {
     for (int i = 0; i < BR_SMALL_INTS; i++) {
-        Py_XDECREF(br_small_ints[i]);
+        Py_XDECREF(ints->small[i]);
     }
     for (int i = 0; i < BR_INT_SLOTS; i++) {
-        Py_XDECREF(int_cache[i].obj);
+        Py_XDECREF(ints->seen[i].obj);
     }
-    br_number_forget();
 }
 
 BR_NOINLINE PyObject *br_int_get(br_ctx *c, int64_t v)
 {
     const size_t slot = (size_t)(((uint64_t)v * 0x9e3779b97f4a7c15ULL) >> 32) % BR_INT_SLOTS;
-    PyObject *old = int_cache[slot].obj;
-    if (int_cache[slot].value == v) {
+    br_int_entry *const e = &c->ints->seen[slot];
+    PyObject *old = e->obj;
+    if (e->value == v) {
         if (BR_LIKELY(old != NULL)) {
             c->int_credit += c->int_credit < BR_INT_CREDIT;
             return Py_NewRef(old);
         }
         PyObject *o = PyLong_FromLongLong(v);
         if (BR_LIKELY(o != NULL)) { /* else the slot can have changed, see parser.c */
-            int_cache[slot].obj = Py_NewRef(o);
+            e->obj = Py_NewRef(o);
         }
         return o;
     }
     c->int_credit--;
-    int_cache[slot].value = v;
-    int_cache[slot].obj = NULL;
+    e->value = v;
+    e->obj = NULL;
     Py_XDECREF(old);
     return PyLong_FromLongLong(v);
 }

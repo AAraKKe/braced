@@ -79,7 +79,8 @@ the same hash ([`test_loads_keycache.py`](../tests/security/test_loads_keycache.
 `loads` never takes a pointer out of a `memoryview` object. It asks for the buffer through CPython's buffer
 protocol, which refuses a released view; the caller gets a `JSONDecodeError`. While the buffer is held, its
 owner cannot free or resize it. The contents are then copied, so a change by another thread during the parse
-has no effect on the parser.
+has no effect on the parser. In a free-threaded build it can change what is copied while it is copied, except by the
+methods of a `bytearray`, which take its lock. The parser accepts any bytes, so the outcome is a result or a `JSONDecodeError`.
 
 ## Objects that change during `dumps`
 
@@ -112,6 +113,9 @@ that writes to the array without holding the GIL can change which values appear 
 
 braced has to trust NumPy about the address and size of the data, as any user of an array does. See [Limits](#limits).
 
+**Without the GIL** arrays are refused, because nothing keeps other threads from freeing their memory
+([why](architecture.md#without-the-gil)). Scalars, which never change, are written.
+
 ## The rules and what enforces them
 
 [AGENTS.md](../AGENTS.md#rules) has the rules that every change must keep. The ones about safety, and where each is kept:
@@ -139,6 +143,7 @@ The limits that keep hostile input from using up the stack or the memory:
 | Dimensions of a NumPy array | 64, as in NumPy itself | `MAX_DIMENSIONS` in [`host.rs`](../rust/braced-core/src/host.rs) | treated as an array of an unsupported type |
 | Caches of `loads` | a fixed number of entries of limited size, together less than 4 MiB | `cache.h`, [`shape.h`](../csrc/loads/shape.h), [`number.h`](../csrc/loads/number.h) | a new key, string or integer replaces an old one; the shapes are all dropped before the next document |
 | Memory that `loads` keeps for the values of the next call | 1 MiB | `SPARE_MAX` in [`stack.c`](../csrc/loads/stack.c) | a larger block is freed at the end of the call |
+| Sets of these caches and this memory, in free-threaded builds | as many as calls have run at the same time, at most 64: after ordinary documents about 0.6 MiB each, after ones that are made to fill them up to 4 MiB, together 256 MiB | `BR_POOL_SLOTS` in [`pool.h`](../csrc/loads/pool.h) | a call that finds none makes one, which is freed at its end if 64 are there |
 
 Everything else grows in proportion to the input or the output. There is no limit for the length of a document, a string or a
 number.
@@ -146,8 +151,8 @@ number.
 ## Where `unsafe` is
 
 [inventory.md](inventory.md) lists every block with the reason why it is sound, and is generated from the source. It counts each use
-of the macros `neon!` and `sse!` as a block, as does the following table. The table also counts one block of a test in
-`object/numpy.rs`, and leaves out the block and the `unsafe fn` in the macro `stopping!` of `sys.rs`, which makes a wrapper for each function of
+of the macros `neon!` and `sse!` as a block, as does the following table. The table also counts two blocks of tests in
+each of `object/numpy.rs`, `object/biased.rs` and `once.rs`, and leaves out the block and the `unsafe fn` in the macro `stopping!` of `sys.rs`, which makes a wrapper for each function of
 CPython that can run Python code.
 
 The compiler does not check the memory safety of `unsafe` Rust, so its amount and place matter. Counted with
@@ -155,13 +160,13 @@ The compiler does not check the memory safety of `unsafe` Rust, so its amount an
 
 | Crate | Code lines | `unsafe` blocks | Lines in them | Used for |
 |---|---|---|---|---|
-| `braced-core` | 4153 | 0 | 0 | forbidden by the compiler |
+| `braced-core` | 4431 | 0 | 0 | forbidden by the compiler |
 | `braced-tables` | 654 | 0 | 0 | two `unsafe` attributes that place constant tables |
-| `braced-simd` | 718 | 66 | 179 | NEON and SSE instructions |
-| `braced-py` | 3702 | 153 | 402 | CPython: 83 in `object.rs`, 21 in `lib.rs`, 11 in `sys.rs`, 7 in `stack.rs`; NumPy: 22 in `object/numpy.rs`; the allocator: 9 in `reserve.rs` |
-| Total | 9227 | 219 | 581 | |
+| `braced-simd` | 755 | 71 | 190 | NEON and SSE instructions |
+| `braced-py` | 4597 | 177 | 536 | CPython: 90 in `object.rs`, 9 in `object/biased.rs`, 22 in `lib.rs`, 11 in `sys.rs`, 7 in `stack.rs`, 4 in `once.rs`, 2 in `pool.rs`; NumPy: 23 in `object/numpy.rs`; the allocator: 9 in `reserve.rs` |
+| Total | 10437 | 248 | 726 | |
 
-There are also 35 `unsafe fn` and 6 `unsafe impl`. The numbers describe the current source; run the script for
+There are also 48 `unsafe fn` and 7 `unsafe impl`. The numbers describe the current source; run the script for
 those of another version. The invariants that the blocks rely on are listed at the top of
 [`object.rs`](../rust/braced-py/src/object.rs) and [`object/numpy.rs`](../rust/braced-py/src/object/numpy.rs).
 
@@ -195,7 +200,8 @@ The sections above are about the code. Someone who can change what is built or d
 - A pull request is tested with a token that can only read, without secrets, and without a cache that a later run would use. Nothing that
   it builds is used for a release.
 - Released files are built by one [workflow](../.github/workflows/release.yml), from a signed tag on a commit of `main` that passed `ci`. Actions are
-  pinned to commits, and the Python packages for the build to checksums.
+  pinned to commits, the Python packages for the build to checksums, and the images of containers to digests. One of these images is QEMU's, from
+  the project [`tonistiigi/binfmt`](https://github.com/tonistiigi/binfmt): the armv7l wheels are built with it when GitHub's machine cannot run 32-bit Arm code.
 - The jobs that can sign files or create a release run no code of this repository.
 - Each file has a signed statement about the commit and the workflow it comes from. The upload to PyPI checks it for every file, and so can everyone else.
 
@@ -215,6 +221,9 @@ What is **not** guaranteed:
 - **`dumps` reads CPython's structures on every supported version.** The layouts are compared with the headers
   during the build and in part at import. Except for the entries of dicts, `dumps` has no list of tested patch
   releases and no slower path to fall back to.
+- **Builds without the GIL are experimental.** Other threads can change a document at any moment, and the correctness of `dumps`
+  rests on the [rules for locks](architecture.md#without-the-gil), on the places in CPython's source that they name, and on tests in which threads
+  change what others write. Such tests can only find a race that happens.
 - **A NumPy array can itself be invalid.** `numpy.lib.stride_tricks.as_strided`, an `__array_interface__` with an arbitrary
   address, and views that are left behind by `resize(refcheck=False)` create arrays whose memory does not exist. NumPy
   crashes when it reads them, and so does braced. Do not let untrusted code or data decide these.
@@ -248,11 +257,16 @@ What is **not** guaranteed:
     can fail when memory runs out was not tested.
   - Linux with glibc on 64-bit Arm made no such allocation during a panic when tested: it placed the storage when the module
     was loaded. Where it cannot place it then, the outcome of x86-64 applies.
+  - Linux with glibc on i686 and on 32-bit Arm behaves like x86-64; this was seen with glibc 2.28 and 2.31.
   - Linux with musl allocates it when the module is loaded and when a thread starts. Every failure during a panic ended
     as an exception. There the unwinder that is linked into the module also allocates two tables of a few kilobytes on
     the first panic, and when that fails it searches without them; a later toolchain could change that.
   - Windows was not tested with failing allocations. Its loader sets up the storage of a DLL when the DLL is loaded and when a
     thread starts, so the limit is expected not to apply there.
+
+  In a free-threaded build the same can happen to another thread, if the system refuses it memory during such a panic: the
+  allocator of the module then asks the standard library whether that thread panics, which uses this storage. That
+  is not tested.
 
   [`test_dumps_panic.py`](../tests/security/test_dumps_panic.py) asserts the outcome at every failure point on the systems
   where it runs, including these.

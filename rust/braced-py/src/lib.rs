@@ -9,6 +9,9 @@ mod host;
 mod layout;
 mod object;
 mod hook;
+mod once;
+#[cfg(gil_disabled)]
+mod pool;
 mod reserve;
 mod stack;
 #[cfg(not(test))]
@@ -26,27 +29,83 @@ unsafe extern "C" {}
 use core::cell::UnsafeCell;
 use core::ptr::null_mut;
 use host::{Known, PyHost};
+#[cfg(gil_disabled)]
+use layout::{GIL_NOT_USED, MOD_GIL};
 use layout::{METH_FASTCALL_KEYWORDS, MOD_CREATE, MOD_INTERPRETERS, MethodDef, ModuleDef, Object, Slot};
-use object::{Args, Exc, Gil, Owed, Owned, into_raw};
+use object::{Args, Exc, Gil, Owned, Room, Step, into_raw};
 use braced_core::host::Any;
 use braced_core::boxed;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use core::ffi::{CStr, c_void};
-use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicPtr, AtomicUsize, Ordering};
 use sys::Ptr;
 
 /// Set from the first import that succeeds until the interpreter ends, and not changed in between. What it points to is
-/// freed only if no call of `dumps` is running, see [`release_known`], and otherwise never.
+/// freed only if nobody uses it, see [`release_known`], and otherwise never. Whoever uses it has a [`Running`] from before
+/// [`known`] until after the last use.
 static KNOWN: AtomicPtr<Known> = AtomicPtr::new(null_mut());
 
+/// What `KNOWN` points to.
+///
+/// # Safety
+/// It is only used while there is a [`Running`] that was made before.
+#[inline(always)]
+unsafe fn known() -> Option<&'static Known> {
+    // Without the GIL, `release_known` changes this and then looks at the numbers, and `Running::new` changes a number before
+    // this is read. Of two threads that do that at the same time, at least one sees what the other has done, but only if all
+    // four are `SeqCst`.
+    const ORDER: Ordering = if cfg!(gil_disabled) { Ordering::SeqCst } else { Ordering::Acquire };
+    // SAFETY: given, and see `release_known`.
+    unsafe { KNOWN.load(ORDER).as_ref() }
+}
+
 /// Whether [`forget`] will be called.
-static REGISTERED: AtomicBool = AtomicBool::new(false);
+static REGISTERED: Step = Step::new();
+/// Whether CPython has completed [`MODULE`]. That outlives the interpreter.
+static DEFINED: Step = Step::new();
 
 /// How many calls are running.
+#[cfg(not(gil_disabled))]
 static RUNNING: AtomicUsize = AtomicUsize::new(0);
+/// The same as a sum of several numbers, so that threads do not have to wait for each other's.
+#[cfg(gil_disabled)]
+static RUNNING: pool::Numbers = pool::Numbers::new();
 
+/// Whether a call is running. If not, all that calls have done with `KNOWN` is visible to this thread.
+fn in_use() -> bool {
+    running().any(|n| n.load(Ordering::SeqCst) != 0)
+}
+
+fn running() -> impl Iterator<Item = &'static AtomicUsize> {
+    #[cfg(not(gil_disabled))]
+    return [&RUNNING].into_iter();
+    #[cfg(gil_disabled)]
+    RUNNING.all()
+}
+
+/// One of [`RUNNING`].
+#[cfg(gil_disabled)]
+struct Running(&'static AtomicUsize);
+#[cfg(gil_disabled)]
+impl Running {
+    #[inline(always)]
+    fn new() -> Self {
+        let mine = RUNNING.mine();
+        mine.fetch_add(1, Ordering::SeqCst); // see `known`
+        Self(mine)
+    }
+}
+#[cfg(gil_disabled)]
+impl Drop for Running {
+    #[inline(always)]
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Release); // after everything that was done with `KNOWN`
+    }
+}
 /// One of [`RUNNING`]. Changed under the GIL only.
+#[cfg(not(gil_disabled))]
 struct Running;
+#[cfg(not(gil_disabled))]
 impl Running {
     #[inline(always)]
     fn new() -> Self {
@@ -54,6 +113,7 @@ impl Running {
         Self
     }
 }
+#[cfg(not(gil_disabled))]
 impl Drop for Running {
     #[inline(always)]
     fn drop(&mut self) {
@@ -105,14 +165,18 @@ unsafe fn guarded(
 ) -> Ptr {
     let r = catching(|| {
         let _running = Running::new();
-        // SAFETY: see `KNOWN`.
-        let Some(known) = (unsafe { KNOWN.load(Ordering::Acquire).as_ref() }) else {
+        // SAFETY: `_running` lives longer than all uses.
+        let Some(known) = (unsafe { known() }) else {
             // SAFETY: CPython calls this with the thread attached.
             unsafe { raise(Exc::Runtime, "braced.dumps called after the end of the interpreter") };
             return None;
         };
+        #[cfg(not(gil_disabled))]
+        let room = &known.local.room;
+        #[cfg(gil_disabled)]
+        let room = &Room::new();
         // SAFETY: given, so CPython calls this with the thread attached and a matching set of arguments.
-        let (gil, args) = unsafe { (Gil::assume(&known.local.owed), Args::new(args, nargs, kwnames)) };
+        let (gil, args) = unsafe { (Gil::assume(room), Args::new(args, nargs, kwnames)) };
         let mut host = PyHost::new(gil, known);
         call(&mut host, &args, known)
     }, || {
@@ -142,15 +206,16 @@ unsafe fn internal_error(what: &str) {
 #[cold]
 #[inline(never)]
 unsafe fn raise(exc: Exc, text: &str) {
-    let owed = Owed::new();
+    let room = Room::new();
     // SAFETY: given.
-    let mut gil = unsafe { Gil::assume(&owed) };
+    let mut gil = unsafe { Gil::assume(&room) };
     let cause = gil.take_error();
     gil.raise(exc, text, cause);
 }
 
 struct Static<T>(UnsafeCell<T>);
-// SAFETY: handed to CPython, which accesses them under the GIL.
+// SAFETY: they are handed to CPython, which only reads them, except that `PyModuleDef_Init` completes the module definition
+// at the first import, while other threads wait, see `DEFINED`.
 unsafe impl<T> Sync for Static<T> {}
 
 static METHODS: Static<[MethodDef; 3]> = Static(UnsafeCell::new([
@@ -171,15 +236,17 @@ static METHODS: Static<[MethodDef; 3]> = Static(UnsafeCell::new([
     MethodDef { name: core::ptr::null(), func: None, flags: 0, doc: core::ptr::null() },
 ]));
 
-static SLOTS: Static<[Slot; 3]> = Static(UnsafeCell::new([
+static SLOTS: Static<[Slot; if cfg!(gil_disabled) { 4 } else { 3 }]> = Static(UnsafeCell::new([
     Slot { slot: MOD_CREATE, value: create as *const c_void },
+    #[cfg(gil_disabled)]
+    Slot { slot: MOD_GIL, value: core::ptr::without_provenance(GIL_NOT_USED) },
     // refused by CPython itself then; before 3.12 this is the end of the list
     Slot { slot: MOD_INTERPRETERS, value: core::ptr::null() },
     Slot { slot: 0, value: core::ptr::null() },
 ]));
 
 static MODULE: Static<ModuleDef> = Static(UnsafeCell::new(ModuleDef {
-    ob: Object { refcnt: 1, ty: null_mut() },
+    ob: Object::fixed(null_mut()),
     init: core::ptr::null(),
     index: 0,
     copy: null_mut(),
@@ -231,9 +298,9 @@ fn catching<R>(f: impl FnOnce() -> R, on_panic: impl FnOnce() -> R) -> R {
 /// # Safety
 /// As `create`.
 unsafe fn create_module() -> Ptr {
-    let owed = Owed::new();
+    let room = Room::new();
     // SAFETY: CPython calls this with the thread attached.
-    let mut gil = unsafe { Gil::assume(&owed) };
+    let mut gil = unsafe { Gil::assume(&room) };
     if gil.in_subinterpreter() {
         gil.raise(Exc::Import, "braced does not support subinterpreters", None);
         return null_mut();
@@ -258,8 +325,11 @@ unsafe fn create_module() -> Ptr {
     if !set_known(&mut gil) {
         return null_mut();
     }
-    // SAFETY: see `KNOWN`; `set_known` has just made sure that it is there.
-    let fast = unsafe { KNOWN.load(Ordering::Acquire).as_ref() }.map_or([false; 2], Known::reads_dicts);
+    let fast = {
+        let _running = Running::new();
+        // SAFETY: `_running` lives until the end of the block. `set_known` has just made sure that it is there.
+        unsafe { known() }.map_or([false; 3], Known::uses_layouts)
+    };
     // SAFETY: attached; NUL-terminated. `True` and `False` are immortal or at least never freed, and the new
     // reference is taken by the function itself.
     unsafe {
@@ -267,7 +337,7 @@ unsafe fn create_module() -> Ptr {
         if module.is_null() {
             return module;
         }
-        for (name, on) in [c"fast_dicts", c"fast_attributes"].into_iter().zip(fast) {
+        for (name, on) in [c"fast_dicts", c"fast_attributes", c"fast_recursion"].into_iter().zip(fast) {
             let v = if on { &raw mut sys::_Py_TrueStruct } else { &raw mut sys::_Py_FalseStruct };
             if sys::PyObject_SetAttrString(module, name.as_ptr(), v) < 0 {
                 sys::Py_DecRef(module);
@@ -284,13 +354,10 @@ fn set_known(gil: &mut Gil) -> bool {
     if !KNOWN.load(Ordering::Acquire).is_null() {
         return true;
     }
-    if !REGISTERED.load(Ordering::Relaxed) {
-        // SAFETY: attached. `forget` can be called when no thread will go on in this module.
-        if unsafe { sys::Py_AtExit(Some(forget)) } < 0 {
-            gil.raise(Exc::Import, "braced cannot be imported: no room for another function of Py_AtExit", None);
-            return false;
-        }
-        REGISTERED.store(true, Ordering::Relaxed);
+    // SAFETY: attached. `forget` can be called when no thread will go on in this module.
+    if !gil.once(&REGISTERED, || unsafe { sys::Py_AtExit(Some(forget)) } == 0) {
+        gil.raise(Exc::Import, "braced cannot be imported: no room for another function of Py_AtExit", None);
+        return false;
     }
     let Some(known) = Known::new(gil) else { return false };
     let mut known = Some(known);
@@ -321,16 +388,23 @@ fn set_known(gil: &mut Gil) -> bool {
 fn register(gil: &mut Gil) -> bool {
     // Unique, because a process can have loaded several copies of this library.
     let mut key = *b"braced._dumps_rs ................\0";
-    let address = &raw const KNOWN as usize;
+    let address = (&raw const KNOWN).addr() as u64;
     let digits = key.len() - 17..key.len() - 1; // before the final 0, whatever the module's name
     for (i, c) in key[digits].iter_mut().enumerate() {
-        *c = b"0123456789abcdef"[address >> (4 * i) & 15];
+        *c = b"0123456789abcdef"[(address >> (4 * i) & 15) as usize];
     }
     // SAFETY: that is how it is declared.
     unsafe { gil.at_exit(CStr::from_bytes_until_nul(&key).unwrap_or_default(), release_known) }
 }
 
-/// Frees what `KNOWN` points to if this is the end of the interpreter and no call is running, and otherwise does nothing.
+/// Frees what `KNOWN` points to if this is the end of the interpreter and no call is running. Before the end, or if this
+/// happens during a call, everything stays as it is.
+///
+/// CPython lets no thread that it knew at the beginning of the end go on (`Py_FinalizeEx` stops all, and
+/// `_PyThreadState_SetShuttingDown` keeps them from coming back). But without the GIL, 3.14 lets C code make a new state for a
+/// thread after that (`PyGILState_Ensure`), so a call can begin on another thread at any moment here. If one does, the
+/// objects stay in memory.
+///
 /// CPython calls it when it clears the dict with the capsule, but `gc.get_objects()` can find that dict, always since 3.13,
 /// before if an object in it is known to the collector. So Python code can take the capsule out at any time, also a
 /// finalizer during a call.
@@ -339,13 +413,22 @@ fn register(gil: &mut Gil) -> bool {
 /// The thread is attached.
 unsafe extern "C" fn release_known(_: Ptr) {
     // SAFETY: attached, as this function requires.
-    if unsafe { sys::Py_IsFinalizing() } == 0 || RUNNING.load(Ordering::Relaxed) != 0 {
+    if unsafe { sys::Py_IsFinalizing() } == 0 {
         return;
     }
+    let known = take_known();
     // A panic here leaves the objects in memory, which is safe.
-    // SAFETY: attached, as this function requires. No call is running that could use it; the swap leaves no other copy
-    // of the pointer.
-    catching(|| unsafe { release(KNOWN.swap(null_mut(), Ordering::AcqRel)) }, || drop(hook::caught()))
+    // SAFETY: attached, as this function requires, and see `take_known`.
+    catching(|| unsafe { release(known) }, || drop(hook::caught()))
+}
+
+/// What `KNOWN` pointed to, if nobody uses that or will. Null if a call is running, or if one has just begun.
+fn take_known() -> *mut Known {
+    if in_use() {
+        return null_mut();
+    }
+    let known = KNOWN.swap(null_mut(), Ordering::SeqCst); // see `known`
+    if in_use() { null_mut() } else { known }
 }
 
 /// Called by CPython when the interpreter is gone, with all objects, and nothing can prevent that. If `KNOWN` still
@@ -353,8 +436,8 @@ unsafe extern "C" fn release_known(_: Ptr) {
 /// by a thread that CPython has stopped.
 extern "C" fn forget() {
     KNOWN.store(null_mut(), Ordering::Release);
-    RUNNING.store(0, Ordering::Relaxed);
-    REGISTERED.store(false, Ordering::Relaxed);
+    running().for_each(|n| n.store(0, Ordering::Relaxed));
+    REGISTERED.reset();
 }
 
 /// # Safety
@@ -363,9 +446,9 @@ unsafe fn release(known: *mut Known) {
     if known.is_null() {
         return;
     }
-    let owed = Owed::new();
+    let room = Room::new();
     // SAFETY: attached, as this function requires.
-    let mut gil = unsafe { Gil::assume(&owed) };
+    let mut gil = unsafe { Gil::assume(&room) };
     // SAFETY: from `Box::into_raw`, and nobody uses it or will, see `KNOWN`.
     unsafe { Box::from_raw(known) }.release(&mut gil);
 }
@@ -374,6 +457,10 @@ unsafe fn release(known: *mut Known) {
 /// To be called by CPython's import system.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn PyInit__dumps_rs() -> Ptr {
+    let room = Room::new();
     // SAFETY: attached; MODULE is a valid definition that lives forever.
-    unsafe { sys::PyModuleDef_Init(MODULE.0.get()) }
+    let (mut gil, define) = unsafe { (Gil::assume(&room), || sys::PyModuleDef_Init(MODULE.0.get())) };
+    // The first call writes to the definition, and marks it as done before all of that is there. Later ones only read it.
+    gil.once(&DEFINED, || !define().is_null());
+    define()
 }

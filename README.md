@@ -105,7 +105,7 @@ A few details behind the averages:
 - **Linux x86-64:** the `dumps` figure depends on the processor that GitHub assigns, so its error bar is wide.
 - **Error bars:** every figure comes from three jobs for each machine, with 12 processes each. The bar reaches over the 95% intervals of all three.
 
-The sizes of the wheels, for CPython 3.15. On Linux Arm, much of the installed size is empty padding for systems with 64 KB memory pages; it uses disk space, not memory.
+The sizes of the wheels, for CPython 3.15. On Linux Arm, much of the installed size is empty padding for systems with 64 KB memory pages; it uses disk space, not memory. The wheels for 32-bit Linux are not in the table, see [docs/building.md](docs/building.md).
 
 <!-- sizes:start -->
 | Wheel | Download | Installed |
@@ -159,13 +159,14 @@ See [docs/security.md](docs/security.md) for the threat model, verification deta
 
 **What works**
 
-- CPython 3.11 to 3.15 (64-bit, with the GIL) with no runtime dependencies.
-- Built and tested in CI on Linux (glibc and musl, x86-64 and Arm), macOS (Apple Silicon and Intel) and Windows (x86-64 and Arm).
-- On x86-64, requires a processor with SSE4.2 and POPCNT (the level x86-64-v2); otherwise importing fails with a clear error.
+- CPython 3.11 to 3.15 (with the GIL) with no runtime dependencies.
+- Built and tested in CI on Linux (glibc and musl, x86-64 and Arm; with glibc also 32-bit x86 and Arm), macOS (Apple Silicon and Intel) and Windows (x86-64 and Arm).
+- On x86-64, requires a processor with SSE4.2 and POPCNT (the level x86-64-v2), on 32-bit x86 SSSE3 and SSE4.1; otherwise importing fails with a clear error.
 
 **Not supported yet**
 
-- **Free-threaded Python** (`t` builds) and **subinterpreters** (importing outside the main interpreter raises `ImportError`).
+- **Free-threaded Python** (`t` builds): experimental from 3.14.1 on, without wheels and without NumPy arrays; see [docs/compatibility.md](docs/compatibility.md).
+- **Subinterpreters**: importing outside the main interpreter raises `ImportError`.
 
 ## Documentation
 

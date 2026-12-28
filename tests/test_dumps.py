@@ -1,6 +1,7 @@
 """braced.dumps: API, options, error messages, output format, reference counts."""
 
 import codecs
+import datetime
 import gc
 import json
 import sys
@@ -37,6 +38,20 @@ def test_values(obj, want):
     out = dumps(obj)
     assert type(out) is bytes
     assert out == want
+
+
+def test_integers_of_every_length():
+    """Next to every power of ten and of two, alone, in lists, in rows and in dicts."""
+    limits = [f**n + d for f, last in ((10, 19), (2, 64)) for n in range(last + 1) for d in (-1, 0, 1)]
+    values = [v for x in limits for v in (x, -x) if -(2**63) <= v < 2**64]
+    values += [int("1234567890123456789"[:n]) * sign for n in range(1, 20) for sign in (1, -1)]
+    for v in values:
+        text = str(v).encode()
+        for obj, want in ((v, b"%s"), ([v], b"[%s]"), ([None, None, v, v], b"[null,null,%s,%s]"),
+                          ([[v], [0.5, v, v]], b"[[%s],[0.5,%s,%s]]"), ({"a": v}, b'{"a":%s}'),
+                          ([{"a": v, "b": v}], b'[{"a":%s,"b":%s}]')):
+            assert dumps(obj) == want.replace(b"%s", text)
+        assert dumps([v, [v]], option=braced.OPT_INDENT_2) == b"[\n  %s,\n  [\n    %s\n  ]\n]" % (text, text)
 
 
 def test_options():
@@ -254,6 +269,22 @@ def test_no_leaked_references_or_blocks():
         gc.collect()
         assert counts() == before
         changes.append(sys.getallocatedblocks() - blocks)
+
+
+@pytest.mark.skipif(sys.version_info < (3, 12), reason="there are no immortal objects before 3.12")
+def test_counts_of_immortal_objects_do_not_change():
+    objects = [None, True, False, 0, 1, 255, "", "a", (), b"", int, str, dict]
+
+    def counts():
+        return [sys.getrefcount(o) for o in objects]
+
+    before = counts()
+    held = [None, True, False, 0, 1, 255, "", "a", {"a": None}, (), datetime.datetime(2020, 1, 1, tzinfo=datetime.timezone.utc)]
+    # `default` runs while the writer owes references to what it is in, and gives an immortal object back.
+    for default in (lambda o: None, lambda o: "a", lambda o: [None, o.real] if isinstance(o, complex) and o else 1):
+        for _ in range(100):
+            dumps([held, {"a": 1j, "": held}, [0j, None]], default)
+    assert counts() == before
 
 
 @pytest.mark.slow

@@ -19,7 +19,7 @@ modules. Both are required, and there is no fallback.
 | `csrc/dumps/` | a C `dumps`, used **only** to check the Rust one. Not in the wheels |
 | `tests/`, `tests/security/` | pytest suite; hostile input, memory failures, threads |
 | `verify/` | fuzzing harness |
-| `bench/` | benchmarks against orjson |
+| `bench/` | benchmarks against orjson and other JSON libraries |
 | `tools/`, `.github/` | release checks and CI |
 
 Read [docs/architecture.md](docs/architecture.md) before you change how something works, and
@@ -52,7 +52,7 @@ A change that breaks one of these will not be merged, even if all tests pass.
    and a `SAFETY` comment.
 3. **Anything that can run Python code ends all borrows.** In the `Host` trait such methods take `&mut self`. In `braced-py`
    they call `Gil::settle` first. The compiler does not check the second part, so check it yourself. Releasing a reference
-   can run Python code, too.
+   can run Python code, too. Waiting for a lock counts as well: other threads run meanwhile.
 4. **A cache hit compares length and bytes.** A hash only selects the slot.
 5. **Every write to the output checks its own space.** Never rely on space reserved for an earlier value.
 6. **Reads in `loads` follow the rules at the top of `csrc/loads/reader.h`.**

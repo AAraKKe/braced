@@ -293,6 +293,38 @@ def test_invalid_utf8_everywhere(bad):
     rejects(b"[" + bad + b"1]")
 
 
+MIXED_TEXT = {
+    "latin1": "naïve cafés à ", "latin1-only": "éàüöñçßø", "greek": "Ελληνικά κεί ", "cyrillic-only": "абвгдежз",
+    "japanese": "日本語 text, テキスト ", "cjk-only": "日本語漢字中文", "cjk-after-two-bytes": "é" + "日本語漢字中文" * 3, "all": "aé日🚀 ж", "emoji-only": "😀😁\U0010ffff\U00010000",
+    "limits": "\x7f\x80\xffĀ߿ࠀ\ud7ff\ue000\uffff\U00010000\U0010ffff",
+}
+
+
+@pytest.mark.parametrize("phrase", MIXED_TEXT.values(), ids=MIXED_TEXT)
+def test_damaged_text_at_every_place(phrase):
+    """Long text is decoded in blocks. Python's own decoder says what is right."""
+    text = (phrase * 60)[:60].encode()
+    docs = [text[start:end] for start in range(20) for end in (*range(start + 1, start + 72), len(text)) if end <= len(text)]
+    for at in {*range(min(len(text), 70)), *range(len(text) - 36, len(text))}:
+        docs += [text[:at] + text[at + 1:]]
+        docs += [text[:at] + bytes((b,)) + text[at + skip:] for skip in (0, 1)
+                 for b in (0x41, 0x80, 0x8F, 0x90, 0x9F, 0xA0, 0xBF, 0xC0, 0xC1, 0xC2, 0xDF, 0xE0, 0xED, 0xEF, 0xF0, 0xF4, 0xF5, 0xF8, 0xFF)]
+    # far fewer characters than bytes
+    docs += [start + b"\x80" * n + end for start in (b"", b"a", phrase.encode()) for end in (b"", b"a", phrase.encode())
+             for n in (24, 31, 40, 48, 100)]
+    for i, body in enumerate(docs):
+        doc = (bytes, bytearray)[i % 2](b'"' + body + b'"')
+        try:
+            want = body.decode()
+        except UnicodeDecodeError:
+            rejects(doc)
+        else:
+            got = braced.loads(doc)
+            assert got == want and got.isascii() == want.isascii(), body
+            if len(want) > 1:       # Python shares the shorter ones, and they may have more in them
+                assert sys.getsizeof(got) == sys.getsizeof(want), body
+
+
 def test_all_two_byte_sequences_and_code_points():
     for hi in range(0x80, 0x100):
         for lo in range(0, 0x100):
@@ -425,7 +457,7 @@ assert braced.loads('{"a":1}') == {"a": 1}
 
 def test_value_stack_is_kept_up_to_a_limit():
     run_child("""
-import sys, tracemalloc, braced
+import struct, sys, tracemalloc, braced
 def memory(doc):    # that a call takes beyond its result, and that it keeps
     tracemalloc.reset_peak()
     before = tracemalloc.get_traced_memory()[0]
@@ -437,7 +469,8 @@ small, middle, large = ("[" + ",".join(["1"] * n) + "]" for n in (10, 50_000, 1_
 tracemalloc.start()
 braced.loads(small)
 first, kept = memory(middle)
-assert first >= 400_000 and 400_000 <= kept <= 1_100_000, (first, kept)
+values = 50_000 * struct.calcsize("P")      # a pointer for each
+assert first >= values and values <= kept <= 1_100_000, (first, kept)
 again, more = memory(middle)
 assert again < 50_000 and abs(more) < 50_000, (again, more)     # the same one
 for bad in (middle[:-1], middle[:-1] + "x", middle + "x"):      # and after an error
@@ -454,7 +487,7 @@ def test_calls_inside_a_call_have_their_own_value_stack():
     """Before CPython 3.12, creating a container can run the garbage collector, and with it Python
     code that calls loads while the stack is in use. Later versions run it between the calls."""
     run_child("""
-import braced, gc, sys
+import braced, gc, sys, sysconfig
 def make(n, what): return "[" + ",".join(what % (i, i) for i in range(n)) + "]"
 def want(n, pair): return [pair(i) for i in range(n)]
 inner = [(make(n, '[%d,%d]'), want(n, lambda i: [i, i])) for n in (10, 1500, 9000)]
@@ -473,11 +506,13 @@ def collected(phase, info):
 failures = []
 sys.unraisablehook = failures.append
 gc.callbacks.append(collected)
+FREE_THREADED = bool(sysconfig.get_config_var("Py_GIL_DISABLED"))
 for threshold in (50, 700):
     gc.set_threshold(threshold)
     for _ in range(3):
         for doc, result in outer:
             assert braced.loads(doc) == result
+            if FREE_THREADED: gc.collect()      # by itself it seldom runs there
 assert calls > 10 and not failures, (calls, failures)
 """)
 
@@ -556,7 +591,7 @@ for i in range(2000):
 
 # Code that the collector calls in the middle of a parse, before 3.12, at each of its allocations in turn.
 IN_THE_MIDDLE = r"""
-import _imp, gc, importlib.machinery, importlib.util, json, os, sys
+import _imp, gc, importlib.machinery, importlib.util, json, os, sys, sysconfig
 import braced
 native = braced._braced
 loader = importlib.machinery.ExtensionFileLoader("braced._braced", native.__file__)
@@ -588,13 +623,16 @@ old = set()     # what was there before the call
 
 
 def test_imported_again_during_the_call():
-    """The second import can find other settings, which then apply to the parse that is going on."""
+    """The second import can find other settings, which then apply to the parse that is going on.
+
+    Without the GIL the first import decides, because others may be reading the settings."""
     run_child(IN_THE_MIDDLE + """
 doc = "[" + ",".join(["[1,2,3]"] * 20 + ['{"a":[1,[2]],"b":{"c":3}}'] * 5) + "]"
 want = json.loads(doc)
+first = native.fast_objects if sysconfig.get_config_var("Py_GIL_DISABLED") else None
 def without():
     os.environ["BRACED_SAFE_OBJECTS"] = "1"
-    try: assert again().fast_objects == ()
+    try: assert again().fast_objects == (() if first is None else first)
     finally: del os.environ["BRACED_SAFE_OBJECTS"]
 for before, during in ((again, without), (without, again)):
     for wait in range(62):

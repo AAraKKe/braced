@@ -14,14 +14,20 @@
  * container may start a garbage collection, hence finalizers, and so may every
  * allocation that fails, because the exception is an object, too. Such code can also put
  * keys with an __eq__ of their own into a dict that is not finished. That is harmless because
- * br_loads holds the input, and all state is per call, except the caches and the spare
+ * br_loads holds the input, and all state is per call, except the br_state: the caches and the spare
  * value stack. The caches are consistent whenever something is allocated, and after a
  * failure nothing relies on their being as they were before it. The spare stack belongs to
- * one call at a time.) */
+ * one call at a time.)
+ *
+ * Without the GIL a parse has the br_state for itself, and only the containers can be seen by
+ * others: gc.get_objects(), called by another thread, returns them as soon as they exist. For
+ * that CPython stops all threads, each at a place where it waits for something or runs bytecode.
+ * So a container that is filled without its lock is created last, when the memory for what is in
+ * it is there and has its contents (br_list_new, br_dict_new): after that only its fields are set.
+ * An allocation in between could wait, because a program can replace the allocators of CPython.
+ * Where that is not possible, gc.get_objects() does not find it before (br_list_new_careful).
+ * That is also why none is created early. */
 #include "parser.h"
-#include "number.h"
-#include "shape.h"
-#include "stack.h"
 
 #define STACK_INLINE 512
 /* RESERVE doubles the stack once, so it can reserve at most what the stack already has. The most it is
@@ -85,7 +91,15 @@ BR_INLINE int DICT_SET_STEAL(PyObject *d, PyObject *k, PyObject *v)
  * first saves 5-8% of loads on container-heavy documents). A list is created empty and
  * filled at the end. A dict wants its final table size up front, which is predicted from
  * the last dict seen under the same key; a wrong prediction only means the early dict is
- * dropped and an exact one is created. */
+ * dropped and an exact one is created.
+ *
+ * Without the GIL containers are not created early. Other threads could change them before they
+ * are filled, see the top of this file, and the collector of these builds has no such order. */
+#ifdef Py_GIL_DISABLED
+#define EARLY 0
+#else
+#define EARLY 1
+#endif
 
 /* Two dict sizes with equal classes get the same table from DICT_NEW. */
 BR_INLINE int dict_class(size_t n)
@@ -96,6 +110,7 @@ BR_INLINE int dict_class(size_t n)
 #define EARLY_DICT_MAX 85 /* largest predicted dict (4 KiB table) */
 #define EARLY_LIST_APPEND 8 /* from here on one bulk copy beats appending */
 
+#if EARLY
 static BR_NOINLINE int early_object(frame *f, int shaped)
 {
     if (shaped) {
@@ -117,6 +132,7 @@ static BR_NOINLINE int early_object(frame *f, int shaped)
     }
     return f->obj == NULL ? -1 : 0;
 }
+#endif
 
 /* Build the dict of frame f from kv[0..2n) = key, value, key, value, ... consuming
  * every reference, whether it succeeds or not. */
@@ -152,6 +168,11 @@ BR_INLINE PyObject *build_dict(frame *f, PyObject **kv, Py_ssize_t n)
  * Consumes the references on success only. */
 BR_INLINE PyObject *build_shaped(frame *f, br_shape *nd, PyObject **v)
 {
+#ifdef Py_GIL_DISABLED
+    if (BR_LIKELY(nd->tmpl.keys != NULL)) {
+        return br_dict_new(&nd->tmpl, v);
+    }
+#endif
     PyObject *d = f->obj;
     f->obj = NULL;
     if (d == NULL) {
@@ -160,8 +181,12 @@ BR_INLINE PyObject *build_shaped(frame *f, br_shape *nd, PyObject **v)
             return NULL;
         }
     }
+#ifdef Py_GIL_DISABLED
+    const int r = br_shape_fill_slow(d, nd, v);
+#else
     const int r = BR_LIKELY(nd->tmpl.keys != NULL) ? br_dict_fill(d, &nd->tmpl, v)
                                                    : br_shape_fill_slow(d, nd, v);
+#endif
     if (BR_UNLIKELY(r < 0)) {
         Py_CLEAR(d);
     }
@@ -181,6 +206,15 @@ static BR_NOINLINE void unshape(const br_shape *nd, PyObject **base)
 /* New list of v[0..n), consuming the references on success only. */
 BR_INLINE PyObject *new_list(PyObject **v, Py_ssize_t n)
 {
+#ifdef Py_GIL_DISABLED
+    if (br_fast_list) {
+        return br_list_new(v, n);
+    }
+    if (BR_UNLIKELY(br_careful_lists)) {
+        return br_list_new_careful(v, n);
+    }
+    PyObject *l = PyList_New(n);
+#else
     const int fast = br_fast_list; /* once: code that runs in PyList_New can import the module again */
     PyObject *l = PyList_New(fast ? 0 : n);
     if (fast) {
@@ -189,6 +223,7 @@ BR_INLINE PyObject *new_list(PyObject **v, Py_ssize_t n)
         }
         return l;
     }
+#endif
     if (BR_UNLIKELY(l == NULL)) {
         return NULL;
     }
@@ -198,6 +233,7 @@ BR_INLINE PyObject *new_list(PyObject **v, Py_ssize_t n)
     return l;
 }
 
+#if EARLY
 /* Finish a list whose object was created early. Same contract as new_list. */
 static BR_NOINLINE PyObject *finish_early_list(frame *f, PyObject **v, Py_ssize_t n)
 {
@@ -235,6 +271,9 @@ static BR_NOINLINE PyObject *finish_early_list(frame *f, PyObject **v, Py_ssize_
     Py_DECREF(t);
     return l;
 }
+#else
+#define finish_early_list(f, v, n) NULL /* f->obj is always NULL */
+#endif
 
 /* ---- strings ------------------------------------------------------------ */
 
@@ -246,7 +285,7 @@ BR_INLINE PyObject *parse_string(br_ctx *c, const uint8_t *s, const uint8_t **pp
     if (BR_LIKELY(n < 16)) {
         if (BR_LIKELY(s[n] == '"')) {
             *pp = s + n + 1;
-            return n != 0 ? br_val_get(s, n) : PyUnicode_New(0, 0);
+            return n != 0 ? br_val_get(c->cache, s, n) : PyUnicode_New(0, 0);
         }
     }
     else {
@@ -285,8 +324,8 @@ static BR_NOINLINE PyObject *parse_key(br_ctx *c, const uint8_t *s, br_key_entry
         if (BR_UNLIKELY(on_stack >= 2 * BR_KEY_SLOTS && q != s)) {
             return key_uncached(s, (size_t)(q - s));
         }
-        PyObject *k = br_key_get(s, (size_t)(q - s), pe);
-        prev->next = (uint32_t)(*pe - br_keys);
+        PyObject *k = br_key_get(c->cache, s, (size_t)(q - s), pe);
+        prev->next = (uint32_t)(*pe - c->cache->keys);
         return k;
     }
     /* Long, non-ASCII or escaped. */
@@ -297,8 +336,8 @@ static BR_NOINLINE PyObject *parse_key(br_ctx *c, const uint8_t *s, br_key_entry
     }
     if (n >= 0 && n <= BR_KEY_MAX) {
         /* Cacheable by its raw bytes (the prediction will then skip the decoding). */
-        br_key_entry *e = &br_keys[br_key_slot(s, (size_t)n)];
-        prev->next = (uint32_t)(e - br_keys);
+        br_key_entry *e = &c->cache->keys[br_key_slot(c->cache->seed, s, (size_t)n)];
+        prev->next = (uint32_t)(e - c->cache->keys);
         *pe = e;
         return br_key_insert(e, s, (size_t)n, k);
     }
@@ -338,7 +377,8 @@ typedef struct { const uint8_t *p; PyObject **sp; } br_row;
  *
  * Whether a space follows the commas is found out once: compilers add the result of such a test to the pointer,
  * and then every int waits until the bytes of the one before are loaded. */
-static BR_NOINLINE br_row small_ints(const uint8_t *p, const uint8_t *lim, PyObject **sp, PyObject **sp_end)
+static BR_NOINLINE br_row small_ints(PyObject *const *ints, const uint8_t *p, const uint8_t *lim, PyObject **sp,
+                                     PyObject **sp_end)
 {
     const int space = lim - p >= BR_MARGIN && p[1] == ' ';
     while (sp != sp_end && lim - p >= BR_MARGIN) { /* reads at most 6 bytes */
@@ -357,7 +397,7 @@ static BR_NOINLINE br_row small_ints(const uint8_t *p, const uint8_t *lim, PyObj
             }
         }
         if (*s != ',') break;
-        *sp++ = Py_NewRef(br_small_ints[w]);
+        *sp++ = Py_NewRef(ints[w]);
         p = s;
     }
     return (br_row){p, sp};
@@ -388,8 +428,59 @@ static BR_NOINLINE br_row constants(const uint8_t *p, const uint8_t *lim, PyObje
     return (br_row){p, sp};
 }
 
+/* Copies s[0..n), n < BR_MARGIN, to d[0..2 * BR_MARGIN) and fills the rest with zeros. */
+#if BR_SSE && defined(_WIN32)
+/* Without memcpy and memset of the C library. Every document below BR_MARGIN bytes comes here, and on Windows with x86-64 the
+ * calls made its time depend on where the linker puts them: up to 6 % for a small document. On Linux and Intel Macs small
+ * documents gained 4 to 7 % with this, but other documents lost 1 to 5 %, because it changes how br_parse is compiled. */
+_Static_assert(2 * BR_MARGIN % 64 == 0, "copy_tail writes zeros in steps of 64 bytes");
+static BR_NOINLINE __attribute__((aligned(64))) void copy_tail(uint8_t *d, const uint8_t *s, size_t n)
+{
+    for (size_t i = 0; i < 2 * BR_MARGIN; i += 64) {
+        uint8_t *to = d + i;
+        BR_OPAQUE(to); /* or the compiler can make one call of the loop */
+        memset(to, 0, 64);
+    }
+    if (n >= 16) {
+        const uint8_t *const last = s + n - 16;
+        uint8_t *const d_last = d + n - 16;
+        for (; s < last; s += 16, d += 16) {
+            BR_OPAQUE(d); /* the same for memcpy */
+            memcpy(d, s, 16);
+        }
+        memcpy(d_last, last, 16);
+        return;
+    }
+    if (n & 8) {
+        memcpy(d, s, 8);
+        s += 8;
+        d += 8;
+    }
+    if (n & 4) {
+        memcpy(d, s, 4);
+        s += 4;
+        d += 4;
+    }
+    if (n & 2) {
+        memcpy(d, s, 2);
+        s += 2;
+        d += 2;
+    }
+    if (n & 1) {
+        *d = *s;
+    }
+}
+#else
+/* All others, also 32-bit x86. A macro, because GCC compiles br_parse in another way with an inline function. */
+#define copy_tail(d, s, n) do {                                                        \
+        memcpy(d, s, n);                                                               \
+        memset(d + n, 0, 2 * BR_MARGIN - n);                                           \
+    } while (0)
+#endif
+
 /* Aligned, or an unrelated change of the code before it can make it slower. */
-__attribute__((aligned(64))) PyObject *br_parse(const uint8_t *begin, size_t len, int credit, br_err *err, size_t *errpos)
+__attribute__((aligned(64))) PyObject *br_parse(br_state *state, const uint8_t *begin, size_t len, int credit,
+                                               br_err *err, size_t *errpos)
 {
     br_ctx ctx;
     br_ctx *const c = &ctx;
@@ -407,14 +498,16 @@ __attribute__((aligned(64))) PyObject *br_parse(const uint8_t *begin, size_t len
     int small_int; /* set by PARSE_NUMBER */
     const uint8_t *p = begin;
     const uint8_t *lim = begin + len;
-    br_key_entry *ke = &br_keys[BR_KEY_SLOTS];
+    br_key_entry *ke = &state->cache.keys[BR_KEY_SLOTS];
     /* Where the innermost open object is in the shape trie; NULL = not in shape mode. New
      * objects start in shape mode while credit >= 0. */
     br_shape *nd = NULL;
     /* The node of the innermost key read: its `sub` predicts the first key of an object
      * that starts now. */
-    br_shape *context = BR_SHAPE_ROOT;
+    br_shape *context = br_shape_root(&state->shapes);
 
+    c->cache = &state->cache;
+    c->ints = &state->ints;
     c->end = c->lim = lim;
     c->p = c->errp = begin;
     c->err = BR_E_NONE;
@@ -429,8 +522,7 @@ __attribute__((aligned(64))) PyObject *br_parse(const uint8_t *begin, size_t len
         if (BR_UNLIKELY((size_t)(lim - p) < BR_MARGIN)) {                              \
             const size_t rest = (size_t)(lim - p);                                     \
             BR_CHECK(tail_src == NULL);                                                \
-            memcpy(tail, p, rest);                                                     \
-            memset(tail + rest, 0, sizeof(tail) - rest);                               \
+            copy_tail(tail, p, rest);                                                  \
             tail_src = p;                                                              \
             p = tail;                                                                  \
             c->end = tail + rest;                                                      \
@@ -479,7 +571,7 @@ __attribute__((aligned(64))) PyObject *br_parse(const uint8_t *begin, size_t len
                 Py_XDECREF(obj);                                                       \
                 goto fail;                                                             \
             }                                                                          \
-            ns = BR_STACK_REALLOC(stack == stack_inline ? NULL : stack,                \
+            ns = BR_STACK_REALLOC(&state->stacks, stack == stack_inline ? NULL : stack, \
                                   2 * cap * sizeof(PyObject *));                       \
             if (ns == NULL) {                                                          \
                 PyErr_NoMemory();                                                      \
@@ -523,9 +615,9 @@ __attribute__((aligned(64))) PyObject *br_parse(const uint8_t *begin, size_t len
     }
 
     /* v is in a list, with a ',' after it: reads the row that it may begin. */
-#define ROW(function, credit) do {                                                     \
+#define ROW(call, credit) do {                                                         \
         *sp++ = v;                                                                     \
-        const br_row r = function(p, lim, sp, sp_end);                                 \
+        const br_row r = call;                                                         \
         (credit) -= r.sp - sp < 4;                                                     \
         p = r.p;                                                                       \
         sp = r.sp;                                                                     \
@@ -552,6 +644,7 @@ __attribute__((aligned(64))) PyObject *br_parse(const uint8_t *begin, size_t len
 
     /* About to create a container: its parent has to exist first. nd != NULL only says
      * something about the parent if that is an object. */
+#if EARLY
 #define EARLY_PARENT() do {                                                            \
         if (depth != 0 && frames[depth - 1].obj == NULL &&                             \
             BR_UNLIKELY(early_object(&frames[depth - 1],                               \
@@ -559,6 +652,9 @@ __attribute__((aligned(64))) PyObject *br_parse(const uint8_t *begin, size_t len
             goto fail;                                                                 \
         }                                                                              \
     } while (0)
+#else
+#define EARLY_PARENT() ((void)0)
+#endif
 
     ENSURE();
     SKIP_WS();
@@ -582,6 +678,7 @@ open_list:
         goto too_deep;
     }
     EARLY_PARENT();
+    BR_TEST_STOP();
     if (*p == ']') {
         p++;
         v = PyList_New(0);
@@ -621,12 +718,16 @@ list_item: /* p at the first byte of an element, BR_MARGIN readable */
         const uint8_t cls = value_class[*p];
         if (cls == C_NUMBER) {
             PARSE_NUMBER();
-            if (small_int && c->row_credit > 0 && *p == ',' && BR_LIKELY(sp != sp_end)) ROW(small_ints, c->row_credit);
+            if (small_int && c->row_credit > 0 && *p == ',' && BR_LIKELY(sp != sp_end)) {
+                ROW(small_ints(c->ints->small, p, lim, sp, sp_end), c->row_credit);
+            }
         }
         else if (cls == C_STRING) PARSE_STRING();
         else {
             PARSE_OTHER(cls);
-            if (c->constant_credit > 0 && *p == ',' && BR_LIKELY(sp != sp_end)) ROW(constants, c->constant_credit);
+            if (c->constant_credit > 0 && *p == ',' && BR_LIKELY(sp != sp_end)) {
+                ROW(constants(p, lim, sp, sp_end), c->constant_credit);
+            }
         }
     }
 list_value_done:
@@ -665,6 +766,7 @@ open_dict:
         goto too_deep;
     }
     EARLY_PARENT();
+    BR_TEST_STOP();
     if (*p == '}') {
         p++;
         v = PyDict_New();
@@ -672,7 +774,7 @@ open_dict:
         goto value_done;
     }
     OPEN_FRAME(1);
-    nd = credit >= 0 ? BR_SHAPE_ROOT : NULL;
+    nd = credit >= 0 ? br_shape_root(&state->shapes) : NULL;
 
 dict_key: /* p at the first byte of a key, BR_MARGIN readable */
     if (BR_UNLIKELY(*p != '"')) {
@@ -692,7 +794,7 @@ dict_key: /* p at the first byte of a key, BR_MARGIN readable */
             if (BR_UNLIKELY(k == NULL)) goto fail;
             p = c->p;
             ENSURE();
-            next = br_shape_step(nd, k, ke, &credit);
+            next = br_shape_step(&state->shapes, state->cache.seed, nd, k, ke, &credit);
             if (BR_LIKELY(next != NULL)) {
                 Py_DECREF(k); /* the node has its own reference */
                 *hint = next;
@@ -706,11 +808,11 @@ dict_key: /* p at the first byte of a key, BR_MARGIN readable */
             }
             nd = next;
         }
-        context = nd != NULL ? nd : BR_SHAPE_ROOT;
+        context = nd != NULL ? nd : br_shape_root(&state->shapes);
     }
     else {
         PyObject *k;
-        br_key_entry *pred = &br_keys[ke->next];
+        br_key_entry *pred = &state->cache.keys[ke->next];
         if (BR_LIKELY(br_key_matches(pred, p))) {
             ke = pred;
             k = Py_NewRef(pred->key);
@@ -766,7 +868,7 @@ dict_value_done:
         if (nd != NULL) {
             BR_CHECK((size_t)(sp - base) == nd->depth);
             if (nd->tmpl.keys != NULL) {
-                br_shape_earn(nd->depth);
+                br_shape_earn(&state->shapes, nd->depth);
                 credit += credit < BR_SHAPE_CREDIT ? (int)nd->depth : 0;
             }
             v = build_shaped(f, nd, base);
@@ -798,7 +900,7 @@ done_root:
         FAIL(BR_E_TRAILING, p);
     }
     if (stack != stack_inline) {
-        BR_STACK_FREE(stack);
+        BR_STACK_FREE(&state->stacks, stack);
     }
     PyMem_Free(c->scratch_heap);
     return v;
@@ -821,7 +923,7 @@ fail: /* every owned reference is on the value stack or in a frame */
         Py_DECREF(*sp);
     }
     if (stack != stack_inline) {
-        BR_STACK_FREE(stack);
+        BR_STACK_FREE(&state->stacks, stack);
     }
     PyMem_Free(c->scratch_heap);
     *err = c->err;

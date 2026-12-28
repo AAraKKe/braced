@@ -33,9 +33,9 @@ def all_ways():
     for name in ("braced._dumps_rs", "other._dumps_rs"): refused(lambda: direct(name))
     assert not [m for m in sys.modules if m.startswith(("braced", "other"))], sys.modules.keys()
 for _ in range(3): all_ways()
-import _imp
-if hasattr(_imp, "_override_multi_interp_extensions_check"):
-    _imp._override_multi_interp_extensions_check(-1)    # an isolated interpreter can do that
+import _imp, sysconfig
+if hasattr(_imp, "_override_multi_interp_extensions_check") and not sysconfig.get_config_var("Py_GIL_DISABLED"):
+    _imp._override_multi_interp_extensions_check(-1)    # an isolated interpreter can do that, except in free-threaded Python
     all_ways()
 """
 

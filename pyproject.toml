@@ -39,8 +39,7 @@ Issues = "https://github.com/AAraKKe/braced/issues"
 Changelog = "https://github.com/AAraKKe/braced/blob/main/CHANGELOG.md"
 
 [dependency-groups]
-# setuptools: some tests build variants of the C module. psutil: for orjson's tests of memory use, and
-# ours on Windows.
+# setuptools: some tests build variants of the C module. psutil: for orjson's tests of memory use.
 # numpy: its objects are tested with it; braced does not need it. Only where it has wheels, and so pandas.
 # pendulum, faker, pandas: orjson's suite skips some of its tests without them.
 test = [
@@ -48,6 +47,13 @@ test = [
     "orjson==3.13.0",
     "numpy; platform_machine == 'x86_64' or platform_machine == 'aarch64' or platform_machine == 'arm64' or platform_machine == 'AMD64' or platform_machine == 'ARM64'",
     "pandas; platform_machine == 'x86_64' or platform_machine == 'aarch64' or platform_machine == 'arm64' or platform_machine == 'AMD64' or platform_machine == 'ARM64'",
+]
+# The libraries that the benchmark compares braced with, next to orjson. They are not needed for anything else.
+# Those with a marker have no wheel for the rest.
+bench = [
+    "ssrjson==0.0.27; (sys_platform != 'win32' or platform_machine != 'ARM64') and (sys_platform != 'darwin' or platform_machine != 'x86_64')",
+    "msgspec==0.23.0", "jiter==0.21.0", "pydantic-core==2.50.5", "ujson==6.1.0",
+    "python-rapidjson==1.26", "simplejson==4.3.0",
 ]
 # What CI builds the wheels and the sdist with. maturin: builds orjson for the tests where it has no wheel.
 # CI installs these groups from the locks in tools/ci/ (`make locks`).
@@ -117,9 +123,18 @@ repair-wheel-command = 'python "{project}/tools/ci/recompress_wheel.py" "{wheel}
 [tool.cibuildwheel.linux]
 manylinux-x86_64-image = "manylinux_2_28"
 manylinux-aarch64-image = "manylinux_2_28"
+# Arm: what a current Raspberry Pi OS has had since 2021.
+manylinux-i686-image = "manylinux_2_28"
+manylinux-armv7l-image = "manylinux_2_31"
 musllinux-x86_64-image = "musllinux_1_2"
 musllinux-aarch64-image = "musllinux_1_2"
 # The images have no Rust (GitHub's macOS and Windows machines have rustup): install the pinned
 # rustup-init, checked against its SHA-256.
 before-all = "sh {project}/tools/ci/install_rust.sh 1.100.1"
 environment = { BRACED_RUST_STD = "private", BRACED_RUST_TARGET = "/tmp/braced-rust", RUSTUP_TOOLCHAIN = "1.100.1", PATH = "$HOME/.cargo/bin:$PATH" }
+
+# auditwheel would also name glibc 2.5 to 2.16, as the modules use no newer functions. But Rust supports 2.17 and later only,
+# and that is what CI tests.
+[[tool.cibuildwheel.overrides]]
+select = "*-manylinux_i686"
+repair-wheel-command = "auditwheel repair --plat manylinux_2_17_i686 --only-plat -w {dest_dir} {wheel}"

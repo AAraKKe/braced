@@ -33,6 +33,7 @@ platforms every week, and [`release.yml`](../.github/workflows/release.yml) for 
 | Check | Linux x86-64 | Linux Arm | Windows x86-64 | Windows Arm | macOS |
 |---|---|---|---|---|---|
 | Tests and orjson's suite, default build | all | 3.11, 3.15 | all | all | 3.11, 3.15, arm64 |
+| Tests, orjson's test suite and the unit tests of `braced-py`, on free-threaded builds; the tests with several threads twice | 3.14, 3.15 | 3.14, 3.15 | 3.14, 3.15 | 3.15 | 3.15, arm64 |
 | The tests about NumPy again, with NumPy 1, default build | 3.11, 3.12 | 3.11 | 3.11, 3.12 | | 3.11, arm64 |
 | Tests and orjson's suite, on the wheels, where they are built | all, glibc and musl | all, glibc and musl | all | all | all, arm64 and x86-64 |
 | The same on glibc 2.17, on the manylinux wheels | all | all | | | |
@@ -40,10 +41,22 @@ platforms every week, and [`release.yml`](../.github/workflows/release.yml) for 
 | Rust unit tests, with the Rust of the machine and with 1.89, the oldest supported | 3.14 | 3.14 | 3.14 | 3.14 | |
 | Tests of panics, with a module built by Rust 1.89 | 3.14 | 3.14 | | | |
 | Tests, with a module built by Rust 1.89 | | 3.14, musl | | | |
-| Miri | | layouts of 3.14; some tests with those of 3.11 | | | |
+| Miri | | layouts of 3.14, with the GIL; those of `braced-py` also without it, and some with the layouts of 3.11 | | | |
 | Sanitizers: tests and 60 seconds of fuzzing | 3.14 | 3.14 | | | |
 | Valgrind | 3.14 | 3.14 | | | |
 | Fuzzing, 2 minutes | 3.14 | 3.14 | 3.14 | 3.14 | |
+
+**32-bit Linux.** `ci.yml` runs the tests and the Rust unit tests on i686 with Python 3.14, in a container with the official image
+of Python. The tests on the wheels cover all versions for i686 and armv7l, wherever wheels are built. Those for i686 run once more
+on glibc 2.17, without psutil, which has no wheel for it. There is no image with that glibc for armv7l.
+[`linux-32bit.yml`](../.github/workflows/linux-32bit.yml) has the rest every week, on i686 and armv7l with Python 3.11 and 3.14, and with
+3.12 on i686, as 3.12 and 3.13 mark immortal objects differently there: the tests, orjson's suite, the Rust unit tests,
+the tests with sanitizers with 60 seconds of fuzzing, the fuzzing harness for 3 minutes, and Miri acting as an i686 machine with 3.11
+and 3.14. Valgrind runs only on machines that run armv7l code themselves: on 32-bit x86 it knows no SSE4.1, and under QEMU it does
+not run. Where GitHub's Arm machine cannot run 32-bit code, armv7l is emulated. NumPy has to be built there; the tests about it run
+in the weekly job with Python 3.14, unless it is emulated, and are skipped in the others. On i686, the tests run on a build with
+Clang, too, and [`old_processors.sh`](../tools/ci/old_processors.sh) checks with an emulator that the import refuses processors
+without SSE2, SSE3, SSSE3 or SSE4.1, for that build, the default one and the wheel for 3.14.
 
 The version in the row of the Rust tests is the Python whose headers the crates are compiled with. The tests on the wheels are
 those of the default build without the ones that compile a variant of the C module
@@ -54,9 +67,9 @@ of its version have, the test of the wheel fails. On glibc 2.17 the test package
 no wheel for it there: the tests that need NumPy or pandas are skipped for every version, and those that compare
 with orjson for 3.15.
 
-[`fuzz.yml`](../.github/workflows/fuzz.yml) runs the fuzzing harness every week for 45 minutes on each of the four systems
-with Linux or Windows, and again on both Linux systems with sanitizers, on Python 3.14. The other workflows are in the
-[table in CONTRIBUTING.md](../CONTRIBUTING.md#what-runs-on-github). The job `ok` does not depend on any of them.
+[`fuzz.yml`](../.github/workflows/fuzz.yml) runs the fuzzing harness every week for 45 minutes on each of the four 64-bit systems
+with Linux or Windows, and again on both Linux systems with sanitizers, on Python 3.14. 32-bit Linux has
+both as well, on 3.11 and 3.14. The other workflows are in the [table in CONTRIBUTING.md](../CONTRIBUTING.md#what-runs-on-github). The job `ok` does not depend on any of them.
 
 In CI, `BRACED_REQUIRE_ALL=1` turns a test that is skipped for want of a package, the data or a compiler into a failure. Tests
 for another system or Python version are skipped in any case, and reported. The tests on the wheels, the job with the
@@ -93,8 +106,9 @@ In [`tests/`](../tests); those about hostile input and objects in [`tests/securi
 
 - **Floating-point modes.** `loads` and `dumps` run with the processor set to round up, down and toward zero, and to treat
   subnormal numbers as zero ([`modes.py`](../tests/modes.py)). The results must be those of the usual mode, and the mode must be the
-  same after the call. The test sets the control register of x86-64 and 64-bit Arm on Linux, macOS and Windows. Elsewhere it is
-  skipped. The modes that only some Arm processors have, and the unit for `long double` on x86-64, are not set.
+  same after the call. The test sets the control register of x86-64 and 64-bit Arm on Linux, macOS and Windows, and of 32-bit Arm
+  on Linux. On 32-bit x86 Linux it sets only the rounding, with `fesetround`, which sets the x87 unit and the SSE register alike, and checks that both have it.
+  Elsewhere it is skipped. The modes that only some Arm processors have, and the unit for `long double` on x86-64, are not set.
 
 They find wrong results in the cases that somebody thought of, or that the random documents hit. A read beyond an object
 that happens to hit readable memory goes unnoticed here. That is what the next tools are for.
@@ -128,11 +142,16 @@ overflow are on in these builds, unlike in a release.
 uninitialised memory, wrong alignment, broken aliasing rules. This covers the `unsafe` code of `braced-py`, as far as the tests
 reach it.
 
+Miri can act as another machine than the one it runs on (`BRACED_MIRI_TARGET`), and so checks the 32-bit layouts, too.
+
 It does not see CPython, only the miniature version of it. It uses the portable code instead of NEON and SSE, and the stack
 limits of the system are not asked for. The random tests of numbers have far fewer rounds than without Miri.
 
 A second run has the layouts of Python 3.11, for the tests about hostile callbacks, the recursion limit and allocations that fail:
 before 3.12, making an exception can start the garbage collector, and strings can have an older form.
+
+A third run has the structures of a free-threaded Python 3.14. In some of the tests several threads count references at the
+same time, and in one of them simulated other threads change containers whenever `dumps` would wait for a lock.
 
 ### Sanitizers
 
@@ -222,16 +241,19 @@ A dry run from a branch does everything except the checks of the tag and the ste
   headers of Python 3.14 only.
 - **`loads` under sanitizers or Valgrind on Windows.** The build refuses sanitizers there.
 - **musl beyond the wheels.** Only the tests run there, on 64-bit Arm with Python 3.14 and a module built by Rust 1.89.
-- **Sanitizers, Valgrind, Miri, fuzzing and slow tests on Python versions other than 3.14.** The other versions have the normal
-  tests, and Miri runs a few with the layouts of 3.11. `BRACED_MIRI_MINOR` selects another version for Miri by hand.
+- **Slow tests on 32-bit systems,** and the refusal of old processors on x86-64: the latter is tested on i686 only.
+- **Valgrind on 32-bit x86,** which knows no SSE4.1. The Rust code there is checked by Miri acting as an i686 machine.
+- **Sanitizers, Valgrind, Miri, fuzzing and slow tests on Python versions other than 3.14,** except 3.11 and, on i686, 3.12 on 32-bit Linux. The
+  other versions have the normal tests, and Miri runs a few with the layouts of 3.11, and all tests of `braced-py` with those of 3.14 without the GIL. `BRACED_MIRI_MINOR` selects another version for Miri by hand.
 - **Other systems and processors.** The portable code that they would use is tested on the processors above: for `loads` by a
   variant without SIMD, for `dumps` by Miri. Nothing runs on a big-endian machine, on a BSD, or on an x86-64 processor
   without SSE4.2, where the import is refused.
 - **The released Rust module under Valgrind.** The default build runs there. The [small build](building.md#small-build) of the
   wheels has the same code with another build of Rust's standard library; the tests run on it, Valgrind and the fuzzing harness
   do not.
-- **Data races.** ThreadSanitizer is not used. The GIL protects all shared state; tests with several threads exist, but they
-  can only find a race that happens.
+- **Data races.** ThreadSanitizer is not used. With the GIL, it protects all shared state. For builds without it there are
+  tests with several threads ([`test_loads_threads.py`](../tests/security/test_loads_threads.py),
+  [`test_dumps_threads.py`](../tests/security/test_dumps_threads.py)), but they can only find a race that happens.
 - **Timing.** Neither module tries to take the same time for all inputs, and nothing measures it.
 - **Code coverage** is not measured.
 - **Reproducible builds.** CI does not build twice and compare. [releases.md](releases.md#how-reproducible-the-build-is) has the result of

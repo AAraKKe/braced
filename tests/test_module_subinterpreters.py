@@ -48,8 +48,9 @@ def all_ways():
     refused(lambda: direct("other._braced"))
 for _ in range(3): all_ways()
 import _imp
-if hasattr(_imp, "_override_multi_interp_extensions_check"):
-    # An isolated interpreter can switch off CPython's own check.
+import sysconfig
+if hasattr(_imp, "_override_multi_interp_extensions_check") and not sysconfig.get_config_var("Py_GIL_DISABLED"):
+    # An isolated interpreter can switch off CPython's own check, except in free-threaded Python.
     _imp._override_multi_interp_extensions_check(-1)
     all_ways()
 import json                     # the class that must not be shared: this interpreter has its own

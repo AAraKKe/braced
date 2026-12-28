@@ -61,7 +61,23 @@ def target(env):
         if name not in known:
             raise SystemExit(f"braced does not support {name}")
         return known[name]
-    return next(line[6:] for line in ask_rustc(env, "-vV").splitlines() if line.startswith("host: "))
+    host = next(line[6:] for line in ask_rustc(env, "-vV").splitlines() if line.startswith("host: "))
+    if sys.maxsize < 2**32:     # a 32-bit Python, perhaps on a 64-bit system with the toolchain for that
+        arch, rest = host.split("-", 1)
+        if arch == "aarch64" and rest == "unknown-linux-gnu":
+            return "armv7-unknown-linux-gnueabihf"
+        return ("i686" if arch == "x86_64" else arch) + "-" + rest
+    return host
+
+
+def processor_flags(triple):
+    """What csrc/common/module.c checks at import. SSE4.2 is as old as x86-64-v2 says; on 32-bit systems, where
+    old processors are more common, the module asks for no more than its vector code needs."""
+    if triple.startswith("x86_64-"):
+        return ["-Ctarget-cpu=x86-64-v2"]
+    if triple.startswith("i686-"):
+        return ["-Ctarget-feature=+sse3,+ssse3,+sse4.1"]
+    return []
 
 
 def clang_cl(env=os.environ):
@@ -105,6 +121,7 @@ def build(dest, env=os.environ):
     """Returns the path of the module in `dest`."""
     env = toolchain_env(env)
     env["BRACED_PYTHON_INCLUDE"] = sysconfig.get_config_var("INCLUDEPY")
+    env["BRACED_PYTHON_GIL_DISABLED"] = str(int(bool(sysconfig.get_config_var("Py_GIL_DISABLED"))))
     if sys.platform.startswith("linux"):
         env["BRACED_LINK_ARGS"] = "\n".join([*env.get("BRACED_LINK_ARGS", "").splitlines(),
                                              *linux_link(env.get("TRIPLE") or "")])
@@ -116,10 +133,8 @@ def build(dest, env=os.environ):
         env["CC"] = clang_cl(env)
         env["BRACED_PYTHON_LIBS"] = os.path.join(sys.base_exec_prefix, "libs")
     flags = env.get("RUSTFLAGS", "").split()
-    # SSE4.2, POPCNT and older extensions (the level x86-64-v2). csrc/common/module.c checks them at import.
     made_for = triple or target(env)
-    if made_for.startswith("x86_64-"):
-        flags.append("-Ctarget-cpu=x86-64-v2")
+    flags += processor_flags(made_for)
     # Many Intel Macs have a processor that decodes a jump again each time if it crosses or ends at a multiple of 32 bytes
     # (docs/building.md, "Why functions begin at multiples of 64 on Intel Macs"). With every function at the start of a
     # cache line, only the function's own code decides about that.

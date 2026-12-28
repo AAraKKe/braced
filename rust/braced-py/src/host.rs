@@ -2,13 +2,14 @@
 #![forbid(unsafe_code)]
 use crate::dumps::{Local, TOO_DEEP};
 use crate::layout::{DICT_ENTRIES, DictEntry};
+use crate::once::Once;
 use crate::stack;
-use crate::object::numpy::{Data, Found, Types};
-use crate::object::{Ascii, BytesMemory, DateTimeTypes, DictLayout, Exc, Gil, Member, Moment, NoMemory, Once, Owned, RecursionCounter, Ref, Subclass, TypeVersion};
+use crate::object::numpy::{ARRAYS, Data, Found, Types};
+use crate::object::{Ascii, BytesMemory, DateTimeTypes, DictLayout, Exc, Gil, Member, Moment, NoMemory, Owned, RecursionCounter, Ref, SharedEntries, Subclass, TypeVersion};
 use core::ffi::CStr;
 use core::fmt::{self, Write};
 use braced_core::flag;
-use braced_core::host::{self, Any, Array, ArrayView, Dict, DictPos, Dtype, Fields, Host, Kind, List, Refusal, Scalar, Str, Text};
+use braced_core::host::{self, Any, Around, Array, ArrayView, Container, Dict, DictPos, Dtype, Fields, HasHost, Host, Kind, List, Locked, Refusal, Scalar, Str, Text};
 use braced_core::host::{Numpy, Tuple, Units};
 use braced_core::time::Unit;
 
@@ -215,19 +216,27 @@ impl Known {
         if !failed {
             gil.clear_error();
         }
-        let layout = DictLayout::check(fast.borrow(gil), dict.borrow(gil), attributes.as_ref().map(|d| d.borrow(gil)));
+        let layout = DictLayout::check(gil, &fast, &dict, attributes.as_ref());
         discard_all(gil, [Some(fast), Some(dict), spec, attributes].into_iter().flatten());
         if failed { None } else { Some(layout) }
     }
+    /// What `_braced` says about this release, this build and the environment. `None`: a Python exception is set.
+    #[cfg(not(py312))]
+    fn layouts_allowed(gil: &mut Gil, module: &Owned<Any>) -> Option<bool> {
+        let allowed = Self::get(gil, module, c"layouts_allowed")?;
+        let is_true = allowed.borrow(gil).as_const() == Some(1);
+        gil.discard(allowed);
+        Some(is_true)
+    }
     /// `None`: a Python exception is set.
+    #[cfg(py312)]
+    fn recursion_counter(_: &mut Gil, _: &Owned<Any>) -> Option<Option<RecursionCounter>> {
+        Some(None)
+    }
+    /// `None`: a Python exception is set.
+    #[cfg(not(py312))]
     fn recursion_counter(gil: &mut Gil, module: &Owned<Any>) -> Option<Option<RecursionCounter>> {
-        if cfg!(py312) {
-            return Some(None);
-        }
-        let fast = Self::get(gil, module, c"fast_objects")?;
-        let tested = RecursionCounter::tested(fast.borrow(gil));
-        gil.discard(fast);
-        Some(if tested { RecursionCounter::check(gil) } else { None })
+        Some(if Self::layouts_allowed(gil, module)? { RecursionCounter::check(gil) } else { None })
     }
     fn get(gil: &mut Gil, module: &Owned<Any>, name: &CStr) -> Option<Owned<Any>> {
         let name = gil.intern(name)?;
@@ -236,9 +245,10 @@ impl Known {
         v
     }
 
-    /// The attributes `fast_dicts` and `fast_attributes` of the module.
-    pub fn reads_dicts(&self) -> [bool; 2] {
-        self.dict_layout.as_ref().map_or([false; 2], |l| [true, l.reads_shared()])
+    /// The attributes `fast_dicts`, `fast_attributes` and `fast_recursion` of the module.
+    pub fn uses_layouts(&self) -> [bool; 3] {
+        let dicts = self.dict_layout.as_ref();
+        [dicts.is_some(), dicts.is_some_and(DictLayout::reads_shared), self.recursion.is_some()]
     }
 
     pub fn release(self, gil: &mut Gil) {
@@ -296,6 +306,16 @@ pub struct PyHost {
     /// What `fields` found out about the types of this call. Most instances in a document are of the same few
     /// types, and then need few lookups. Filled in by the first one, because most calls have none.
     classes: Option<[Option<(TypeVersion, Class)>; CLASSES]>,
+    /// How many containers are locked, to check that only the last one is read.
+    #[cfg(debug_assertions)]
+    locked: usize,
+}
+
+#[cfg(debug_assertions)]
+impl Drop for PyHost {
+    fn drop(&mut self) {
+        debug_assert!(self.locked == 0 || std::thread::panicking());
+    }
 }
 
 const CLASSES: usize = 4;
@@ -311,7 +331,14 @@ enum Class {
 impl PyHost {
     #[inline(always)]
     pub fn new(gil: Gil, known: &'static Known) -> Self {
-        PyHost { gil, known, default: None, entered: 0, dataclass: None, classes: None }
+        PyHost { gil, known, default: None, entered: 0, dataclass: None, classes: None, #[cfg(debug_assertions)] locked: 0 }
+    }
+    /// To read a container.
+    #[inline(always)]
+    fn inside<'q, K>(&'q self, c: &'q Locked<'_, Self, K>) -> Ref<'q, K> {
+        #[cfg(debug_assertions)]
+        debug_assert_eq!(c.number(), self.locked, "not the container that was locked last");
+        c.held().borrow(&self.gil)
     }
     /// Runs `f` with this host, and `default` if there is one. Used in place: moving a host that
     /// was just filled in field by field takes longer than writing a small document.
@@ -513,6 +540,7 @@ impl Host for PyHost {
         Self: 'q;
     type Held<K> = Owned<K>;
     type Entry<'q> = DictEntry<Option<Ref<'q, Any>>>;
+    type SharedEntries<'q> = SharedEntries<'q>;
     type Ascii<'q>
         = Ascii<'q>
     where
@@ -523,6 +551,7 @@ impl Host for PyHost {
         Self: 'q;
     type Error = HostError;
     type Memory = BytesMemory;
+    const PARALLEL: bool = cfg!(gil_disabled);
 
     #[inline(always)]
     fn value<'q>(&'q self, r: Ref<'q, Any>) -> host::Value<'q, Self> {
@@ -545,51 +574,56 @@ impl Host for PyHost {
         h.borrow(&self.gil)
     }
     #[inline(always)]
-    fn list_len(&self, list: &Owned<List>) -> usize {
-        list.borrow(&self.gil).len()
+    fn list_len(&self, list: &Locked<'_, Self, List>) -> usize {
+        self.inside(list).len()
     }
     #[inline(always)]
-    fn list_items<'q>(&'q self, list: &'q Owned<List>) -> &'q [Option<Ref<'q, Any>>] {
-        list.borrow(&self.gil).items()
+    fn list_items<'q>(&'q self, list: &'q Locked<'_, Self, List>) -> &'q [Option<Ref<'q, Any>>] {
+        self.inside(list).items()
     }
     #[inline(always)]
     fn items<'q>(&'q self, r: Ref<'q, List>) -> &'q [Option<Ref<'q, Any>>] {
-        r.items()
+        debug_assert!(!Self::PARALLEL, "a list that is not locked");
+        if Self::PARALLEL { &[] } else { r.items() }
     }
     #[inline(always)]
-    fn list_item<'q>(&'q self, list: &'q Owned<List>, i: usize) -> Option<Ref<'q, Any>> {
-        list.borrow(&self.gil).get(i)
+    fn list_item<'q>(&'q self, list: &'q Locked<'_, Self, List>, i: usize) -> Option<Ref<'q, Any>> {
+        self.inside(list).get(i)
     }
     #[inline(always)]
     fn tuple_item<'q>(&'q self, tuple: &'q Owned<Tuple>, i: usize) -> Option<Ref<'q, Any>> {
         tuple.borrow(&self.gil).get(i)
     }
     #[inline(always)]
-    fn dict_len(&self, dict: &Owned<Dict>) -> usize {
-        dict.borrow(&self.gil).len()
+    fn dict_len(&self, dict: &Locked<'_, Self, Dict>) -> usize {
+        self.inside(dict).len()
     }
     #[inline(always)]
-    fn dict_next<'q>(&'q self, dict: &'q Owned<Dict>, pos: &mut DictPos) -> Option<(Ref<'q, Any>, Ref<'q, Any>)> {
-        dict.borrow(&self.gil).next(pos)
+    fn dict_next<'q>(&'q self, dict: &'q Locked<'_, Self, Dict>, pos: &mut DictPos) -> Option<(Ref<'q, Any>, Ref<'q, Any>)> {
+        self.inside(dict).next(pos)
     }
     #[inline(always)]
-    fn dict_entries<'q>(&'q self, dict: &'q Owned<Dict>) -> Option<host::Entries<'q, Self>> {
+    fn dict_entries<'q>(&'q self, dict: &'q Locked<'_, Self, Dict>) -> Option<host::Entries<'q, Self>> {
         if !DICT_ENTRIES {
             return None; // known to the compiler, unlike the rest
         }
-        dict.borrow(&self.gil).entries(self.known.dict_layout.as_ref()?)
+        self.inside(dict).entries(self.known.dict_layout.as_ref()?)
     }
     #[inline(always)]
     fn entry<'q>(entry: &Self::Entry<'q>) -> [Option<Ref<'q, Any>>; 2] {
         entry.item
     }
     #[inline(always)]
+    fn shared_next<'q>(entries: &Self::SharedEntries<'q>, pos: &mut DictPos) -> Option<(Ref<'q, Any>, Ref<'q, Any>)> {
+        entries.next(pos)
+    }
+    #[inline(always)]
     fn fetch(r: Ref<'_, Any>) {
         r.fetch()
     }
     #[inline(always)]
-    fn dict_shared<'q>(&'q self, dict: &'q Owned<Dict>) -> Option<host::Shared<'q, Self>> {
-        dict.borrow(&self.gil).shared(self.known.dict_layout.as_ref()?)
+    fn dict_shared<'q>(&'q self, dict: &'q Locked<'_, Self, Dict>) -> Option<SharedEntries<'q>> {
+        self.inside(dict).shared(self.known.dict_layout.as_ref()?)
     }
     #[inline(always)]
     fn str_value<'q>(&'q self, r: Ref<'q, Str>) -> host::Value<'q, Self> {
@@ -623,6 +657,9 @@ impl Host for PyHost {
         self.known.numpy.scalar(&self.gil, r)
     }
     fn array<'q>(&'q self, array: &'q Owned<Array>, dtype: Option<&Owned<Any>>) -> Result<ArrayView<'q, Self>, Refusal> {
+        if !ARRAYS {
+            return Err(Refusal::Unprotected);
+        }
         let r = array.borrow(&self.gil);
         let view = r.view()?;
         // `dtype` is kept alive, so it is not another one at the same address
@@ -635,6 +672,26 @@ impl Host for PyHost {
         self.default.is_some()
     }
 
+    #[inline(always)]
+    fn locked<O: HasHost<Host = Self>, K: Container, R>(
+        owner: &mut O,
+        h: &Owned<K>,
+        around: Around<'_>,
+        f: impl FnOnce(&mut O, Locked<'_, Self, K>) -> R,
+    ) -> R {
+        let number = 0;
+        #[cfg(debug_assertions)]
+        let number = {
+            owner.host().locked += 1;
+            number + owner.host().locked
+        };
+        let r = Gil::locked(owner, |o| &mut o.host().gil, h, #[inline(always)] |o| f(o, Locked::new(h, around, number)));
+        #[cfg(debug_assertions)]
+        {
+            owner.host().locked -= 1;
+        }
+        r
+    }
     #[inline(always)]
     fn release<K>(&mut self, h: Owned<K>) {
         self.gil.release(h)
@@ -716,7 +773,7 @@ impl Host for PyHost {
             Found::No | Found::New(_) => return Ok(Numpy::No),
         };
         // Arrays that are refused are found out again when they are to be written.
-        if !matches!(array.view(), Ok(v) if v.dtype == Dtype::Moment) {
+        if !ARRAYS || !matches!(array.view(), Ok(v) if v.dtype == Dtype::Moment) {
             return Ok(Numpy::Array(self.gil.hold(array), None));
         }
         // The fields with the units differ between NumPy 1 and 2. The text is the same.
@@ -841,9 +898,9 @@ impl Host for PyHost {
             Some(types) => types,
             None => self.field_types(obj)?,
         };
-        let kind = types.kind.as_ref().and_then(|m| field.borrow(&self.gil).get(m));
-        let regular = match kind {
-            Some(kind) => kind.is(&types.regular),
+        let regular = types.kind.as_ref().and_then(|m| field.borrow(&self.gil).has(m, &types.regular));
+        let regular = match regular {
+            Some(regular) => regular,
             None => {
                 let kind = self.gil.get_attr(field, &known.names.field_type);
                 let Some(kind) = kind else { return Err(self.unsupported(obj)) };

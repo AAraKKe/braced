@@ -248,19 +248,20 @@ def test_special_character_at_every_position():
                 check("a" * i + ch + "b" * (n - i - 1), 0)
 
 
-def _bench_fixtures():
-    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "bench", "bench.py")
-    spec = importlib.util.spec_from_file_location("braced_bench", path)
+def _bench_fixtures(monkeypatch):
+    folder = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "bench")
+    monkeypatch.syspath_prepend(folder)     # bench.py imports the files next to it
+    spec = importlib.util.spec_from_file_location("braced_bench", os.path.join(folder, "bench.py"))
     bench = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(bench)
     return bench.load_fixtures()
 
 
 @pytest.mark.parametrize("option", OPTIONS)
-def test_bench_fixtures(option):
+def test_bench_fixtures(option, monkeypatch):
     """Byte-identical, with strs both without and with a cached UTF-8 form."""
     needs.data()
-    fixtures = _bench_fixtures()
+    fixtures = _bench_fixtures(monkeypatch)
     assert fixtures
     for name, (raw, obj) in fixtures.items():
         for doc in (stdlib_json.loads(raw), obj):

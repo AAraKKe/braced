@@ -52,34 +52,42 @@ typedef struct br_shape {
 #endif
 
 #if BR_FAST_DICT
-extern br_shape br_shapes[BR_SHAPE_NODES]; /* [0] is the root */
-#define BR_SHAPE_ROOT (&br_shapes[0])
+#define BR_SHAPE_TABLE 4096 /* power of two, at least twice BR_SHAPE_NODES */
+typedef struct {
+    uint64_t earned;     /* points since the trie was last emptied */
+    uint32_t used;       /* nodes in use besides the root */
+    int parsing;         /* parses in progress (a finalizer can start another) */
+    uint32_t pause_left; /* parses to go without shapes */
+    uint32_t last_pause; /* how long the last pause was at its start; 0 = none, or the trie has earned enough since */
+    BR_LINE_ALIGNED br_shape nodes[BR_SHAPE_NODES]; /* [0] is the root */
+    BR_LINE_ALIGNED uint16_t table[BR_SHAPE_TABLE]; /* (parent, key) -> node index, 0 = empty; linear probing */
+} br_shapes;
+
+BR_INLINE br_shape *br_shape_root(br_shapes *t) { return &t->nodes[0]; }
 
 /* Bracket a parse. br_shape_enter returns the points the document starts with, negative if
  * it must not use shapes. */
-int br_shape_enter(void);
-void br_shape_leave(void);
-void br_shape_release(void); /* back to the initial state */
-void br_shape_forget(void);  /* the same after the end of the interpreter */
-extern uint64_t br_shape_earned; /* since the trie was last emptied */
-BR_INLINE void br_shape_earn(uint32_t points) { br_shape_earned += points; }
+int br_shape_enter(br_shapes *t);
+void br_shape_leave(br_shapes *t);
+void br_shape_release(br_shapes *t); /* leaves pointers to what it has released, see state.h */
+BR_INLINE void br_shape_earn(br_shapes *t, uint32_t points) { t->earned += points; }
 
 /* The node after nd for key k, created if necessary. src is the cache entry of k, or some
  * other entry if k was not cacheable. NULL: the object has to leave shape mode. Adjusts
- * *credit. */
-br_shape *br_shape_step(br_shape *nd, PyObject *k, const br_key_entry *src, int *credit);
+ * *credit. seed is the one of the cache. */
+br_shape *br_shape_step(br_shapes *t, uint64_t seed, br_shape *nd, PyObject *k, const br_key_entry *src, int *credit);
 
 /* Fill the empty dict d with the keys of nd and the values v[0..nd->depth) item by item, and
- * make a template the second time. Contract of br_dict_fill. */
+ * make a template the second time. Takes over the references on success (0); on failure returns -1. */
 int br_shape_fill_slow(PyObject *d, br_shape *nd, PyObject *const *v);
 #else
-#define BR_SHAPE_ROOT ((br_shape *)NULL)
-BR_INLINE void br_shape_earn(uint32_t points) {}
-BR_INLINE int br_shape_enter(void) { return -1; }
-BR_INLINE void br_shape_leave(void) {}
-BR_INLINE void br_shape_release(void) {}
-BR_INLINE void br_shape_forget(void) {}
-BR_INLINE br_shape *br_shape_step(br_shape *nd, PyObject *k, const br_key_entry *src, int *credit)
+typedef struct { char unused; } br_shapes;
+BR_INLINE br_shape *br_shape_root(br_shapes *t) { return NULL; }
+BR_INLINE void br_shape_earn(br_shapes *t, uint32_t points) {}
+BR_INLINE int br_shape_enter(br_shapes *t) { return -1; }
+BR_INLINE void br_shape_leave(br_shapes *t) {}
+BR_INLINE void br_shape_release(br_shapes *t) {}
+BR_INLINE br_shape *br_shape_step(br_shapes *t, uint64_t seed, br_shape *nd, PyObject *k, const br_key_entry *src, int *credit)
 {
     return NULL;
 }

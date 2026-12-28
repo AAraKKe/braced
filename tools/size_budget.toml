@@ -3,16 +3,16 @@
 #
 # Each limit is the size of the wheel when the limit was set, plus the margin below, rounded up to 1000 bytes. So a
 # change may add 4 KB to the download, and 24 KB to the installed size (on macOS a module grows by pages of 16 KiB),
-# before it fails; on Linux for 64-bit Arm, see platform_margin. A change that needs more raises the limits in the
+# before it fails; on Linux for Arm, see platform_margin. A change that needs more raises the limits in the
 # same pull request and adds a line to `raised` that says why. To set the limits from the wheels of a CI run, with
 # the artifacts `wheels-*` in wheels/:
 #
 #     python tools/size_report.py wheels/*.whl --new-budget tools/size_budget.toml
 margin = { compressed = 4000, installed = 24000 }
-# On Linux for 64-bit Arm each loaded segment of a module (code, read-only data) takes whole pages of 64 KiB, so a few
+# On Linux for Arm, 32-bit as well, each loaded segment of a module (code, read-only data) takes whole pages of 64 KiB, so a few
 # bytes more can add 64 KiB to the installed size. The margin there is one such page and about 24 KB. A change that
 # takes more than one segment over the end of a page can fail with less growth; it raises the limits like any other.
-platform_margin = { manylinux-aarch64 = { installed = 90000 }, musllinux-aarch64 = { installed = 90000 } }
+platform_margin = { manylinux-aarch64 = { installed = 90000 }, musllinux-aarch64 = { installed = 90000 }, manylinux-armv7l = { installed = 90000 } }
 
 raised = [
     "The first limits",
@@ -26,62 +26,78 @@ raised = [
     growth""",
     """The loops for NumPy arrays of integers and datetime64, and the loop for lists of numbers in a list: all limits, set \
     from the wheels of main with both""",
-    """The loops for indented NumPy arrays share their code between all types, which made every wheel smaller: all limits, \
-    lowered, set from wheels of the sources of main at 13784f0""",
+    "The first limits for 32-bit Linux",
+    """Indented NumPy arrays of all types share their code, which made every wheel smaller, and text of mixed character \
+    lengths has a decoder of its own on x86-64: all limits, set from the wheels of main at 13784f0 plus the measured growth \
+    of the changes up to c45d133. Only the installed limits for Intel Macs rose, for the decoder""",
 ]
 
 [limits.macos-arm64]
-cp311 = [193000, 447000]
-cp312 = [194000, 463000]
+cp311 = [193000, 464000]
+cp312 = [195000, 464000]
 cp313 = [200000, 480000]
 cp314 = [200000, 480000]
 cp315 = [200000, 480000]
 
 [limits.macos-x86_64]
-cp311 = [205000, 427000]
-cp312 = [207000, 431000]
-cp313 = [211000, 443000]
-cp314 = [211000, 444000]
-cp315 = [211000, 444000]
+cp311 = [211000, 440000]
+cp312 = [212000, 444000]
+cp313 = [217000, 456000]
+cp314 = [217000, 460000]
+cp315 = [217000, 461000]
 
 [limits.manylinux-aarch64]
-cp311 = [197000, 587000]
-cp312 = [199000, 587000]
-cp313 = [206000, 652000]
-cp314 = [204000, 652000]
-cp315 = [204000, 652000]
+cp311 = [199000, 587000]
+cp312 = [201000, 587000]
+cp313 = [207000, 653000]
+cp314 = [205000, 653000]
+cp315 = [206000, 653000]
+
+[limits.manylinux-armv7l]
+cp311 = [254000, 777000]
+cp312 = [254000, 777000]
+cp313 = [254000, 777000]
+cp314 = [252000, 777000]
+cp315 = [262000, 843000]
+
+[limits.manylinux-i686]
+cp311 = [231000, 466000]
+cp312 = [230000, 474000]
+cp313 = [230000, 470000]
+cp314 = [228000, 462000]
+cp315 = [226000, 462000]
 
 [limits.manylinux-x86_64]
-cp311 = [206000, 427000]
-cp312 = [208000, 431000]
-cp313 = [213000, 443000]
-cp314 = [211000, 439000]
-cp315 = [212000, 443000]
+cp311 = [209000, 427000]
+cp312 = [211000, 439000]
+cp313 = [216000, 448000]
+cp314 = [214000, 439000]
+cp315 = [215000, 443000]
 
 [limits.musllinux-aarch64]
-cp311 = [214000, 651000]
-cp312 = [216000, 651000]
-cp313 = [222000, 651000]
-cp314 = [222000, 651000]
-cp315 = [222000, 651000]
+cp311 = [215000, 652000]
+cp312 = [217000, 652000]
+cp313 = [223000, 652000]
+cp314 = [223000, 652000]
+cp315 = [223000, 652000]
 
 [limits.musllinux-x86_64]
-cp311 = [222000, 462000]
-cp312 = [224000, 462000]
-cp313 = [229000, 479000]
-cp314 = [229000, 479000]
-cp315 = [230000, 483000]
+cp311 = [225000, 459000]
+cp312 = [227000, 471000]
+cp313 = [232000, 479000]
+cp314 = [232000, 475000]
+cp315 = [233000, 479000]
 
 [limits.windows-arm64]
-cp311 = [192000, 375000]
-cp312 = [194000, 379000]
-cp313 = [200000, 391000]
-cp314 = [199000, 391000]
-cp315 = [199000, 391000]
+cp311 = [194000, 379000]
+cp312 = [195000, 383000]
+cp313 = [201000, 393000]
+cp314 = [200000, 394000]
+cp315 = [200000, 395000]
 
 [limits.windows-x86_64]
-cp311 = [200000, 402000]
-cp312 = [202000, 406000]
-cp313 = [206000, 417000]
-cp314 = [206000, 417000]
-cp315 = [206000, 417000]
+cp311 = [203000, 403000]
+cp312 = [205000, 405000]
+cp313 = [210000, 419000]
+cp314 = [209000, 419000]
+cp315 = [210000, 419000]
