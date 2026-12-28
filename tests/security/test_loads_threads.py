@@ -95,14 +95,14 @@ def value(r, depth=0):
 """
 
 
-def child(code, lib=None, limit=children.LIMIT, **env):
+def child(code, lib=None, limit=children.LIMIT, native=False, **env):
     lib = lib or str(Path(braced.__file__).resolve().parent.parent)
     start = START.replace("FREE_THREADED", str(FREE_THREADED)).replace("SECONDS", str(SECONDS))
     start += f"THREAD_SANITIZER = {THREAD_SANITIZER}\n"
     start += "STOPPING = %r\n" % ("threads-stopping" in lib)
     if FREE_THREADED:
         env["PYTHON_GIL"] = "0"         # also for a build with the C dumps, which asks for the GIL
-    return run_code(lib, start + code, limit, **env)
+    return run_code(lib, start + code, limit, native, **env)
 
 
 @pytest.fixture(scope="module", params=VARIANTS)
@@ -378,7 +378,7 @@ def load():
     while True: module_from_spec(spec_from_file_location("braced._braced", path, loader=ExtensionFileLoader("braced._braced", path)))
 for i in range(N): threading.Thread(target=load if i % 4 == 0 else parse, daemon=True).start()
 """ + children.END
-    children.end_with_threads(lambda: child(code, lib, 60), "{'late': [1, {'a': 2}]} and later {'late': [1, {'a': 2}]}")
+    children.end_with_threads(lambda: child(code, lib, 60, native=True), "{'late': [1, {'a': 2}]} and later {'late': [1, {'a': 2}]}")
 
 
 def test_import_in_several_threads(lib):

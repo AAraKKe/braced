@@ -104,13 +104,14 @@ def containers(x, found):
 """
 
 
-def child(code, limit=children.LIMIT, **env):
+def child(code, limit=children.LIMIT, native=False, **env):
     lib = str(Path(braced.__file__).resolve().parent.parent)
     start = TOOLS.replace("FREE_THREADED", str(needs.FREE_THREADED)).replace("SECONDS", str(SECONDS))
     start += f"THREAD_SANITIZER = {THREAD_SANITIZER}\n"
     if needs.FREE_THREADED:
         env["PYTHON_GIL"] = "0"         # also for a build with the C dumps, which asks for the GIL
-    p = children.run(start + code, dict(child_env(), PYTHONPATH=os.pathsep.join((lib, str(needs.ROOT / "tests"))), **env), limit)
+    p = children.run(start + code, dict(child_env(), PYTHONPATH=os.pathsep.join((lib, str(needs.ROOT / "tests"))), **env), limit,
+                     native=native)
     detail = f"exit status {p.returncode}\n{p.stdout[-2000:]}\n{p.stderr[-4000:]}"
     assert not needs.memory_fault(p.returncode), "memory fault: " + detail
     assert p.returncode == 0 and "Sanitizer" not in p.stderr, detail
@@ -450,7 +451,7 @@ for _ in range(N - 1): threading.Thread(target=dump, daemon=True).start()
 threading.Thread(target=change, daemon=True).start()
 def late(dumps=braced.dumps): return dumps({"late": [1, {"a": 2}]}).decode()
 """ + children.END
-    children.end_with_threads(lambda: child(code, 60), '{"late":[1,{"a":2}]}')
+    children.end_with_threads(lambda: child(code, 60, native=True), '{"late":[1,{"a":2}]}')
 
 
 def test_import_in_several_threads():

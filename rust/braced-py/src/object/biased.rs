@@ -152,20 +152,20 @@ mod tests {
             let place = AtomicPtr::new(o);
             let object = || place.load(Ordering::Relaxed);
             thread::scope(|s| {
-                for _ in 0..3 {
-                    s.spawn(|| {
-                        let o = object();
-                        assert_eq!(count(o), None);
-                        (0..N).for_each(|_| incref(o));
-                        assert!(!decref_shared(o), "of a thread that is not the owner");
-                    });
-                }
+                let other = || {
+                    let o = object();
+                    assert_eq!(count(o), None);
+                    (0..N).for_each(|_| incref(o));
+                    assert!(!decref_shared(o), "of a thread that is not the owner");
+                };
+                let others = [s.spawn(other), s.spawn(other), s.spawn(other)];
                 (0..N).for_each(|_| incref(o));
+                others.into_iter().for_each(|t| t.join().unwrap());
             });
             assert_eq!((count(o), sys::count(o)), (Some((1 + N) as u32), 1 + 4 * N));
             assert_eq!((*o).shared, 3 * N << SHARED_SHIFT, "the bits below the count are CPython's");
             (0..N).for_each(|_| assert!(decref_shared(o)));
-            thread::scope(|s| _ = s.spawn(|| (0..3 * N).for_each(|_| sys::Py_DecRef(object()))));
+            crate::tests::in_threads(1, |_| (0..3 * N).for_each(|_| sys::Py_DecRef(object())));
             sys::Py_DecRef(o);
         }
     }

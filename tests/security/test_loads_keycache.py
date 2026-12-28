@@ -56,9 +56,9 @@ def run_variant(lib, args, **env):
     return output(p)
 
 
-def run_code(lib, code, limit=children.LIMIT, **env):
+def run_code(lib, code, limit=children.LIMIT, native=False, **env):
     """The same for a program that could wait for ever."""
-    return output(children.run(code, child_env(PYTHONPATH=lib, **env), limit, cwd=ROOT))
+    return output(children.run(code, child_env(PYTHONPATH=lib, **env), limit, ROOT, native))
 
 
 def output(p):
