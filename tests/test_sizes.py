@@ -181,6 +181,40 @@ def test_unwinding_of_a_file_that_ends_early():
         assert list(check_wheel.unwinding(module[:length])) != []
 
 
+def needing(*dlls):
+    """A DLL for 64-bit Windows with an import table for these. It is at the start of `.text`, which follows the headers."""
+    module = bytearray(pe((0x3000, 0x100), count=16))
+    module += bytes(0x400 - len(module))
+    at = 0x1000 + 20 * (len(dlls) + 1)
+    table, names = b"", b""
+    for dll in dlls:
+        table += struct.pack("<5I", 0x1F00, 0, 0, at + len(names), 0x1F00)
+        names += dll.encode() + b"\0"
+    module += (table + bytes(20) + names).ljust(0x1000, b"\0")
+    struct.pack_into("<2I", module, 0x40 + 24 + 112 + 8, 0x1000, len(table) + 20)
+    return bytes(module)
+
+
+@pytest.mark.parametrize("abi, dlls, problems", [
+    ("cp314", ["python314.dll", "KERNEL32.dll", "VCRUNTIME140.dll"], []),
+    ("cp314t", ["python314t.dll", "KERNEL32.dll"], []),
+    ("cp314", ["python314t.dll"], ["needs python314t.dll", "does not need python314.dll"]),
+    ("cp314t", ["python314.dll"], ["needs python314.dll", "does not need python314t.dll"]),
+    ("cp314", ["python315.dll"], ["needs python315.dll", "does not need python314.dll"]),
+    ("cp314", ["python314.dll", "python3.dll"], ["needs python3.dll"]),
+    ("cp314", ["KERNEL32.dll"], ["does not need python314.dll"]),
+])
+def test_libraries_on_windows(tmp_path, abi, dlls, problems):
+    """A module needs the DLL of the Python that the wheel is for, and besides only those that every system has."""
+    assert list(check_wheel.imports(needing(*dlls))) == dlls
+    path = tmp_path / f"braced-1-cp314-{abi}-win_amd64.whl"
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr("braced-1.dist-info/METADATA", "Name: braced\nVersion: 1\n\n")
+        z.writestr("braced/_braced.pyd", needing(*dlls))
+    found = [p.removeprefix("braced/_braced.pyd: ").partition(",")[0] for p in check_wheel.problems(str(path)) if "need" in p]
+    assert found == problems
+
+
 def problems_with(folder, platform, module):
     """What check_wheel.py says about the C module in a wheel for this platform."""
     path = folder / f"braced-1-cp314-cp314-{platform}.whl"
@@ -457,6 +491,25 @@ def test_report_compares_with_others_only_when_asked(tmp_path, monkeypatch, caps
     assert asked == ["json-in-c==1.0"]
     assert lines[0].endswith(", next to json-in-c 1.0")
     assert lines[4] == "| cp315-cp315-win_amd64 | 50 | 25 | 2.00 | 50 | 25 | 2.00 |"
+
+
+def test_download_for_each_abi(tmp_path, monkeypatch):
+    """A project may have a wheel for the build with the GIL only. That one is not taken for the other build."""
+    asked = []
+
+    def pip(command, **_):
+        abi, folder = command[command.index("--abi") + 1], command[command.index("-d") + 1]
+        asked.append(abi)
+        if abi == "cp314":
+            os.makedirs(folder)
+            open(os.path.join(folder, "other-1-cp314-cp314-win_amd64.whl"), "w").close()
+        return subprocess.CompletedProcess(command, abi != "cp314")
+
+    monkeypatch.setattr(size_report.subprocess, "run", pip)
+    for _ in range(2):
+        found = [size_report.download("other==1", f"braced-1-cp314-{abi}-win_amd64.whl", tmp_path) for abi in ("cp314", "cp314t")]
+        assert found[0].name == "other-1-cp314-cp314-win_amd64.whl" and found[1] is None
+    assert asked == ["cp314", "cp314t", "cp314t"]
 
 
 def test_budget(tmp_path):

@@ -66,7 +66,8 @@ those of the default build without the ones that compile a variant of the C modu
 If the release that the wheel was built with is not listed for its system, or the wheel lacks a fast object that later releases
 of its version have, the test of the wheel fails. On glibc 2.17 the test packages are those of the lock, too, and some of them have
 no wheel for it there: the tests that need NumPy or pandas are skipped for every version, and those that compare
-with orjson for 3.15. On free-threaded Python neither orjson nor `psutil` is installed, so the tests that need them are skipped.
+with orjson for 3.15. For free-threaded Python, orjson is not installed anywhere,
+and `psutil` only on glibc 2.17 with 3.14. The tests that need them are skipped.
 
 [`fuzz.yml`](../.github/workflows/fuzz.yml) runs the fuzzing harness every week for 45 minutes on each of the four 64-bit systems
 with Linux or Windows, and again on both Linux systems with sanitizers, on Python 3.14. 32-bit Linux has

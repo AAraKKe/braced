@@ -347,7 +347,9 @@ def results(folder, machines=MACHINES, jobs=3, sizes=10, last=lambda r: r, every
     wheels = ["win_arm64", "win_amd64", "macosx_11_0_arm64", "macosx_11_0_x86_64", "manylinux_2_28_aarch64", "manylinux_2_28_x86_64",
               "manylinux_2_28_i686", "manylinux_2_31_armv7l", "musllinux_1_2_aarch64", "musllinux_1_2_x86_64"][:sizes]
     one = {"compressed": 1000, "installed": 2000}
-    (folder / "sizes.json").write_text(json.dumps([{"ours": {"file": f"braced-1-cp315-cp315-{w}.whl", **one}, "other": None} for w in wheels]))
+    other = {"compressed": 7000, "installed": 8000}      # those for free-threaded Python are not shown
+    (folder / "sizes.json").write_text(json.dumps([{"ours": {"file": f"braced-1-cp315-{abi}-{w}.whl", **size}, "other": None}
+                                                   for w in wheels for abi, size in (("cp315t", other), ("cp315", one))]))
 
 
 @pytest.mark.parametrize("change, message", [
@@ -396,6 +398,33 @@ def test_publish(tmp_path, monkeypatch):
     assert "32-bit" not in libraries        # only orjson is measured there
     assert "`made_up_14`" in page.read_text(encoding="utf-8") and "`np_25`" in page.read_text(encoding="utf-8")
     assert "with error bars" in (tmp_path / "root" / "assets" / "charts" / "speedup.svg").read_text(encoding="utf-8")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the program that stands in for Python is a shell script")
+def test_wheel_to_measure(tmp_path):
+    """tools/ci/install_to_measure.sh installs the wheel for the Python that runs, whatever else the pattern matched."""
+    script = ROOT / "tools" / "ci" / "install_to_measure.sh"
+    if not script.is_file():
+        pytest.skip("the source distribution has no tools")
+    log = tmp_path / "log"
+    (tmp_path / "python").write_text(f"""#!/bin/sh
+if [ "$1" = -m ]; then echo "$@" >> '{log}'; else exec '{sys.executable}' "$@"; fi
+""")
+    (tmp_path / "python").chmod(0o755)
+    tag = f"cp3{sys.version_info[1]}"
+    mine, other = (f"wheels/braced-1-{tag}-{tag}{t}-win_amd64.whl" for t in (("t", "") if needs.FREE_THREADED else ("", "t")))
+    env = {k: v for k, v in child_env().items() if k != "CONTAINER"} | {"PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}"}
+
+    def install(*wheels):
+        log.unlink(missing_ok=True)
+        p = subprocess.run(["sh", script, *wheels], cwd=ROOT, env=env, capture_output=True, text=True)
+        return p.returncode, [line for line in log.read_text().splitlines() if "--no-index" in line], p.stderr
+
+    for wheels in ([mine], [mine, other], [other, mine]):
+        assert install(*wheels)[:2] == (0, [f"-m pip install --no-index {mine}"])
+    for wheels in ([], [other], [mine, "more/" + mine]):
+        code, installed, error = install(*wheels)
+        assert code != 0 and not installed and "expected one wheel for " + mine.split("-")[-2] in error
 
 
 def test_measurement(tmp_path):

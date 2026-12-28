@@ -42,8 +42,9 @@ else:
 
 
 def malloced():
-    """KiB that malloc has handed out and not got back, or None if it cannot tell: on Windows, and on musl unless
-    fuzz/malloc_bytes.c is preloaded. Unlike `now()` this does not depend on what the allocators and the system do with
+    """What malloc has handed out and not got back: (KiB, number of blocks), or None if it cannot tell: on Windows, and on
+    musl unless fuzz/malloc_bytes.c is preloaded. glibc does not know the number, which is None then; a block takes at least
+    32 bytes there on 64-bit systems. Unlike `now()` this does not depend on what the allocators and the system do with
     memory that is free."""
     if sys.platform == "win32":
         return None
@@ -56,10 +57,10 @@ def malloced():
 
         statistics = Statistics()
         libc.malloc_zone_statistics(None, ctypes.byref(statistics))
-        return statistics.size_in_use // 1024
+        return statistics.size_in_use // 1024, statistics.blocks_in_use
     if hasattr(libc, "malloc_bytes"):
-        libc.malloc_bytes.restype = ctypes.c_long
-        return libc.malloc_bytes() // 1024
+        libc.malloc_bytes.restype = libc.malloc_blocks.restype = ctypes.c_long
+        return libc.malloc_bytes() // 1024, libc.malloc_blocks()
     if not hasattr(libc, "mallinfo"):
         return None
 
@@ -69,7 +70,7 @@ def malloced():
 
     libc.mallinfo.restype = Info
     info = libc.mallinfo()
-    return (info.uordblks + info.hblkhd) // 1024
+    return (info.uordblks + info.hblkhd) // 1024, None
 
 
 def kept(work, limit, rounds=3):

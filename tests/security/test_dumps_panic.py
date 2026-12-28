@@ -71,7 +71,7 @@ for args, kwargs in (((1, 2), {}), ((), {"x": 1}), ((1,), {"x": 1})):
 
 def test_many_panics_keep_no_memory(tmp_path):
     """Each panic frees what it raised with, and the output buffer that it took from the call before. A leak would be
-    50000 blocks of Python's allocator, or with 16 bytes per panic 780 KiB of malloc.
+    50000 blocks, of Python's allocator or of malloc, or with 16 bytes per panic 780 KiB.
 
     Without the GIL the size of the process says little: it can grow by more than the limit in several rounds, although
     nothing is kept. So it is only compared there if malloc cannot tell what it has handed out, as on Windows."""
@@ -86,13 +86,15 @@ def many(n):
         panics()
     gc.collect()        # what `raises` returns is in a cycle, with any exception
 many(5000)
-blocks, before = sys.getallocatedblocks(), memory.malloced()
+before = memory.malloced()      # first, because it makes objects that stay
+blocks = sys.getallocatedblocks()
 many(50000)
 more = sys.getallocatedblocks() - blocks
 assert more < 5000, f"{more} of Python's blocks more after 50000 panics"
 if before is not None:
-    more = memory.malloced() - before
-    assert more < 256, f"{more} KiB of malloc more after 50000 panics"
+    (size, count), after = before, memory.malloced()
+    assert after[0] - size < 256, f"{after[0] - size} KiB of malloc more after 50000 panics"
+    assert count is None or after[1] - count < 5000, f"{after[1] - count} blocks of malloc more after 50000 panics"
 if before is None or not FREE_THREADED:
     grown = memory.kept(lambda: many(50000), 256)
     assert grown[-1] < 256, f"KiB more after each round of 50000 panics: {grown}"

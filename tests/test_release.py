@@ -266,6 +266,15 @@ def test_bundle_without_the_wheels_that_a_machine_skips(tmp_path):
         release.bundle("0.1.0", PYTHONS, machines, artifacts(tmp_path / "more", names), tmp_path / "out2")
 
 
+@pytest.mark.parametrize("machine, name", [
+    ("manylinux-x86_64", "manylinux_x86_64"), ("musllinux-aarch64", "musllinux_aarch64"), ("macos-arm64", "macosx_arm64"),
+    ("macos-x86_64", "macosx_x86_64"), ("windows-x86_64", "win_amd64"), ("windows-arm64", "win_arm64"),
+])
+def test_skip_has_the_names_of_cibuildwheel(machine, name):
+    for skip, left in ((f"cp310-{name}", ["3.9", "3.10t"]), (f"*-{name}", []), (f"cp3??t-{name} cp39-*", ["3.10"]), ("*-other_*", PYTHONS)):
+        assert release.wheels_of({"name": machine, "skip": skip}, PYTHONS) == left
+
+
 @pytest.mark.parametrize("machine, good, bad", [
     ("manylinux-x86_64", ["manylinux_2_24_x86_64.manylinux_2_28_x86_64", "manylinux2014_x86_64"],
      ["manylinux_2_28_aarch64", "musllinux_1_2_x86_64", "linux_x86_64", "manylinux_2_28_x86_64.musllinux_1_2_x86_64"]),

@@ -85,7 +85,10 @@ def by_version(python):
 
 def wheels_of(machine, pythons):
     """Those of `pythons` for which a machine in tools/ci/matrix.py builds a wheel. Its `skip` has the same patterns as cibuildwheel."""
-    names = {p: f"cp{p.replace('.', '')}-{machine['name'].replace('-', '_', 1)}" for p in pythons}
+    system, processor = machine["name"].split("-")
+    system = {"macos": "macosx", "windows": "win"}.get(system, system)
+    processor = "amd64" if (system, processor) == ("win", "x86_64") else processor
+    names = {p: f"cp{p.replace('.', '')}-{system}_{processor}" for p in pythons}
     return [p for p in pythons if not any(fnmatch.fnmatchcase(names[p], skip) for skip in machine.get("skip", "").split())]
 
 

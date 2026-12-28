@@ -62,7 +62,7 @@ def measure(path):
 def download(requirement, wheel, cache):
     """The wheel pip would install where `wheel` is installable, or None."""
     _, _, python, abi, platforms = Path(wheel).stem.rsplit("-", 4)
-    dest = cache / f"{python}-{platforms}"
+    dest = cache / f"{python}-{abi}-{platforms}"
     if not list(dest.glob("*.whl")):
         tags = []
         # The best match on a current system, not what the oldest one gets: some projects have a

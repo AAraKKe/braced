@@ -20,8 +20,8 @@ sys.path.append(str(Path(__file__).resolve().parent.parent))
 import markdown_links  # noqa: E402
 
 
-# vcruntime140.dll comes with Python, the others with Windows.
-DLLS = r"python3\d\dt?\.dll|vcruntime140\.dll|api-ms-win-[\w-]+\.dll|(kernel32|ntdll|bcryptprimitives)\.dll"
+# vcruntime140.dll comes with Python, the others with Windows. Besides, a module needs the DLL of its Python.
+DLLS = r"vcruntime140\.dll|api-ms-win-[\w-]+\.dll|(kernel32|ntdll|bcryptprimitives)\.dll"
 
 
 def pe_tables(dll):
@@ -275,11 +275,12 @@ def problems(path):
             yield f"{n}: neither ELF nor 64-bit Mach-O for one processor, so it was not checked"
         if n.endswith(".pyd"):
             needs = list(imports(data))
+            python = f"python{os.path.basename(path).split('-')[-2].removeprefix('cp')}.dll"      # python314t.dll for cp314t
             for dll in needs:
-                if not re.fullmatch(DLLS, dll, re.I):
+                if dll.lower() != python and not re.fullmatch(DLLS, dll, re.I):
                     yield f"{n}: needs {dll}"
-            if not any(re.fullmatch(r"python3\d\dt?\.dll", dll, re.I) for dll in needs):
-                yield f"{n}: does not need Python, so its imports were not read correctly"
+            if python not in map(str.lower, needs):
+                yield f"{n}: does not need {python}, so it is for another Python, or its imports were not read correctly"
         if "/_dumps_rs." in n:
             for problem in (*unwinding(data), *alignment(data)):
                 yield f"{n}: {problem}"
