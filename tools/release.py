@@ -18,6 +18,7 @@ python -m pip install --group changelog
 """
 import argparse
 import datetime
+import fnmatch
 import hashlib
 import json
 import os
@@ -73,9 +74,22 @@ def with_version(pyproject, version):
 
 
 def pythons(pyproject):
-    """The minor versions of CPython that cibuildwheel is told to build for, in pyproject.toml."""
+    """The versions of CPython that cibuildwheel is told to build for, in pyproject.toml, such as 3.14 and 3.14t."""
     build = re.search(r'^build = "(.+)"$', pyproject, re.M)[1]
-    return sorted(int(re.fullmatch(r"cp3(\d+)-\*", pattern)[1]) for pattern in build.split())
+    return sorted(("3." + re.fullmatch(r"cp3(\d+t?)-\*", pattern)[1] for pattern in build.split()), key=by_version)
+
+
+def by_version(python):
+    return int(re.fullmatch(r"3\.(\d+)t?", python)[1]), python
+
+
+def wheels_of(machine, pythons):
+    """Those of `pythons` for which a machine in tools/ci/matrix.py builds a wheel. Its `skip` has the same patterns as cibuildwheel."""
+    system, processor = machine["name"].split("-")
+    system = {"macos": "macosx", "windows": "win"}.get(system, system)
+    processor = "amd64" if (system, processor) == ("win", "x86_64") else processor
+    names = {p: f"cp{p.replace('.', '')}-{system}_{processor}" for p in pythons}
+    return [p for p in pythons if not any(fnmatch.fnmatchcase(names[p], skip) for skip in machine.get("skip", "").split())]
 
 
 def split(changelog):
@@ -322,23 +336,23 @@ def platform_tag(machine):
 def bundle(version, expected, machines, artifacts, out):
     """Copies the sdist and the wheels of all machines to `out` and writes SHA256SUMS.
     `artifacts` has one folder for each artifact of wheels.yml. Each machine must have one wheel for
-    each minor version in `expected`. Returns a table of the wheels."""
+    each version in `expected`, sorted as by `pythons`, that it does not skip. Returns a table of the wheels."""
     sdist = [p.name for p in (artifacts / "sdist").glob("*")]
     if sdist != [f"braced-{version}.tar.gz"]:
         raise SystemExit(f"expected the sdist braced-{version}.tar.gz, found {sdist}")
     files, table = {sdist[0]: artifacts / "sdist" / sdist[0]}, ["| Machine | CPython |", "|---|---|"]
     for machine in machines:
-        name = machine["name"]
+        name, wanted = machine["name"], wheels_of(machine, expected)
         found, platform = [], platform_tag(name)
         for wheel in (artifacts / f"wheels-{name}").glob("*"):
-            match = re.fullmatch(rf"braced-{re.escape(version)}-cp3(\d+)-cp3\1-{platform}(?:\.{platform})*\.whl", wheel.name)
+            match = re.fullmatch(rf"braced-{re.escape(version)}-cp3(\d+)-cp3\1(t?)-{platform}(?:\.{platform})*\.whl", wheel.name)
             if not match or wheel.name in files:
                 raise SystemExit(f"{name}: unexpected file {wheel.name}")
             files[wheel.name] = wheel
-            found.append(int(match[1]))
-        if sorted(found) != expected:
-            raise SystemExit(f"{name}: expected wheels for CPython 3.{expected}, found 3.{sorted(found)}")
-        table.append(f"| {name} | {', '.join(f'3.{minor}' for minor in expected)} |")
+            found.append(f"3.{match[1]}{match[2]}")
+        if sorted(found, key=by_version) != wanted:
+            raise SystemExit(f"{name}: expected wheels for CPython {wanted}, found {sorted(found, key=by_version)}")
+        table.append(f"| {name} | {', '.join(wanted)} |")
     out.mkdir(parents=True)
     sums = []
     for name, path in sorted(files.items()):

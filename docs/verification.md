@@ -28,7 +28,8 @@ being checked is described in [security.md](security.md); how to set up a workin
 [`ci.yml`](../.github/workflows/ci.yml) runs for every pull request and every push to `main`. Its job `ok` succeeds only if all
 others did. It builds and tests the wheels only for a pull request that changes how they are
 built, tested or measured, as every release does, or if a run by hand asks for them. [`packages.yml`](../.github/workflows/packages.yml) does that for all
-platforms every week, and [`release.yml`](../.github/workflows/release.yml) for every release. "All" means CPython 3.11 to 3.15, each in the newest patch release that the machine offers.
+platforms every week, and [`release.yml`](../.github/workflows/release.yml) for every release. "All" means CPython 3.11 to 3.15, each in the newest patch release that the machine offers,
+and for the wheels of 64-bit systems free-threaded 3.14 and 3.15, too.
 
 | Check | Linux x86-64 | Linux Arm | Windows x86-64 | Windows Arm | macOS |
 |---|---|---|---|---|---|
@@ -65,7 +66,8 @@ those of the default build without the ones that compile a variant of the C modu
 If the release that the wheel was built with is not listed for its system, or the wheel lacks a fast object that later releases
 of its version have, the test of the wheel fails. On glibc 2.17 the test packages are those of the lock, too, and some of them have
 no wheel for it there: the tests that need NumPy or pandas are skipped for every version, and those that compare
-with orjson for 3.15.
+with orjson for 3.15. For free-threaded Python, orjson is not installed anywhere,
+and `psutil` only on glibc 2.17 with 3.14. The tests that need them are skipped.
 
 [`fuzz.yml`](../.github/workflows/fuzz.yml) runs the fuzzing harness every week for 45 minutes on each of the four 64-bit systems
 with Linux or Windows, and again on both Linux systems with sanitizers, on Python 3.14. 32-bit Linux has
