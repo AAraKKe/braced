@@ -1,0 +1,7 @@
+# Races inside of CPython that the tests of braced come across, for tools/ci/tsan.sh. Only exact names, and only the
+# innermost function of a stack (race_top): one further out would also hide what it calls. No function of braced, and none
+# that reads a list or dict: that would hide it if `loads` let others see one that is not complete.
+
+# array.array counts its exports without a lock or atomic operations: https://github.com/python/cpython/issues/128942
+race_top:^array_buffer_getbuf$
+race_top:^array_buffer_relbuf$

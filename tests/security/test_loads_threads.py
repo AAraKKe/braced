@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 
 import children
-from test_loads_common import SANITIZER
+from test_loads_common import SANITIZER, THREAD_SANITIZER
 from test_loads_keycache import build_variant, run_code
 
 import braced
@@ -32,6 +32,10 @@ VARIANTS = {
 if FREE_THREADED:
     VARIANTS["stopping"] = "BRACED_TEST_STOPS=0 BR_SHAPE_NODES=16 BR_POOL_SLOTS=4"
 
+# CPython reads the items of a list and the attributes of an instance without a lock, and has races of its own there with
+# list.sort() (https://github.com/python/cpython/issues/154756), with `del` of a part of a list, and with changes of
+# `x.__dict__` (such as https://github.com/python/cpython/issues/151228). Where THREAD_SANITIZER is true, the tests leave
+# these out. Suppressing the reports would also hide those of a list or dict that `loads` lets others see too early.
 START = """
 import gc, json, os, random, sys, threading, time
 if FREE_THREADED:
@@ -94,6 +98,7 @@ def value(r, depth=0):
 def child(code, lib=None, limit=children.LIMIT, native=False, **env):
     lib = lib or str(Path(braced.__file__).resolve().parent.parent)
     start = START.replace("FREE_THREADED", str(FREE_THREADED)).replace("SECONDS", str(SECONDS))
+    start += f"THREAD_SANITIZER = {THREAD_SANITIZER}\n"
     start += "STOPPING = %r\n" % ("threads-stopping" in lib)
     if FREE_THREADED:
         env["PYTHON_GIL"] = "0"         # also for a build with the C dumps, which asks for the GIL
@@ -260,8 +265,9 @@ def change(r):
         k = r.randrange(5)
         if k == 0: l.append(1)
         elif k == 1: l.extend(range(40))
+        elif k == 2 and THREAD_SANITIZER: l.clear()
         elif k == 2 and l: del l[: len(l) // 2]
-        elif k == 3: l.sort()
+        elif k == 3 and not THREAD_SANITIZER: l.sort()
         else: l.insert(0, 7)
     if len(shared[0][-1]) > 5000: shared[0] = braced.loads(raw)
 def replace(r):
@@ -295,7 +301,9 @@ def read(r):
 def read_others(r):
     x = r.choice(others)
     with memoryview(x) as m:
-        try: got = braced.loads(m if r.random() < 0.5 else x)
+        # The lock of a bytearray is no use against those who write through a memoryview. ThreadSanitizer is right to say so.
+        view = r.random() < 0.5 or THREAD_SANITIZER and type(x) is bytearray
+        try: got = braced.loads(m if view else x)
         except braced.JSONDecodeError: return
     assert type(got) is list
 run(change, change, *[read] * 3, spoil, *[read_others] * 2, until=lambda: min(seen) > 2)
@@ -318,7 +326,8 @@ run(*[parse] * N)
 
 
 @pytest.mark.skipif(not hasattr(os, "fork"), reason="needs fork")
-@pytest.mark.skipif(bool(SANITIZER), reason="the sanitizer does not allow for a fork of several threads")
+@pytest.mark.skipif(bool(SANITIZER) or THREAD_SANITIZER,
+                    reason="the sanitizer does not allow for a fork of several threads")
 def test_fork(lib):
     """The child has only the thread that forked. The caches of the others may be in use for ever.
 
