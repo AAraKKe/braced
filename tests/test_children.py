@@ -101,9 +101,18 @@ def test_main_thread_on_windows(stderr, where):
     ("end ", ["python", None, "python"], True), ("end ", ["python", None, "python", "python"], False),
     ("end ", ["no frame"] * 2, True), ("end ", ["no frame"] * 3, False), ("end ", [None, "no frame"], True),
     ("end ", [None, "no frame", "no frame"], False), ("end late ", ["no frame"], False),
-    ("end ", ["ours"], False), ("end ", ["elsewhere"], False), ("", ["python"], False), ("end late ", ["python"], False)))
+    ("end ", ["ours"], False), ("end ", ["elsewhere"], False), ("", ["python"], False), ("end late ", ["python"], False),
+    ("end late x", ["python"] * 3, True), ("end late x", ["python"] * 4, False),
+    ("end late x", ["no frame"] * 2, True), ("end late x", ["no frame"] * 3, False),
+    ("end late x", [None], True), ("end late x", [None] * 2, False),
+    ("end late x", ["ours"], False), ("end late x", ["elsewhere"], False),
+    ("end late x and later y", ["python"] * 3, True), ("end late x and later y", ["python"] * 4, False),
+    ("end late x and later y", ["no frame"] * 2, True), ("end late x and later y", [None] * 2, False),
+    ("end late x and later y", ["ours"], False), ("end late x and later y", ["elsewhere"], False),
+    ("end late y", ["python"], False), ("end late x and later ", ["python"], False),
+    ("end late x and later x", ["python"], False)))
 def test_which_ends_are_allowed(monkeypatch, free_threaded, wrote, where, passes):
-    """A few, and only before any of our code ran."""
+    """A few, and only before, between and after the calls of our code."""
     monkeypatch.setattr(needs, "FREE_THREADED", free_threaded)
     results = [None] * 5 + [children.Stuck(1, wrote, "", w) for w in where]
 
@@ -111,15 +120,17 @@ def test_which_ends_are_allowed(monkeypatch, free_threaded, wrote, where, passes
         result = results.pop()
         if result:
             raise result
-        return "end late x"
+        return "end late x and later y"
+    calls = {"end ": 0, "end late x": 1}.get(wrote, 2)
     with warnings.catch_warnings(record=True) as warned:
         warnings.simplefilter("always")
         if passes and free_threaded:
-            children.end_with_threads(child, "x")
+            children.end_with_threads(child, "x", "y")
             assert not results and len(warned) == len(where)
+            assert all(f"after {calls} of 2 calls" in str(w.message) for w in warned)
         else:
             with pytest.raises(children.Stuck):
-                children.end_with_threads(child, "x")
+                children.end_with_threads(child, "x", "y")
 
 
 @pytest.mark.skipif(not needs.FREE_THREADED, reason="only without the GIL")
@@ -131,7 +142,7 @@ def test_which_ends_are_allowed(monkeypatch, free_threaded, wrote, where, passes
                  marks=pytest.mark.skipif(sys.platform == "win32", reason="no pause()")),
     ("atexit.register(lambda: braced.dumps(1j, default=lambda x: time.sleep(60)))", "ours")))
 def test_native_stacks(last, where):
-    """The main thread really stands there. What the exception says has a native stack only if our code is on it."""
+    """The main thread really stands there, and the report has its native stack."""
     env = child_env(PYTHONPATH=str(Path(braced.__file__).resolve().parent.parent), PYTHON_GIL="0")
     code = f"import atexit, braced, ctypes, threading, time\nlate = int\n{last}\n" + children.END
     try:
@@ -141,8 +152,9 @@ def test_native_stacks(last, where):
     else:
         return
     assert stdout == "end "
-    assert ("Binary file" in text) == (found == "ours")
-    if sys.platform == "win32" or sys.platform == "linux" and platform.libc_ver()[0] != "glibc":    # no native stacks
+    no_native = sys.platform == "win32" or sys.platform == "linux" and platform.libc_ver()[0] != "glibc"
+    assert ("Binary file" in text) != no_native
+    if no_native:
         where = None if "lambda" in last else "no frame"
     assert found == where
 
@@ -150,6 +162,8 @@ def test_native_stacks(last, where):
 def test_a_wrong_end():
     with pytest.raises(AssertionError):
         children.end_with_threads(lambda: "end late y", "x")
+    with pytest.raises(AssertionError):
+        children.end_with_threads(lambda: "end late x", "x", "y")
     children.end_with_threads(lambda: "end late x", "x")
 
 
