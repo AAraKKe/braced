@@ -41,7 +41,7 @@ def run(code, env, limit=LIMIT, cwd=None, native=False):
         out, err = (x.decode(errors="replace") if isinstance(x, bytes) else x or "" for x in (e.stdout, e.stderr))
         raise Stuck(limit + MARGIN, out, err) from None
     if p.returncode == 1 and "Timeout (" in p.stderr:
-        raise Stuck(limit, p.stdout, p.stderr)
+        raise Stuck(limit, p.stdout, p.stderr, main_thread(p.stderr))
     return p
 
 
@@ -60,6 +60,7 @@ except ImportError:
     pass
 """ % signal.SIGABRT
 STACK = "Current thread's C stack trace"
+NO_STACK = "<cannot get C stack on this system>"        # with musl
 
 
 def run_native(code, env, limit, cwd):
@@ -94,13 +95,15 @@ def run_native(code, env, limit, cwd):
     return subprocess.CompletedProcess(p.args, p.returncode, out, err)
 
 
-def main_thread(stderr):
-    """Where the main thread stood when the program got SIGABRT, by what faulthandler wrote:
+def main_thread(stderr, windows=os.name == "nt"):
+    """Where the main thread stood when its time was over, by what faulthandler wrote:
 
     - "ours": in a call of braced
     - "python": in Python's own code for the end of a program. No Python code was running, and it did not wait for the other
       threads to stop: they cannot while one of them is in our code and does not come out.
     - "elsewhere": anything else
+    - "no frame": the system has no native stacks (Windows, and Linux with musl), and no Python code was running. Python 3.14
+      says that there is no frame, 3.15 writes nothing below the thread.
     - None: there is no stack, or only a part of it. It can also be that of another thread, if the system chose that one for
       the signal."""
     before, _, stack = stderr.partition(STACK)
@@ -110,6 +113,8 @@ def main_thread(stderr):
     names = {name for _, name in calls}
     if any(Path(file).name.startswith(("_braced", "_dumps_rs")) for file, _ in calls):
         return "ours"
+    if windows or NO_STACK in stack:
+        return "no frame" if "(most recent call first):" in before and '  File "' not in before else None
     if not names & {"Py_RunMain", "Py_BytesMain"}:      # some compilers put the first into the second, its only caller here
         return None
     if '  File "' in before or any(re.search("stop_?the_?world|PyEvent_Wait", name, re.I) for name in names):
@@ -138,7 +143,8 @@ def end_with_threads(child, late, times=5):
     A program with daemon threads is not certain to end, whatever these do: Python stops them where they are, and can then
     wait for something that one of them has (PEP 788). So this allows for a few such cases, but only without the GIL, and
     only when the main program was over, none of our code had run since, and the main thread is seen to stand in Python's own
-    code. Where its native stack cannot be read, for one.
+    code. Where the system has no native stacks, for two, and only if no Python code was running. Where the native stack cannot be
+    read for another reason, for one.
 
     This cannot tell whether our code has left an object locked: Python would wait for that in the same way. Then more
     programs would stand than are allowed."""
@@ -148,10 +154,11 @@ def end_with_threads(child, late, times=5):
             out = child()
         except Stuck as e:
             stood.append(e.where)
-            if (not needs.FREE_THREADED or e.stdout != "end " or e.where not in ("python", None) or len(stood) > 3
-                    or stood.count(None) > 1):
+            unknown = stood.count(None)
+            if (not needs.FREE_THREADED or e.stdout != "end " or e.where not in ("python", "no frame", None) or len(stood) > 3
+                    or unknown > 1 or unknown + stood.count("no frame") > 2):
                 raise
-            where = "in Python's own code" if e.where else "native stack not known"
+            where = "in Python's own code" if e.where == "python" else "native stack not known"
             warnings.warn(f"a program did not end within {e.limit} s, before any of our code ran ({where})", stacklevel=2)
             continue
         assert out == "end late " + late, out
