@@ -1724,8 +1724,9 @@ type Entries<'q, H> = (Option<host::Entries<'q, H>>, Option<<H as Host>::SharedE
 const NOT_OPEN: usize = usize::MAX;
 
 /// Whether a function can end with a jump to one with the same arguments. On Windows with x86-64 only four arguments are
-/// in registers. The others are on the stack, and the compiler makes it a call.
-const JUMPS: bool = !cfg!(all(windows, target_arch = "x86_64"));
+/// in registers. The others are on the stack, and the compiler makes it a call. So it does in position-independent code for
+/// 32-bit x86, where it has no register left for a jump.
+const JUMPS: bool = !cfg!(any(all(windows, target_arch = "x86_64"), target_arch = "x86"));
 
 /// What [`next_entry`] reads, as it is now. At most one of the two is there.
 #[inline(always)]
