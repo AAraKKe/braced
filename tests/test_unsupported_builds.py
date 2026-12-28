@@ -9,6 +9,8 @@ import pytest
 import needs
 
 MESSAGE = "free-threaded builds of Python on 64-bit systems only"
+# The compilers run without the sanitizer that is loaded before Python: with it, rustc never ends on Linux.
+ENV = {k: v for k, v in os.environ.items() if not k.startswith(("DYLD_", "LD_PRELOAD"))}
 
 
 def test_setup_refuses_free_threaded_builds_for_32_bits():
@@ -30,7 +32,7 @@ def test_c_refuses_free_threaded_builds_for_32_bits(tmp_path):
         (tmp_path / "check.c").write_text('#include "braced.h"\n', encoding="utf-8")
         output = ["/clang:-E"] if sys.platform == "win32" else ["-E"]
         return subprocess.run([needs.compiler(), *output, "-I" + str(tmp_path), "-I" + str(needs.ROOT / "csrc" / "common"), "check.c"],
-                              cwd=tmp_path, capture_output=True, text=True)
+                              cwd=tmp_path, env=ENV, capture_output=True, text=True, timeout=300)
     p = compile(4)
     assert p.returncode != 0 and MESSAGE in p.stderr
     assert MESSAGE not in compile(8).stderr
@@ -38,12 +40,12 @@ def test_c_refuses_free_threaded_builds_for_32_bits(tmp_path):
 
 def test_rust_refuses_free_threaded_builds_for_32_bits(tmp_path):
     """The build script stops before it needs anything but these variables."""
-    env = needs.rust_build().toolchain_env(os.environ)
+    env = needs.rust_build().toolchain_env(ENV)
     if shutil.which("rustc", path=env.get("PATH")) is None:
         needs.missing("rustc")
     script = tmp_path / ("build.exe" if sys.platform == "win32" else "build")
     subprocess.run(["rustc", "--edition=2024", "-o", str(script), str(needs.ROOT / "rust" / "braced-py" / "build.rs")],
-                   env=env, check=True, capture_output=True)
+                   env=env, check=True, capture_output=True, timeout=300)
     env.update(BRACED_PYTHON_GIL_DISABLED="1", CARGO_CFG_TARGET_POINTER_WIDTH="32", OUT_DIR=str(tmp_path))
     p = subprocess.run([script], cwd=tmp_path, env=env, capture_output=True, text=True)
     assert p.returncode != 0 and "without the GIL is supported on 64-bit systems only" in p.stderr

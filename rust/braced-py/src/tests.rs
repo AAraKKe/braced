@@ -28,6 +28,18 @@ unsafe fn dumps(obj: Ptr, default: Option<Ptr>, option: u32) -> Result<String, S
     }
 }
 
+/// Runs `f` with 0 to `n - 1` in as many threads at the same time, and returns what each gave.
+///
+/// It joins them, as every test has to. Dropping the handle of a thread detaches it, and glibc then reads the thread's memory
+/// once more. With stacks as large as those that `rust/test.sh` asks for, the memory can be gone if the thread has ended.
+pub fn in_threads<T: Send>(n: usize, f: impl Fn(usize) -> T + Sync) -> Vec<T> {
+    let f = &f;
+    std::thread::scope(|s| {
+        let threads: Vec<_> = (0..n).map(|i| s.spawn(move || f(i))).collect();
+        threads.into_iter().map(|t| t.join().unwrap()).collect()
+    })
+}
+
 unsafe fn import() {
     unsafe {
         let m = create(null_mut(), null_mut());
@@ -687,6 +699,7 @@ fn changes_by_other_threads() {
 #[cfg(gil_disabled)]
 #[test]
 fn unlocked_after_a_panic() {
+    let _one = crate::reserve::tests::ONE.lock().unwrap_or_else(|e| e.into_inner());
     let mut session = Session::new();
     unsafe {
         let doc = list(&[list(&[list(&[int(1)]), dict(&[(str("a"), list(&[int(2)]))])]), list(&[int(3)])]);
@@ -1330,7 +1343,7 @@ fn begun_at_the_end() {
         let start = std::sync::Barrier::new(2);
         unsafe {
             let taken = std::thread::scope(|s| {
-                s.spawn(|| {
+                let other = s.spawn(|| {
                     start.wait();
                     for _ in 0..3 {
                         let _running = Running::new();
@@ -1342,6 +1355,7 @@ fn begun_at_the_end() {
                 start.wait();
                 let known = take_known();
                 release(known);
+                other.join().unwrap();
                 !known.is_null()
             });
             if !taken {
@@ -1363,7 +1377,7 @@ fn several_first_imports() {
         let (step, mut calls) = (Step::new(), 0);
         let place = std::sync::atomic::AtomicPtr::new(&raw mut calls);
         let start = std::sync::Barrier::new(4);
-        let import = || {
+        let import = |_| {
             let room = Room::new();
             // SAFETY: nothing here touches Python. Only one thread at a time uses `calls`.
             unsafe {
@@ -1380,7 +1394,7 @@ fn several_first_imports() {
                 assert_eq!(*place.load(Ordering::Relaxed), 3);
             }
         };
-        std::thread::scope(|s| (0..4).for_each(|_| drop(s.spawn(import))));
+        in_threads(4, import);
     }
 }
 
