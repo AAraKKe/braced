@@ -45,7 +45,7 @@ typedef struct {
     uint32_t indent; /* length of the last whitespace run before a child */
     enum { IN_LIST, IN_DICT, IN_NOTHING } kind; /* IN_NOTHING: not a container, but the document */
     br_shape *shape; /* shape state of the enclosing container, see br_parse */
-    br_shape *context; /* the node of the last key read before this container: its `sub` predicts the first key */
+    br_shape *context; /* the node of the key that this container belongs to, or the root: its `sub` predicts the first key */
 } frame;
 
 enum { C_BAD = 0, C_STRING, C_NUMBER, C_DICT, C_LIST, C_TRUE, C_FALSE, C_NULL };
@@ -494,8 +494,8 @@ __attribute__((aligned(64))) PyObject *br_parse(br_state *state, const uint8_t *
     PyObject **stack = stack_inline;
     PyObject **sp = stack;
     PyObject **sp_end = stack + STACK_INLINE;
-    /* The innermost open container. This function has more variables than processors have registers, and what the next
-     * key waits for (p and nd) must have one, or each key waits for memory. So what is seldom needed is in c or a frame. */
+    /* The innermost open container. This function has more variables than processors have registers, and p and nd must
+     * each have one, or every key waits for memory. So what is seldom needed is in c or a frame. */
     frame *top = frames;
     PyObject *v = NULL;
     int small_int; /* set by PARSE_NUMBER */
