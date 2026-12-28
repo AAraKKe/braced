@@ -838,9 +838,8 @@ impl<'b, H: Host> State<'b, '_, H> {
     /// [`State::list_of_containers`] for all other lists.
     ///
     /// The one call goes to a function chosen before it. With a call in each branch, the compiler arranged the loop in
-    /// another way, and on Windows x86-64, where the fifth argument is passed on the stack, it made one of the two a real
-    /// call: a frame more for each level of nesting. For the same reason the loops begin the list themselves, in
-    /// [`State::open`].
+    /// another way. The loops begin the list themselves, in [`State::open`], so that this ends with a jump. On Windows x86-64,
+    /// where the fifth argument is passed on the stack, it is a call.
     #[inline(never)]
     fn lists(&mut self, free: Free<'b>, list: Locked<'_, H, host::List>, pre: u8) -> Step<'b> {
         self.rest = (self.host.list_len(&list), NOT_OPEN);

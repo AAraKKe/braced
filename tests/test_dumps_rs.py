@@ -297,6 +297,42 @@ def test_lists_of_one_container():
                 assert list(map(sys.getrefcount, containers)) == before
 
 
+def test_a_list_with_only_a_dict_without_room_for_the_reference():
+    """`dumps` can note 256 references without counting them. Strings whose UTF-8 form it stores at the end use these up."""
+    class Unknown:
+        pass
+
+    for strings in (*range(246, 260), 600):
+        for kind in ("dict", "attributes", "empty", "mixed", "default", "unknown", "key"):
+            containers = []
+
+            def default(obj):
+                containers[-1].append(1)  # the list that is being written
+                return [{"d": 1}]
+
+            inner, want = {
+                "empty": ({}, b"{}"), "mixed": ([{"b": 1}, [2]], b'[{"b":1},[2]]'), "default": (Unknown(), b'[{"d":1}]'),
+                "unknown": (Unknown(), None), "key": ({1: 2}, None),
+            }.get(kind, (1, b"1"))
+            for _ in range(5):
+                inner = vars(Attributes(inner)) if kind == "attributes" else {"a": 1, "n": inner}
+                containers += [inner, [inner]]
+                inner = containers[-1]
+                want = want and b'[{"a":1,"n":' + want + b"}]"
+            if kind == "default":
+                containers.append(containers[1])
+            text = ["\u65e5%d" % i for i in range(strings)]
+            objects = [*containers, *text]
+            before = list(map(sys.getrefcount, objects))
+            if want is None:
+                with pytest.raises(braced.JSONEncodeError):
+                    dumps([text, inner], option=braced.OPT_CACHE_UTF8)
+            else:
+                expected = json.dumps(text, ensure_ascii=False, separators=(",", ":")).encode()
+                assert dumps([text, inner], default=default, option=braced.OPT_CACHE_UTF8) == b"[" + expected + b"," + want + b"]"
+            assert list(map(sys.getrefcount, objects)) == before
+
+
 def test_indent_at_any_depth():
     for n in range(1, 60):
         for make in (lambda v: [v, 1], lambda v: (v, 1), lambda v: {"a": v, "b": 1}):
