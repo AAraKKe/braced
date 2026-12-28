@@ -68,8 +68,10 @@ def default(o):
     gc.collect()
 start(lambda: braced.dumps([1, object()], default=default))
 """,
-    # started by the exception that dumps raises, before 3.12
+    # Started by the exception that dumps raises, before 3.12. Python must not switch to the main thread before that: any
+    # object made there could start the collection, and then this thread would not wait inside dumps.
     "exception": """
+sys.setswitchinterval(60)
 def f(dumps=braced.dumps, o=object()):
     gc.disable()
     junk = [[] for _ in range(5000)]
