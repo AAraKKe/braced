@@ -158,14 +158,27 @@ static PyObject *parse(const uint8_t *buf, size_t len, br_err *err, size_t *pos)
 
 #else
 
-static br_state state;  /* the only one */
-static int live = 0;    /* between br_loads_init and the end of the interpreter: `state` is set up and stays */
+/* The only state, see state.h. */
+br_cache br_the_cache;
+br_ints br_the_ints;
+br_shapes br_the_shapes;
+br_stacks br_the_stacks;
+
+static int live = 0;    /* between br_loads_init and the end of the interpreter: the state is set up and stays */
 static int running = 0; /* parses and imports in progress: before 3.12 one can start a collection and with it another */
+
+static void clear(void)
+{
+    memset(&br_the_cache, 0, sizeof(br_the_cache));
+    memset(&br_the_ints, 0, sizeof(br_the_ints));
+    memset(&br_the_shapes, 0, sizeof(br_the_shapes));
+    memset(&br_the_stacks, 0, sizeof(br_the_stacks));
+}
 
 static int start(void)
 {
     /* Whatever is created is released at the end even if this fails, see module.c. */
-    if (br_state_init(&state) < 0) {
+    if (br_state_init(NULL) < 0) {
         return -1;
     }
     /* An import can still be in progress when the end has come: then every call sets the caches up for itself. */
@@ -180,14 +193,14 @@ void br_loads_release(void)
     if (running != 0) {
         return;
     }
-    br_state_release(&state);
-    memset(&state, 0, sizeof(state)); /* nothing above can run code that would see what it has released */
+    br_state_release(NULL);
+    clear(); /* nothing above can run code that would see what it has released */
     br_fastobj_release();
 }
 
 void br_loads_forget(void)
 {
-    memset(&state, 0, sizeof(state));
+    clear();
     br_fastobj_forget();
     live = 0;
     running = 0; /* one can have been left in the middle, by a thread that CPython has stopped */
@@ -210,7 +223,7 @@ void br_loads_leave(void)
  * this one document, so that nothing outlives the interpreter. */
 static BR_COLD PyObject *parse_late(const uint8_t *buf, size_t len, br_err *err, size_t *pos)
 {
-    return br_state_init(&state) < 0 ? NULL : br_parse(&state, buf, len, -1, err, pos);
+    return br_state_init(NULL) < 0 ? NULL : br_parse(NULL, buf, len, -1, err, pos);
 }
 
 static PyObject *parse(const uint8_t *buf, size_t len, br_err *err, size_t *pos)
@@ -219,15 +232,15 @@ static PyObject *parse(const uint8_t *buf, size_t len, br_err *err, size_t *pos)
     br_loads_enter();
     if (BR_LIKELY(live)) {
         const int gc = br_fast_gc && len >= GC_MIN_LEN;
-        const int credit = br_shape_enter(&state.shapes);
+        const int credit = br_shape_enter(&br_the_shapes);
         if (gc) {
             br_gc_begin();
         }
-        result = br_parse(&state, buf, len, credit, err, pos);
+        result = br_parse(NULL, buf, len, credit, err, pos);
         if (gc) {
             br_gc_end(result != NULL);
         }
-        br_shape_leave(&state.shapes);
+        br_shape_leave(&br_the_shapes);
     }
     else {
         result = parse_late(buf, len, err, pos);

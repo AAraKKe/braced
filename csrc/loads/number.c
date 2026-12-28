@@ -26,10 +26,10 @@ void br_ints_release(br_ints *ints)
     }
 }
 
-BR_NOINLINE PyObject *br_int_get(br_ctx *c, int64_t v)
+BR_NOINLINE PyObject *br_int_get(br_ctx *c, br_ints *ints, int64_t v)
 {
     const size_t slot = (size_t)(((uint64_t)v * 0x9e3779b97f4a7c15ULL) >> 32) % BR_INT_SLOTS;
-    br_int_entry *const e = &c->ints->seen[slot];
+    br_int_entry *const e = &ints->seen[slot];
     PyObject *old = e->obj;
     if (e->value == v) {
         if (BR_LIKELY(old != NULL)) {

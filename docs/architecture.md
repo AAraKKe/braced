@@ -148,8 +148,9 @@ last time, including its closing quote, and skips the general path if the bytes 
 has a known sequence, its dict can be built from a prepared key table. Documents without repeated structure
 switch this off for themselves, and integers that do not repeat do the same for their cache. See [`shape.h`](../csrc/loads/shape.h).
 
-The caches, the shapes and the stack that is [kept for the next call](#memory-and-threads) are one struct, `br_state` in
-[`state.h`](../csrc/loads/state.h), and the parser gets a pointer to it. There is one such struct in the module.
+The caches, the shapes and the stack that is [kept for the next call](#memory-and-threads) are declared together in
+[`state.h`](../csrc/loads/state.h). With the GIL there is one set of them, in static variables. Without it there are several, and the
+parser gets a pointer to the one that it uses.
 
 The caches live as long as the interpreter, and so do the keys and short strings in them. The same holds for the stack
 of finished values, up to 1 MiB: allocating it for each call can cost as much as the parsing.
@@ -427,7 +428,7 @@ the GIL on. The build stops for 3.13, and the import refuses 3.14.0. Subinterpre
 works like this there:
 
 - **Caches.** Everything that a call changes is in one struct, `br_state` in [`state.h`](../csrc/loads/state.h). With the
-  GIL there is one. Without it a call takes one from a pool of 64 ([`pool.c`](../csrc/loads/pool.c)) and puts it back at its
+  GIL the same parts are static variables. Without it a call takes one from a pool of 64 ([`pool.c`](../csrc/loads/pool.c)) and puts it back at its
   end. Taking is an atomic exchange with `NULL`, so no other call can have the same one, and nobody waits. A call that finds
   none makes a new one, which is freed later if the pool is full. A thread begins to look at a place that depends on its
   identifier, so it usually gets the one that it had before.

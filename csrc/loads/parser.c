@@ -278,14 +278,14 @@ static BR_NOINLINE PyObject *finish_early_list(frame *f, PyObject **v, Py_ssize_
 /* ---- strings ------------------------------------------------------------ */
 
 /* String value; s is just after the opening quote, 16 readable bytes required. */
-BR_INLINE PyObject *parse_string(br_ctx *c, const uint8_t *s, const uint8_t **pp)
+BR_INLINE PyObject *parse_string(br_ctx *c, br_cache *cache, const uint8_t *s, const uint8_t **pp)
 {
     BR_CHECK(c->lim - s >= 16);
     size_t n = br_plain16(s);
     if (BR_LIKELY(n < 16)) {
         if (BR_LIKELY(s[n] == '"')) {
             *pp = s + n + 1;
-            return n != 0 ? br_val_get(c->cache, s, n) : PyUnicode_New(0, 0);
+            return n != 0 ? br_val_get(cache, s, n) : PyUnicode_New(0, 0);
         }
     }
     else {
@@ -314,7 +314,7 @@ static BR_NOINLINE PyObject *key_uncached(const uint8_t *s, size_t n)
 /* Key not found by prediction. on_stack: values on the stack that belong to this object, a key and
  * a value for each entry. An object with more keys than the cache has slots does not use it: each
  * key would drive out another that is as unlikely to come again. */
-static BR_NOINLINE PyObject *parse_key(br_ctx *c, const uint8_t *s, br_key_entry **pe, ptrdiff_t on_stack)
+static BR_NOINLINE PyObject *parse_key(br_ctx *c, br_cache *cache, const uint8_t *s, br_key_entry **pe, ptrdiff_t on_stack)
 {
     BR_CHECK(c->lim - s >= BR_KEY_MAX + 16);
     const uint8_t *q = br_skip_plain(s, s + BR_KEY_MAX + 1);
@@ -324,8 +324,8 @@ static BR_NOINLINE PyObject *parse_key(br_ctx *c, const uint8_t *s, br_key_entry
         if (BR_UNLIKELY(on_stack >= 2 * BR_KEY_SLOTS && q != s)) {
             return key_uncached(s, (size_t)(q - s));
         }
-        PyObject *k = br_key_get(c->cache, s, (size_t)(q - s), pe);
-        prev->next = (uint32_t)(*pe - c->cache->keys);
+        PyObject *k = br_key_get(cache, s, (size_t)(q - s), pe);
+        prev->next = (uint32_t)(*pe - cache->keys);
         return k;
     }
     /* Long, non-ASCII or escaped. */
@@ -336,8 +336,8 @@ static BR_NOINLINE PyObject *parse_key(br_ctx *c, const uint8_t *s, br_key_entry
     }
     if (n >= 0 && n <= BR_KEY_MAX) {
         /* Cacheable by its raw bytes (the prediction will then skip the decoding). */
-        br_key_entry *e = &c->cache->keys[br_key_slot(c->cache->seed, s, (size_t)n)];
-        prev->next = (uint32_t)(e - c->cache->keys);
+        br_key_entry *e = &cache->keys[br_key_slot(cache->seed, s, (size_t)n)];
+        prev->next = (uint32_t)(e - cache->keys);
         *pe = e;
         return br_key_insert(e, s, (size_t)n, k);
     }
@@ -380,6 +380,7 @@ typedef struct { const uint8_t *p; PyObject **sp; } br_row;
 static BR_NOINLINE br_row small_ints(PyObject *const *ints, const uint8_t *p, const uint8_t *lim, PyObject **sp,
                                      PyObject **sp_end)
 {
+    BR_OPAQUE(ints); /* stays in a register: as a constant, GCC would put it together again for every int */
     const int space = lim - p >= BR_MARGIN && p[1] == ' ';
     while (sp != sp_end && lim - p >= BR_MARGIN) { /* reads at most 6 bytes */
         if (space && p[1] != ' ') break;
@@ -498,16 +499,14 @@ __attribute__((aligned(64))) PyObject *br_parse(br_state *state, const uint8_t *
     int small_int; /* set by PARSE_NUMBER */
     const uint8_t *p = begin;
     const uint8_t *lim = begin + len;
-    br_key_entry *ke = &state->cache.keys[BR_KEY_SLOTS];
+    br_key_entry *ke = &BR_PART(state, cache)->keys[BR_KEY_SLOTS];
     /* Where the innermost open object is in the shape trie; NULL = not in shape mode. New
      * objects start in shape mode while credit >= 0. */
     br_shape *nd = NULL;
     /* The node of the innermost key read: its `sub` predicts the first key of an object
      * that starts now. */
-    br_shape *context = br_shape_root(&state->shapes);
+    br_shape *context = br_shape_root(BR_PART(state, shapes));
 
-    c->cache = &state->cache;
-    c->ints = &state->ints;
     c->end = c->lim = lim;
     c->p = c->errp = begin;
     c->err = BR_E_NONE;
@@ -571,7 +570,8 @@ __attribute__((aligned(64))) PyObject *br_parse(br_state *state, const uint8_t *
                 Py_XDECREF(obj);                                                       \
                 goto fail;                                                             \
             }                                                                          \
-            ns = BR_STACK_REALLOC(&state->stacks, stack == stack_inline ? NULL : stack, \
+            ns = BR_STACK_REALLOC(BR_PART(state, stacks),                              \
+                                  stack == stack_inline ? NULL : stack,                \
                                   2 * cap * sizeof(PyObject *));                       \
             if (ns == NULL) {                                                          \
                 PyErr_NoMemory();                                                      \
@@ -591,11 +591,11 @@ __attribute__((aligned(64))) PyObject *br_parse(br_state *state, const uint8_t *
      * Needs 60 readable bytes: 1 + 16 for a string probe, 56 for a number. The sign
      * shares a class with the digits because it is unpredictable in numeric data. */
 #define PARSE_STRING() do {                                                            \
-        v = parse_string(c, p + 1, &p);                                                \
+        v = parse_string(c, BR_PART(state, cache), p + 1, &p);                         \
         if (BR_UNLIKELY(v == NULL)) goto fail;                                         \
     } while (0)
 #define PARSE_NUMBER() do {                                                            \
-        v = br_number(c, p, &p, &small_int);                                           \
+        v = br_number(c, BR_PART(state, ints), p, &p, &small_int);                     \
         if (BR_UNLIKELY(v == NULL)) goto fail;                                         \
     } while (0)
 #define PARSE_OTHER(cls)                                                               \
@@ -719,7 +719,7 @@ list_item: /* p at the first byte of an element, BR_MARGIN readable */
         if (cls == C_NUMBER) {
             PARSE_NUMBER();
             if (small_int && c->row_credit > 0 && *p == ',' && BR_LIKELY(sp != sp_end)) {
-                ROW(small_ints(c->ints->small, p, lim, sp, sp_end), c->row_credit);
+                ROW(small_ints(BR_PART(state, ints)->small, p, lim, sp, sp_end), c->row_credit);
             }
         }
         else if (cls == C_STRING) PARSE_STRING();
@@ -774,7 +774,7 @@ open_dict:
         goto value_done;
     }
     OPEN_FRAME(1);
-    nd = credit >= 0 ? br_shape_root(&state->shapes) : NULL;
+    nd = credit >= 0 ? br_shape_root(BR_PART(state, shapes)) : NULL;
 
 dict_key: /* p at the first byte of a key, BR_MARGIN readable */
     if (BR_UNLIKELY(*p != '"')) {
@@ -790,11 +790,11 @@ dict_key: /* p at the first byte of a key, BR_MARGIN readable */
             nd = next;
         }
         else {
-            PyObject *k = parse_key(c, p, &ke, 0);
+            PyObject *k = parse_key(c, BR_PART(state, cache), p, &ke, 0);
             if (BR_UNLIKELY(k == NULL)) goto fail;
             p = c->p;
             ENSURE();
-            next = br_shape_step(&state->shapes, state->cache.seed, nd, k, ke, &credit);
+            next = br_shape_step(BR_PART(state, shapes), BR_PART(state, cache)->seed, nd, k, ke, &credit);
             if (BR_LIKELY(next != NULL)) {
                 Py_DECREF(k); /* the node has its own reference */
                 *hint = next;
@@ -808,18 +808,18 @@ dict_key: /* p at the first byte of a key, BR_MARGIN readable */
             }
             nd = next;
         }
-        context = nd != NULL ? nd : br_shape_root(&state->shapes);
+        context = nd != NULL ? nd : br_shape_root(BR_PART(state, shapes));
     }
     else {
         PyObject *k;
-        br_key_entry *pred = &state->cache.keys[ke->next];
+        br_key_entry *pred = &BR_PART(state, cache)->keys[ke->next];
         if (BR_LIKELY(br_key_matches(pred, p))) {
             ke = pred;
             k = Py_NewRef(pred->key);
             p += pred->len + 1; /* leaves >= 62 of the BR_MARGIN bytes readable */
         }
         else {
-            k = parse_key(c, p, &ke, sp - (stack + frames[depth - 1].base));
+            k = parse_key(c, BR_PART(state, cache), p, &ke, sp - (stack + frames[depth - 1].base));
             if (BR_UNLIKELY(k == NULL)) goto fail;
             p = c->p;
             ENSURE();
@@ -868,7 +868,7 @@ dict_value_done:
         if (nd != NULL) {
             BR_CHECK((size_t)(sp - base) == nd->depth);
             if (nd->tmpl.keys != NULL) {
-                br_shape_earn(&state->shapes, nd->depth);
+                br_shape_earn(BR_PART(state, shapes), nd->depth);
                 credit += credit < BR_SHAPE_CREDIT ? (int)nd->depth : 0;
             }
             v = build_shaped(f, nd, base);
@@ -900,7 +900,7 @@ done_root:
         FAIL(BR_E_TRAILING, p);
     }
     if (stack != stack_inline) {
-        BR_STACK_FREE(&state->stacks, stack);
+        BR_STACK_FREE(BR_PART(state, stacks), stack);
     }
     PyMem_Free(c->scratch_heap);
     return v;
@@ -923,7 +923,7 @@ fail: /* every owned reference is on the value stack or in a frame */
         Py_DECREF(*sp);
     }
     if (stack != stack_inline) {
-        BR_STACK_FREE(&state->stacks, stack);
+        BR_STACK_FREE(BR_PART(state, stacks), stack);
     }
     PyMem_Free(c->scratch_heap);
     *err = c->err;
