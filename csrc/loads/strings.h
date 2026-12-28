@@ -43,9 +43,13 @@ BR_INLINE void br_copy16(uint8_t *dst, const uint8_t *src, size_t n)
  * wait, because the state was written a moment ago in smaller parts. */
 BR_INLINE uint8_t *br_new_ascii_data(PyObject *u)
 {
+#if PY_VERSION_HEX < 0x03100000
     uint8_t *const d = (uint8_t *)((PyASCIIObject *)u + 1);
     BR_CHECK(d == PyUnicode_1BYTE_DATA(u));
     return d;
+#else
+    return PyUnicode_1BYTE_DATA(u);
+#endif
 }
 
 /* New ASCII str of n >= 1 bytes known to be ASCII. */
