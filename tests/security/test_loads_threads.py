@@ -198,6 +198,8 @@ def test_no_container_is_found_before_it_is_filled(raw, tracing):
     The parser waits for a millisecond before each allocation, as it could with an allocator of the program's own. That is
     long enough to look at all objects. CPython fills the first two dicts with the same keys, with the lock, and those can
     be found half full: hence the first few calls."""
+    if tracing and sys.version_info < (3, 14, 5):
+        pytest.skip("tracemalloc can stop several threads for ever there (https://github.com/python/cpython/issues/148037)")
     child("raw, tracing = %r, %r" % (raw, tracing) + """
 import tracemalloc
 if tracing: tracemalloc.start()
