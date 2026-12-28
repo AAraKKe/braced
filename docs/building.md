@@ -83,11 +83,12 @@ What is slower or missing in comparison with 64-bit Linux:
   [fast objects](architecture.md#fast-objects) rely on 64-bit layouts.
 - On ARMv7 both directions use portable code instead of vector instructions.
 - Numbers need more instructions, because products of 64-bit integers are put together from 32-bit ones.
-- The speed on i686 is measured next to orjson's like that of other platforms. In three jobs with Python 3.15, on Intel Xeon
-  6975P-C, AMD EPYC 9V74 and AMD EPYC 9V45, the averages against orjson 3.13.0 were 1.51 (1.45–1.56) for `loads` and 1.83 (1.70–1.95)
-  for `dumps`. `dumps` was slower for one document, `deep_nesting`: 0.69 (0.63–0.80).
+- The speed on i686 is measured next to orjson's like that of other platforms. The averages against orjson 3.13.0, in three jobs
+  for each version of Python: with 3.11 on Intel Xeon Platinum 8573C and 6975P-C, 2.02 (1.95–2.10) for `loads` and 1.88 (1.77–1.94)
+  for `dumps`; with 3.15 on AMD EPYC 7763 and 9V74, 1.51 (1.48–1.55) and 1.84 (1.76–1.93). `dumps` was slower for one document, only
+  with 3.15: `deep_nesting`, 0.86 (0.80–0.90). With new objects for each call that was `tiny_doc` with 3.11, 0.94 (0.92–0.98).
 - The speed on ARMv7 is not measured, because some of GitHub's Arm machines can only emulate it.
-- The wheels are larger than the 64-bit ones: a download of about 230 KB on i686 and 250 KB on ARMv7, where those have about 200 KB.
+- The wheels are larger than the 64-bit ones: a download of about 225 KB on i686 and 250 KB on ARMv7, where those have about 200 KB.
 - There are no wheels for musl. NumPy has no wheels for either processor; its arrays work with a NumPy built from source.
 - A document can have at most 2 GiB.
 - Free-threaded builds of Python are not supported: the build stops with a message that says so.
