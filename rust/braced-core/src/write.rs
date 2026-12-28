@@ -748,7 +748,7 @@ impl<'b, H: Host> State<'b, '_, H> {
         }
     }
 
-    /// The item of a list that has no other, if [`State::dict_in_list`] can write both.
+    /// The item of a list that has no other, if [`State::dict_in_list`] can write both and there is room for the reference.
     #[inline(always)]
     fn only_dict(&self, list: &Locked<'_, H, host::List>) -> Option<H::Held<host::Dict>> {
         let &[Some(item)] = self.host.list_items(list) else { return None };
@@ -756,7 +756,7 @@ impl<'b, H: Host> State<'b, '_, H> {
             return None;
         }
         match self.host.container(item)? {
-            Value::Dict(r) => Some(self.host.hold(r)),
+            Value::Dict(r) => self.host.hold_if_room(r),
             _ => None,
         }
     }
@@ -806,23 +806,42 @@ impl<'b, H: Host> State<'b, '_, H> {
     /// much of the time is spent between the items. Without the code for other items, the compiler has fewer registers
     /// to save and fewer constants to prepare, and the test for a list comes first.
     ///
-    /// A list with one item goes to [`State::list_of_one`]. Both are jumped to from here, so that neither the loop nor
-    /// the functions that call this are compiled in another way for it.
+    /// A list whose only item is a dict is written together with it, see [`State::dict_in_list`]. Deeply nested documents
+    /// come here at every second level. So this only jumps to other functions and calls none: with a call, even in a case
+    /// that never happens, it would save and restore the registers of its caller each time.
+    #[inline(never)]
+    fn list_of_containers(&mut self, free: Free<'b>, mut list: Locked<'_, H, host::List>, pre: u8) -> Step<'b> {
+        let Some(only) = self.only_dict(&list) else { return self.lists(free, list, pre) };
+        // Attributes of an object have a faster loop, which does not exist for a list and its dict together. Not worth another
+        // lock.
+        if !H::PARALLEL {
+            if H::locked(self, &only, list.around(), #[inline(always)] |s, dict| s.host.dict_shared(&dict).is_some()) {
+                return self.attributes_in_list(free, list, only, pre);
+            }
+        }
+        self.dict_in_list(free, only, list.around(), pre)
+    }
+
+    /// Gives up the reference to the item, and writes the list like any other.
+    #[inline(never)]
+    fn attributes_in_list(
+        &mut self,
+        free: Free<'b>,
+        list: Locked<'_, H, host::List>,
+        only: H::Held<host::Dict>,
+        pre: u8,
+    ) -> Step<'b> {
+        self.release(only);
+        self.fast_list::<false>(free, list, pre)
+    }
+
+    /// [`State::list_of_containers`] for all other lists.
     ///
     /// The one call goes to a function chosen before it. With a call in each branch, the compiler arranged the loop in
     /// another way, and on Windows x86-64, where the fifth argument is passed on the stack, it made one of the two a real
     /// call: a frame more for each level of nesting. For the same reason the loops begin the list themselves, in
     /// [`State::open`].
     #[inline(never)]
-    fn list_of_containers(&mut self, free: Free<'b>, list: Locked<'_, H, host::List>, pre: u8) -> Step<'b> {
-        let n = self.host.list_len(&list);
-        self.rest = (n, NOT_OPEN);
-        let next = if n == 1 { Self::list_of_one } else if self.starts_with_row(&list) { Self::rows } else { Self::containers };
-        next(self, free, list, pre)
-    }
-
-    /// The same for a list for which [`State::list_of_one`] has no faster way.
-    #[inline(always)]
     fn lists(&mut self, free: Free<'b>, list: Locked<'_, H, host::List>, pre: u8) -> Step<'b> {
         self.rest = (self.host.list_len(&list), NOT_OPEN);
         let next = if self.starts_with_row(&list) { Self::rows } else { Self::containers };
@@ -1035,22 +1054,6 @@ impl<'b, H: Host> State<'b, '_, H> {
             };
             (c, i) = (b',', i + 1);
         }
-    }
-
-    /// A list with one item, which is a container. If that is a dict, one call writes both, see
-    /// [`State::dict_in_list`]. Out of line, so that the loops that test for it are compiled as without it.
-    #[inline(never)]
-    fn list_of_one(&mut self, free: Free<'b>, mut list: Locked<'_, H, host::List>, pre: u8) -> Step<'b> {
-        let Some(only) = self.only_dict(&list) else { return self.lists(free, list, pre) };
-        // Attributes of an object have a faster loop, which does not exist for a list and its dict together. Not worth another
-        // lock.
-        if !H::PARALLEL {
-            if H::locked(self, &only, list.around(), #[inline(always)] |s, dict| s.host.dict_shared(&dict).is_some()) {
-                self.release(only);
-                return self.fast_list::<false>(free, list, pre);
-            }
-        }
-        self.dict_in_list(free, only, list.around(), pre)
     }
 
     /// Writes a list with `dict` as its only item, and gives up the reference. As that happens here, the callers can jump

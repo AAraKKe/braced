@@ -466,6 +466,8 @@ pub trait Host {
     /// `None`: there is no memory for the form in which the text can be read.
     fn text<'q>(&'q self, r: Self::Ref<'q, Str>) -> Option<Text<'q>>;
     fn hold<'q, K>(&'q self, r: Self::Ref<'q, K>) -> Self::Held<K>;
+    /// The same if there is room to note the reference, and otherwise `None`.
+    fn hold_if_room<'q, K>(&'q self, r: Self::Ref<'q, K>) -> Option<Self::Held<K>>;
     fn borrow<'q, K>(&'q self, h: &'q Self::Held<K>) -> Self::Ref<'q, K>;
     fn list_len(&self, list: &Locked<'_, Self, List>) -> usize;
     /// What the list holds now. This borrows the host, so the end of the last use comes before

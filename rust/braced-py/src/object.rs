@@ -1165,15 +1165,25 @@ impl Gil {
     #[inline(always)]
     pub fn hold<'q, K>(&'q self, r: Ref<'q, K>) -> Owned<K> {
         #[cfg(not(gil_disabled))]
-        {
-            let n = self.owing.get();
-            if let Some(slot) = self.slot(n) {
-                slot.set(r.0.as_ptr());
-                self.owing.set(n + 1);
-                return Owned(r.0, PhantomData);
-            }
+        if let Some(h) = self.hold_if_room(r) {
+            return h;
         }
         r.to_owned()
+    }
+
+    /// The same without a call. `None`: there is no room.
+    #[inline(always)]
+    pub fn hold_if_room<'q, K>(&'q self, r: Ref<'q, K>) -> Option<Owned<K>> {
+        #[cfg(not(gil_disabled))]
+        {
+            let n = self.owing.get();
+            let slot = self.slot(n)?;
+            slot.set(r.0.as_ptr());
+            self.owing.set(n + 1);
+            Some(Owned(r.0, PhantomData))
+        }
+        #[cfg(gil_disabled)]
+        Some(r.to_owned())
     }
 
     /// Takes the owed references.

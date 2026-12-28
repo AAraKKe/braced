@@ -570,6 +570,10 @@ impl Host for PyHost {
         self.gil.hold(r)
     }
     #[inline(always)]
+    fn hold_if_room<'q, K>(&'q self, r: Ref<'q, K>) -> Option<Owned<K>> {
+        self.gil.hold_if_room(r)
+    }
+    #[inline(always)]
     fn borrow<'q, K>(&'q self, h: &'q Owned<K>) -> Ref<'q, K> {
         h.borrow(&self.gil)
     }
