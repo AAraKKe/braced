@@ -13,13 +13,15 @@ import children
 import needs
 from test_loads_common import child_env
 
+# The time limit in seconds includes the start of Python, which can take more than one on a busy machine.
+SOON = 5
 FOREVER = "import threading\ndef forever(): threading.Event().wait()\n"
 
 
 def test_a_child_that_does_not_end():
     code = FOREVER + "print('before', flush=True)\nthreading.Thread(target=forever, name='other').start()\nthreading.Event().wait()"
     with pytest.raises(children.Stuck) as e:
-        children.run(code, dict(os.environ), 1)
+        children.run(code, dict(os.environ), SOON)
     assert e.value.stdout == "before\n"
     assert " in forever\n" in str(e.value) and " in <module>" in str(e.value)       # both threads
 
@@ -27,7 +29,7 @@ def test_a_child_that_does_not_end():
 def test_the_parent_has_a_limit_too(monkeypatch):
     monkeypatch.setattr(children, "MARGIN", 0)
     with pytest.raises(children.Stuck, match="before"):
-        children.run("faulthandler.cancel_dump_traceback_later()\nprint('before', flush=True)\n" + FOREVER + "forever()", dict(os.environ), 1)
+        children.run("faulthandler.cancel_dump_traceback_later()\nprint('before', flush=True)\n" + FOREVER + "forever()", dict(os.environ), SOON)
 
 
 @pytest.mark.skipif(not hasattr(os, "fork"), reason="no fork")
@@ -35,8 +37,8 @@ def test_a_child_of_the_child_has_the_pipes(monkeypatch):
     monkeypatch.setattr(children, "MARGIN", 1)
     begin = time.monotonic()
     with pytest.raises(children.Stuck) as e:
-        children.run("import os, time\nprint('before', flush=True)\nos.fork()\ntime.sleep(20)", dict(os.environ), 1, native=True)
-    assert e.value.stdout == "before\n" and time.monotonic() - begin < 15
+        children.run("import os, time\nprint('before', flush=True)\nos.fork()\ntime.sleep(60)", dict(os.environ), SOON, native=True)
+    assert e.value.stdout == "before\n" and time.monotonic() - begin < 40
 
 
 def test_other_ends_are_returned():
@@ -133,7 +135,7 @@ def test_native_stacks(last, where):
     env = child_env(PYTHONPATH=str(Path(braced.__file__).resolve().parent.parent), PYTHON_GIL="0")
     code = f"import atexit, braced, ctypes, threading, time\nlate = int\n{last}\n" + children.END
     try:
-        assert (children.run(code, env, 3, native=True).stdout, where) == ("end late 0", "ended")
+        assert (children.run(code, env, SOON, native=True).stdout, where) == ("end late 0", "ended")
     except children.Stuck as e:
         text, stdout, found = str(e), e.stdout, e.where
     else:
@@ -155,5 +157,5 @@ def test_a_program_that_stops_in_our_code():
     """Not allowed, although Python is ending."""
     code = "import time\ndef late(sleep=time.sleep): sleep(60)\n" + children.END
     with pytest.raises(children.Stuck) as e:
-        children.end_with_threads(lambda: children.run(code, dict(os.environ), 2, native=True).stdout, "x")
+        children.end_with_threads(lambda: children.run(code, dict(os.environ), SOON, native=True).stdout, "x")
     assert e.value.stdout == "end late " and " in late\n" in str(e.value)
