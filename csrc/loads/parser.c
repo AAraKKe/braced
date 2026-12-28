@@ -1,6 +1,6 @@
 /* braced loads: the parser. One pass from bytes to Python objects, no DOM.
  *
- * Iterative: open containers live in `frames` (fixed, BR_LOADS_MAX_DEPTH entries) and
+ * Iterative: open containers live in `frames` (fixed size, one for each level) and
  * their finished children on a value stack of owned references, so a container is
  * built in one step at its closing bracket, when its size is known.
  *
@@ -43,9 +43,9 @@ typedef struct {
     uint32_t *hint;  /* where the size of this container is predicted and recorded */
     uint32_t sized;  /* the size obj was created for */
     uint32_t indent; /* length of the last whitespace run before a child */
-    int is_dict;
+    enum { IN_LIST, IN_DICT, IN_NOTHING } kind; /* IN_NOTHING: not a container, but the document */
     br_shape *shape; /* shape state of the enclosing container, see br_parse */
-    br_shape *context;
+    br_shape *context; /* the node of the last key read before this container: its `sub` predicts the first key */
 } frame;
 
 enum { C_BAD = 0, C_STRING, C_NUMBER, C_DICT, C_LIST, C_TRUE, C_FALSE, C_NULL };
@@ -122,7 +122,7 @@ static BR_NOINLINE int early_object(frame *f, int shaped)
             PyObject_GC_Track(f->obj);
         }
     }
-    else if (f->is_dict) {
+    else if (f->kind == IN_DICT) {
         const uint32_t n = *f->hint;
         f->sized = n <= EARLY_DICT_MAX ? n : 0;
         f->obj = DICT_NEW((Py_ssize_t)f->sized);
@@ -485,7 +485,7 @@ __attribute__((aligned(64))) PyObject *br_parse(br_state *state, const uint8_t *
 {
     br_ctx ctx;
     br_ctx *const c = &ctx;
-    frame frames[BR_LOADS_MAX_DEPTH];
+    frame frames[BR_LOADS_MAX_DEPTH + 1]; /* the first one is for the document */
     PyObject *stack_inline[STACK_INLINE];
     /* Holds the last < BR_MARGIN bytes of input followed by zeros; see reader.h. */
     uint8_t tail[2 * BR_MARGIN];
@@ -494,7 +494,9 @@ __attribute__((aligned(64))) PyObject *br_parse(br_state *state, const uint8_t *
     PyObject **stack = stack_inline;
     PyObject **sp = stack;
     PyObject **sp_end = stack + STACK_INLINE;
-    size_t depth = 0;
+    /* The innermost open container. This function has more variables than processors have registers, and what the next
+     * key waits for (p and nd) must have one, or each key waits for memory. So what is seldom needed is in c or a frame. */
+    frame *top = frames;
     PyObject *v = NULL;
     int small_int; /* set by PARSE_NUMBER */
     const uint8_t *p = begin;
@@ -503,9 +505,11 @@ __attribute__((aligned(64))) PyObject *br_parse(br_state *state, const uint8_t *
     /* Where the innermost open object is in the shape trie; NULL = not in shape mode. New
      * objects start in shape mode while credit >= 0. */
     br_shape *nd = NULL;
-    /* The node of the innermost key read: its `sub` predicts the first key of an object
-     * that starts now. */
-    br_shape *context = br_shape_root(BR_PART(state, shapes));
+
+    top->kind = IN_NOTHING;
+    top->obj = Py_None; /* no container has to be created for it, and it is not released */
+    c->begin = begin;
+    c->stack_inline = stack_inline;
 
     c->end = c->lim = lim;
     c->p = c->errp = begin;
@@ -544,7 +548,7 @@ __attribute__((aligned(64))) PyObject *br_parse(br_state *state, const uint8_t *
      * longer depends on the scan and can start executing in parallel with it. */
 #define SKIP_INDENT() do {                                                             \
         if (*p <= ' ') {                                                               \
-            frame *const f = &frames[depth - 1];                                       \
+            frame *const f = top;                                                      \
             const uint8_t *const q = br_skip_ws(p, lim);                               \
             size_t guess = f->indent;                                                  \
             if (BR_LIKELY((size_t)(q - p) == guess)) {                                 \
@@ -571,15 +575,15 @@ __attribute__((aligned(64))) PyObject *br_parse(br_state *state, const uint8_t *
                 goto fail;                                                             \
             }                                                                          \
             ns = BR_STACK_REALLOC(BR_PART(state, stacks),                              \
-                                  stack == stack_inline ? NULL : stack,                \
+                                  stack == c->stack_inline ? NULL : stack,             \
                                   2 * cap * sizeof(PyObject *));                       \
             if (ns == NULL) {                                                          \
                 PyErr_NoMemory();                                                      \
                 Py_XDECREF(obj);                                                       \
                 goto fail;                                                             \
             }                                                                          \
-            if (stack == stack_inline) {                                               \
-                memcpy(ns, stack_inline, used * sizeof(PyObject *));                   \
+            if (stack == c->stack_inline) {                                            \
+                memcpy(ns, stack, used * sizeof(PyObject *));                          \
             }                                                                          \
             stack = ns;                                                                \
             sp = stack + used;                                                         \
@@ -625,30 +629,30 @@ __attribute__((aligned(64))) PyObject *br_parse(br_state *state, const uint8_t *
         goto list_comma;                                                               \
     } while (0)
 
-#define OPEN_FRAME(dict) do {                                                          \
-        frame *const f = &frames[depth++];                                             \
+#define OPEN_FRAME(what) do {                                                          \
+        frame *const f = top + 1;                                                      \
         f->base = (size_t)(sp - stack);                                                \
         f->obj = NULL;                                                                 \
         f->hint = &ke->size_hint;                                                      \
         f->indent = 0;                                                                 \
-        f->is_dict = (dict);                                                           \
+        f->kind = (what);                                                              \
         f->shape = nd;                                                                 \
-        f->context = context;                                                          \
+        f->context = top->kind == IN_LIST ? top->context : nd != NULL ? nd             \
+                                   : br_shape_root(BR_PART(state, shapes));            \
+        top = f;                                                                       \
     } while (0)
 
 #define CLOSE_FRAME() do {                                                             \
-        depth--;                                                                       \
-        nd = frames[depth].shape;                                                      \
-        context = frames[depth].context;                                               \
+        nd = top->shape;                                                               \
+        top--;                                                                         \
     } while (0)
 
     /* About to create a container: its parent has to exist first. nd != NULL only says
      * something about the parent if that is an object. */
 #if EARLY
 #define EARLY_PARENT() do {                                                            \
-        if (depth != 0 && frames[depth - 1].obj == NULL &&                             \
-            BR_UNLIKELY(early_object(&frames[depth - 1],                               \
-                                     frames[depth - 1].is_dict && nd != NULL) < 0)) {  \
+        if (top->obj == NULL &&                                                        \
+            BR_UNLIKELY(early_object(top, top->kind == IN_DICT && nd != NULL) < 0)) {  \
             goto fail;                                                                 \
         }                                                                              \
     } while (0)
@@ -674,7 +678,7 @@ __attribute__((aligned(64))) PyObject *br_parse(br_state *state, const uint8_t *
 open_list:
     ENSURE();
     SKIP_WS();
-    if (BR_UNLIKELY(depth == BR_LOADS_MAX_DEPTH)) {
+    if (BR_UNLIKELY(top == frames + BR_LOADS_MAX_DEPTH)) {
         goto too_deep;
     }
     EARLY_PARENT();
@@ -685,7 +689,7 @@ open_list:
         if (BR_UNLIKELY(v == NULL)) goto fail;
         goto value_done;
     }
-    OPEN_FRAME(0);
+    OPEN_FRAME(IN_LIST);
 
     /* [number, number] (coordinates, ranges) without going through the value stack. */
     if (value_class[*p] == C_NUMBER) {
@@ -704,7 +708,7 @@ open_list:
                     if (BR_UNLIKELY(l == NULL)) goto fail;
                     p++;
                     sp -= 2;
-                    depth--; /* the shape state has not changed */
+                    top--; /* the shape state has not changed */
                     v = l;
                     goto value_done;
                 }
@@ -750,8 +754,8 @@ list_value_done:
     }
     p++;
     {
-        PyObject **base = stack + frames[depth - 1].base;
-        frame *const f = &frames[depth - 1];
+        frame *const f = top;
+        PyObject **base = stack + f->base;
         v = f->obj == NULL ? new_list(base, sp - base) : finish_early_list(f, base, sp - base);
         if (BR_UNLIKELY(v == NULL)) goto fail;
         sp = base;
@@ -762,7 +766,7 @@ list_value_done:
 open_dict:
     ENSURE();
     SKIP_WS();
-    if (BR_UNLIKELY(depth == BR_LOADS_MAX_DEPTH)) {
+    if (BR_UNLIKELY(top == frames + BR_LOADS_MAX_DEPTH)) {
         goto too_deep;
     }
     EARLY_PARENT();
@@ -773,7 +777,7 @@ open_dict:
         if (BR_UNLIKELY(v == NULL)) goto fail;
         goto value_done;
     }
-    OPEN_FRAME(1);
+    OPEN_FRAME(IN_DICT);
     nd = credit >= 0 ? br_shape_root(BR_PART(state, shapes)) : NULL;
 
 dict_key: /* p at the first byte of a key, BR_MARGIN readable */
@@ -782,7 +786,7 @@ dict_key: /* p at the first byte of a key, BR_MARGIN readable */
     }
     p++;
     if (nd != NULL) {
-        br_shape **const hint = nd->depth == 0 ? &context->sub : &nd->next;
+        br_shape **const hint = nd->depth == 0 ? &top->context->sub : &nd->next;
         br_shape *next = *hint;
         if (BR_LIKELY(next != NULL && br_key_matches(&next->e, p))) {
             p += next->e.len + 1; /* leaves >= 62 of the BR_MARGIN bytes readable */
@@ -802,13 +806,12 @@ dict_key: /* p at the first byte of a key, BR_MARGIN readable */
             }
             else {
                 RESERVE((ptrdiff_t)nd->depth + 2, k);
-                unshape(nd, stack + frames[depth - 1].base);
+                unshape(nd, stack + top->base);
                 sp += nd->depth;
                 *sp++ = k;
             }
             nd = next;
         }
-        context = nd != NULL ? nd : br_shape_root(BR_PART(state, shapes));
     }
     else {
         PyObject *k;
@@ -819,7 +822,7 @@ dict_key: /* p at the first byte of a key, BR_MARGIN readable */
             p += pred->len + 1; /* leaves >= 62 of the BR_MARGIN bytes readable */
         }
         else {
-            k = parse_key(c, BR_PART(state, cache), p, &ke, sp - (stack + frames[depth - 1].base));
+            k = parse_key(c, BR_PART(state, cache), p, &ke, sp - (stack + top->base));
             if (BR_UNLIKELY(k == NULL)) goto fail;
             p = c->p;
             ENSURE();
@@ -863,7 +866,7 @@ dict_value_done:
     }
     p++;
     {
-        frame *const f = &frames[depth - 1];
+        frame *const f = top;
         PyObject **base = stack + f->base;
         if (nd != NULL) {
             BR_CHECK((size_t)(sp - base) == nd->depth);
@@ -885,10 +888,10 @@ dict_value_done:
     }
 
 value_done: /* v is a finished container; hand it to its parent */
-    if (depth != 0) {
-        if (frames[depth - 1].is_dict) {
-            goto dict_value_done;
-        }
+    if (top->kind == IN_DICT) {
+        goto dict_value_done;
+    }
+    if (top->kind == IN_LIST) {
         goto list_value_done;
     }
 
@@ -899,7 +902,7 @@ done_root:
         *sp++ = v; /* the stack is empty here */
         FAIL(BR_E_TRAILING, p);
     }
-    if (stack != stack_inline) {
+    if (stack != c->stack_inline) {
         BR_STACK_FREE(BR_PART(state, stacks), stack);
     }
     PyMem_Free(c->scratch_heap);
@@ -914,25 +917,24 @@ too_deep:
     FAIL(BR_E_DEPTH, p);
 
 fail: /* every owned reference is on the value stack or in a frame */
-    while (depth != 0) {
-        depth--;
-        Py_XDECREF(frames[depth].obj);
+    for (; top->kind != IN_NOTHING; top--) {
+        Py_XDECREF(top->obj);
     }
     while (sp != stack) {
         sp--;
         Py_DECREF(*sp);
     }
-    if (stack != stack_inline) {
+    if (stack != c->stack_inline) {
         BR_STACK_FREE(BR_PART(state, stacks), stack);
     }
     PyMem_Free(c->scratch_heap);
     *err = c->err;
     if (c->err != BR_E_NONE) {
         /* Errors are reported relative to the buffer in use when they happen. */
-        size_t at = tail_src != NULL ? (size_t)(tail_src - begin) + (size_t)(c->errp - tail)
-                                     : (size_t)(c->errp - begin);
+        size_t at = tail_src != NULL ? (size_t)(tail_src - c->begin) + (size_t)(c->errp - tail)
+                                     : (size_t)(c->errp - c->begin);
         if (c->err == BR_E_TRAILING_COMMA) { /* point at the comma, like orjson */
-            while (begin[at] != ',') {
+            while (c->begin[at] != ',') {
                 at--;
             }
         }
