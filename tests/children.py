@@ -110,7 +110,7 @@ def main_thread(stderr):
     names = {name for _, name in calls}
     if any(Path(file).name.startswith(("_braced", "_dumps_rs")) for file, _ in calls):
         return "ours"
-    if "Py_RunMain" not in names:
+    if not names & {"Py_RunMain", "Py_BytesMain"}:      # some compilers put the first into the second, its only caller here
         return None
     if '  File "' in before or any(re.search("stop_?the_?world|PyEvent_Wait", name, re.I) for name in names):
         return "elsewhere"

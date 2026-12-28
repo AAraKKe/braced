@@ -54,10 +54,13 @@ def written(*calls, error="Aborted", frame="<no Python frame>"):
 LIBC = "libc.so.6", ""
 PYTHON = "libpython3.14t.so.1.0", "PyThread_acquire_lock"
 MAIN = "libpython3.14t.so.1.0", "Py_RunMain"
+MAIN_INLINED = "libpython3.14t.so.1.0", "Py_BytesMain"
 
 
 @pytest.mark.parametrize("stderr, where", (
     (written(LIBC, PYTHON, MAIN), "python"),
+    (written(LIBC, PYTHON, MAIN_INLINED), "python"),
+    (written(LIBC, ("libpython3.14t.so.1.0", "PyEvent_WaitTimed"), MAIN_INLINED), "elsewhere"),
     (written(LIBC, PYTHON, MAIN, error="Segmentation fault"), "elsewhere"),
     (written(LIBC, PYTHON, MAIN, frame='File "<string>", line 3 in late'), "elsewhere"),
     (written(LIBC, ("libpython3.14t.so.1.0", "PyEvent_WaitTimed"), MAIN), "elsewhere"),
