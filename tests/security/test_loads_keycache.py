@@ -17,7 +17,7 @@ import pytest
 
 import children
 import needs
-from test_loads_common import SANITIZER, child_env, exact, std_loads
+from test_loads_common import SANITIZER, THREAD_SANITIZER, child_env, exact, std_loads
 
 import braced
 
@@ -33,10 +33,12 @@ def build_variant(name, defines, **extra):
     # Patch releases share a file name suffix but not necessarily struct layouts.
     version = "%d.%d.%d" % sys.version_info[:3]
     worker = os.environ.get("PYTEST_XDIST_WORKER", "")      # they must not build into the same directory
-    out = ROOT / "build" / ("variant-%s-%s%s%s" % (name, version, "-asan" if SANITIZER else "", worker and "-" + worker))
+    sanitize = "1" if SANITIZER else "thread" if THREAD_SANITIZER else "0"
+    kind = {"1": "-asan", "thread": "-tsan"}.get(sanitize, "")
+    out = ROOT / "build" / ("variant-%s-%s%s%s" % (name, version, kind, worker and "-" + worker))
     env = {k: v for k, v in os.environ.items() if not k.startswith(("DYLD_", "LD_PRELOAD"))}
     env.update(extra, BRACED_C_DUMPS="1", BRACED_NO_RUST="1", BRACED_DEFINES=defines,
-               BRACED_SANITIZE="1" if SANITIZER else "0")
+               BRACED_SANITIZE=sanitize)
     p = subprocess.run([sys.executable, "setup.py", "-q", "build_ext", "--build-lib", str(out / "lib"),
                         "--build-temp", str(out / "tmp")], cwd=ROOT, env=env, capture_output=True, text=True)
     assert p.returncode == 0, p.stderr[-4000:]

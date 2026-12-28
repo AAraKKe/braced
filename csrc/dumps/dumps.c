@@ -927,11 +927,21 @@ static BR_NOINLINE uint8_t *write_other_p(ser *s, uint8_t *p, PyObject *o, uint8
 
 static PyObject *str_default, *str_option; /* interned */
 
-int br_dumps_init(PyObject *module)
+int br_dumps_init(void)
 {
-    str_default = PyUnicode_InternFromString("default");
-    str_option = str_default == NULL ? NULL : PyUnicode_InternFromString("option");
+    /* Not again: other threads may be using them. */
+    if (str_default == NULL) {
+        str_default = PyUnicode_InternFromString("default");
+    }
+    if (str_default != NULL && str_option == NULL) {
+        str_option = PyUnicode_InternFromString("option");
+    }
     return str_option == NULL ? -1 : 0;
+}
+
+void br_dumps_forget(void)
+{
+    str_default = str_option = NULL;
 }
 
 static int keyword_is(PyObject *name, PyObject *interned, const char *text)

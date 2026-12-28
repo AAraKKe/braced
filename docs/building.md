@@ -145,6 +145,7 @@ imported.
 | `BRACED_C_DUMPS=1` | also builds the C `dumps`, the test oracle |
 | `BRACED_NO_RUST=1` | no Rust module; needs `BRACED_C_DUMPS=1`, and the package then imports only with `BRACED_DUMPS=c` |
 | `BRACED_SANITIZE=1` | builds the C module with AddressSanitizer and UndefinedBehaviorSanitizer; not on Windows |
+| `BRACED_SANITIZE=thread` | builds both modules with ThreadSanitizer, for a Python that has it, too; needs a nightly toolchain, see [`tsan.sh`](../tools/ci/tsan.sh) |
 | `BRACED_DEFINES="A B=1"` | extra preprocessor definitions for the C module, see the next table |
 
 `CC`, `CFLAGS`, `RUSTFLAGS` and `MACOSX_DEPLOYMENT_TARGET` work as usual. `ARCHFLAGS` may only name the architecture of the machine.
@@ -206,7 +207,7 @@ calls it, and so does `make rust`. It reads:
 | Variable | Effect |
 |---|---|
 | `STD=prebuilt` or `private` | standard library as above, `prebuilt` by default |
-| `PROFILE` | cargo profile: `release`, `checked` (with assertions and overflow checks), `asan`, `prof` |
+| `PROFILE` | cargo profile: `release`, `checked` (with assertions and overflow checks), `asan`, `tsan`, `prof` |
 | `BUILD` | directory for build files |
 | `BRACED_RUST_TARGET` | cargo's target directory, to share it between Python versions |
 | `BRACED_LINK_ARGS` | more linker arguments, one per line; on macOS `setup.py` replaces them with its own, on Linux this script and `setup.py` add their own |
@@ -256,8 +257,8 @@ is the oldest version that Rust supports, and they are tested on it. The functio
 configuration keeps auditwheel from adding tags for versions before 2.17. The armv7l wheels are built in the manylinux_2_31 image and
 use functions of glibc 2.30.
 
-There is one wheel for each Python version from 3.11 to 3.15. The stable ABI is not used, because both modules depend on
-structures that it does not cover. After the build,
+There is one wheel for each Python version from 3.11 to 3.15, and on 64-bit systems one more each for free-threaded 3.14 and 3.15.
+The stable ABI is not used, because both modules depend on structures that it does not cover. After the build,
 
 - [`tools/test_installed.py`](../tools/test_installed.py) runs the test suite and orjson's suite against the
   installed wheel,

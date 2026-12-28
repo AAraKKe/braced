@@ -21,6 +21,7 @@ if not (needs.ROOT / "tools" / "sections.py").is_file():
 sys.path.insert(0, str(needs.ROOT / "tools"))
 try:
     import check_wheel
+    import release
     import sections
     import size_report
 finally:
@@ -178,6 +179,40 @@ def test_unwinding_of_a_file_that_ends_early():
     module = pe((0x3000, 0x100))
     for length in range(2, len(module) - 16):               # the last 16 bytes of a section header say nothing about its place
         assert list(check_wheel.unwinding(module[:length])) != []
+
+
+def needing(*dlls):
+    """A DLL for 64-bit Windows with an import table for these. It is at the start of `.text`, which follows the headers."""
+    module = bytearray(pe((0x3000, 0x100), count=16))
+    module += bytes(0x400 - len(module))
+    at = 0x1000 + 20 * (len(dlls) + 1)
+    table, names = b"", b""
+    for dll in dlls:
+        table += struct.pack("<5I", 0x1F00, 0, 0, at + len(names), 0x1F00)
+        names += dll.encode() + b"\0"
+    module += (table + bytes(20) + names).ljust(0x1000, b"\0")
+    struct.pack_into("<2I", module, 0x40 + 24 + 112 + 8, 0x1000, len(table) + 20)
+    return bytes(module)
+
+
+@pytest.mark.parametrize("abi, dlls, problems", [
+    ("cp314", ["python314.dll", "KERNEL32.dll", "VCRUNTIME140.dll"], []),
+    ("cp314t", ["python314t.dll", "KERNEL32.dll"], []),
+    ("cp314", ["python314t.dll"], ["needs python314t.dll", "does not need python314.dll"]),
+    ("cp314t", ["python314.dll"], ["needs python314.dll", "does not need python314t.dll"]),
+    ("cp314", ["python315.dll"], ["needs python315.dll", "does not need python314.dll"]),
+    ("cp314", ["python314.dll", "python3.dll"], ["needs python3.dll"]),
+    ("cp314", ["KERNEL32.dll"], ["does not need python314.dll"]),
+])
+def test_libraries_on_windows(tmp_path, abi, dlls, problems):
+    """A module needs the DLL of the Python that the wheel is for, and besides only those that every system has."""
+    assert list(check_wheel.imports(needing(*dlls))) == dlls
+    path = tmp_path / f"braced-1-cp314-{abi}-win_amd64.whl"
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr("braced-1.dist-info/METADATA", "Name: braced\nVersion: 1\n\n")
+        z.writestr("braced/_braced.pyd", needing(*dlls))
+    found = [p.removeprefix("braced/_braced.pyd: ").partition(",")[0] for p in check_wheel.problems(str(path)) if "need" in p]
+    assert found == problems
 
 
 def problems_with(folder, platform, module):
@@ -426,6 +461,7 @@ def wheel(folder, tag, size):
 
 @pytest.mark.parametrize("tag, platform", [
     ("cp315-cp315-manylinux_2_28_x86_64", ("cp315", "manylinux-x86_64")),
+    ("cp315-cp315t-manylinux_2_28_x86_64", ("cp315t", "manylinux-x86_64")),
     ("cp311-cp311-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64", ("cp311", "manylinux-aarch64")),
     ("cp313-cp313-musllinux_1_2_aarch64", ("cp313", "musllinux-aarch64")),
     ("cp312-cp312-macosx_11_0_arm64", ("cp312", "macos-arm64")),
@@ -457,6 +493,25 @@ def test_report_compares_with_others_only_when_asked(tmp_path, monkeypatch, caps
     assert lines[4] == "| cp315-cp315-win_amd64 | 50 | 25 | 2.00 | 50 | 25 | 2.00 |"
 
 
+def test_download_for_each_abi(tmp_path, monkeypatch):
+    """A project may have a wheel for the build with the GIL only. That one is not taken for the other build."""
+    asked = []
+
+    def pip(command, **_):
+        abi, folder = command[command.index("--abi") + 1], command[command.index("-d") + 1]
+        asked.append(abi)
+        if abi == "cp314":
+            os.makedirs(folder)
+            open(os.path.join(folder, "other-1-cp314-cp314-win_amd64.whl"), "w").close()
+        return subprocess.CompletedProcess(command, abi != "cp314")
+
+    monkeypatch.setattr(size_report.subprocess, "run", pip)
+    for _ in range(2):
+        found = [size_report.download("other==1", f"braced-1-cp314-{abi}-win_amd64.whl", tmp_path) for abi in ("cp314", "cp314t")]
+        assert found[0].name == "other-1-cp314-cp314-win_amd64.whl" and found[1] is None
+    assert asked == ["cp314", "cp314t", "cp314t"]
+
+
 def test_budget(tmp_path):
     rows = [{"ours": size_report.measure(wheel(tmp_path, "cp315-cp315-manylinux_2_28_x86_64", 50000)), "other": None},
             {"ours": size_report.measure(wheel(tmp_path, "cp314-cp314-win_amd64", 1000)), "other": None},
@@ -479,6 +534,7 @@ def test_budget(tmp_path):
     assert new["platform_margin"] == current["platform_margin"]
     assert new["limits"]["macos-arm64"] == current["limits"]["macos-arm64"]  # platforms without a wheel keep theirs
     assert size_report.check_budget(rows, new) == []
+    assert list(new["limits"]["macos-arm64"]) == sorted(new["limits"]["macos-arm64"])
     limit = new["limits"]["manylinux-x86_64"]["cp315"][1]
     assert limit % 1000 == 0 and installed + current["margin"]["installed"] <= limit < installed + current["margin"]["installed"] + 1000
     for plat in ("manylinux-aarch64", "musllinux-aarch64"):                         # one page of 64 KiB more
@@ -528,12 +584,12 @@ def test_page_size_of_the_link(machine, page):
 def test_budget_covers_what_ci_builds():
     """Every platform that CI builds wheels for has limits for every Python that it builds them for."""
     budget = tomllib.loads((needs.ROOT / "tools" / "size_budget.toml").read_text(encoding="utf-8"))
-    machines = re.findall(r'"name": "([\w-]+)"', (needs.ROOT / "tools" / "ci" / "matrix.py").read_text(encoding="utf-8"))
-    assert "manylinux-aarch64" in machines
-    pyproject = tomllib.loads((needs.ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    pythons = {b.split("-")[0] for b in pyproject["tool"]["cibuildwheel"]["build"].split()}
+    machines = release.machines()
+    assert "manylinux-aarch64" in {m["name"] for m in machines}
+    pythons = release.pythons((needs.ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     for machine in machines:
-        assert set(budget["limits"].get(machine, {})) >= pythons, machine
+        built = {"cp" + p.replace(".", "") for p in release.wheels_of(machine, pythons)}
+        assert set(budget["limits"].get(machine["name"], {})) == built, machine["name"]
 
 
 def test_links_of_the_description():

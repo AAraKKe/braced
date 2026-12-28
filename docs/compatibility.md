@@ -206,8 +206,8 @@ braced is an early version. This is what it is built for and tested on.
 |---|---|---|
 | Python | CPython 3.11 to 3.15; experimental: free-threaded builds of 3.14.1 and later, and of 3.15 | free-threaded builds of 3.13 and 3.14.0 and for 32-bit systems, PyPy, GraalPy; CPython 3.10, for which braced 0.0.2 is the last version |
 | Interpreters | the main interpreter, also after the host has ended and restarted Python | subinterpreters: the import raises `ImportError` |
-| Wheels, 64-bit | Linux (glibc 2.17 and musl 1.2), macOS and Windows, each for x86-64 and 64-bit Arm | free-threaded builds: `pip` builds braced from source |
-| Wheels, 32-bit | Linux with glibc: i686 from 2.17, ARMv7 with hardware floating point (armv7l) from 2.31 | musl, Windows |
+| Wheels, 64-bit | Linux (glibc 2.17 and musl 1.2), macOS and Windows, each for x86-64 and 64-bit Arm; also for free-threaded builds of 3.14 and 3.15 | other systems: `pip` builds braced from source |
+| Wheels, 32-bit | Linux with glibc: i686 from 2.17, ARMv7 with hardware floating point (armv7l) from 2.31 | musl, Windows, free-threaded builds |
 | Processors | x86-64 with SSE4.2 and POPCNT (x86-64-v2), i686 with SSSE3 and SSE4.1; every 64-bit Arm; ARMv7 with VFPv3-D16 | older x86 ones: the import raises `ImportError` |
 
 Subinterpreters are excluded because caches and exception classes are shared by the whole process.

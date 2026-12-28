@@ -167,13 +167,15 @@ def test_wheel_check():
     finally: del sys.path[0]
     core = lambda *names: types.SimpleNamespace(fast_objects=names)
     dumps = lambda dicts, attributes: types.SimpleNamespace(fast_dicts=dicts, fast_attributes=attributes)
-    assert lacking((3, 11), core("list", "dict"), dumps(True, False)) == []
+    assert lacking((3, 11), core("list", "dict"), dumps(True, False), False) == []
     for version in ((3, 12), (3, 13), (3, 14), (3, 15), (3, 16)):
-        assert lacking(version, core("list", "dict", "gc"), dumps(True, version > (3, 12))) == []
-        assert lacking(version, core("list", "dict"), dumps(True, True)) == ["gc"]
-        assert "fast_dicts" in lacking(version, core("list", "dict", "gc"), dumps(False, True))
-    assert lacking((3, 11), core("list", "dict"), dumps(False, False)) == ["fast_dicts"]
-    assert lacking((3, 13), core("list", "dict", "gc"), dumps(True, False)) == ["fast_attributes"]
+        assert lacking(version, core("list", "dict", "gc"), dumps(True, version > (3, 12)), False) == []
+        assert lacking(version, core("list", "dict"), dumps(True, True), False) == ["gc"]
+        assert "fast_dicts" in lacking(version, core("list", "dict", "gc"), dumps(False, True), False)
+    assert lacking((3, 11), core("list", "dict"), dumps(False, False), False) == ["fast_dicts"]
+    assert lacking((3, 13), core("list", "dict", "gc"), dumps(True, False), False) == ["fast_attributes"]
+    assert lacking((3, 14), core("list", "dict"), dumps(True, True), True) == []
+    assert lacking((3, 15), core("list"), dumps(True, False), True) == ["dict", "fast_attributes"]
     if ACTIVE == supported() and "gc" not in OFF and braced.dumps.__module__ == "braced._dumps_rs":
         assert lacking(V[:2], braced._braced, braced._dumps_rs) == []
 

@@ -19,9 +19,10 @@ MACHINES = [
     {"name": "musllinux-x86_64", "runner": "ubuntu-24.04", "os": "linux", "skip": "*-manylinux_*"},
     {"name": "musllinux-aarch64", "runner": "ubuntu-24.04-arm", "os": "linux", "skip": "*-manylinux_*"},
     # 32-bit systems run in a container on a 64-bit one; `container` is for the benchmarks.
+    # braced does not support free-threaded Python there.
     # Test packages have to be compiled there, and an Arm machine that needs QEMU is several times slower.
-    {"name": "manylinux-i686", "runner": "ubuntu-24.04", "os": "linux-32bit", "skip": "*-musllinux_*", "archs": "i686", "container": "linux/386", "timeout": 180},
-    {"name": "manylinux-armv7l", "runner": "ubuntu-24.04-arm", "os": "linux-32bit", "skip": "*-musllinux_*", "archs": "armv7l", "timeout": 350},
+    {"name": "manylinux-i686", "runner": "ubuntu-24.04", "os": "linux-32bit", "skip": "*-musllinux_* cp3??t-*", "archs": "i686", "container": "linux/386", "timeout": 180},
+    {"name": "manylinux-armv7l", "runner": "ubuntu-24.04-arm", "os": "linux-32bit", "skip": "*-musllinux_* cp3??t-*", "archs": "armv7l", "timeout": 350},
     {"name": "macos-arm64", "runner": "macos-15", "os": "macos"},
     {"name": "macos-x86_64", "runner": "macos-15-intel", "os": "macos"},
     {"name": "windows-x86_64", "runner": "windows-2025", "os": "windows"},
