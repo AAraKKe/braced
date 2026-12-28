@@ -104,26 +104,22 @@ mod tests {
         let (pool, numbers) = (Pool::<Box<[usize; 2]>>::new(), Numbers::new());
         let made = AtomicUsize::new(0);
         let (rounds, threads) = if cfg!(miri) { (30, 4) } else { (20_000, 8) };
-        std::thread::scope(|s| {
-            for _ in 0..threads {
-                s.spawn(|| {
-                    for i in 0..rounds {
-                        let mine = numbers.mine();
-                        mine.fetch_add(1, Ordering::Relaxed);
-                        let mut v = pool.take().unwrap_or_else(|| {
-                            made.fetch_add(1, Ordering::Relaxed);
-                            Box::new([0; 2])
-                        });
-                        assert_eq!(v[0], v[1]);
-                        v[0] += i;
-                        if i % 8 == 0 {
-                            std::thread::yield_now();
-                        }
-                        v[1] += i;
-                        pool.give(v);
-                        assert!(mine.fetch_sub(1, Ordering::Relaxed) > 0);
-                    }
+        crate::tests::in_threads(threads, |_| {
+            for i in 0..rounds {
+                let mine = numbers.mine();
+                mine.fetch_add(1, Ordering::Relaxed);
+                let mut v = pool.take().unwrap_or_else(|| {
+                    made.fetch_add(1, Ordering::Relaxed);
+                    Box::new([0; 2])
                 });
+                assert_eq!(v[0], v[1]);
+                v[0] += i;
+                if i % 8 == 0 {
+                    std::thread::yield_now();
+                }
+                v[1] += i;
+                pool.give(v);
+                assert!(mine.fetch_sub(1, Ordering::Relaxed) > 0);
             }
         });
         assert!(numbers.all().all(|n| n.load(Ordering::Relaxed) == 0));

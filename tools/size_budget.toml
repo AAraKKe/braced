@@ -19,102 +19,104 @@ raised = [
     """Set again from the wheels of the merge with main at 8b9ac22, whose pull requests had changed the modules; \
     the installed limits on Linux for 64-bit Arm rose by the larger margin there, not by growth""",
     """The allocator of the Rust module, its reserve for panics and the panic hook, which keeps the place of a panic: \
-    the installed \
-    limits of Python 3.13 to 3.15 on macOS for Arm, where the module grew by two pages of 16 KiB""",
+    the installed limits of Python 3.13 to 3.15 on macOS for Arm, where the module grew by two pages of 16 KiB""",
     """The fixes for memory safety and for the end of Python with daemon threads: all compressed limits, set from the \
-    wheels of main before them plus their growth, and the installed limits of Python 3.11 \
-    on Linux x86-64 with glibc and on macOS for Arm, for more pages. Windows and Intel Macs were set from an estimate of \
-    the growth""",
+    wheels of main before them plus their growth, and the installed limits of Python 3.11 on Linux \
+    x86-64 with glibc and on macOS for Arm, for more pages. Windows and Intel Macs were set from an estimate of the \
+    growth""",
     """The loops for NumPy arrays of integers and datetime64, and the loop for lists of numbers in a list: all limits, set \
     from the wheels of main with both""",
     "The first limits for 32-bit Linux",
-    # The wheels for cp314t and cp315t have not been measured yet. Until then their limits are those of cp314 and cp315. To set
-    # them from the wheels of a CI run, use the command above, then replace this comment by the next line.
-    # "The first limits for free-threaded Python",
+    """Indented NumPy arrays of all types share their code, which made every wheel smaller, and text of mixed character \
+    lengths has a decoder of its own on x86-64: all limits, set from wheels of the sources of main at c45d133. Only limits \
+    for Intel Macs rose, for the decoder""",
+    """The first limits for free-threaded Python. Two platforms were set without a wheel of CI: for Linux on Arm with glibc, \
+    the compressed size is from the log of the job and the installed size from a build in the same image; for Intel Macs, both are \
+    from a build on another machine, with 1 KB more for the compressed size and 4 KB, one page, for the installed size""",
 ]
 
 [limits.macos-arm64]
-cp311 = [197000, 464000]
-cp312 = [199000, 480000]
-cp313 = [204000, 497000]
-cp314 = [204000, 497000]
-cp314t = [204000, 497000]
-cp315 = [205000, 497000]
-cp315t = [205000, 497000]
+cp311 = [192000, 447000]
+cp312 = [195000, 464000]
+cp313 = [200000, 480000]
+cp314 = [200000, 480000]
+cp314t = [174000, 431000]
+cp315 = [200000, 480000]
+cp315t = [174000, 431000]
 
 [limits.macos-x86_64]
 cp311 = [211000, 436000]
-cp312 = [212000, 440000]
-cp313 = [217000, 448000]
-cp314 = [217000, 452000]
-cp314t = [217000, 452000]
-cp315 = [217000, 453000]
-cp315t = [217000, 453000]
+cp312 = [213000, 440000]
+cp313 = [217000, 452000]
+cp314 = [217000, 456000]
+cp314t = [192000, 408000]
+cp315 = [217000, 456000]
+cp315t = [192000, 408000]
 
 [limits.manylinux-aarch64]
-cp311 = [202000, 653000]
-cp312 = [204000, 653000]
-cp313 = [210000, 653000]
-cp314 = [208000, 653000]
-cp314t = [208000, 653000]
-cp315 = [209000, 653000]
-cp315t = [209000, 653000]
+cp311 = [199000, 587000]
+cp312 = [201000, 587000]
+cp313 = [207000, 653000]
+cp314 = [205000, 653000]
+cp314t = [178000, 587000]
+cp315 = [206000, 653000]
+cp315t = [178000, 587000]
 
 [limits.manylinux-armv7l]
-cp311 = [258000, 778000]
-cp312 = [258000, 778000]
-cp313 = [258000, 778000]
-cp314 = [256000, 778000]
-cp315 = [266000, 843000]
+cp311 = [254000, 777000]
+cp312 = [254000, 777000]
+cp313 = [254000, 777000]
+cp314 = [252000, 777000]
+cp315 = [261000, 843000]
 
 [limits.manylinux-i686]
-cp311 = [238000, 487000]
-cp312 = [237000, 487000]
-cp313 = [237000, 487000]
-cp314 = [235000, 483000]
-cp315 = [234000, 491000]
+cp311 = [230000, 466000]
+cp312 = [230000, 470000]
+cp313 = [229000, 470000]
+cp314 = [227000, 462000]
+cp315 = [226000, 462000]
 
 [limits.manylinux-x86_64]
-cp311 = [212000, 448000]
-cp312 = [214000, 452000]
-cp313 = [219000, 464000]
-cp314 = [217000, 460000]
-cp314t = [217000, 460000]
-cp315 = [218000, 464000]
-cp315t = [218000, 464000]
+cp311 = [209000, 423000]
+cp312 = [211000, 435000]
+cp313 = [216000, 448000]
+cp314 = [214000, 439000]
+cp314t = [186000, 386000]
+cp315 = [215000, 443000]
+cp315t = [187000, 386000]
 
 [limits.musllinux-aarch64]
-cp311 = [218000, 652000]
-cp312 = [221000, 652000]
-cp313 = [226000, 652000]
-cp314 = [226000, 652000]
-cp314t = [226000, 652000]
-cp315 = [226000, 652000]
-cp315t = [226000, 652000]
+cp311 = [215000, 652000]
+cp312 = [217000, 652000]
+cp313 = [223000, 652000]
+cp314 = [223000, 652000]
+cp314t = [195000, 586000]
+cp315 = [223000, 652000]
+cp315t = [195000, 586000]
 
 [limits.musllinux-x86_64]
-cp311 = [228000, 484000]
-cp312 = [230000, 484000]
-cp313 = [235000, 500000]
-cp314 = [235000, 500000]
-cp314t = [235000, 500000]
-cp315 = [236000, 500000]
-cp315t = [236000, 500000]
+cp311 = [224000, 459000]
+cp312 = [227000, 467000]
+cp313 = [232000, 479000]
+cp314 = [232000, 479000]
+cp314t = [204000, 422000]
+cp315 = [233000, 483000]
+cp315t = [205000, 422000]
 
 [limits.windows-arm64]
-cp311 = [196000, 397000]
-cp312 = [198000, 400000]
-cp313 = [204000, 411000]
-cp314 = [203000, 411000]
-cp314t = [203000, 411000]
-cp315 = [203000, 412000]
-cp315t = [203000, 412000]
+cp311 = [194000, 379000]
+cp312 = [195000, 383000]
+cp313 = [201000, 394000]
+cp314 = [200000, 395000]
+cp314t = [175000, 346000]
+cp315 = [200000, 395000]
+cp315t = [175000, 347000]
 
 [limits.windows-x86_64]
-cp311 = [205000, 424000]
-cp312 = [207000, 428000]
-cp313 = [211000, 440000]
-cp314 = [210000, 440000]
-cp314t = [210000, 440000]
-cp315 = [211000, 440000]
-cp315t = [211000, 440000]
+cp311 = [203000, 404000]
+cp312 = [205000, 407000]
+cp313 = [210000, 418000]
+cp314 = [209000, 418000]
+cp314t = [184000, 369000]
+cp315 = [209000, 419000]
+cp315t = [185000, 369000]
