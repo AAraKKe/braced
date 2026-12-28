@@ -125,7 +125,7 @@ jobs:
         run: |
           python tools/fetch_test_data.py
           PYTHONPATH=src python -m pytest -q -rs -n auto tests
-      - name: orjson's own test suite, without NumPy arrays
+      - name: orjson's own test suite
         run: PYTHONPATH=src python tools/run_orjson_suite.py -q -rs
       - name: The tests with several threads again, for longer and one at a time
         # -v: the log then names the test that runs, even if the job is stopped
