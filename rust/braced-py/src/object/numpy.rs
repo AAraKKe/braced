@@ -488,8 +488,7 @@ mod tests {
                 start.wait();
                 (0..TYPES).for_each(|i| types.note(gil, 8 * (1 + (i + thread) % TYPES), Some(Class::Array)));
             };
-            let note = &note;
-            std::thread::scope(|s| (0..6).for_each(|i| drop(s.spawn(move || note(i)))));
+            crate::tests::in_threads(6, note);
             let mut found: Vec<_> = types.0.into_iter().filter_map(Once::into_inner).map(|v| v.0).collect();
             found.sort();
             assert_eq!(found, [8, 16, 24, 32, 40]);

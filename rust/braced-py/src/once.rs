@@ -80,8 +80,7 @@ mod tests {
                 }
                 assert!(place.get(gil).is_some_and(|v| v.starts_with("value ")));
             };
-            let race = &race;
-            std::thread::scope(|s| (0..4).for_each(|i| drop(s.spawn(move || race(i)))));
+            crate::tests::in_threads(4, race);
             assert_eq!(set.load(Ordering::Relaxed), 1);
             assert!(place.into_inner().is_some());
         }
