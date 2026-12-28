@@ -15,6 +15,7 @@ import platform
 import signal
 import subprocess
 import sys
+import sysconfig
 from pathlib import Path
 
 import braced
@@ -38,11 +39,13 @@ NEWEST = {(3, 11): {"list", "dict"}}
 ALL = {"list", "dict", "gc"}
 READ = {(3, 11): {"fast_dicts"}, (3, 12): {"fast_dicts"}}
 ALL_READ = {"fast_dicts", "fast_attributes"}
+FREE_THREADED = bool(sysconfig.get_config_var("Py_GIL_DISABLED"))
 
 
-def lacking(version, core, dumps):
+def lacking(version, core, dumps, free_threaded=FREE_THREADED):
     """What a wheel for this version of Python should use, but does not."""
-    objects = NEWEST.get(version, ALL) - set(core.fast_objects)
+    # The collector is another one without the GIL.
+    objects = NEWEST.get(version, ALL - {"gc"} if free_threaded else ALL) - set(core.fast_objects)
     return sorted(objects) + sorted(name for name in READ.get(version, ALL_READ) if getattr(dumps, name) is not True)
 
 

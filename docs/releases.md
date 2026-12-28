@@ -15,7 +15,8 @@ braced follows [Semantic Versioning](https://semver.org). The public interface i
 - the supported versions of CPython, platforms and processors.
 
 Not part of it: the text of error messages, the modules `braced._braced` and `braced._dumps_rs`, the variables that begin with
-`BRACED_`, how the package is built, and speed, size and memory use.
+`BRACED_`, how the package is built, and speed, size and memory use. Nor is the support for free-threaded Python, as long as it is
+experimental: what is different there can change in any version.
 
 | Change | Kind | From 1.0 on | Before 1.0 |
 |---|---|---|---|
@@ -44,7 +45,8 @@ replaced.
 Each [GitHub Release](https://github.com/AAraKKe/braced/releases) belongs to a signed tag `vX.Y.Z` and has
 
 - a wheel for each supported version of CPython on each platform: Linux with glibc and with musl, macOS, and Windows, all on x86-64 and
-  64-bit Arm, and 32-bit Linux with glibc on i686 and ARMv7, see [building.md](building.md#wheels-and-source-distribution),
+  64-bit Arm, and 32-bit Linux with glibc on i686 and ARMv7; on the 64-bit ones also a wheel each for free-threaded 3.14
+  and 3.15, see [building.md](building.md#wheels-and-source-distribution),
 - the source distribution,
 - `SHA256SUMS`, with the checksums of these files.
 

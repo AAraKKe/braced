@@ -32,6 +32,8 @@ def _sanitizer_runtime():
 
 
 SANITIZER = _sanitizer_runtime()
+# ThreadSanitizer is part of the interpreter instead, see tools/ci/tsan.sh.
+THREAD_SANITIZER = os.environ.get("BRACED_SANITIZE") == "thread"
 
 
 def child_env(**extra):

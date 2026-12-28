@@ -117,7 +117,7 @@ def check(machines, sizes):
 
 def wheel_size(sizes, key):
     system, arch = key.replace("windows-x86_64", "windows-amd64").replace("windows", "win").split("-")
-    return next((s for s in sizes if f"-{PYTHON}-" in (name := s["ours"]["file"]) and system in name and name.endswith(f"{arch}.whl")), None)
+    return next((s for s in sizes if f"-{PYTHON}-{PYTHON}-" in (name := s["ours"]["file"]) and system in name and name.endswith(f"{arch}.whl")), None)
 
 
 def main(src):

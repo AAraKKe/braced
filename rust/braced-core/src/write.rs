@@ -526,14 +526,24 @@ impl<'b, H: Host> State<'b, '_, H> {
     }
 
     /// Writes a nested value and gives up the reference to it. May run foreign code. `LOOK`: whether a list of
-    /// containers has the loop that is made for it.
+    /// containers has the loop that is made for it. `DEEP`: this is part of [`State::dict_in_list`]. Without [`JUMPS`], the
+    /// way back there would be three calls for each level of nesting, and processors would predict most of the returns
+    /// wrong. Then it is part of the function, which leaves one call. Elsewhere that would only make the loops slower.
     #[inline(always)]
-    fn descend<const FAST: bool, const LOOK: bool>(&mut self, free: Free<'b>, v: Nested<H>, around: Around, pre: u8) -> Step<'b> {
+    fn descend<const FAST: bool, const LOOK: bool, const DEEP: bool>(
+        &mut self,
+        free: Free<'b>,
+        v: Nested<H>,
+        around: Around,
+        pre: u8,
+    ) -> Step<'b> {
         match v {
             Nested::List(h) => {
                 let r = H::locked(self, &h, around, #[inline(always)] |s, list| {
                     if !FAST {
                         s.sequence(free, Sequence::List(list), pre)
+                    } else if DEEP && !JUMPS && s.host.list_len(&list) == 1 && s.starts_with_container(&list) {
+                        s.one(free, list, pre)
                     } else if LOOK && s.starts_with_container(&list) {
                         s.list_of_containers(free, list, pre)
                     } else if LOOK && s.starts_with_constant(&list) {
@@ -593,9 +603,9 @@ impl<'b, H: Host> State<'b, '_, H> {
     #[inline(never)]
     fn descend_any(&mut self, free: Free<'b>, v: Nested<H>, around: Around, pre: u8) -> Step<'b> {
         if self.sink.flags & SLOW == 0 {
-            self.descend::<true, true>(free, v, around, pre)
+            self.descend::<true, true, false>(free, v, around, pre)
         } else {
-            self.descend::<false, false>(free, v, around, pre)
+            self.descend::<false, false, false>(free, v, around, pre)
         }
     }
 
@@ -744,7 +754,7 @@ impl<'b, H: Host> State<'b, '_, H> {
             };
             c = b',';
             // More code here would make the loop slower for the items that it is meant for.
-            free = self.descend::<true, false>(free, v, list.around(), pre)?;
+            free = self.descend::<true, false, false>(free, v, list.around(), pre)?;
         }
     }
 
@@ -1016,11 +1026,11 @@ impl<'b, H: Host> State<'b, '_, H> {
             free = match self.host.container(item) {
                 Some(Value::List(r)) => {
                     let h = self.host.hold(r);
-                    self.descend::<true, true>(free, Nested::List(h), list.around(), c)?
+                    self.descend::<true, true, false>(free, Nested::List(h), list.around(), c)?
                 }
                 Some(Value::Dict(r)) => {
                     let h = self.host.hold(r);
-                    self.descend::<true, true>(free, Nested::Dict(h), list.around(), c)?
+                    self.descend::<true, true, false>(free, Nested::Dict(h), list.around(), c)?
                 }
                 Some(Value::Empty(text)) => {
                     if self.sink.depth >= MAX_DEPTH {
@@ -1040,7 +1050,12 @@ impl<'b, H: Host> State<'b, '_, H> {
     /// A list with one item, which is a container. If that is a dict, one call writes both, see
     /// [`State::dict_in_list`]. Out of line, so that the loops that test for it are compiled as without it.
     #[inline(never)]
-    fn list_of_one(&mut self, free: Free<'b>, mut list: Locked<'_, H, host::List>, pre: u8) -> Step<'b> {
+    fn list_of_one(&mut self, free: Free<'b>, list: Locked<'_, H, host::List>, pre: u8) -> Step<'b> {
+        self.one(free, list, pre)
+    }
+
+    #[inline(always)]
+    fn one(&mut self, free: Free<'b>, mut list: Locked<'_, H, host::List>, pre: u8) -> Step<'b> {
         let Some(only) = self.only_dict(&list) else { return self.lists(free, list, pre) };
         // Attributes of an object have a faster loop, which does not exist for a list and its dict together. Not worth another
         // lock.
@@ -1165,7 +1180,7 @@ impl<'b, H: Host> State<'b, '_, H> {
             if let Some(v) = nested {
                 let around = dict.around();
                 free = if FAST {
-                    self.descend::<true, true>(free, v, around, colon)?
+                    self.descend::<true, true, IN_LIST>(free, v, around, colon)?
                 } else {
                     self.descend_any(free, v, around, colon)?
                 };
@@ -1707,6 +1722,11 @@ type Entries<'q, H> = (Option<host::Entries<'q, H>>, Option<<H as Host>::SharedE
 
 /// In `State::rest`, the place of the next item in a list whose bracket is not written yet.
 const NOT_OPEN: usize = usize::MAX;
+
+/// Whether a function can end with a jump to one with the same arguments. On Windows with x86-64 only four arguments are
+/// in registers. The others are on the stack, and the compiler makes it a call. So it does in position-independent code for
+/// 32-bit x86, where it has no register left for a jump.
+const JUMPS: bool = !cfg!(any(all(windows, target_arch = "x86_64"), target_arch = "x86"));
 
 /// What [`next_entry`] reads, as it is now. At most one of the two is there.
 #[inline(always)]

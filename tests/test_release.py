@@ -223,12 +223,14 @@ def artifacts(root, names):
 
 COMPLETE = ["sdist/braced-0.1.0.tar.gz", "wheels-manylinux-x86_64/braced-0.1.0-cp310-cp310-manylinux_2_28_x86_64.whl",
             "wheels-manylinux-x86_64/braced-0.1.0-cp39-cp39-manylinux_2_28_x86_64.whl", "wheels-windows-arm64/braced-0.1.0-cp310-cp310-win_arm64.whl",
-            "wheels-windows-arm64/braced-0.1.0-cp39-cp39-win_arm64.whl"]
+            "wheels-windows-arm64/braced-0.1.0-cp39-cp39-win_arm64.whl",
+            "wheels-manylinux-x86_64/braced-0.1.0-cp310-cp310t-manylinux_2_28_x86_64.whl", "wheels-windows-arm64/braced-0.1.0-cp310-cp310t-win_arm64.whl"]
+PYTHONS = ["3.9", "3.10", "3.10t"]
 
 
 def test_bundle(tmp_path):
-    table = release.bundle("0.1.0", [9, 10], MACHINES, artifacts(tmp_path / "in", COMPLETE), tmp_path / "out")
-    assert "| manylinux-x86_64 | 3.9, 3.10 |\n| windows-arm64 | 3.9, 3.10 |" in table
+    table = release.bundle("0.1.0", PYTHONS, MACHINES, artifacts(tmp_path / "in", COMPLETE), tmp_path / "out")
+    assert "| manylinux-x86_64 | 3.9, 3.10, 3.10t |\n| windows-arm64 | 3.9, 3.10, 3.10t |" in table
     sums = (tmp_path / "out" / "SHA256SUMS").read_text()
     assert sums == "".join(f"{hashlib.sha256(n.encode()).hexdigest()}  {n.split('/')[1]}\n" for n in sorted(COMPLETE, key=lambda n: n.split("/")[1]))
     assert {p.name for p in (tmp_path / "out").iterdir()} == {"SHA256SUMS", *(n.split("/")[1] for n in COMPLETE)}
@@ -236,10 +238,12 @@ def test_bundle(tmp_path):
 
 @pytest.mark.parametrize("names", [
     COMPLETE[1:],                                                                                   # no sdist
-    COMPLETE[:-2],                                                                                  # a machine without wheels
+    [n for n in COMPLETE if "windows" not in n],                                                    # a machine without wheels
     COMPLETE[:-1],                                                                                  # a version is missing
+    [n for n in COMPLETE if "cp39-win" not in n],
     [*COMPLETE, "wheels-windows-arm64/braced-0.1.0-cp311-cp311-win_arm64.whl"],                     # a version too many
     [*COMPLETE, "wheels-windows-arm64/braced-0.1.0-cp310-cp310-win_arm64.win_arm64.whl"],           # a version twice
+    [*COMPLETE, "wheels-windows-arm64/braced-0.1.0-cp39-cp39t-win_arm64.whl"],
     [*COMPLETE, "sdist/other.tar.gz"],
     [*COMPLETE, "wheels-manylinux-x86_64/braced-0.1.1-cp311-cp311-manylinux_2_28_x86_64.whl"],      # another version
     [*COMPLETE, "wheels-manylinux-x86_64/braced-0x1.0-cp311-cp311-manylinux_2_28_x86_64.whl"],
@@ -249,7 +253,26 @@ def test_bundle(tmp_path):
 ])
 def test_bundle_rejects(tmp_path, names):
     with pytest.raises(SystemExit):
-        release.bundle("0.1.0", [9, 10], MACHINES, artifacts(tmp_path / "in", names), tmp_path / "out")
+        release.bundle("0.1.0", PYTHONS, MACHINES, artifacts(tmp_path / "in", names), tmp_path / "out")
+
+
+def test_bundle_without_the_wheels_that_a_machine_skips(tmp_path):
+    machines = [*MACHINES, {"name": "manylinux-i686", "skip": "*-musllinux_* cp3??t-*"}]
+    names = [*COMPLETE, *(f"wheels-manylinux-i686/braced-0.1.0-{p}-{p}-manylinux_2_17_i686.whl" for p in ("cp39", "cp310"))]
+    table = release.bundle("0.1.0", PYTHONS, machines, artifacts(tmp_path / "in", names), tmp_path / "out")
+    assert "3.10t |\n| manylinux-i686 | 3.9, 3.10 |" in table
+    names.append("wheels-manylinux-i686/braced-0.1.0-cp310-cp310t-manylinux_2_17_i686.whl")
+    with pytest.raises(SystemExit):
+        release.bundle("0.1.0", PYTHONS, machines, artifacts(tmp_path / "more", names), tmp_path / "out2")
+
+
+@pytest.mark.parametrize("machine, name", [
+    ("manylinux-x86_64", "manylinux_x86_64"), ("musllinux-aarch64", "musllinux_aarch64"), ("macos-arm64", "macosx_arm64"),
+    ("macos-x86_64", "macosx_x86_64"), ("windows-x86_64", "win_amd64"), ("windows-arm64", "win_arm64"),
+])
+def test_skip_has_the_names_of_cibuildwheel(machine, name):
+    for skip, left in ((f"cp310-{name}", ["3.9", "3.10t"]), (f"*-{name}", []), (f"cp3??t-{name} cp39-*", ["3.10"]), ("*-other_*", PYTHONS)):
+        assert release.wheels_of({"name": machine, "skip": skip}, PYTHONS) == left
 
 
 @pytest.mark.parametrize("machine, good, bad", [
@@ -267,7 +290,7 @@ def test_bundle_rejects(tmp_path, names):
 def test_bundle_wants_the_platform_of_the_machine(tmp_path, machine, good, bad):
     def run(tag):
         names = ["sdist/braced-0.1.0.tar.gz", f"wheels-{machine}/braced-0.1.0-cp310-cp310-{tag}.whl"]
-        release.bundle("0.1.0", [10], [{"name": machine}], artifacts(tmp_path / tag / "in", names), tmp_path / tag / "out")
+        release.bundle("0.1.0", ["3.10"], [{"name": machine}], artifacts(tmp_path / tag / "in", names), tmp_path / tag / "out")
 
     for tag in good:
         run(tag)
@@ -307,7 +330,18 @@ def test_no_wheel_is_left_out_on_the_old_glibc(monkeypatch, platforms, tested, m
 def test_pythons_are_those_of_pyproject():
     text = (needs.ROOT / "pyproject.toml").read_text(encoding="utf-8")
     classifiers = re.findall(r'"Programming Language :: Python :: 3\.(\d+)"', text)
-    assert release.pythons(text) == sorted(map(int, classifiers))
+    pythons = release.pythons(text)
+    assert [p for p in pythons if not p.endswith("t")] == [f"3.{minor}" for minor in sorted(map(int, classifiers))]
+    assert [p for p in pythons if p.endswith("t")] == ["3.14t", "3.15t"]
+    assert pythons == ["3.11", "3.12", "3.13", "3.14", "3.14t", "3.15", "3.15t"]
+
+
+def test_free_threaded_wheels_are_for_64_bit_systems():
+    pythons = release.pythons((needs.ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    normal = [p for p in pythons if not p.endswith("t")]
+    for machine in release.machines():
+        small = machine["name"].endswith(("i686", "armv7l"))
+        assert release.wheels_of(machine, pythons) == (normal if small else pythons), machine["name"]
 
 
 def test_wheels_yml_builds_those_pythons():
@@ -319,8 +353,10 @@ def test_cibuildwheel_checks_every_package_it_installs():
     """cibuildwheel installs `build` and its dependencies without hashes, and pip keeps an installed package unchecked."""
     text = (needs.ROOT / "pyproject.toml").read_text(encoding="utf-8")
     for key in ("before-build", "before-test"):
-        command = re.search(rf"^{key} = '(.*)'$", text, re.M)[1]
-        assert "--force-reinstall" in command.split() and "--require-hashes" in command.split(), key
+        commands = re.findall(rf"^{key} = '(.*)'$", text, re.M)
+        assert len(commands) == (2 if key == "before-test" else 1)      # and one for free-threaded Python
+        for command in commands:
+            assert "--force-reinstall" in command.split() and "--require-hashes" in command.split(), key
 
 
 # On Windows, CreateProcess looks in System32 before the PATH, and the bash there is WSL's, not Git's.

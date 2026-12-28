@@ -25,7 +25,8 @@ IMAGES = {
     "i686": "quay.io/pypa/manylinux2014_i686@sha256:ddf14ac7c39070504ee220bd007e2a00068606fff5418f567f54659e7047846f",
 }
 # Locked test packages without a wheel for glibc 2.17, by CPython.
-ABSENT = {**{f"cp31{n}": {"numpy", "pandas"} for n in range(1, 5)}, "cp315": {"numpy", "orjson", "pandas"}}
+ABSENT = {**{f"cp31{n}": {"numpy", "pandas"} for n in range(1, 5)}, "cp315": {"numpy", "orjson", "pandas"},
+          "cp314t": {"numpy", "orjson", "pandas"}, "cp315t": {"numpy", "orjson", "pandas", "psutil"}}
 ABSENT_I686 = {"psutil"}     # on any CPython; the lock leaves out NumPy and pandas there
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -67,9 +68,9 @@ def inside(wheels):
     failed = False
     absent = ABSENT_I686 if sys.maxsize < 2**32 else set()
     for wheel in wheels:
-        tag = Path(wheel).name.split("-")[2]
+        version, tag = Path(wheel).name.split("-")[2:4]
         print(f"\n{wheel}", flush=True)
-        python = Path(f"/opt/python/{tag}-{tag}/bin/python")
+        python = Path(f"/opt/python/{version}-{tag}/bin/python")
         env = Path(f"/tmp/glibc217-{tag}")
         subprocess.run([python, "-m", "venv", "--clear", env], check=True)
         pip = [env / "bin/python", "-m", "pip", "install", "-q", "--disable-pip-version-check", "--only-binary", ":all:"]

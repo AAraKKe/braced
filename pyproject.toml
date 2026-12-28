@@ -26,6 +26,7 @@ classifiers = [
     "Programming Language :: Python :: 3.13",
     "Programming Language :: Python :: 3.14",
     "Programming Language :: Python :: 3.15",
+    "Programming Language :: Python :: Free Threading :: 1 - Unstable",
     "Programming Language :: Python :: Implementation :: CPython",
     "Topic :: File Formats :: JSON",
     "Topic :: Software Development :: Libraries :: Python Modules",
@@ -42,9 +43,10 @@ Changelog = "https://github.com/AAraKKe/braced/blob/main/CHANGELOG.md"
 # setuptools: some tests build variants of the C module. psutil: for orjson's tests of memory use.
 # numpy: its objects are tested with it; braced does not need it. Only where it has wheels, and so pandas.
 # pendulum, faker, pandas: orjson's suite skips some of its tests without them.
-test = [
-    "pytest", "pytest-xdist", "setuptools>=77", "psutil", "python-dateutil", "pytz", "tzdata", "pendulum", "faker",
-    "orjson==3.13.0",
+test = [{ include-group = "test-free-threaded" }, "psutil", "orjson==3.13.0"]
+# Those that can be installed on free-threaded Python, too: orjson does not support it, and psutil has no wheel for 3.15t.
+test-free-threaded = [
+    "pytest", "pytest-xdist", "setuptools>=77", "python-dateutil", "pytz", "tzdata", "pendulum", "faker",
     "numpy; platform_machine == 'x86_64' or platform_machine == 'aarch64' or platform_machine == 'arm64' or platform_machine == 'AMD64' or platform_machine == 'ARM64'",
     "pandas; platform_machine == 'x86_64' or platform_machine == 'aarch64' or platform_machine == 'arm64' or platform_machine == 'AMD64' or platform_machine == 'ARM64'",
 ]
@@ -93,9 +95,9 @@ type = [
 ]
 
 [tool.cibuildwheel]
-# The versions of a release; tools/release.py reads them here, too. Free-threaded builds (cp3??t) are
-# not supported. CI sets `skip`, see wheels.yml.
-build = "cp311-* cp312-* cp313-* cp314-* cp315-*"
+# The versions of a release; tools/release.py reads them here, too. Those with a `t` are free-threaded; 3.13t is not
+# supported. CI sets `skip`, see wheels.yml.
+build = "cp311-* cp312-* cp313-* cp314-* cp314t-* cp315-* cp315t-*"
 archs = "auto64"
 # rust/small.toml rebuilds Rust's standard library with unstable flags, hence one exact version.
 environment = { BRACED_RUST_STD = "private", BRACED_RUST_TARGET = "/tmp/braced-rust", RUSTUP_TOOLCHAIN = "1.100.1" }
@@ -114,6 +116,11 @@ test-command = 'python "{project}/tools/test_installed.py" --wheel'
 select = "cp311-macosx_x86_64"
 inherit.environment = "append"
 environment = { MACOSX_DEPLOYMENT_TARGET = "10.12" }
+
+# The same lock, but only the packages that can be installed there.
+[[tool.cibuildwheel.overrides]]
+select = "cp3??t-*"
+before-test = 'python -m pip install --force-reinstall --only-binary ":all:" --require-hashes --constraint "{project}/tools/ci/requirements-test.txt" --group "{project}/pyproject.toml:test-free-threaded"'
 
 [tool.cibuildwheel.windows]
 # The modules need no libraries but Python's and those of the system; tools/check_wheel.py checks it. The

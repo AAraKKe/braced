@@ -41,6 +41,38 @@ else:
         return r // 1024 if sys.platform == "darwin" else r
 
 
+def malloced():
+    """What malloc has handed out and not got back: (KiB, number of blocks), or None if it cannot tell: on Windows, and on
+    musl unless fuzz/malloc_bytes.c is preloaded. glibc does not know the number, which is None then; a block takes at least
+    32 bytes there on 64-bit systems. Unlike `now()` this does not depend on what the allocators and the system do with
+    memory that is free."""
+    if sys.platform == "win32":
+        return None
+    import ctypes
+    libc = ctypes.CDLL(None)
+    if sys.platform == "darwin":
+        class Statistics(ctypes.Structure):     # malloc_statistics_t
+            _fields_ = [("blocks_in_use", ctypes.c_uint)] + [(n, ctypes.c_size_t) for n in (
+                "size_in_use", "max_size_in_use", "size_allocated")]
+
+        statistics = Statistics()
+        libc.malloc_zone_statistics(None, ctypes.byref(statistics))
+        return statistics.size_in_use // 1024, statistics.blocks_in_use
+    if hasattr(libc, "malloc_bytes"):
+        libc.malloc_bytes.restype = libc.malloc_blocks.restype = ctypes.c_long
+        return libc.malloc_bytes() // 1024, libc.malloc_blocks()
+    if not hasattr(libc, "mallinfo"):
+        return None
+
+    class Info(ctypes.Structure):       # struct mallinfo. Later versions have mallinfo2, for more than 2 GiB.
+        _fields_ = [(n, ctypes.c_int) for n in ("arena", "ordblks", "smblks", "hblks", "hblkhd", "usmblks", "fsmblks",
+                                                "uordblks", "fordblks", "keepcost")]
+
+    libc.mallinfo.restype = Info
+    info = libc.mallinfo()
+    return (info.uordblks + info.hblkhd) // 1024, None
+
+
 def kept(work, limit, rounds=3):
     """The growth of `now()` in KiB over each call of `work`, called until one stays under `limit`, at most `rounds`
     times. Memory that `work` keeps grows in every round. The allocator's own growth, such as a new region or pages

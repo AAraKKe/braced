@@ -17,7 +17,7 @@ import pytest
 import children
 import needs
 from test_dumps_hostile import child_env
-from test_loads_common import SANITIZER
+from test_loads_common import SANITIZER, THREAD_SANITIZER
 from test_loads_threads import SECONDS, START
 
 import braced
@@ -107,6 +107,7 @@ def containers(x, found):
 def child(code, limit=children.LIMIT, native=False, **env):
     lib = str(Path(braced.__file__).resolve().parent.parent)
     start = TOOLS.replace("FREE_THREADED", str(needs.FREE_THREADED)).replace("SECONDS", str(SECONDS))
+    start += f"THREAD_SANITIZER = {THREAD_SANITIZER}\n"
     if needs.FREE_THREADED:
         env["PYTHON_GIL"] = "0"         # also for a build with the C dumps, which asks for the GIL
     p = children.run(start + code, dict(child_env(), PYTHONPATH=os.pathsep.join((lib, str(needs.ROOT / "tests"))), **env), limit,
@@ -185,6 +186,7 @@ class Color(enum.Enum): RED = "s"; BLUE = 7
 def new(r):
     x = r.choice((Plain, Slots, Mixed))(*[tree(r, 2) for _ in FIELDS])
     if r.random() < 0.2: x.k0 = Color.BLUE
+    if r.random() < 0.3 and type(x) is not Slots: vars(x)        # from now on it has a dict
     return x
 doc = [new(random.Random(i)) for i in range(30)]
 def dump(r):
@@ -203,6 +205,7 @@ def change(r):
                 try: delattr(x, name)
                 except AttributeError: pass         # another thread was first
                 setattr(x, name, leaf(r))
+        elif k in (6, 7) and THREAD_SANITIZER: doc[r.randrange(len(doc))] = new(r)      # see START
         elif k == 6: x.__dict__ = {n: leaf(r) for n in FIELDS}
         elif k == 7: change_dict(x.__dict__, r); [x.__dict__.setdefault(n, None) for n in FIELDS]
         elif k == 8: x.__class__ = r.choice((Plain, Other))
@@ -404,7 +407,8 @@ assert grown[-1] < 8 << 10, grown
 
 
 @pytest.mark.skipif(not hasattr(os, "fork"), reason="needs fork")
-@pytest.mark.skipif(bool(SANITIZER), reason="the sanitizer does not allow for a fork of several threads")
+@pytest.mark.skipif(bool(SANITIZER) or THREAD_SANITIZER,
+                    reason="the sanitizer does not allow for a fork of several threads")
 def test_fork():
     """The child has only the thread that forked, and documents of its own: the others may have had locks on theirs."""
     child("""

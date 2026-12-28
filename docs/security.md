@@ -160,11 +160,11 @@ The compiler does not check the memory safety of `unsafe` Rust, so its amount an
 
 | Crate | Code lines | `unsafe` blocks | Lines in them | Used for |
 |---|---|---|---|---|
-| `braced-core` | 4431 | 0 | 0 | forbidden by the compiler |
+| `braced-core` | 4447 | 0 | 0 | forbidden by the compiler |
 | `braced-tables` | 654 | 0 | 0 | two `unsafe` attributes that place constant tables |
 | `braced-simd` | 755 | 71 | 190 | NEON and SSE instructions |
-| `braced-py` | 4597 | 177 | 536 | CPython: 90 in `object.rs`, 9 in `object/biased.rs`, 22 in `lib.rs`, 11 in `sys.rs`, 7 in `stack.rs`, 4 in `once.rs`, 2 in `pool.rs`; NumPy: 23 in `object/numpy.rs`; the allocator: 9 in `reserve.rs` |
-| Total | 10437 | 248 | 726 | |
+| `braced-py` | 4598 | 177 | 536 | CPython: 90 in `object.rs`, 9 in `object/biased.rs`, 22 in `lib.rs`, 11 in `sys.rs`, 7 in `stack.rs`, 4 in `once.rs`, 2 in `pool.rs`; NumPy: 23 in `object/numpy.rs`; the allocator: 9 in `reserve.rs` |
+| Total | 10454 | 248 | 726 | |
 
 There are also 48 `unsafe fn` and 7 `unsafe impl`. The numbers describe the current source; run the script for
 those of another version. The invariants that the blocks rely on are listed at the top of
@@ -183,6 +183,7 @@ those of another version. The invariants that the blocks rely on are listed at t
 | Differential tests | random documents, compared with Python's `json` and orjson | [`tests/`](../tests) |
 | Fuzzing | four suites, see below | [`verify/`](../verify) |
 | AddressSanitizer, UBSan | the C module, with the whole test suite | [`Makefile`](../Makefile), [`ci.yml`](../.github/workflows/ci.yml) |
+| ThreadSanitizer | both modules on a Python without the GIL, with the tests that use several threads | [`tsan.sh`](../tools/ci/tsan.sh) |
 | Miri | the `unsafe` code of `braced-py`, against a simulated CPython with the real layouts and callbacks that free objects | [`rust/test.sh`](../rust/test.sh) |
 | Compile-fail tests | that the rule for references is still enforced | [`host.rs`](../rust/braced-core/src/host.rs) |
 
@@ -234,7 +235,7 @@ What is **not** guaranteed:
   reading CPython's source for the tested releases, on a counter in the thread state, and on tests at the limit; a release
   that is not listed, or a counter that does not move as expected at import, means that they are always taken.
   `BRACED_UNTESTED_OBJECTS=1` uses the counter on releases that are not listed, too.
-- **Sanitizers do not cover the Rust module** in the standard setup, and Miri runs the portable code instead
+- **AddressSanitizer does not cover the Rust module** in the standard setup, and Miri runs the portable code instead
   of the NEON and SSE code. Valgrind runs both, with a small number of cases.
 - **Recursion limits.** `loads` accepts 1024 nested containers and `dumps` 254; beyond that they raise
   `JSONDecodeError` and `JSONEncodeError`. A `default` callback may return an object that needs `default`
