@@ -38,12 +38,26 @@ BR_INLINE void br_copy16(uint8_t *dst, const uint8_t *src, size_t n)
     }
 }
 
+/* The characters of a str that PyUnicode_New(n, 127) has just made. Such a str is ASCII, and its characters follow the
+ * structure. PyUnicode_1BYTE_DATA has the same offset, but loads the state of the str to choose it: that load has to
+ * wait, because the state was written a moment ago in smaller parts. */
+BR_INLINE uint8_t *br_new_ascii_data(PyObject *u)
+{
+#if PY_VERSION_HEX < 0x03100000
+    uint8_t *const d = (uint8_t *)((PyASCIIObject *)u + 1);
+    BR_CHECK(d == PyUnicode_1BYTE_DATA(u));
+    return d;
+#else
+    return PyUnicode_1BYTE_DATA(u);
+#endif
+}
+
 /* New ASCII str of n >= 1 bytes known to be ASCII. */
 BR_INLINE PyObject *br_str_ascii(const uint8_t *s, size_t n)
 {
     PyObject *u = PyUnicode_New((Py_ssize_t)n, 127);
     if (BR_LIKELY(u != NULL)) {
-        uint8_t *d = (uint8_t *)PyUnicode_1BYTE_DATA(u);
+        uint8_t *d = br_new_ascii_data(u);
         if (n <= 16) {
             br_copy16(d, s, n);
         }

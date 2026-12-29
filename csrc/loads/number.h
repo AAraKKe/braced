@@ -28,12 +28,13 @@ typedef struct {
     int64_t value;
     PyObject *obj; /* owned; NULL = value was seen once (or never, for the initial 0) */
 } br_int_entry;
-PyObject *br_int_get(br_ctx *c, int64_t v);
 
-typedef struct br_ints {
+typedef struct {
     BR_LINE_ALIGNED PyObject *small[BR_SMALL_INTS];
     BR_LINE_ALIGNED br_int_entry seen[BR_INT_SLOTS];
 } br_ints;
+
+PyObject *br_int_get(br_ctx *c, br_ints *ints, int64_t v);
 
 int br_ints_init(br_ints *ints);
 void br_ints_release(br_ints *ints); /* leaves pointers to what it has released, see state.h */
@@ -276,7 +277,7 @@ br_digits br_long_digits(const uint8_t *s, uint64_t v, uint64_t w);
  * Budget: sign, 19 digits, '.' and a 16-byte block that starts at most 19 digits in:
  * every load ends within 1 + 20 + 1 + 32 = 54 bytes. Callers guarantee 56. The slow path
  * is bounded by c->end. */
-BR_INLINE PyObject *br_number(br_ctx *c, const uint8_t *p, const uint8_t **pp, int *small)
+BR_INLINE PyObject *br_number(br_ctx *c, br_ints *ints, const uint8_t *p, const uint8_t **pp, int *small)
 {
     *small = 0;
     const uint8_t *const start = p;
@@ -373,10 +374,10 @@ BR_INLINE PyObject *br_number(br_ctx *c, const uint8_t *p, const uint8_t **pp, i
             return PyLong_FromLongLong(-(long long)w);
         }
         *small = 1;
-        return Py_NewRef(c->ints->small[w]);
+        return Py_NewRef(ints->small[w]);
     }
     if (w >> 32 == 0 && BR_LIKELY(c->int_credit > 0)) {
-        return br_int_get(c, neg ? -(int64_t)w : (int64_t)w);
+        return br_int_get(c, ints, neg ? -(int64_t)w : (int64_t)w);
     }
     if (BR_UNLIKELY(w > INT64_MAX)) {
         if (!neg) {

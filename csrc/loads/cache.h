@@ -36,11 +36,14 @@ typedef struct {
     uint32_t tag;
 } br_val_entry;
 
-typedef struct br_cache {
-    uint64_t seed;                       /* set by br_cache_init, the same for the whole life of the interpreter */
-    BR_LINE_ALIGNED br_val_entry vals[BR_VAL_SLOTS];
+typedef struct {
+    BR_LINE_ALIGNED br_val_entry vals[BR_VAL_SLOTS]; /* the first, see below */
     BR_LINE_ALIGNED br_key_entry keys[BR_KEY_SLOTS + 1]; /* one extra: the predecessor of the first key of a document */
+    uint64_t seed;                       /* set by br_cache_init, the same for the whole life of the interpreter */
 } br_cache;
+/* With another offset than 0, GCC on AArch64 kept two addresses for this array on the stack of br_parse, and every item of a
+ * list, also a number, took 14 instructions more. */
+_Static_assert(offsetof(br_cache, vals) == 0, "the strings come first");
 
 extern const uint64_t br_head_mask[17][2];
 
