@@ -19,7 +19,7 @@
 > [!WARNING]
 > **Status:** `braced` is an early prerelease and proof of concept, with no promises about stability or support. It is not recommended for production, and its API and behaviour may still change. See the [documentation](docs/) for design, verification, and limits.
 
-`braced` implements [`orjson`](https://github.com/ijl/orjson) 3.13.0's interface with `loads` in C, `dumps` in Rust, and no runtime dependencies. It handles JSON's types along with `datetime`, `date`, `time`, `UUID`, `Enum`, dataclasses, and NumPy arrays, and is written so that hostile input or objects end in a correct result or a Python exception rather than a crash.
+`braced` implements [`orjson`](https://github.com/ijl/orjson) 3.13.0's interface with `loads` in C, `dumps` in Rust, and no runtime dependencies. It handles JSON's types along with `datetime`, `date`, `time`, `UUID`, `Enum`, dataclasses, and NumPy arrays. It is written so that hostile input or objects end in a correct result or a Python exception rather than a crash.
 
 <p align="center">
   <picture>
@@ -64,9 +64,9 @@ data = braced.loads(raw)
 
 ## Benchmarks
 
-Benchmarks compare `braced` with `ssrJSON`, `orjson`, `msgspec`, `jiter`, `pydantic-core`, `ujson`, `python-rapidjson`, `simplejson`, and Python's `json` on GitHub CI. They measure plain Python objects only: `msgspec` and `pydantic-core` are built for more than plain JSON, including typed decoding and validation, so programs that validate data should compare the whole task.
+Benchmarks compare `braced` with `ssrJSON`, `orjson`, `msgspec`, `jiter`, `pydantic-core`, `ujson`, `python-rapidjson`, `simplejson`, and Python's `json` on GitHub CI. They measure plain Python objects only. `msgspec` and `pydantic-core` are built for more than plain JSON, including typed decoding and validation, so programs that validate data should compare the whole task.
 
-In the geometric mean of the four real documents on CPython 3.15, `loads` is faster than every measured library on all six 64-bit machines, by at least 1.7 times including error bars. `dumps` is faster than every measured library except `ssrJSON`, which shows no measurable difference on Linux x86-64 and Windows x86-64; `ssrJSON` has no wheel for Intel Macs or Windows on Arm, so nothing is claimed about it there.
+`loads` is at least 1.7 times as fast as every measured library on all six 64-bit machines, including error bars. `dumps` is faster than every measured library except `ssrJSON`, which shows no measurable difference on Linux x86-64 and Windows x86-64. These summaries are geometric means of four real documents on CPython 3.15; `ssrJSON` has no wheels for Intel Macs and Windows on Arm and was not measured there.
 
 <!-- bench:start -->
 `loads`, braced against each library (2 = braced is twice as fast):
@@ -100,53 +100,60 @@ In the geometric mean of the four real documents on CPython 3.15, `loads` is fas
 ▲ faster, ▼ slower, = no measurable difference (the interval contains 1). In brackets: the error bar. Geometric mean of the four real documents, CPython 3.15.3 / 3.15.2, 3 jobs for each machine. “no wheel”: the library has none for that machine. ¹ Not measured with every document of the benchmark, because the library refuses it or gives another result: jiter and pydantic-core with `deep_nesting`. None of the four is among them.
 <!-- bench:end -->
 
-See [docs/benchmarks.md](docs/benchmarks.md) for the method, per-document results, error bars, and comparisons against `orjson` for CPython 3.11, 32-bit x86 Linux, fresh objects, and NumPy arrays; musl Linux and 32-bit Arm are not benchmarked.
+See [docs/benchmarks.md](docs/benchmarks.md) for the method, per-document results, and error bars. It also has comparisons against `orjson` for CPython 3.11, 32-bit x86 Linux, fresh objects, and NumPy arrays; musl Linux and 32-bit Arm are not benchmarked.
 
 ### Where it is slower
 
-On CPython 3.15, another library in this comparison is measurably faster than `braced` in these cases (values below 1 mean the other library is faster; error bars and known causes are in [docs/benchmarks.md](docs/benchmarks.md)):
+On CPython 3.15, another library in this comparison is measurably faster than `braced` in seven cases. [docs/benchmarks.md](docs/benchmarks.md) lists every value with its error bar and the known causes.
 
-| Case | Library | Machine | Ratio |
-|---|---|---|--:|
-| `dumps` `str_nonascii` | `ssrJSON` | Linux x86-64, Linux Arm, macOS Apple Silicon, Windows x86-64 | 0.30, 0.39, 0.65, 0.78 |
-| `dumps` `str_nonascii` | `orjson` | all six 64-bit machines | 0.36–0.67 |
-| `dumps` `str_nonascii` | `jiter` | Linux Arm, Windows Arm, macOS Apple Silicon | 0.51, 0.71, 0.80 |
-| `dumps` `str_nonascii` | `msgspec` | Linux Arm, Windows Arm | 0.79, 0.936 |
-| `dumps` `twitter` | `ssrJSON` | Linux x86-64, Linux Arm, Windows x86-64 | 0.86, 0.91, 0.94 |
-| `dumps` `canada` | `ssrJSON` | Linux x86-64 | 0.91 |
-| `dumps` `ints_large` | `ssrJSON` | Linux x86-64 | 0.95 |
-| `dumps` `deep_nesting` | `ssrJSON` | macOS Apple Silicon, Windows x86-64, Linux Arm, Linux x86-64 | 0.89, 0.91, 0.92, 0.93 |
-| `dumps` `deep_nesting` | `orjson` | Linux 32-bit x86 (repeated; fresh objects) | 0.84; 0.86 |
-| `loads` `str_nonascii` | `ssrJSON` | Linux Arm | 0.93 |
-| `loads` `wide_dict` | `ssrJSON` | Windows x86-64 | 0.924 |
+| Case | Faster library | Speed of braced (1 = the same) |
+|---|---|--:|
+| `dumps` of the same non-ASCII strings again and again | `orjson`, `ssrJSON`; on some machines `jiter` and `msgspec` | 0.30–0.94 |
+| `dumps` of social media posts with much non-ASCII text | `ssrJSON` | 0.86–0.94 |
+| `dumps` of geographic coordinates (floats in nested lists) | `ssrJSON` on Linux x86-64 | 0.91 |
+| `dumps` of a list of large integers | `ssrJSON` on Linux x86-64 | 0.95 |
+| `dumps` of 200 nested levels | `ssrJSON`; `orjson` on 32-bit Linux x86 | 0.84–0.93 |
+| `loads` of non-ASCII strings | `ssrJSON` on Linux Arm | 0.93 |
+| `loads` of one object with 20,000 different keys | `ssrJSON` on Windows x86-64 | 0.924 |
 
-- **Non-ASCII strings in `dumps`:** `orjson`, `ssrJSON`, `msgspec`, `jiter`, `pydantic-core`, and `python-rapidjson` cache UTF-8 bytes inside non-ASCII `str` objects, which speeds up repeated writes of `str_nonascii` and `twitter`. `braced` does not cache UTF-8 by default to save memory; with fresh objects (measured against `orjson`), `braced` is faster on `str_nonascii`, and passing `braced.OPT_CACHE_UTF8` opts into caching.
+- **Non-ASCII strings in `dumps`:** Several other libraries cache UTF-8 inside non-ASCII `str` objects for repeated writes, while `braced` leaves strings untouched by default to save memory (on fresh objects `braced` is faster than `orjson`). Pass `braced.OPT_CACHE_UTF8` to opt into caching if you serialise the same strings repeatedly.
 - **Unbenchmarked features:** `OPT_SORT_KEYS`, `OPT_INDENT_2`, `OPT_NON_STR_KEYS`, `default`, `UUID`, `Enum`, dataclasses, `datetime`, `date`, `time`, and `Fragment` are not in the main benchmark, so measure your own workload.
 
 ## Free-threaded Python
 
-`braced` has experimental support for 64-bit free-threaded CPython 3.14.1t and later and 3.15t, with prebuilt wheels for all 64-bit platforms; 3.13t, 3.14.0t, and 32-bit free-threaded builds are not supported. Importing `braced` leaves the GIL off, so `loads` and `dumps` run concurrently across threads. Free-threaded behaviour can change in any release while experimental; see [docs/releases.md](docs/releases.md).
+`braced` has experimental support for 64-bit free-threaded CPython 3.14.1t and later, and 3.15t, with prebuilt wheels for all 64-bit platforms. CPython 3.13t, 3.14.0t, and 32-bit free-threaded builds are not supported. Importing `braced` leaves the GIL off, so `loads` and `dumps` run concurrently across threads. Free-threaded behaviour can change in any release while experimental; see [docs/releases.md](docs/releases.md).
 
-Two things differ without the GIL. First, `dumps` raises `RuntimeError` if another thread adds or removes keys of a dict while values inside it are being written, and each container is written as it was at one moment rather than as a whole-document snapshot. Second, NumPy arrays require NumPy 2.4.2 or newer, and while an array is serialised other threads may write to its elements, but must not resize it, set its `shape`, `strides`, or `dtype`, or call `__setstate__`; see [docs/compatibility.md](docs/compatibility.md) and [docs/security.md](docs/security.md).
+Two things differ without the GIL:
+
+- **Concurrent dicts and containers:** `dumps` raises `RuntimeError` if another thread adds or removes keys of a dict while values inside it are being written. Each container is written as it was at one moment rather than as a whole-document snapshot.
+- **NumPy arrays:** Free-threaded builds require NumPy 2.4.2 or newer. While an array is serialised, other threads may write to its elements, but must not resize it, change its `shape`, `strides`, or `dtype`, or call `__setstate__`.
+
+See [docs/compatibility.md](docs/compatibility.md) and [docs/security.md](docs/security.md) for details.
 
 ## Switching from `orjson`
 
-Replace `import orjson` with `import braced as orjson`; libraries that import `orjson` by name still use it. `braced` supports `OPT_SERIALIZE_NUMPY` without importing NumPy and passes `orjson`'s test suite aside from three tests that check the module name, plus two on free-threaded builds where `braced` accepts `memoryview` and `BytesIO` buffers.
+Replace `import orjson` with `import braced as orjson`; libraries that import `orjson` by name still use it. `braced` supports `OPT_SERIALIZE_NUMPY` without importing NumPy. It passes `orjson`'s test suite aside from three tests that check the module name, plus two on free-threaded builds where `braced` accepts `memoryview` and `BytesIO` buffers.
 
 Differences that can affect existing code:
 
 - **`JSONEncodeError`:** `except TypeError` still works, but `except braced.JSONEncodeError` no longer catches every other `TypeError`.
 - **Non-ASCII strings:** `dumps` does not cache UTF-8 inside non-ASCII `str` objects by default; see [Where it is slower](#where-it-is-slower).
-- **Nesting and NumPy:** `dumps` accepts at most 254 nested levels for all containers, including tuples and NumPy array dimensions; `OPT_STRICT_INTEGER` also applies to NumPy integers.
-- **Dicts, options, and names:** Changing a dict's size during `dumps` raises `RuntimeError`, unknown option bits raise `JSONEncodeError`, and `repr()`, `__module__`, and `Fragment` errors use `braced`.
+- **Nesting and NumPy:** `dumps` accepts at most 254 nested levels for all containers, including tuples and NumPy array dimensions. `OPT_STRICT_INTEGER` also applies to NumPy integers.
+- **Dicts, options, and names:** Changing a dict's size during `dumps` raises `RuntimeError`, and unknown option bits raise `JSONEncodeError`. `repr()`, `__module__`, and `Fragment` errors use `braced`.
 
 See [docs/compatibility.md](docs/compatibility.md) for all types, options, and differences.
 
 ## Supported platforms
 
-`braced` supports CPython 3.11 to 3.15 with no runtime dependencies, plus experimental 64-bit free-threaded CPython 3.14.1t and later and 3.15t. Prebuilt wheels cover 64-bit Linux (glibc 2.17 or newer and musl 1.2 or newer), macOS, and Windows on x86-64 and Arm. For 32-bit Linux with glibc, wheels cover `i686` from glibc 2.17 and `armv7l` from glibc 2.31. On x86-64 a processor with SSE4.2 and POPCNT is required, and on `i686` SSSE3 and SSE4.1, or import raises `ImportError`.
+`braced` supports CPython 3.11 to 3.15 with no runtime dependencies. Experimental free-threaded support covers 64-bit CPython 3.14.1t and later, and 3.15t. Subinterpreters, PyPy, and GraalPy are not supported.
 
-On a CPython patch release not on the tested list in [docs/inventory.md](docs/inventory.md), `braced` still works, with slower paths for `loads` and for `dumps` of dicts. Subinterpreters, PyPy, and GraalPy are not supported.
+Prebuilt wheels on PyPI cover:
+
+- **Linux (64-bit):** x86-64 and Arm, with glibc 2.17 or newer and musl 1.2 or newer.
+- **Linux (32-bit):** `i686` from glibc 2.17 and `armv7l` from glibc 2.31.
+- **macOS and Windows:** x86-64 and 64-bit Arm.
+
+On x86-64 a processor with SSE4.2 and POPCNT is required; on `i686`, SSSE3 and SSE4.1 are required. Without those instructions, importing `braced` raises `ImportError`. On a CPython patch release not on the tested list in [docs/inventory.md](docs/inventory.md), `braced` still works, with slower paths for `loads` and for `dumps` of dicts.
 
 ## Safety
 
@@ -155,7 +162,7 @@ On a CPython patch release not on the tested list in [docs/inventory.md](docs/in
 - **`dumps` is Rust with no `unsafe` code in its core.** Every output write checks its space, and every `unsafe` block elsewhere is listed in [docs/inventory.md](docs/inventory.md).
 - **`loads` is C with strict safety rules.** It checks bounds against reading past the input, checks full key text so hash collisions cannot substitute keys, and guards against freed or changing buffers.
 - **CI tests both modules for correctness and memory errors.** It runs `orjson`'s suite, hostile-object, out-of-memory, and multi-threaded tests, fuzzing, and tools that look for memory errors and data races; see [docs/verification.md](docs/verification.md).
-- **Limits:** `loads` is C without compiler-enforced memory safety, `braced` reads internal CPython structures and on tested releases `loads` also writes to them, free-threaded support is experimental, `Fragment` is not validated as JSON, and there has been no independent audit.
+- **Limits:** `loads` is C without compiler-enforced memory safety, and `braced` accesses internal CPython structures (reading them, and on tested releases `loads` also writes to them). Free-threaded support is experimental, `Fragment` is not validated as JSON, and there has been no independent audit.
 
 ## Documentation
 
