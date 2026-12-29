@@ -11,11 +11,14 @@ the one that `make build` leaves in src/. `--lib orjson` runs the tests on orjso
 """
 
 import glob
+import importlib.metadata
 import importlib.util
 import os
+import re
 import shutil
 import subprocess
 import sys
+import sysconfig
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 REF = os.path.join(ROOT, "reference", "orjson-git")
@@ -33,6 +36,10 @@ sys.modules["orjson"] = _lib
 # These compare a name with "orjson" and cannot pass for another library.
 NAMES = ("test/test_api.py::TestApi::test_dumps_module_str", "test/test_api.py::TestApi::test_loads_module_str",
          "test/test_fragment.py::TestFragment::test_fragment_repr")
+
+# On free-threaded Python `loads` takes a memoryview and a bytearray, which the suite expects to be errors there.
+FREE_THREADED = ("test/test_type.py::TestType::test_memoryview_loads_unsupported",
+                 "test/test_type.py::TestType::test_bytesio_loads_unsupported")
 
 
 def main():
@@ -54,6 +61,11 @@ def main():
         where = os.path.join(ROOT, "src", "braced", "__init__.py")
     if where is None:
         sys.exit(f"{lib} is not installed" + (" and not built in src/: run `make build`" if lib == "braced" else ""))
+    free_threaded = bool(sysconfig.get_config_var("Py_GIL_DISABLED"))
+    if free_threaded and lib == "braced" and importlib.util.find_spec("numpy"):
+        numpy = importlib.metadata.version("numpy")
+        if tuple(int(n) for n in re.findall(r"\d+", numpy)[:3]) < (2, 4, 2):
+            sys.exit(f"NumPy {numpy} is installed: on free-threaded Python, braced writes the arrays of NumPy 2.4.2 or newer")
     print(f"testing {os.path.abspath(where)}", flush=True)
 
     shutil.rmtree(os.path.join(STAGE, "test"), ignore_errors=True)
@@ -70,7 +82,8 @@ def main():
         f.write(CONFTEST)
     env = dict(os.environ, BRACED_COMPAT_LIB=lib, PYTHONPATH=os.pathsep.join(path))
     if lib != "orjson":
-        args += [a for name in NAMES for a in ("--deselect", name)]
+        leave_out = NAMES + (FREE_THREADED if free_threaded else ())
+        args += [a for name in leave_out for a in ("--deselect", name)]
     cmd = [sys.executable, "-m", "pytest", "-p", "no:cacheprovider", "--rootdir", STAGE,
            os.path.join(STAGE, "test")] + args
     return subprocess.call(cmd, cwd=STAGE, env=env)

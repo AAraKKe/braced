@@ -1,14 +1,15 @@
-//! Safe, typed access to Python objects. All reads of object memory are in this file, in
-//! `object/numpy.rs` and in `object/dict310.rs`.
+//! Safe, typed access to Python objects. All reads of object memory are in this file and in
+//! `object/numpy.rs`.
 //!
 //! [`Gil`] is the proof that foreign code can only run when we say so. A [`Ref<'q, K>`](Ref)
 //! exists only within a shared borrow of it; whatever can run Python code takes it by `&mut`.
 //!
 //! Invariants the `unsafe` blocks rely on:
 //! * **R1** A `Ref<'q, K>` points to an object of kind `K` that is alive throughout `'q`, and no
-//!   Python code runs, and the GIL is not released, during `'q`.
+//!   Python code runs, and the GIL is not released, during `'q`. Without a GIL: the thread stays attached to the
+//!   interpreter, and what keeps the object alive is a reference that this call has, or a container that it has locked.
 //! * **R2** An `Owned<K>` stands for one reference to an object of kind `K`: either one that was
-//!   taken, or one that is *owed*, which means that the object is listed in `Gil::owed`.
+//!   taken, or one that is *owed*, which means that the object is listed in [`Room`].
 //! * **R3** Layouts are those of `layout.rs` (checked by the C compiler and `self_check`).
 //! * **R4** A listed object is alive. It was when it was listed, and everything that could change
 //!   that begins with [`Gil::settle`], which takes the owed references and empties the list.
@@ -23,30 +24,58 @@
 //!
 //! From R1: list items, dict entries and string buffers reached from a `Ref<'q, _>` stay put and
 //! alive for `'q`, because only Python code could change or free them.
-#[cfg(all(dict_entries, not(py311)))]
-mod dict310;
+//!
+//! Without the GIL, other threads can do that at any time, and three things change:
+//! * No reference is owed. Every [`Owned`] is a reference that was taken.
+//! * The items of a list and the entries of a dict are only read while the container is locked, with [`Gil::locked`]. It is a
+//!   critical section of CPython, so the locks of all containers are given up when the thread waits for anything, and only
+//!   that of the one that was locked last is sure to come back. Whatever can wait takes the [`Gil`] by `&mut`, so that no
+//!   `Ref` from a container lives longer than its lock. That the container is locked is up to `host.rs`, which hands out its
+//!   contents only for a `Locked`, and that has to be the last one.
+//! * Fields that others can write meanwhile are read with atomic operations, see [`Field`].
+#[cfg(gil_disabled)]
+pub mod biased;
 pub mod numpy;
 
 use crate::host::PyHost;
 use crate::layout::*;
 use crate::sys::*;
-use core::cell::{Cell, UnsafeCell};
+#[cfg(not(gil_disabled))]
+use core::cell::Cell;
+#[cfg(gil_disabled)]
+use core::cell::UnsafeCell;
 use core::ffi::{CStr, c_ulong};
 use core::fmt;
 use core::marker::PhantomData;
 use core::mem::ManuallyDrop;
+#[cfg(gil_disabled)]
+use core::mem::MaybeUninit;
+#[cfg(any(gil_disabled, target_arch = "x86_64"))]
+use core::mem::offset_of;
 use core::num::NonZeroU32;
 use core::ops::{Deref, DerefMut};
 use core::ptr::{NonNull, null, null_mut};
+use core::sync::atomic::{AtomicBool, Ordering};
+#[cfg(gil_disabled)]
+use biased::{count, decref_shared, incref};
 use core::slice;
-use braced_core::{Memory, U8x16, tail};
+#[cfg(not(gil_disabled))]
+use braced_core::tail;
+#[cfg(gil_disabled)]
+use braced_core::tail_from;
+use braced_core::{Memory, U8x16};
 use braced_core::host::{self, Any, AsciiStr, DictPos, Number, Text, Zone};
 use braced_core::time::{Date, Time};
 
 /// The attached thread state. Not `Send`; one per call from Python.
 pub struct Gil {
-    /// The first `owing` entries are the objects for R2 and R4. Valid as long as the `Gil`.
-    owed: NonNull<Owed>,
+    /// Valid as long as the `Gil`.
+    #[cfg(not(gil_disabled))]
+    room: NonNull<Room>,
+    #[cfg(gil_disabled)]
+    room: PhantomData<*const Room>, // not `Send`
+    /// The first `owing` entries are the objects for R2 and R4.
+    #[cfg(not(gil_disabled))]
     owing: Cell<usize>,
 }
 
@@ -60,10 +89,78 @@ impl Drop for Gil {
 }
 
 /// Room for the list in [`Gil`], enough for the deepest nesting of plain containers.
-pub struct Owed([Cell<Ptr>; 256]);
-impl Owed {
+#[cfg(not(gil_disabled))]
+pub struct Room([Cell<Ptr>; 256]);
+#[cfg(not(gil_disabled))]
+impl Room {
     pub const fn new() -> Self {
-        Owed([const { Cell::new(null_mut()) }; 256])
+        Room([const { Cell::new(null_mut()) }; 256])
+    }
+}
+
+/// There is no list without the GIL.
+#[cfg(gil_disabled)]
+pub struct Room(());
+#[cfg(gil_disabled)]
+impl Room {
+    pub const fn new() -> Self {
+        Room(())
+    }
+}
+
+/// Something that is done once, see [`Gil::once`].
+pub struct Step {
+    done: AtomicBool,
+    /// Whether a thread is at it.
+    ///
+    /// This is not a `PyMutex`. CPython keeps a list of the threads that wait for one, and those that it stopped at the end of
+    /// the interpreter stay there. In the next one it would pass the mutex on to one of them (`mutex_unpark`), and nobody would
+    /// get it again.
+    #[cfg(gil_disabled)]
+    busy: AtomicBool,
+}
+impl Step {
+    pub const fn new() -> Self {
+        Step {
+            done: AtomicBool::new(false),
+            #[cfg(gil_disabled)]
+            busy: AtomicBool::new(false),
+        }
+    }
+    /// It has to be done again. For when there are no other threads any more; one that CPython has stopped can have been at it.
+    pub fn reset(&self) {
+        self.done.store(false, Ordering::Relaxed);
+        #[cfg(gil_disabled)]
+        self.busy.store(false, Ordering::Relaxed);
+    }
+}
+
+/// A critical section of CPython, from `new` to the end of this value, which also comes after a panic.
+#[cfg(gil_disabled)]
+struct Locking<'a> {
+    section: *mut Section,
+    /// CPython uses the object until the end, and `'a` is part of the lifetime of a reference to it.
+    _borrowed: PhantomData<&'a Section>,
+}
+#[cfg(gil_disabled)]
+impl<'a> Locking<'a> {
+    #[inline(always)]
+    fn new<K>(_gil: &mut Gil, o: &'a Owned<K>, section: &'a UnsafeCell<MaybeUninit<Section>>) -> Self {
+        let section = section.get().cast();
+        // SAFETY: attached, R2. The memory stays where it is during 'a, and nothing else uses it. No `Ref` exists because the
+        // `Gil` is borrowed mutably.
+        unsafe { PyCriticalSection_Begin(section, o.0.as_ptr()) };
+        Locking { section, _borrowed: PhantomData }
+    }
+}
+#[cfg(gil_disabled)]
+impl Drop for Locking<'_> {
+    #[inline(always)]
+    fn drop(&mut self) {
+        // SAFETY: attached. `new` has begun this section, and those that were begun after it have ended, because each ends in
+        // the call of `Gil::locked` in which it began. `Owned` has no destructor, so the reference is still there after a
+        // panic, too. No `Ref` exists because `f` in `Gil::locked` had the `Gil` by `&mut`, and is over.
+        unsafe { PyCriticalSection_End(self.section) }
     }
 }
 
@@ -91,53 +188,30 @@ unsafe impl<K> Send for Owned<K> {}
 // SAFETY: as above.
 unsafe impl<K> Sync for Owned<K> {}
 
-/// A place for something that is looked up once. `std::sync::OnceLock` without the lock: the GIL is
-/// one, and it would be a kilobyte or two of code.
-pub struct Once<T>(UnsafeCell<Option<T>>);
-// SAFETY: every use goes through a `Gil`, which only the attached thread has.
-unsafe impl<T: Send + Sync> Sync for Once<T> {}
-impl<T> Once<T> {
-    pub const fn new() -> Self {
-        Once(UnsafeCell::new(None))
-    }
-    #[inline(always)]
-    pub fn get(&self, _gil: &Gil) -> Option<&T> {
-        // SAFETY: nobody writes at the same time, as that takes a `Gil`, too, and that write is the
-        // only one, so it cannot happen during the lifetime of a reference to a value.
-        unsafe { (*self.0.get()).as_ref() }
-    }
-    /// Gives the value back if there is one already.
-    pub fn set(&self, gil: &mut Gil, v: T) -> Result<(), T> {
-        if self.get(gil).is_some() {
-            return Err(v);
-        }
-        // SAFETY: there is no reference to a value, see `get`, and none to the empty option: it
-        // does not leave `get`. Nothing is dropped, so no other code runs.
-        unsafe { self.0.get().write(Some(v)) };
-        Ok(())
-    }
-    pub fn into_inner(self) -> Option<T> {
-        self.0.into_inner()
-    }
-}
-
 pub type Value<'q> = host::Value<'q, PyHost>;
+
+/// Reference counts below this belong to ordinary objects in every supported version. Those of
+/// immortal objects must not change: they begin at 2^31 in the low half of a 64-bit count, and at
+/// 2^30 - 1 in a 32-bit one.
+#[cfg(not(gil_disabled))]
+const ORDINARY: u32 = if cfg!(target_pointer_width = "64") { 1 << 31 } else { 1 << 29 };
 
 /// `Py_INCREF` without a call for ordinary counts.
 ///
 /// # Safety
 /// `o` is alive and the thread is attached.
+#[cfg(not(gil_disabled))]
 #[inline(always)]
 unsafe fn incref(o: Ptr) {
     if cfg!(target_endian = "little") {
         // In every supported version the low 32 bits of the first word are the (low part of the)
-        // count. From 2^31 on, the object may be immortal or the count may carry into the upper
-        // half; both are left to CPython.
+        // count. From `ORDINARY` on, the object may be immortal or the count may carry into the
+        // upper half; both are left to CPython.
         // SAFETY: the count is the first word of the object, and only touched under the GIL.
         unsafe {
             let count = o.cast::<u32>();
             let c = count.read();
-            if (c as i32) >= 0 {
+            if c < ORDINARY {
                 return count.write(c + 1);
             }
         }
@@ -150,6 +224,7 @@ unsafe fn incref(o: Ptr) {
 ///
 /// # Safety
 /// The thread is attached. The caller gives away a reference to `o` if this returns true.
+#[cfg(not(gil_disabled))]
 #[inline(always)]
 unsafe fn decref_shared(o: Ptr) -> bool {
     if cfg!(target_endian = "little") {
@@ -157,7 +232,7 @@ unsafe fn decref_shared(o: Ptr) -> bool {
         unsafe {
             let count = o.cast::<u32>();
             let c = count.read();
-            if (c as i32) > 1 {
+            if c > 1 && c < ORDINARY {
                 count.write(c - 1);
                 return true;
             }
@@ -166,17 +241,74 @@ unsafe fn decref_shared(o: Ptr) -> bool {
     false
 }
 
+/// The number of references, for `self_check`.
+///
+/// # Safety
+/// `o` is alive and the thread is attached.
+#[cfg(not(gil_disabled))]
+unsafe fn count(o: *const Object) -> Option<u32> {
+    // SAFETY: given, R3.
+    Some(unsafe { (*o).refcnt } as u32)
+}
+
+/// A type of the fields that CPython writes with atomic operations in builds without the GIL, because threads read them
+/// without a lock. docs/architecture.md lists them.
+trait Field: Copy {
+    /// # Safety
+    /// `p` can be read, and in a build without the GIL nobody writes to it at the same time but with atomic operations.
+    unsafe fn load(p: *const Self) -> Self;
+}
+macro_rules! fields {
+    ($($ty:ty, $atomic:ident;)*) => {$(
+        impl Field for $ty {
+            /// # Safety
+            /// As declared.
+            #[inline(always)]
+            unsafe fn load(p: *const Self) -> Self {
+                #[cfg(not(gil_disabled))]
+                // SAFETY: given.
+                return unsafe { p.read() };
+                // Enough for what the value refers to, such as the text of a string, to be there.
+                #[cfg(gil_disabled)]
+                // SAFETY: given; aligned, as it is a field.
+                return unsafe { core::sync::atomic::$atomic::from_ptr(p.cast_mut().cast()) }
+                    .load(core::sync::atomic::Ordering::Acquire);
+            }
+        }
+    )*};
+}
+fields! {
+    u32, AtomicU32;
+    u64, AtomicU64;
+    isize, AtomicIsize;
+    *const u8, AtomicPtr;
+    Ptr, AtomicPtr;
+}
+/// # Safety
+/// As for [`Field::load`].
+#[inline(always)]
+unsafe fn load<T: Field>(p: *const T) -> T {
+    // SAFETY: given.
+    unsafe { T::load(p) }
+}
+
 pub enum Int {}
 
 impl<'q, K> Ref<'q, K> {
+    /// Asks the processor to fetch the start of the object: its type, and what follows the length of a string. Reads nothing.
+    #[inline(always)]
+    pub fn fetch(self) {
+        #[cfg(target_arch = "x86_64")]
+        for offset in [offset_of!(Object, ty), offset_of!(Object, ty) + 32] {
+            use core::arch::x86_64::{_mm_prefetch, _MM_HINT_T0};
+            // SAFETY: every x86-64 processor has SSE, to which the instruction belongs. It is a hint, which is allowed for any
+            // address: it does not fault and has no effect on what the program sees.
+            unsafe { _mm_prefetch::<_MM_HINT_T0>(self.cast::<i8>().wrapping_add(offset)) };
+        }
+    }
     #[inline(always)]
     fn cast<T>(self) -> *const T {
         self.0.as_ptr().cast_const().cast()
-    }
-    /// For tests that change the object.
-    #[cfg(all(test, not(py311)))]
-    pub fn address(self) -> Ptr {
-        self.0.as_ptr()
     }
     /// Not `unsafe`, but private: the caller has checked the type.
     #[inline(always)]
@@ -215,7 +347,7 @@ impl<'q> Ref<'q, TypeObject> {
     #[inline(always)]
     fn flags(self) -> c_ulong {
         // SAFETY: R1, R3.
-        unsafe { (*self.cast::<Type>()).flags }
+        unsafe { load(&raw const (*self.cast::<Type>()).flags) }
     }
     /// The type's own namespace. Static builtin types do not have one here since 3.12.
     #[inline(always)]
@@ -230,7 +362,7 @@ impl<'q> Ref<'q, TypeObject> {
             return None; // the number is an old one
         }
         // SAFETY: R1, R3.
-        let version = NonZeroU32::new(unsafe { (*self.cast::<Type>()).version })?;
+        let version = NonZeroU32::new(unsafe { load(&raw const (*self.cast::<Type>()).version) })?;
         Some(TypeVersion { ty: self.0.as_ptr().addr(), version })
     }
 }
@@ -265,8 +397,8 @@ impl Member {
 }
 
 /// Whether [`Ref::value`] looks for constants after floats and containers. These would have to wait
-/// for the three comparisons on x86-64; on Arm, with its conditional comparisons, that costs nothing.
-const CONSTANTS_LAST: bool = cfg!(target_arch = "x86_64");
+/// for the three comparisons on x86; on Arm, with its conditional comparisons, that costs nothing.
+const CONSTANTS_LAST: bool = cfg!(any(target_arch = "x86_64", target_arch = "x86"));
 
 impl<'q> Ref<'q, Any> {
     /// If `descr` is the descriptor of a reference in the instances of the type `self`: the version of the type, and
@@ -286,15 +418,17 @@ impl<'q> Ref<'q, Any> {
             Some((self.kind::<TypeObject>().version()?, (*m).offset.try_into().ok()?))
         }
     }
-    /// What the instance has at `m`, if it is an instance of that type and its attribute is set.
+    /// Whether the instance has `v` at `m`. `None`: it is not an instance of that type, or its attribute is not set.
     #[inline(always)]
-    pub fn get(self, m: &Member) -> Option<Ref<'q, Any>> {
+    pub fn has(self, m: &Member, v: &Owned<Any>) -> Option<bool> {
         if self.type_of().version() != Some(m.version) {
             return None;
         }
         // SAFETY: R1. `m.version` contains the type, which `m` keeps alive, so `self` is an instance of it, and all its
-        // instances have a reference or null at this offset. Only Python code can change it.
-        unsafe { Ref::new(self.cast::<u8>().add(m.offset).cast::<Ptr>().read()) }
+        // instances have a reference or null at this offset. Without the GIL another thread can replace it, with an atomic
+        // operation (`PyMember_SetOne`), and release the object. So it is only compared: `v` is alive, and nothing else is there.
+        let p = unsafe { load(self.cast::<u8>().add(m.offset).cast::<Ptr>()) };
+        (!p.is_null()).then_some(p == v.0.as_ptr())
     }
     /// # Safety
     /// `p` is null or points to an object that satisfies R1 for `'q`.
@@ -349,7 +483,7 @@ impl<'q> Ref<'q, Any> {
         let is_none = (o == &raw mut _Py_NoneStruct) as u32;
         let is_bool = (self.ty() == &raw mut PyBool_Type) as u32;
         let is_true = (o == &raw mut _Py_TrueStruct) as u32;
-        if cfg!(target_arch = "x86_64") {
+        if CONSTANTS_LAST {
             // Compilers turn an "or" into two branches here, but not a sum.
             (is_none + 3 * is_bool - is_true).checked_sub(1)
         } else {
@@ -434,8 +568,10 @@ impl<'q> Ref<'q, Any> {
     }
 
     pub fn type_name(self) -> TypeName<'q> {
-        // SAFETY: R1, R3; `tp_name` is a NUL-terminated string that lives as long as the type,
-        // which the object keeps alive.
+        // SAFETY: R1, R3; `tp_name` is a NUL-terminated string that lives as long as the type, which the object keeps alive,
+        // or until `__name__` is set. With the GIL only Python code does that. Without it, CPython stops all threads for it
+        // (`type_set_name`), which it cannot do to this one during 'q. That is so since 3.14.1; 3.14.0 has to be refused.
+        // `PyType_GetName` would be no safer there, and gives another name for types such as `re.Pattern`.
         TypeName(unsafe { CStr::from_ptr((*self.ty()).name) })
     }
 }
@@ -523,7 +659,7 @@ type AsciiHeader = crate::layout::Ascii;
 
 impl<'q> Ref<'q, host::Str> {
     #[inline(always)]
-    fn header(self) -> (u32, usize) {
+    fn header(self) -> (State, usize) {
         let p = self.cast::<AsciiHeader>();
         // SAFETY: R1, R3.
         unsafe { ((*p).state, (*p).length as usize) }
@@ -572,8 +708,10 @@ impl<'q> Ref<'q, host::Str> {
         // of the string's kind and aligned for it, are immutable and come after the header if the
         // string is compact, otherwise at `data`.
         unsafe {
-            if !(*p).utf8.is_null() {
-                return Some(Text::Utf8(slice::from_raw_parts((*p).utf8, (*p).utf8_length as usize)));
+            let utf8 = load(&raw const (*p).utf8);
+            if !utf8.is_null() {
+                // CPython stores the length first, and `utf8` with release (`unicode_fill_utf8`).
+                return Some(Text::Utf8(slice::from_raw_parts(utf8, load(&raw const (*p).utf8_length) as usize)));
             }
             let data = if compact { p.add(1).cast() } else { (*self.cast::<Legacy>()).data };
             assert!(!data.is_null());
@@ -608,15 +746,25 @@ impl AsciiStr for Ascii<'_> {
         const { assert!(size_of::<AsciiHeader>() >= 16) };
         // SAFETY: R1, R3: the characters follow a header of at least 16 bytes in the same object.
         // The header may end with padding that nobody has ever written to.
-        unsafe { tail(self.0.add(self.1), self.1) }
+        #[cfg(not(gil_disabled))]
+        return unsafe { tail(self.0.add(self.1), self.1) };
+        // Other threads can write to the header: the hash, and whether the string is interned. Neither is in its last 7 bytes.
+        #[cfg(gil_disabled)]
+        const {
+            assert!(offset_of!(AsciiHeader, hash) + size_of::<isize>() + 7 <= size_of::<AsciiHeader>());
+            assert!(offset_of!(AsciiHeader, interned) + 1 + 7 <= size_of::<AsciiHeader>());
+        }
+        // SAFETY: the same, and the characters end with a zero.
+        #[cfg(gil_disabled)]
+        return unsafe { tail_from(self.0, self.1) };
     }
 }
 
 impl<'q> Ref<'q, host::List> {
     #[inline(always)]
     pub fn len(self) -> usize {
-        // SAFETY: R1, R3.
-        unsafe { (*self.cast::<Var>()).size as usize }
+        // SAFETY: R1, R3. The list need not be locked: without the GIL, other threads change the length with atomic operations.
+        unsafe { load(&raw const (*self.cast::<Var>()).size) as usize }
     }
     #[inline(always)]
     pub fn get(self, i: usize) -> Option<Ref<'q, Any>> {
@@ -652,24 +800,46 @@ impl<'q> Ref<'q, host::Tuple> {
     }
 }
 
+/// The entries of a dict whose keys belong to several dicts. Entry `n` has the key at `order[n]` in the table and the value
+/// at the same place. Which entries of the table this dict uses, only its order says, so there is no other way to them:
+/// without the GIL, another thread can be writing the rest.
+#[derive(Clone, Copy)]
+pub struct SharedEntries<'q> {
+    #[cfg(not(gil_disabled))]
+    keys: &'q [DictEntry<Option<Ref<'q, Any>>>],
+    #[cfg(gil_disabled)]
+    keys: *const DictEntry<Option<Ref<'q, Any>>>,
+    values: &'q [Option<Ref<'q, Any>>],
+    order: &'q [u8],
+}
+
+impl<'q> SharedEntries<'q> {
+    #[inline(always)]
+    pub fn next(&self, pos: &mut DictPos) -> Option<(Ref<'q, Any>, Ref<'q, Any>)> {
+        let i = *self.order.get(pos.0 as usize)? as usize;
+        pos.0 += 1;
+        #[cfg(not(gil_disabled))]
+        let key = self.keys.get(i)?.item[0]?;
+        #[cfg(gil_disabled)]
+        if i >= self.values.len() {
+            return None;
+        }
+        // SAFETY: as for `Ref::shared`, the only place that makes this. `i` comes from the order, which names only entries
+        // that were there before the dict used them, and those do not change.
+        #[cfg(gil_disabled)]
+        let key = unsafe { (*self.keys.add(i)).item[0]? };
+        Some((key, (*self.values.get(i)?)?))
+    }
+}
+
 impl<'q> Ref<'q, host::Dict> {
     #[inline(always)]
     pub fn len(self) -> usize {
-        // SAFETY: R1, R3.
-        unsafe { (*self.cast::<DictObject>()).used as usize }
+        // SAFETY: R1, R3. As for lists: the dict need not be locked.
+        unsafe { load(&raw const (*self.cast::<DictObject>()).used) as usize }
     }
     /// The entries as they are stored, so `None` where one was deleted. The positions are those of
-    /// [`Self::next`]. Only for dicts with a table of their own.
-    #[cfg(not(py311))]
-    #[inline(always)]
-    pub fn entries(self, layout: &DictLayout) -> Option<host::Entries<'q, PyHost>> {
-        #[cfg(dict_entries)]
-        return dict310::entries(self, &layout.lookups);
-        #[cfg(not(dict_entries))]
-        match layout.never {}
-    }
-    /// The same since 3.11, only for the usual kind of dict: with keys of its own that are exactly `str`.
-    #[cfg(py311)]
+    /// [`Self::next`]. Only for the usual kind of dict: with keys of its own that are exactly `str`.
     #[inline(always)]
     pub fn entries(self, _: &DictLayout) -> Option<host::Entries<'q, PyHost>> {
         let d = self.cast::<DictObject>();
@@ -686,47 +856,55 @@ impl<'q> Ref<'q, host::Dict> {
         }
     }
     /// The same for a dict that shares its keys with others and has only the values for itself.
-    #[cfg(not(py311))]
     #[inline(always)]
-    pub fn shared(self, _: &DictLayout) -> Option<host::Shared<'q, PyHost>> {
-        None
-    }
-    #[cfg(py311)]
-    #[inline(always)]
-    pub fn shared(self, layout: &DictLayout) -> Option<host::Shared<'q, PyHost>> {
+    pub fn shared(self, layout: &DictLayout) -> Option<SharedEntries<'q>> {
         if !SHARED_ENTRIES || !layout.shared {
             return None;
         }
         let d = self.cast::<DictObject>();
         // SAFETY: as for `entries`, except that the table belongs to several dicts, all of which keep it alive.
-        // Keys are only added behind those that are there, and only by Python code. There is room for `capacity`
-        // values, of which those that have a key are initialised, as the garbage collector visits them all.
+        // Keys are only added behind those that are there. With the GIL only Python code does that. There is room for
+        // `capacity` values, of which those that have a key are initialised, as the garbage collector visits them all.
         // Then follow the positions, of which `size` are in use.
+        //
+        // Without the GIL, other dicts can add keys at any time, and `entries` says nothing about the keys that this one
+        // uses: it is stored after the key and without an order, so it can be too large and too small. But in the releases
+        // without the GIL all `capacity` values are initialised (`new_dict_with_shared_keys`, `_PyObject_InitInlineValues`).
         unsafe {
             let (keys, v) = ((*d).keys, (*d).values);
             if v.is_null() || (*keys).kind != KEYS_SHARED {
                 return None;
             }
-            let keys = Self::table(keys);
+            #[cfg(not(gil_disabled))]
+            let keys = Self::table(keys); // here, because the order of these reads decides how the loop is compiled
             let values = (&raw const (*v).values).cast::<Option<Ref<'q, Any>>>();
             let capacity = (*v).capacity as usize;
-            Some(host::Shared {
+            #[cfg(gil_disabled)]
+            let (keys, len) = (Self::first(keys), capacity);
+            #[cfg(not(gil_disabled))]
+            let len = capacity.min(keys.len());
+            Some(SharedEntries {
                 keys,
-                values: slice::from_raw_parts(values, capacity.min(keys.len())),
+                values: slice::from_raw_parts(values, len),
                 order: slice::from_raw_parts(values.add(capacity).cast(), (*v).size as usize),
             })
         }
     }
     /// # Safety
     /// `keys` is the table of a dict that stays as it is for `'q`, with keys that are exactly `str`.
-    #[cfg(py311)]
     #[inline(always)]
     unsafe fn table(keys: *const DictKeys) -> host::Entries<'q, PyHost> {
         // SAFETY: see `entries`.
-        unsafe {
-            let table = keys.add(1).cast::<u8>().add(1 << (*keys).log2_index_bytes);
-            slice::from_raw_parts(table.cast(), (*keys).entries as usize)
-        }
+        unsafe { slice::from_raw_parts(Self::first(keys), (*keys).entries as usize) }
+    }
+    /// Where the entries begin.
+    ///
+    /// # Safety
+    /// `keys` is the table of a dict that stays alive for `'q`, with keys that are exactly `str`.
+    #[inline(always)]
+    unsafe fn first(keys: *const DictKeys) -> *const DictEntry<Option<Ref<'q, Any>>> {
+        // SAFETY: see `entries`.
+        unsafe { keys.add(1).cast::<u8>().add(1 << (*keys).log2_index_bytes).cast() }
     }
     #[inline(always)]
     pub fn next(self, pos: &mut DictPos) -> Option<(Ref<'q, Any>, Ref<'q, Any>)> {
@@ -742,38 +920,13 @@ impl<'q> Ref<'q, host::Dict> {
     }
 }
 
-/// The same on 3.10, see `dict310`.
-#[cfg(not(py311))]
-pub struct DictLayout {
-    #[cfg(dict_entries)]
-    lookups: dict310::Lookups,
-    #[cfg(not(dict_entries))]
-    never: core::convert::Infallible,
-}
-
-#[cfg(not(py311))]
-impl DictLayout {
-    /// For a release on which this is tested. `None`: there was no memory, and the exception is set.
-    pub fn check(_gil: &mut Gil) -> Option<Option<Self>> {
-        #[cfg(dict_entries)]
-        return dict310::check(_gil).map(|found| found.map(|lookups| DictLayout { lookups }));
-        #[cfg(not(dict_entries))]
-        Some(None)
-    }
-    pub fn reads_shared(&self) -> bool {
-        false
-    }
-}
-
 /// Proof that key tables have the layout [`DictKeys`] in the CPython that this runs on. Unlike those of the
 /// other structs, it is private to CPython, so it has to be known for the release and not only for the headers.
-#[cfg(py311)]
 pub struct DictLayout {
     /// That of [`DictValues`], too.
     shared: bool,
 }
 
-#[cfg(py311)]
 impl DictLayout {
     /// `fast` is `_braced.fast_objects`: `_braced` builds dicts with the same layout, so it knows on which releases
     /// that was tested, what the environment says, and whether its test at import has passed. Then "dict" is in
@@ -782,12 +935,22 @@ impl DictLayout {
     ///
     /// Who replaces that attribute before this module is imported vouches for the layout, as with the variable
     /// `BRACED_UNTESTED_OBJECTS`.
-    pub fn check(fast: Ref<Any>, dict: Ref<Any>, attributes: Option<Ref<Any>>) -> Option<Self> {
-        let Value::Tuple(names) = fast.value() else { return None };
+    pub fn check(gil: &mut Gil, fast: &Owned<Any>, dict: &Owned<Any>, attributes: Option<&Owned<Any>>) -> Option<Self> {
+        let Value::Tuple(names) = fast.borrow(gil).value() else { return None };
         let mut names = (0..).map_while(|i| names.get(i));
         if !DICT_ENTRIES || !names.any(|s| matches!(s.value(), Value::Ascii(s) if s.bytes() == b"dict")) {
             return None;
         }
+        // one after the other, as only the last one is sure to be locked
+        Gil::locked(gil, |gil| gil, dict, |gil| Self::finds_own(dict.borrow(gil)))?;
+        let layout = DictLayout { shared: true };
+        let shared = attributes.is_some_and(|d| {
+            Gil::locked(gil, |gil| gil, d, |gil| d.borrow(gil).as_dict().is_some_and(|d| layout.finds_shared(d)))
+        });
+        Some(DictLayout { shared })
+    }
+
+    fn finds_own(dict: Ref<Any>) -> Option<()> {
         let layout = DictLayout { shared: true };
         let dict = dict.as_dict()?;
         let mut pos = DictPos::default();
@@ -800,11 +963,7 @@ impl DictLayout {
             }
             found += 1;
         }
-        if found == 0 || found != dict.len() || dict.next(&mut pos).is_some() {
-            return None;
-        }
-        let shared = attributes.and_then(Ref::as_dict).is_some_and(|d| layout.finds_shared(d));
-        Some(DictLayout { shared })
+        (found != 0 && found == dict.len() && dict.next(&mut pos).is_none()).then_some(())
     }
 
     pub fn reads_shared(&self) -> bool {
@@ -812,14 +971,16 @@ impl DictLayout {
     }
 
     fn finds_shared(&self, dict: Ref<host::Dict>) -> bool {
-        let Some(host::Shared { keys, values, order }) = dict.shared(self) else { return false };
-        let mut pos = DictPos::default();
-        let same = order.iter().enumerate().all(|(n, &i)| {
-            let (Some(entry), Some(&Some(v))) = (keys.get(i as usize), values.get(i as usize)) else { return false };
-            let Some(k) = entry.item[0] else { return false };
-            dict.next(&mut pos).is_some_and(|(k2, v2)| k.0 == k2.0 && v.0 == v2.0 && pos.0 == n as isize + 1)
-        });
-        same && !order.is_empty() && order.len() == dict.len() && dict.next(&mut pos).is_none()
+        let Some(entries) = dict.shared(self) else { return false };
+        let (mut mine, mut pos) = (DictPos::default(), DictPos::default());
+        let mut n = 0;
+        while let Some((k, v)) = entries.next(&mut mine) {
+            n += 1;
+            if !dict.next(&mut pos).is_some_and(|(k2, v2)| k.0 == k2.0 && v.0 == v2.0 && pos.0 == n as isize) {
+                return false;
+            }
+        }
+        n != 0 && n == entries.order.len() && n == dict.len() && dict.next(&mut pos).is_none()
     }
 }
 
@@ -978,42 +1139,53 @@ impl<'a> Args<'a> {
 impl Gil {
     /// # Safety
     /// The thread is attached, and until it returns to Python no Python code runs except through
-    /// the result. `owed` outlives the result; it may be shared with other `Gil`s, of other threads, too.
+    /// the result. `room` outlives the result. With the GIL it may be shared with other `Gil`s, of other threads, too;
+    /// without it, it is not used.
     #[inline(always)]
-    pub unsafe fn assume(owed: &Owed) -> Self {
+    pub unsafe fn assume(room: &Room) -> Self {
         // Sharing is fine because whatever leads to another `Gil`, or lets another thread run, empties
         // the list first.
-        Gil { owed: NonNull::from(owed), owing: Cell::new(0) }
+        #[cfg(not(gil_disabled))]
+        return Gil { room: NonNull::from(room), owing: Cell::new(0) };
+        #[cfg(gil_disabled)]
+        return {
+            let _ = room;
+            Gil { room: PhantomData }
+        };
     }
 
+    #[cfg(not(gil_disabled))]
     #[inline(always)]
     fn slot(&self, i: usize) -> Option<&Cell<Ptr>> {
         // SAFETY: the list outlives `self`, and its entries are only accessed through `Cell`.
-        unsafe { self.owed.as_ref() }.0.get(i)
+        unsafe { self.room.as_ref() }.0.get(i)
     }
 
-    /// A handle whose reference is owed, if there is room.
+    /// A handle whose reference is owed, if there is room. Without the GIL it is taken.
     #[inline(always)]
     pub fn hold<'q, K>(&'q self, r: Ref<'q, K>) -> Owned<K> {
-        let n = self.owing.get();
-        match self.slot(n) {
-            Some(slot) => {
+        #[cfg(not(gil_disabled))]
+        {
+            let n = self.owing.get();
+            if let Some(slot) = self.slot(n) {
                 slot.set(r.0.as_ptr());
                 self.owing.set(n + 1);
-                Owned(r.0, PhantomData)
+                return Owned(r.0, PhantomData);
             }
-            None => r.to_owned(),
         }
+        r.to_owned()
     }
 
     /// Takes the owed references.
     #[inline(always)]
     fn settle(&mut self) -> Settled<'_> {
+        #[cfg(not(gil_disabled))]
         if self.owing.get() != 0 {
             self.settle_all();
         }
         Settled(PhantomData)
     }
+    #[cfg(not(gil_disabled))]
     #[inline(never)]
     fn settle_all(&mut self) {
         for i in 0..self.owing.replace(0) {
@@ -1023,11 +1195,31 @@ impl Gil {
         }
     }
 
+    /// Runs `f`, and keeps other threads from changing the container until it returns or calls something that can wait. This can
+    /// wait, too, before and after `f`: for the lock, and for that of the container around it if that had been given up. Then
+    /// other threads run and can have the locks of all containers around. See `Include/cpython/critical_section.h`. With the
+    /// GIL it only runs `f`.
+    ///
+    /// `gil` finds the `Gil` in what `f` gets.
+    #[inline(always)]
+    pub fn locked<T, K, R>(t: &mut T, gil: impl FnOnce(&mut T) -> &mut Gil, o: &Owned<K>, f: impl FnOnce(&mut T) -> R) -> R {
+        #[cfg(not(gil_disabled))]
+        let _ = (gil, o);
+        #[cfg(gil_disabled)]
+        let section = UnsafeCell::new(MaybeUninit::uninit());
+        #[cfg(gil_disabled)]
+        let _section = Locking::new(gil(t), o, &section);
+        f(t)
+    }
+
     #[inline(always)]
     pub fn release<K>(&mut self, o: Owned<K>) {
-        let last = self.owing.get().wrapping_sub(1);
-        if self.slot(last).is_some_and(|slot| slot.get() == o.0.as_ptr()) {
-            return self.owing.set(last);
+        #[cfg(not(gil_disabled))]
+        {
+            let last = self.owing.get().wrapping_sub(1);
+            if self.slot(last).is_some_and(|slot| slot.get() == o.0.as_ptr()) {
+                return self.owing.set(last);
+            }
         }
         self.give_back(Owned(o.0, PhantomData))
     }
@@ -1207,6 +1399,40 @@ impl Gil {
         }
     }
 
+    /// Whether `f` has returned `true`, now or before; after that it is not called again. Only one thread at a time calls it.
+    /// `f` must not run Python code, which could come back here and wait for itself.
+    pub fn once(&mut self, step: &Step, f: impl FnOnce() -> bool) -> bool {
+        self.settle();
+        if step.done.load(Ordering::Acquire) {
+            return true;
+        }
+        #[cfg(gil_disabled)]
+        let mine = loop {
+            if !step.busy.swap(true, Ordering::Acquire) {
+                break true;
+            }
+            // SAFETY: attached, and nothing is borrowed that other threads could change, see R1. At the end of the interpreter,
+            // a thread that is stopped for ever can be at it, but then there is no other one to wait for.
+            unsafe {
+                if Py_IsFinalizing() != 0 {
+                    break false;
+                }
+                let thread = PyEval_SaveThread();
+                std::thread::yield_now();
+                PyEval_RestoreThread(thread);
+            }
+        };
+        let ok = step.done.load(Ordering::Acquire) || f();
+        if ok {
+            step.done.store(true, Ordering::Release);
+        }
+        #[cfg(gil_disabled)]
+        if mine {
+            step.busy.store(false, Ordering::Release);
+        }
+        ok
+    }
+
     /// Whether this is an interpreter other than the main one.
     pub fn in_subinterpreter(&self) -> bool {
         // SAFETY: attached.
@@ -1322,9 +1548,16 @@ impl Gil {
 /// in the meantime; a collection that is due starts when the next container is made. Since 3.12
 /// collections only start in the interpreter loop.
 ///
+/// Without the GIL the call must not wait either, as the locks of containers would be given up meanwhile. Neither
+/// CPython's allocator nor `tracemalloc` does, and for a `MemoryError` CPython does not: `get_memory_error` and
+/// `MemoryError_dealloc` in `Objects/exceptions.c`, like `Python/tracemalloc.c`, take their lock with
+/// `_Py_LOCK_DONT_DETACH`. An allocator that a program sets with `PyMem_SetAllocator` must not wait with its thread state
+/// detached. CPython needs that, too: `py_list_resize` and `dictresize` allocate while the list or dict is locked, and go on
+/// with what they have read before.
+///
 /// # Safety
 /// The thread is attached. There is no current exception. `f` does not panic, and all it does is to
-/// call a function of CPython that can neither release the GIL nor run Python code, except through the
+/// call a function of CPython that can neither release the GIL, wait, nor run Python code, except through the
 /// garbage collector, and that sets an exception of a built-in type if the result is `None`.
 #[inline(always)]
 unsafe fn attempt<R>(f: impl FnOnce() -> Option<R>) -> Option<R> {
@@ -1358,13 +1591,16 @@ impl Gil {
 impl Memory for BytesMemory {
     type Block = Block;
     fn alloc(&mut self, n: usize) -> Option<Block> {
+        if cfg!(gil_disabled) && n > isize::MAX as usize / 2 {
+            return None; // CPython would make another exception than a `MemoryError`, see `attempt`
+        }
         // SAFETY: the thread is attached, as this type is not `Send` and lives no longer than the
         // call from Python. A null pointer asks for arbitrary contents; a size that does not fit
-        // turns negative or is too large, which is an error. All of its errors are of built-in types.
-        // The core asks for memory only while it writes, when no exception is set: one that is raised
-        // ends the writing.
+        // is an error. All of its errors are of built-in types. The core asks for memory only while it writes,
+        // when no exception is set: one that is raised ends the writing.
         unsafe {
-            let object = attempt(|| NonNull::new(PyBytes_FromStringAndSize(core::ptr::null(), n as isize)))?;
+            let size = isize::try_from(n).ok()?;
+            let object = attempt(|| NonNull::new(PyBytes_FromStringAndSize(core::ptr::null(), size)))?;
             let data = NonNull::new(PyBytes_AsString(object.as_ptr()).cast())?;
             Some(Block { object, data, len: n })
         }
@@ -1440,31 +1676,20 @@ pub fn into_raw(o: Option<Owned<Any>>) -> Ptr {
 /// taken before instead of after the change, or `>` read as `>=`. It does not make up for a path to the function that
 /// raises that is missing there; that is why the counter is only used on the releases that were read.
 #[cfg(not(py312))]
-const RECURSION_MARGIN: i64 = 64;
+const RECURSION_MARGIN: core::ffi::c_int = 64;
 
 /// Proof that [`ThreadState::recursion`] is the counter of `Py_EnterRecursiveCall` in the CPython this runs on.
 pub struct RecursionCounter(());
 
 impl RecursionCounter {
-    /// Whether "list" is in `fast`, which is `_braced.fast_objects`: then this is a release on which the public structs
-    /// were tested, or `BRACED_UNTESTED_OBJECTS` is set, and `BRACED_SAFE_OBJECTS` is not, as for the other layouts.
-    /// Listing a release as tested includes reading the functions named in [`Self::far_from_limit`] again.
-    pub fn tested(fast: Ref<Any>) -> bool {
-        let Value::Tuple(names) = fast.value() else { return false };
-        (0..).map_while(|i| names.get(i)).any(|s| matches!(s.value(), Value::Ascii(s) if s.bytes() == b"list"))
-    }
-    /// Made at import, before 3.12 only, on a release that is [`tested`](Self::tested): a call of
+    /// Made at import, before 3.12 only, where `_braced.layouts_allowed` is true: on a release that was tested, or with
+    /// `BRACED_UNTESTED_OBJECTS`, and not with `BRACED_SAFE_OBJECTS`, as for the other layouts. A call of
     /// `Py_EnterRecursiveCall` has to move the counter by one level and `Py_LeaveRecursiveCall` back. Without the
     /// proof the owed references are taken before every call. A Python exception is never left.
-    pub fn check(gil: &mut Gil) -> Option<Self> {
-        Self::compare(gil)
-    }
-    #[cfg(py312)]
-    fn compare(_: &mut Gil) -> Option<Self> {
-        None
-    }
+    ///
+    /// Listing a release as tested includes reading the functions named in [`Self::far_from_limit`] again.
     #[cfg(not(py312))]
-    fn compare(gil: &mut Gil) -> Option<Self> {
+    pub fn check(gil: &mut Gil) -> Option<Self> {
         gil.settle();
         // SAFETY: attached, so there is a thread state, which stays the same and alive while this thread is in braced.
         // The layout of its start is checked by build.rs against the headers of this version. Nothing in between
@@ -1479,9 +1704,7 @@ impl RecursionCounter {
             }
             let during = count();
             Py_LeaveRecursiveCall();
-            let step = if cfg!(py311) { -1 } else { 1 };
-            let fits = cfg!(py311) || before < Py_GetRecursionLimit();
-            (fits && during == before.wrapping_add(step) && count() == before).then_some(RecursionCounter(()))
+            (during == before.wrapping_sub(1) && count() == before).then_some(RecursionCounter(()))
         }
     }
 
@@ -1492,37 +1715,26 @@ impl RecursionCounter {
     }
     /// Whether `Py_EnterRecursiveCall`, called right after this with nothing in between, cannot run Python code.
     ///
-    /// Read in CPython 3.10.11 to 3.10.22 and 3.11.9 to 3.11.18, in which `Python/ceval.c`,
-    /// `Include/internal/pycore_ceval.h`, `Include/cpython/pystate.h` and `Include/pythonrun.h` are the same within
-    /// each version:
+    /// Read in CPython 3.11.9 to 3.11.18, in which `Python/ceval.c`, `Include/internal/pycore_ceval.h`,
+    /// `Include/cpython/pystate.h` and `Include/pythonrun.h` are the same:
     /// * The exported `Py_EnterRecursiveCall` is `_Py_MakeRecCheck(tstate) && _Py_CheckRecursiveCall(tstate, where)`
     ///   with the thread state of the calling thread, the one `PyThreadState_Get` returns. It does nothing else: no
     ///   tracing, no trashcan, no frame.
-    /// * `_Py_MakeRecCheck` is `++tstate->recursion_depth > tstate->interp->ceval.recursion_limit` on 3.10 and
-    ///   `tstate->recursion_remaining-- <= 0` on 3.11. With `USE_STACKCHECK` it also calls `_Py_CheckRecursiveCall`
-    ///   every 64 calls, for `PyOS_CheckStack`; `pythonrun.h` defines that only for 32-bit Windows built with MSVC
-    ///   (`WIN32` and `_MSC_VER` without `MS_WIN64` or `_M_ARM`), and braced is not built for that (`POINTER` in
-    ///   `layout.rs` is 8). A CPython built with `USE_STACKCHECK` defined by hand is not covered.
+    /// * `_Py_MakeRecCheck` is `tstate->recursion_remaining-- <= 0`. With `USE_STACKCHECK` it also calls
+    ///   `_Py_CheckRecursiveCall` every 64 calls, for `PyOS_CheckStack`; `pythonrun.h` defines that only for 32-bit
+    ///   Windows built with MSVC (`WIN32` and `_MSC_VER` without `MS_WIN64` or `_M_ARM`). build.rs refuses a Python
+    ///   whose headers define it.
     /// * Only `_Py_CheckRecursiveCall` can make an exception (a `RecursionError`, or a `MemoryError` from the stack
     ///   check) or end the process (overflowing again while one is handled, `recursion_headroom`). Making an exception
     ///   can start the garbage collector, whose callbacks and the finalizers it calls are Python code. If it is not
     ///   called, no Python code runs.
-    /// * So it is not called if on 3.10 `recursion_depth + 1 <= Py_GetRecursionLimit()`, which returns
-    ///   `interp->ceval.recursion_limit`, and on 3.11 if `recursion_remaining > 0`. On 3.11 `Py_SetRecursionLimit`
-    ///   updates `recursion_remaining` of every thread.
+    /// * So it is not called if `recursion_remaining > 0`. `Py_SetRecursionLimit` updates that in every thread.
     ///
-    /// Both are read here, right before the call, because Python code can change the limit whenever it runs.
+    /// It is read here, right before the call, because Python code can change the limit whenever it runs.
     #[cfg(not(py312))]
     fn far_from_limit(&self) -> bool {
-        // SAFETY: as in `compare`; `self` proves the layout. Neither function runs Python code.
-        unsafe {
-            let count = i64::from((&raw const (*PyThreadState_Get()).recursion).read());
-            if cfg!(py311) {
-                count > RECURSION_MARGIN
-            } else {
-                count + 1 + RECURSION_MARGIN <= i64::from(Py_GetRecursionLimit())
-            }
-        }
+        // SAFETY: as in `check`; `self` proves the layout. `PyThreadState_Get` runs no Python code.
+        unsafe { (&raw const (*PyThreadState_Get()).recursion).read() > RECURSION_MARGIN }
     }
 }
 
@@ -1562,14 +1774,22 @@ pub fn self_check(gil: &mut Gil) -> Result<(), &'static str> {
     }
     let o = gil.bytes(b"refcount").ok_or("out of memory")?;
     let count = |o: &Owned<Any>| {
-        // SAFETY: R2, R3.
-        unsafe { (*o.0.as_ptr()).refcnt & 0xffff_ffff }
+        // SAFETY: R2, attached.
+        unsafe { count(o.0.as_ptr()) }
     };
     let before = count(&o);
     let second = o.borrow(gil).to_owned();
     let during = count(&o);
     gil.release(second);
-    let ok = (before, during, count(&o)) == (1, 2, 1);
+    let ok = (before, during, count(&o)) == (Some(1), Some(2), Some(1));
     gil.release(o);
-    if ok { Ok(()) } else { Err("reference count") }
+    // That of an immortal object stays what it is.
+    // SAFETY: `None` always exists; this handle is not given up, and stands for no reference.
+    let none = ManuallyDrop::new(unsafe { Owned::<Any>::new(&raw mut _Py_NoneStruct) }.ok_or("None")?);
+    let before = count(&none);
+    let second = none.borrow(gil).to_owned();
+    let during = count(&none);
+    gil.release(second);
+    let grows = cfg!(not(py312)) as u32;
+    if ok && (during, count(&none)) == (before.map(|n| n + grows), before) { Ok(()) } else { Err("reference count") }
 }

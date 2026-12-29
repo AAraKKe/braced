@@ -1,22 +1,25 @@
 //! Declarations of the CPython functions and objects used. build.rs translates the `extern` block
 //! to C and has the compiler compare it with `Python.h`; keep to one item per line.
-#[cfg(not(py311))]
-use crate::layout::DictObject;
 #[cfg(not(py312))]
 use crate::layout::ThreadState;
+#[cfg(gil_disabled)]
+use crate::layout::{Buffer, Section};
 use crate::layout::{ModuleDef, Object, Type};
-use core::ffi::{c_char, c_int, c_void};
+use core::ffi::{c_char, c_int, c_ulong, c_void};
 use core::ptr::null_mut;
 
 pub type Ptr = *mut Object;
 /// `PyInterpreterState`, opaque.
 pub enum Interpreter {}
+/// `PyThreadState`, opaque where nothing in it is used.
+#[cfg(py312)]
+pub enum ThreadState {}
 #[allow(non_camel_case_types)]
 pub type PyCapsule_Destructor = Option<unsafe extern "C" fn(Ptr)>;
 pub type ExitFunction = Option<extern "C" fn()>;
 
 pub use declared::*;
-#[cfg_attr(stop_threads, allow(dead_code))] // the functions with variable arguments are declared again below
+#[allow(dead_code)] // with `stop_threads` those with variable arguments, which are declared again below; without, what only it uses
 mod declared {
     use super::*;
 
@@ -24,8 +27,6 @@ mod declared {
     // library `pythonXY` stands for.
     #[cfg_attr(windows, link(name = "pythonXY"))]
     unsafe extern "C" {
-        #[cfg(not(py311))]
-        pub static mut PyType_Type: Type;
         pub static mut PyUnicode_Type: Type;
         pub static mut PyLong_Type: Type;
         pub static mut PyBool_Type: Type;
@@ -50,24 +51,6 @@ mod declared {
         pub fn Py_IncRef(o: Ptr);
         pub fn Py_DecRef(o: Ptr);
         pub fn PyDict_Next(d: Ptr, pos: *mut isize, k: *mut Ptr, v: *mut Ptr) -> c_int;
-        #[cfg(not(py311))]
-        pub fn _PyDict_Next(d: Ptr, pos: *mut isize, k: *mut Ptr, v: *mut Ptr, hash: *mut isize) -> c_int;
-        #[cfg(not(py311))]
-        pub fn PyDict_New() -> Ptr;
-        #[cfg(not(py311))]
-        pub fn _PyDict_NewPresized(n: isize) -> Ptr;
-        #[cfg(not(py311))]
-        pub fn PyDict_Size(d: Ptr) -> isize;
-        #[cfg(not(py311))]
-        pub fn PyDict_SetItem(d: Ptr, k: Ptr, v: Ptr) -> c_int;
-        #[cfg(not(py311))]
-        pub fn PyDict_DelItem(d: Ptr, k: Ptr) -> c_int;
-        #[cfg(not(py311))]
-        pub fn PyObject_Hash(o: Ptr) -> isize;
-        #[cfg(not(py311))]
-        pub fn _PyDict_SizeOf(d: *mut DictObject) -> isize;
-        #[cfg(not(py311))]
-        pub fn PyTuple_New(n: isize) -> Ptr;
         pub fn PyDict_Contains(d: Ptr, k: Ptr) -> c_int;
         pub fn PyObject_GetAttr(o: Ptr, name: Ptr) -> Ptr;
         #[cfg(py313)]
@@ -85,8 +68,6 @@ mod declared {
         pub fn Py_LeaveRecursiveCall();
         #[cfg(not(py312))]
         pub fn PyThreadState_Get() -> *mut ThreadState;
-        #[cfg(not(py312))]
-        pub fn Py_GetRecursionLimit() -> c_int;
         pub fn PyBytes_FromStringAndSize(p: *const c_char, n: isize) -> Ptr;
         pub fn PyBytes_AsString(o: Ptr) -> *mut c_char;
         pub fn _PyBytes_Resize(o: *mut Ptr, n: isize) -> c_int;
@@ -128,12 +109,27 @@ mod declared {
         pub fn Py_IsFinalizing() -> c_int;
         #[cfg(not(py313))]
         pub fn _Py_IsFinalizing() -> c_int;
+        pub fn PyGILState_GetThisThreadState() -> *mut ThreadState;
         pub fn Py_AtExit(f: ExitFunction) -> c_int;
+        // Safe because it can be called at any time, also without the GIL.
+        pub safe fn PyThread_get_thread_ident() -> c_ulong;
         pub fn PyInterpreterState_Main() -> *mut Interpreter;
         pub fn PyInterpreterState_GetDict(interp: *mut Interpreter) -> Ptr;
         pub fn PyCapsule_New(p: *mut c_void, name: *const c_char, f: PyCapsule_Destructor) -> Ptr;
         pub fn PyCapsule_GetPointer(o: Ptr, name: *const c_char) -> *mut c_void;
         pub fn PyDict_SetItemString(d: Ptr, k: *const c_char, v: Ptr) -> c_int;
+        #[cfg(gil_disabled)]
+        pub fn PyCriticalSection_Begin(c: *mut Section, o: Ptr);
+        #[cfg(gil_disabled)]
+        pub fn PyCriticalSection_End(c: *mut Section);
+        #[cfg(gil_disabled)]
+        pub fn PyEval_SaveThread() -> *mut ThreadState;
+        #[cfg(gil_disabled)]
+        pub fn PyEval_RestoreThread(t: *mut ThreadState);
+        #[cfg(gil_disabled)]
+        pub fn PyObject_GetBuffer(o: Ptr, b: *mut Buffer, flags: c_int) -> c_int;
+        #[cfg(gil_disabled)]
+        pub fn PyBuffer_Release(b: *mut Buffer);
     }
 }
 
@@ -147,6 +143,16 @@ mod declared {
 /// Anything else that unwinds the stack, such as a C++ exception that nobody catches, is a bug outside of this module.
 /// Then the thread can have the GIL, and to stop it would block the whole process, so the process is ended, as it would be
 /// without this function. While Python ends the two cases look the same, and the thread stops in both.
+///
+/// On 32-bit Arm, CPython's functions have no unwind tables unless it was built with them. The unwinding ends there then, and
+/// the thread with it: nothing of this module runs.
+///
+/// The unwinding can take so long, in frames of other libraries, that a program that embeds Python has started it again when
+/// it gets here. That resets the flag which says that Python ends. But CPython also keeps a key of thread-specific data for
+/// the state of each thread. It deletes the key at the end, always before it resets the flag, and makes a new one at the next
+/// start, for which a thread from before has no value. So a thread without a state is one that CPython has ended. The
+/// exception are threads of programs that made the state on another thread: on 3.11 those have no value either, and
+/// stop in both cases.
 #[cfg(stop_threads)]
 #[inline(always)]
 fn stopping<R>(f: impl FnOnce() -> R) -> R {
@@ -163,8 +169,8 @@ fn stopping<R>(f: impl FnOnce() -> R) -> R {
             // Several times, because since 3.12 CPython decides by two flags, and sets the one that this reads as the second.
             // A signal can cut each of the pauses short, but hardly all of them.
             for _ in 0..100 {
-                // SAFETY: only reads a variable; needs no GIL.
-                if unsafe { Py_IsFinalizing() } != 0 {
+                // SAFETY: only read variables, the second one that of this thread; need no GIL.
+                if unsafe { Py_IsFinalizing() != 0 || PyGILState_GetThisThreadState().is_null() } {
                     loop {
                         pause();
                     }
@@ -211,23 +217,11 @@ macro_rules! stopping {
     )*};
 }
 // Every function that can run Python code or give up the GIL in another way, if only by an exception that starts the garbage
-// collector before 3.12. Not here: `PyUnicode_GetLength`, `PyBytes_AsString` and `PyDict_Size`, which are only called with
-// objects of the right type, or with the collector off.
+// collector before 3.12. Not here: `PyUnicode_GetLength` and `PyBytes_AsString`, which are only called with objects of the
+// right type, or with the collector off.
 #[cfg(stop_threads)]
 stopping! {
     fn Py_DecRef(o: Ptr);
-    #[cfg(not(py311))]
-    fn PyDict_New() -> Ptr;
-    #[cfg(not(py311))]
-    fn _PyDict_NewPresized(n: isize) -> Ptr;
-    #[cfg(not(py311))]
-    fn PyDict_SetItem(d: Ptr, k: Ptr, v: Ptr) -> c_int;
-    #[cfg(not(py311))]
-    fn PyDict_DelItem(d: Ptr, k: Ptr) -> c_int;
-    #[cfg(not(py311))]
-    fn PyObject_Hash(o: Ptr) -> isize;
-    #[cfg(not(py311))]
-    fn PyTuple_New(n: isize) -> Ptr;
     fn PyDict_Contains(d: Ptr, k: Ptr) -> c_int;
     fn PyObject_GetAttr(o: Ptr, name: Ptr) -> Ptr;
     #[cfg(py313)]
@@ -304,26 +298,6 @@ pub unsafe fn call2(f: Ptr, a: Ptr, b: Ptr) -> Ptr {
 pub unsafe fn call_method(o: Ptr, name: Ptr, a: Ptr) -> Ptr {
     // SAFETY: the variable arguments are objects, then null.
     stopping(|| unsafe { PyObject_CallMethodObjArgs(o, name, a, null_mut::<Object>()) })
-}
-
-/// `type(name, (), {})`
-///
-/// # Safety
-/// Attached thread.
-#[cfg(not(py311))]
-pub unsafe fn new_class(name: &core::ffi::CStr) -> Ptr {
-    // SAFETY: the variable arguments are objects, then null.
-    unsafe {
-        let args = [PyUnicode_InternFromString(name.as_ptr()), PyTuple_New(0), PyDict_New()];
-        let class = match args {
-            [a, b, c] if !a.is_null() && !b.is_null() && !c.is_null() => {
-                stopping(|| PyObject_CallFunctionObjArgs((&raw mut PyType_Type).cast(), a, b, c, null_mut::<Object>()))
-            }
-            _ => null_mut(),
-        };
-        args.into_iter().filter(|o| !o.is_null()).for_each(|o| Py_DecRef(o));
-        class
-    }
 }
 
 /// 1 if `o` has the attribute, 0 if not, -1 if there is an exception, which is set.

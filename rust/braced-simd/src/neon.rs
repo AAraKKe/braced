@@ -34,6 +34,26 @@ pub unsafe fn tail(end: *const u8, _n: usize) -> U8x16 {
     U8x16(v)
 }
 
+/// See [`crate::portable_tail_from`].
+///
+/// # Safety
+/// The `n <= 16` bytes from `start`, or one if there are none, and the 7 bytes in front of them belong to one live object. Those 7 may
+/// be uninitialised, like padding.
+#[inline(always)]
+pub unsafe fn tail_from(start: *const u8, n: usize) -> U8x16 {
+    let v: uint8x16_t;
+    // Two reads of 8 bytes. The upper one ends with the last byte, and the lower one 8 bytes before that. If there are not so
+    // many, each ends after the first byte.
+    let (lo, hi) = (start.wrapping_add(n.max(9)).wrapping_sub(16), start.wrapping_add(n.max(1)).wrapping_sub(8));
+    // SAFETY: both begin at `start - 7` or later and end at the last byte or before. The compiler does not look into the
+    // instructions, as in `tail`.
+    unsafe {
+        core::arch::asm!("ldr {v:d}, [{lo}]", "ld1 {{{v:v}.d}}[1], [{hi}]", v = out(vreg) v, lo = in(reg) lo, hi = in(reg) hi,
+            options(pure, readonly, nostack, preserves_flags));
+    }
+    U8x16(v)
+}
+
 impl U8x16 {
     #[inline(always)]
     pub fn load(a: &[u8; 16]) -> Self {

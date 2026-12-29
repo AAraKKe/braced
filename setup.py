@@ -12,6 +12,7 @@ The other variables are for development:
 BRACED_C_DUMPS=1     also build the C `dumps`, the test oracle that BRACED_DUMPS=c selects at import
 BRACED_NO_RUST=1     no Rust module: the package then only imports with BRACED_DUMPS=c
 BRACED_SANITIZE=1    ASan+UBSan for the C module (see Makefile)
+BRACED_SANITIZE=thread  TSan for both modules, for a Python that is built with it (see tools/ci/tsan.sh)
 BRACED_DEFINES="A B=1"  extra preprocessor defines, for test variants such as BRACED_NO_SIMD or
                       BRACED_TEST_HASH=0 (every cached string in one slot)
 """
@@ -37,15 +38,25 @@ from setuptools.command.build_ext import build_ext  # noqa: E402
 
 PACKAGE = "braced"
 
-spec = importlib.util.spec_from_file_location("braced_rust_build", "rust/build.py")
-rust_build = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(rust_build)
+
+def load(path):
+    """A module of this repository that is not in the package."""
+    spec = importlib.util.spec_from_file_location("braced_" + os.path.basename(path)[:-3], path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+rust_build = load("rust/build.py")
 
 sanitize = env.get("BRACED_SANITIZE") == "1"
+sanitize_threads = env.get("BRACED_SANITIZE") == "thread"
 c_dumps = env.get("BRACED_C_DUMPS") == "1"
 rust = env.get("BRACED_NO_RUST") != "1"
 if not (rust or c_dumps):
     raise SystemExit("BRACED_NO_RUST=1 needs BRACED_C_DUMPS=1: there would be no dumps at all")
+if sysconfig.get_config_var("Py_GIL_DISABLED") and sys.maxsize < 2**32:
+    raise SystemExit("braced supports free-threaded builds of Python on 64-bit systems only")
 
 
 class RustExtension(Extension):
@@ -95,6 +106,9 @@ class BuildExt(build_ext):
         build_env.update(STD="private" if private else "prebuilt", TRIPLE=triple,
                          BUILD=os.path.abspath(self.build_temp),
                          CARGO_ARGS="" if private else "--locked --offline")
+        if sanitize_threads:        # the standard library, too, which needs a nightly toolchain and the network
+            build_env.update(PROFILE="tsan", CARGO_ARGS="-Zbuild-std")
+            flags.append("-Zsanitizer=thread")
         sysroot = rust_build.ask_rustc(build_env, "--print", "sysroot").strip()
         if sys.platform == "darwin":
             archs = env.get("ARCHFLAGS", "").replace("-arch", "").split()
@@ -111,10 +125,13 @@ class BuildExt(build_ext):
             flags.append("-Ctarget-feature=-crt-static")
             # Alpine has no libgcc_s, so the wheel would carry a copy (200 KB) for the few functions
             # that unwind a panic. A linker script in its place takes them from the static library.
+            # libgcc_eh needs libgcc, which the compiler adds to its own links but rustc leaves out:
+            # for 64-bit Arm, for instance, GCC's unwinder calls the out-of-line atomics such as
+            # `__aarch64_cas8_acq_rel`. The linker takes from libgcc only what nothing before it defines.
             libs = os.path.join(build_env["BUILD"], "static-unwinder")
             os.makedirs(libs, exist_ok=True)
             with open(os.path.join(libs, "libgcc_s.so"), "w") as f:
-                f.write("INPUT(-lgcc_eh)\n")
+                f.write("INPUT(-lgcc_eh -lgcc)\n")
             link.append("-L" + libs)
         if private and sys.platform.startswith("linux") and triple.startswith("aarch64"):
             # The lld that comes with Rust: it ends RELRO on a page boundary with padding in memory, where
@@ -142,10 +159,10 @@ else:
 
 if sys.platform == "win32":  # clang-cl and lld-link, see BuildExt
     cflags = ["/std:c11", "/clang:-O3", "-flto", "/W4", "-Wshadow", "-Wno-unused-parameter",
-              "-Wno-visibility",  # in the headers of Python 3.10 and 3.11
+              "-Wno-visibility",  # in the headers of Python 3.11
               "-fno-strict-aliasing", "/Brepro"]
     ldflags = ["/OPT:LLDLTO=3", "/Brepro"]
-    if sanitize:
+    if sanitize or sanitize_threads:
         raise SystemExit("BRACED_SANITIZE is not supported on Windows")
 else:
     cflags = ["-std=c11", "-fvisibility=hidden", "-Wall", "-Wextra", "-Wshadow",
@@ -157,6 +174,11 @@ else:
         cflags += san
         ldflags += san
         macros.append(("BRACED_SANITIZE", "1"))
+    elif sanitize_threads:
+        san = ["-fsanitize=thread", "-fno-omit-frame-pointer", "-g", "-O1"]
+        cflags += san
+        ldflags += san
+        macros.append(("BRACED_SANITIZE_THREADS", "1"))
     else:
         cflags += ["-O3", "-flto", "-g0"]
         ldflags += ["-flto"]
@@ -164,6 +186,10 @@ else:
             ldflags += ["-Wl,-s"]
         if sys.platform == "darwin":  # no names of functions that are not exported
             ldflags += ["-Wl,-x"]
+    if sys.maxsize < 2**32 and platform.machine() in ("i386", "i486", "i586", "i686", "x86_64"):
+        # For the SSE2 code in csrc/loads/reader.h, which needs __SSE2__, and to keep doubles out of the x87
+        # unit. The Rust module needs more; csrc/common/module.c checks for it before either of them runs.
+        cflags += ["-msse2", "-mfpmath=sse"]
 
 modules = [
     Extension(
@@ -182,23 +208,11 @@ if rust:
 
 
 def description():
-    """README.md for PyPI, which has no files that a relative link could lead to: images and links go to
-    the tag of this version on GitHub, so that they stay as they were when it was released."""
+    """README.md for PyPI, which has no files that a relative link could lead to."""
     with open("pyproject.toml", encoding="utf-8") as f:
         version = re.search(r'^version = "(.+)"$', f.read(), re.M)[1]
     with open("README.md", encoding="utf-8") as f:
-        text = f.read()
-
-    def absolute(match):
-        before, path = match.groups()
-        if path is None:                                    # code
-            return match[0]
-        if "src" in before or before.startswith("!"):
-            return f"{before}https://raw.githubusercontent.com/AAraKKe/braced/v{version}/{path}"
-        return f"{before}https://github.com/AAraKKe/braced/{'tree' if path.endswith('/') else 'blob'}/v{version}/{path}"
-    # tools/check_wheel.py refuses the forms of links that this does not know.
-    code = r"^```.*?^```|`[^`\n]+`"
-    return re.sub(code + r'|(!\[[^\]]*\]\(|\]\(|\b(?:src|srcset|href)=")(?![a-z]+:|#)(?:\.?/)?([^)"\s]+)', absolute, text, flags=re.M | re.S)
+        return load("markdown_links.py").absolute(f.read(), version)
 
 
 setup(ext_modules=modules, cmdclass={"build_ext": BuildExt},

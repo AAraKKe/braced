@@ -5,8 +5,9 @@ the C compiler sees them in each release's own headers.
     python3.13 tools/cpython_layouts.py /tmp/cpython v3.13.14 v3.13.18 ...
 
 Prints one line per release with a hash of all offsets and sizes; releases of one line are the same.
-Use a Python of the same minor version: its pyconfig.h is used for all of them. --show prints the
-numbers. This is no substitute for running the tests, see BR_TESTED_RELEASES.
+Use a Python of the same minor version: its pyconfig.h is used for all of them. With a free-threaded
+Python, the layouts are those of free-threaded builds. --show prints the numbers. This is no substitute
+for running the tests, see BR_TESTED_RELEASES and BR_TESTED_FREE_THREADED.
 """
 import hashlib
 import io
@@ -22,9 +23,7 @@ PROGRAM = r"""
 #include <Python.h>
 #include <stddef.h>
 #include <stdio.h>
-#if PY_VERSION_HEX >= 0x030B0000
 #include "internal/pycore_dict.h"
-#endif
 #include "internal/pycore_gc.h"
 #include "internal/pycore_interp.h"
 #define F(t, f) printf(#t "." #f " %zu+%zu\n", offsetof(t, f), sizeof(((t *)0)->f))
@@ -35,21 +34,23 @@ int main(void)
     S(PyObject); F(PyObject, ob_type); F(PyVarObject, ob_size);
     S(PyListObject); F(PyListObject, ob_item); F(PyListObject, allocated);
     S(PyDictObject); F(PyDictObject, ma_used); F(PyDictObject, ma_keys); F(PyDictObject, ma_values);
-#if PY_VERSION_HEX >= 0x030B0000
     S(PyDictKeysObject); F(PyDictKeysObject, dk_refcnt); F(PyDictKeysObject, dk_log2_size);
     F(PyDictKeysObject, dk_log2_index_bytes); F(PyDictKeysObject, dk_kind); F(PyDictKeysObject, dk_version);
     F(PyDictKeysObject, dk_usable); F(PyDictKeysObject, dk_nentries); V(offsetof(PyDictKeysObject, dk_indices));
     S(PyDictUnicodeEntry); F(PyDictUnicodeEntry, me_key); F(PyDictUnicodeEntry, me_value);
     V(DICT_KEYS_GENERAL); V(DICT_KEYS_UNICODE); V(DICT_KEYS_SPLIT); V(offsetof(PyDictValues, values));
-#endif
 #if PY_VERSION_HEX >= 0x030D0000
     S(PyDictValues); F(PyDictValues, capacity); F(PyDictValues, size); F(PyDictValues, embedded); F(PyDictValues, valid);
     V(SHARED_KEYS_MAX_SIZE);
 #endif
+#ifdef Py_GIL_DISABLED
+    F(PyDictKeysObject, dk_mutex); F(PyObject, ob_gc_bits); F(PyObject, ob_mutex);
+#else /* the feature gc is not used without the GIL */
     S(PyGC_Head); F(PyGC_Head, _gc_next); F(PyGC_Head, _gc_prev); V(_PyGC_PREV_SHIFT); V(_PyGC_PREV_MASK_COLLECTING);
     F(PyInterpreterState, gc); F(struct _gc_runtime_state, enabled); F(struct _gc_runtime_state, collecting);
 #if !INCREMENTAL
     F(struct _gc_runtime_state, generations); F(struct gc_generation, head); F(struct gc_generation, threshold); F(struct gc_generation, count);
+#endif
 #endif
     return 0;
 }

@@ -1,7 +1,7 @@
 """The key and value caches must never substitute one string for another.
 
-In CVE-2026-111182, orjson returned a cached key on hash match alone, so a colliding key in
-a later request yielded the earlier request's key. braced compares bytes on every hit.
+If a match of the hash were enough, a colliding key in a later request would yield the earlier
+request's key. braced compares bytes on every hit.
 Real collisions are impractical to produce for a seeded hash, so these tests build a
 variant in which every string hashes to the same slot (and tag).
 """
@@ -15,8 +15,9 @@ from pathlib import Path
 
 import pytest
 
+import children
 import needs
-from test_loads_common import SANITIZER, child_env, exact, std_loads
+from test_loads_common import SANITIZER, THREAD_SANITIZER, child_env, exact, std_loads
 
 import braced
 
@@ -32,10 +33,12 @@ def build_variant(name, defines, **extra):
     # Patch releases share a file name suffix but not necessarily struct layouts.
     version = "%d.%d.%d" % sys.version_info[:3]
     worker = os.environ.get("PYTEST_XDIST_WORKER", "")      # they must not build into the same directory
-    out = ROOT / "build" / ("variant-%s-%s%s%s" % (name, version, "-asan" if SANITIZER else "", worker and "-" + worker))
+    sanitize = "1" if SANITIZER else "thread" if THREAD_SANITIZER else "0"
+    kind = {"1": "-asan", "thread": "-tsan"}.get(sanitize, "")
+    out = ROOT / "build" / ("variant-%s-%s%s%s" % (name, version, kind, worker and "-" + worker))
     env = {k: v for k, v in os.environ.items() if not k.startswith(("DYLD_", "LD_PRELOAD"))}
     env.update(extra, BRACED_C_DUMPS="1", BRACED_NO_RUST="1", BRACED_DEFINES=defines,
-               BRACED_SANITIZE="1" if SANITIZER else "0")
+               BRACED_SANITIZE=sanitize)
     p = subprocess.run([sys.executable, "setup.py", "-q", "build_ext", "--build-lib", str(out / "lib"),
                         "--build-temp", str(out / "tmp")], cwd=ROOT, env=env, capture_output=True, text=True)
     assert p.returncode == 0, p.stderr[-4000:]
@@ -45,10 +48,25 @@ def build_variant(name, defines, **extra):
 
 
 def run_variant(lib, args, **env):
+    if args[:2] == ["-m", "pytest"]:
+        # Otherwise pytest keeps file descriptor 2, with the report of a sanitizer that ends the process.
+        args = [*args, "--capture=sys"]
     p = subprocess.run([sys.executable, *args], cwd=ROOT, capture_output=True, text=True, timeout=1800,
                        env=child_env(PYTHONPATH=lib, **env))
-    assert not needs.memory_fault(p.returncode), (p.returncode, p.stderr[-4000:])
-    assert p.returncode == 0, (p.stdout + p.stderr)[-4000:]
+    return output(p)
+
+
+def run_code(lib, code, limit=children.LIMIT, native=False, **env):
+    """The same for a program that could wait for ever."""
+    return output(children.run(code, child_env(PYTHONPATH=lib, **env), limit, ROOT, native))
+
+
+def output(p):
+    # A report begins with what matters, and a traceback ends with it.
+    err = p.stderr if len(p.stderr) <= 8000 else p.stderr[:4000] + "\n[...]\n" + p.stderr[-4000:]
+    detail = "exit %d\n%s\n%s" % (p.returncode, p.stdout[-4000:], err)     # pytest shortens a tuple
+    assert not needs.memory_fault(p.returncode), detail
+    assert p.returncode == 0, detail
     return p.stdout
 
 
@@ -84,13 +102,14 @@ def test_whole_suite_with_every_slot_colliding(colliding):
 def test_portable_build():
     """-DBRACED_NO_SIMD, the reference implementation, passes the same tests."""
     lib = build_variant("nosimd", "BRACED_NO_SIMD")
-    out = run_variant(lib, ["-m", "pytest", "-q", "-p", "no:cacheprovider", "-p", "no:faulthandler", "tests/test_loads.py",
-                            "tests/test_loads_differential.py", "tests/test_loads_numbers.py",
-                            "tests/security/test_loads_hostile.py"], BRACED_FUZZ_N="20000")
-    assert "passed" in out and "failed" not in out
+    # In two processes: AddressSanitizer keeps freed memory, and one process for all has too few addresses on 32-bit systems.
+    for files in (["tests/test_loads.py", "tests/test_loads_differential.py"],
+                  ["tests/test_loads_numbers.py", "tests/security/test_loads_hostile.py"]):
+        out = run_variant(lib, ["-m", "pytest", "-q", "-p", "no:cacheprovider", "-p", "no:faulthandler", *files], BRACED_FUZZ_N="20000")
+        assert "passed" in out and "failed" not in out
 
 
-def test_advisory_sequence():
+def test_same_key_after_many_others():
     assert braced.loads(b'{"admin":false}') == {"admin": False}
     for i in range(50_000):
         k = "k%d" % i

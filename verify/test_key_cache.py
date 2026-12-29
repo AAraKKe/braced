@@ -2,7 +2,7 @@
 """The key cache of ``loads``: documents whose keys a careless cache would mix up.
 
 Each case is a series of documents that one process reads in order:
-  - two keys with the same 64-bit hash, from the publication of CVE-2026-111182, as ``bytes``,
+  - a known pair of keys with the same 64-bit hash, as ``bytes``,
     ``str``, ``bytearray`` and ``memoryview``, in both orders, in one document, and with an escape
   - keys of the same length that differ only at the start or the end
   - more keys than the cache has room for
@@ -34,23 +34,22 @@ def build_cases(seed: int) -> list[tuple[str, list[Step]]]:
     rng = random.Random(seed ^ 0x4B45594341434845)
     cases: list[tuple[str, list[Step]]] = []
 
-    # 1. Two keys with the same hash in orjson, printed in the publication that CVE-2026-111182 refers to:
-    # https://blog.trailofbits.com/2026/12/10/unpatched-critical-vulnerabilities-in-orjson/
+    # 1. A known pair of keys with the same 64-bit hash, which a cache that compares hashes alone would mix up
     k1 = b'{"admin":false}'
     k2 = b'{"group:tkim2bobgfja6gmln7n":true}'
-    cases.append(("published_collision_bytes", [("bytes", k1, k1), ("bytes", k2, k2)]))
-    cases.append(("published_collision_reversed", [("bytes", k2, k2), ("bytes", k1, k1)]))
+    cases.append(("collision_bytes", [("bytes", k1, k1), ("bytes", k2, k2)]))
+    cases.append(("collision_reversed", [("bytes", k2, k2), ("bytes", k1, k1)]))
     both = b'[{"admin":false},{"group:tkim2bobgfja6gmln7n":true}]'
-    cases.append(("published_collision_same_doc", [("bytes", both, both)]))
+    cases.append(("collision_same_doc", [("bytes", both, both)]))
     cases.append(
         (
-            "published_collision_str",
+            "collision_str",
             [("str", k1.decode(), k1.decode()), ("str", k2.decode(), k2.decode())],
         )
     )
     cases.append(
         (
-            "published_collision_mixed_types",
+            "collision_mixed_types",
             [
                 ("bytes", k1, k1),
                 ("str", k2.decode(), k2.decode()),
@@ -61,7 +60,7 @@ def build_cases(seed: int) -> list[tuple[str, list[Step]]]:
     )
     k1_esc = rb'{"\u0061dmin":false}'
     cases.append(
-        ("published_collision_escaped", [("bytes", k1_esc, k1_esc), ("bytes", k2, k2)])
+        ("collision_escaped", [("bytes", k1_esc, k1_esc), ("bytes", k2, k2)])
     )
 
     # 2. Embedded NUL byte keys (a comparison as C strings would stop there)

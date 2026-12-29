@@ -196,6 +196,7 @@ fn may_grow(low: usize, size: usize) -> (usize, usize) {
         return (low, size);
     }
     let more = (limits[0].min(128 << 20) as usize).saturating_sub(size);
+    let more = more.min(low);
     (low - more, size + more)
 }
 
@@ -240,7 +241,14 @@ fn small_stack() {
     }
     init();
     for size in [256 * 1024, 1024 * 1024, 16 * 1024 * 1024] {
-        let n = std::thread::Builder::new().stack_size(size).spawn(|| down(0)).unwrap().join().unwrap();
-        assert!(0 < n && n * 1024 < size - RESERVE.start() / 2, "{n} frames in {size}");
+        // The stack can be larger than that: glibc uses those of threads that have ended again, up to four times the size.
+        let run = || {
+            let local = 0u8;
+            let real = (&raw const local as usize).saturating_sub(end().unwrap().0);
+            (real, down(0))
+        };
+        let (real, n) = std::thread::Builder::new().stack_size(size).spawn(run).unwrap().join().unwrap();
+        assert!(real > size / 2, "{real} bytes of stack instead of {size}");
+        assert!(0 < n && n * 1024 < real - RESERVE.start() / 2, "{n} frames in {real}, {size} asked for");
     }
 }

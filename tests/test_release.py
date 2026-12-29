@@ -23,6 +23,7 @@ def load(path):
 
 release = load(needs.ROOT / "tools" / "release.py")
 matrix = load(needs.ROOT / "tools" / "ci" / "matrix.py")
+old_glibc = load(needs.ROOT / "tools" / "ci" / "test_old_glibc.py")
 
 URL = release.URL
 TODAY = datetime.date(2027, 2, 3)
@@ -87,6 +88,9 @@ def test_check_accepts(version, text):
     ("0.1.0", changelog(ONE, links=f"[0.1.0]: {URL}"), "must end with these links"),
     ("0.1.0", changelog(ONE).replace("## ", "## [Unreleased]\n\n- New.\n\n## "), "YYYY-MM-DD"),
     ("0.1.0", "# Changelog\n", "no sections"),
+    ("0.1.0", "# Changelog\n\n## [0.1.0] - 2027-01-02", "is empty"),
+    ("0.1.0", changelog(("0.1.0", "2027-01-02", "- See [a](../a.md).")), r"the section of 0\.1\.0 has the relative link \.\./a\.md"),
+    ("0.1.0", changelog(("0.1.0", "2027-01-02", "- A.\n\n  ```\n  x")), "code without an end"),
 ])
 def test_check_rejects(version, text, message):
     with pytest.raises(SystemExit, match=message):
@@ -135,6 +139,12 @@ def test_entries_are_rejected(tmp_path, name, text, message):
     entries(tmp_path / "changelog.d", **{"1_fixed": "Good."})
     (tmp_path / "changelog.d" / name).write_text(text, encoding="utf-8")
     with pytest.raises(SystemExit, match=message):
+        release.read_entries(tmp_path / "changelog.d")
+
+
+def test_an_entry_must_be_a_file(tmp_path):
+    (tmp_path / "changelog.d" / "51.fixed.md").mkdir(parents=True)
+    with pytest.raises(SystemExit, match=r"51\.fixed\.md is not a file"):
         release.read_entries(tmp_path / "changelog.d")
 
 
@@ -193,9 +203,11 @@ def test_prepare_keeps_what_is_there():
 
 
 def test_notes():
-    body = "See [a](docs/a.md#b), [c](https://example.org/x) and [d](#e)."
+    """tests/test_markdown_links.py has the forms of links."""
+    body = "See [a](./docs/a.md#b), [c](docs/) and `d[0](e)`."
     out = release.notes(project("0.2.0"), changelog(("0.2.0", "2027-01-09", body), ONE))
-    assert out.startswith(f"See [a]({URL}/blob/v0.2.0/docs/a.md#b), [c](https://example.org/x) and [d](#e).\n")
+    assert out.startswith(f"See [a]({URL}/blob/v0.2.0/docs/a.md#b), [c]({URL}/tree/v0.2.0/docs/) and `d[0](e)`.\n")
+    assert out.endswith(f"[docs/releases.md]({URL}/blob/v0.2.0/docs/releases.md#verifying-a-download).\n")
     assert "[0.2.0]:" not in out and "First" not in out
 
 
@@ -211,12 +223,14 @@ def artifacts(root, names):
 
 COMPLETE = ["sdist/braced-0.1.0.tar.gz", "wheels-manylinux-x86_64/braced-0.1.0-cp310-cp310-manylinux_2_28_x86_64.whl",
             "wheels-manylinux-x86_64/braced-0.1.0-cp39-cp39-manylinux_2_28_x86_64.whl", "wheels-windows-arm64/braced-0.1.0-cp310-cp310-win_arm64.whl",
-            "wheels-windows-arm64/braced-0.1.0-cp39-cp39-win_arm64.whl"]
+            "wheels-windows-arm64/braced-0.1.0-cp39-cp39-win_arm64.whl",
+            "wheels-manylinux-x86_64/braced-0.1.0-cp310-cp310t-manylinux_2_28_x86_64.whl", "wheels-windows-arm64/braced-0.1.0-cp310-cp310t-win_arm64.whl"]
+PYTHONS = ["3.9", "3.10", "3.10t"]
 
 
 def test_bundle(tmp_path):
-    table = release.bundle("0.1.0", [9, 10], MACHINES, artifacts(tmp_path / "in", COMPLETE), tmp_path / "out")
-    assert "| manylinux-x86_64 | 3.9, 3.10 |\n| windows-arm64 | 3.9, 3.10 |" in table
+    table = release.bundle("0.1.0", PYTHONS, MACHINES, artifacts(tmp_path / "in", COMPLETE), tmp_path / "out")
+    assert "| manylinux-x86_64 | 3.9, 3.10, 3.10t |\n| windows-arm64 | 3.9, 3.10, 3.10t |" in table
     sums = (tmp_path / "out" / "SHA256SUMS").read_text()
     assert sums == "".join(f"{hashlib.sha256(n.encode()).hexdigest()}  {n.split('/')[1]}\n" for n in sorted(COMPLETE, key=lambda n: n.split("/")[1]))
     assert {p.name for p in (tmp_path / "out").iterdir()} == {"SHA256SUMS", *(n.split("/")[1] for n in COMPLETE)}
@@ -224,10 +238,12 @@ def test_bundle(tmp_path):
 
 @pytest.mark.parametrize("names", [
     COMPLETE[1:],                                                                                   # no sdist
-    COMPLETE[:-2],                                                                                  # a machine without wheels
+    [n for n in COMPLETE if "windows" not in n],                                                    # a machine without wheels
     COMPLETE[:-1],                                                                                  # a version is missing
+    [n for n in COMPLETE if "cp39-win" not in n],
     [*COMPLETE, "wheels-windows-arm64/braced-0.1.0-cp311-cp311-win_arm64.whl"],                     # a version too many
     [*COMPLETE, "wheels-windows-arm64/braced-0.1.0-cp310-cp310-win_arm64.win_arm64.whl"],           # a version twice
+    [*COMPLETE, "wheels-windows-arm64/braced-0.1.0-cp39-cp39t-win_arm64.whl"],
     [*COMPLETE, "sdist/other.tar.gz"],
     [*COMPLETE, "wheels-manylinux-x86_64/braced-0.1.1-cp311-cp311-manylinux_2_28_x86_64.whl"],      # another version
     [*COMPLETE, "wheels-manylinux-x86_64/braced-0x1.0-cp311-cp311-manylinux_2_28_x86_64.whl"],
@@ -237,13 +253,34 @@ def test_bundle(tmp_path):
 ])
 def test_bundle_rejects(tmp_path, names):
     with pytest.raises(SystemExit):
-        release.bundle("0.1.0", [9, 10], MACHINES, artifacts(tmp_path / "in", names), tmp_path / "out")
+        release.bundle("0.1.0", PYTHONS, MACHINES, artifacts(tmp_path / "in", names), tmp_path / "out")
+
+
+def test_bundle_without_the_wheels_that_a_machine_skips(tmp_path):
+    machines = [*MACHINES, {"name": "manylinux-i686", "skip": "*-musllinux_* cp3??t-*"}]
+    names = [*COMPLETE, *(f"wheels-manylinux-i686/braced-0.1.0-{p}-{p}-manylinux_2_17_i686.whl" for p in ("cp39", "cp310"))]
+    table = release.bundle("0.1.0", PYTHONS, machines, artifacts(tmp_path / "in", names), tmp_path / "out")
+    assert "3.10t |\n| manylinux-i686 | 3.9, 3.10 |" in table
+    names.append("wheels-manylinux-i686/braced-0.1.0-cp310-cp310t-manylinux_2_17_i686.whl")
+    with pytest.raises(SystemExit):
+        release.bundle("0.1.0", PYTHONS, machines, artifacts(tmp_path / "more", names), tmp_path / "out2")
+
+
+@pytest.mark.parametrize("machine, name", [
+    ("manylinux-x86_64", "manylinux_x86_64"), ("musllinux-aarch64", "musllinux_aarch64"), ("macos-arm64", "macosx_arm64"),
+    ("macos-x86_64", "macosx_x86_64"), ("windows-x86_64", "win_amd64"), ("windows-arm64", "win_arm64"),
+])
+def test_skip_has_the_names_of_cibuildwheel(machine, name):
+    for skip, left in ((f"cp310-{name}", ["3.9", "3.10t"]), (f"*-{name}", []), (f"cp3??t-{name} cp39-*", ["3.10"]), ("*-other_*", PYTHONS)):
+        assert release.wheels_of({"name": machine, "skip": skip}, PYTHONS) == left
 
 
 @pytest.mark.parametrize("machine, good, bad", [
     ("manylinux-x86_64", ["manylinux_2_24_x86_64.manylinux_2_28_x86_64", "manylinux2014_x86_64"],
      ["manylinux_2_28_aarch64", "musllinux_1_2_x86_64", "linux_x86_64", "manylinux_2_28_x86_64.musllinux_1_2_x86_64"]),
     ("manylinux-aarch64", ["manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64"], ["manylinux_2_28_x86_64"]),
+    ("manylinux-i686", ["manylinux2014_i686.manylinux_2_17_i686"], ["manylinux_2_28_x86_64", "linux_i686", "manylinux1_i686.manylinux_2_17_i686"]),
+    ("manylinux-armv7l", ["manylinux_2_31_armv7l"], ["manylinux_2_31_aarch64", "musllinux_1_2_armv7l"]),
     ("musllinux-x86_64", ["musllinux_1_2_x86_64"], ["manylinux_2_17_x86_64", "musllinux_1_2_aarch64"]),
     ("macos-arm64", ["macosx_11_0_arm64"], ["macosx_11_0_universal2", "macosx_11_0_x86_64"]),
     ("macos-x86_64", ["macosx_10_12_x86_64"], ["macosx_11_0_arm64"]),
@@ -253,7 +290,7 @@ def test_bundle_rejects(tmp_path, names):
 def test_bundle_wants_the_platform_of_the_machine(tmp_path, machine, good, bad):
     def run(tag):
         names = ["sdist/braced-0.1.0.tar.gz", f"wheels-{machine}/braced-0.1.0-cp310-cp310-{tag}.whl"]
-        release.bundle("0.1.0", [10], [{"name": machine}], artifacts(tmp_path / tag / "in", names), tmp_path / tag / "out")
+        release.bundle("0.1.0", ["3.10"], [{"name": machine}], artifacts(tmp_path / tag / "in", names), tmp_path / tag / "out")
 
     for tag in good:
         run(tag)
@@ -262,10 +299,49 @@ def test_bundle_wants_the_platform_of_the_machine(tmp_path, machine, good, bad):
             run(tag)
 
 
+OLD, NEW = "manylinux2014_{0}.manylinux_2_17_{0}.manylinux_2_28_{0}", "manylinux_2_28_{0}"
+
+
+@pytest.mark.parametrize("platforms, tested, message", [
+    ([OLD, OLD], [0, 1], None),
+    ([OLD, "musllinux_1_2_{0}", "macosx_10_12_{0}", "win_amd64", "manylinux_2_28_ppc64le"], [0], None),     # not for here
+    ([OLD, NEW], [], r"no tag manylinux_2_17 or older: braced-1-cp311-cp311-manylinux_2_28_x86_64\.whl$"),
+    ([NEW, OLD, "linux_{0}"], [], r"cp310-manylinux_2_28_x86_64\.whl, braced-1-cp312-cp312-linux_x86_64\.whl$"),
+    ([OLD, "manylinux_2_17_i686." + NEW], [], r"older: braced-1-cp311-cp311-manylinux_2_17_i686.manylinux_2_28_x86_64\.whl$"),
+    ([OLD, NEW + ".manylinux_2_17_i686"], [], r"older: braced-1-cp311-cp311-manylinux_2_28_x86_64.manylinux_2_17_i686\.whl$"),
+    ([OLD, "manylinux2014_{0}"], [], r"older: braced-1-cp311-cp311-manylinux2014_x86_64\.whl$"),       # ours have both
+    (["musllinux_1_2_{0}"], [], "no wheel for glibc 2.17 on x86_64"),
+    ([], [], "no wheel for glibc 2.17 on x86_64"),
+])
+def test_no_wheel_is_left_out_on_the_old_glibc(monkeypatch, platforms, tested, message):
+    asked = []
+    monkeypatch.setattr(old_glibc.platform, "machine", lambda: "x86_64")
+    monkeypatch.setattr(old_glibc.subprocess, "call", lambda command: asked.append(command) or 0)
+    wheels = [f"wheelhouse/braced-1-cp31{i}-cp31{i}-{p.format('x86_64')}.whl" for i, p in enumerate(platforms)]
+    with pytest.raises(SystemExit, match=message) as end:
+        old_glibc.outside([str(needs.ROOT / w) for w in wheels])
+    if message:
+        assert asked == []
+    else:
+        assert end.value.code == 0
+        assert [os.path.basename(a) for a in asked[0] if a.endswith(".whl")] == [os.path.basename(wheels[i]) for i in tested]
+
+
 def test_pythons_are_those_of_pyproject():
     text = (needs.ROOT / "pyproject.toml").read_text(encoding="utf-8")
     classifiers = re.findall(r'"Programming Language :: Python :: 3\.(\d+)"', text)
-    assert release.pythons(text) == sorted(map(int, classifiers))
+    pythons = release.pythons(text)
+    assert [p for p in pythons if not p.endswith("t")] == [f"3.{minor}" for minor in sorted(map(int, classifiers))]
+    assert [p for p in pythons if p.endswith("t")] == ["3.14t", "3.15t"]
+    assert pythons == ["3.11", "3.12", "3.13", "3.14", "3.14t", "3.15", "3.15t"]
+
+
+def test_free_threaded_wheels_are_for_64_bit_systems():
+    pythons = release.pythons((needs.ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    normal = [p for p in pythons if not p.endswith("t")]
+    for machine in release.machines():
+        small = machine["name"].endswith(("i686", "armv7l"))
+        assert release.wheels_of(machine, pythons) == (normal if small else pythons), machine["name"]
 
 
 def test_wheels_yml_builds_those_pythons():
@@ -277,8 +353,10 @@ def test_cibuildwheel_checks_every_package_it_installs():
     """cibuildwheel installs `build` and its dependencies without hashes, and pip keeps an installed package unchecked."""
     text = (needs.ROOT / "pyproject.toml").read_text(encoding="utf-8")
     for key in ("before-build", "before-test"):
-        command = re.search(rf"^{key} = '(.*)'$", text, re.M)[1]
-        assert "--force-reinstall" in command.split() and "--require-hashes" in command.split(), key
+        commands = re.findall(rf"^{key} = '(.*)'$", text, re.M)
+        assert len(commands) == (2 if key == "before-test" else 1)      # and one for free-threaded Python
+        for command in commands:
+            assert "--force-reinstall" in command.split() and "--require-hashes" in command.split(), key
 
 
 # On Windows, CreateProcess looks in System32 before the PATH, and the bash there is WSL's, not Git's.
@@ -394,6 +472,85 @@ def test_release_yml_compares_with_pypi(tmp_path, change, accepted):
                        cwd=tmp_path, env=env, capture_output=True, text=True)
     assert (p.returncode == 0) == accepted, p.stdout + p.stderr
     assert accepted or "::error::PyPI does not have the files" in p.stdout
+
+
+def stand_in(folder, **programs):
+    """Shell scripts that take the place of programs. Returns the environment in which they do."""
+    for name, script in programs.items():
+        (folder / name).write_text(f"#!/bin/sh\n{script}\n", encoding="utf-8")
+        (folder / name).chmod(0o755)
+    return {"PATH": f"{folder}:{os.environ['PATH']}"}
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the step runs on Linux")
+@pytest.mark.parametrize("status, theirs, accepted", [
+    ("404", "", True),                                                          # the project is new
+    ("200", {}, True),                                                          # the version is new
+    ("200", {"braced-0.1.0.tar.gz": "1"}, True),                                # an earlier attempt stopped halfway
+    ("200", {"braced-0.1.0.tar.gz": "1", "braced-0.1.0-cp310-cp310-win_amd64.whl": "2"}, True),
+    ("200", {"braced-0.0.9.tar.gz": "3", "braced-0.1.0.1.tar.gz": "3", "braced-0.1.01-cp310-cp310-win_amd64.whl": "3"}, True),     # others
+    ("200", {"braced-0.1.0.tar.gz": "3"}, False),                               # another build
+    ("200", {"braced-0.1.0.tar.gz": "2"}, False),
+    ("200", {"braced-0.1.0.tar.gz": "1", "braced-0.1.0-cp39-cp39-win_amd64.whl": "3"}, False),
+    ("200", "<html>", False),
+    ("200", "{}", False),
+    ("200", "", False),
+    ("200", "[]", False),
+    ("200", '{"files": null}', False),
+    ("200", '{"files": {}}', False),
+    ("200", '{"files": []} {"files": []}', False),
+    ("301", {}, False),
+    ("403", {}, False),
+    ("503", {}, False),
+    ("", {}, False),                                                            # no answer
+])
+def test_release_yml_does_not_mix_two_builds_on_pypi(tmp_path, status, theirs, accepted, grep=None):
+    for program in ("bash", "jq"):
+        if not shutil.which(program):
+            needs.missing(program)
+    sums = tmp_path / "release" / "files" / "SHA256SUMS"
+    sums.parent.mkdir(parents=True)
+    sums.write_text(f"{'2' * 64}  braced-0.1.0-cp310-cp310-win_amd64.whl\n{'1' * 64}  braced-0.1.0.tar.gz\n", encoding="utf-8")
+    if not isinstance(theirs, str):
+        theirs = json.dumps({"files": [{"filename": n, "hashes": {"sha256": d * 64}} for n, d in theirs.items()]})
+    (tmp_path / "theirs").write_text(theirs, encoding="utf-8")
+    curl = f"cp theirs answer; printf %s '{status}'" if status else "printf 000; exit 28"
+    env = {**stand_in(tmp_path, curl=curl, **({"grep": grep} if grep else {})), "GITHUB_REF_NAME": "v0.1.0"}
+    p = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", step_of("release.yml", "PyPI has no other files of this version")],
+                       cwd=tmp_path, env=env, capture_output=True, text=True)
+    assert (p.returncode == 0) == accepted, p.stdout + p.stderr
+    assert sums.exists() != accepted                                            # PyPI does not take it
+
+
+def test_release_yml_uploads_nothing_if_the_comparison_fails(tmp_path):
+    test_release_yml_does_not_mix_two_builds_on_pypi(tmp_path, "200", {}, False, grep="exit 2")
+
+
+def test_release_yml_looks_at_pypi_right_before_the_upload():
+    names = re.findall(r"^      - (?:name|uses): (.*?)(?:@.*)?$", workflow("release.yml").split("\n  pypi:\n", 1)[1].split("\n  publish:\n", 1)[0], re.M)
+    assert names[-2:] == ["PyPI has no other files of this version", "pypa/gh-action-pypi-publish"]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the step runs on Linux")
+@pytest.mark.parametrize("tag, public, latest", [
+    ("v0.0.3", "", True),
+    ("v0.10.0", "v0.9.1 v0.2.0", True),
+    ("v0.9.2", "v0.10.0 v0.9.1", False),
+    ("v1.0.0", "v0.10.0", True),
+])
+def test_release_yml_marks_only_the_highest_version_as_the_latest(tmp_path, tag, public, latest):
+    if not shutil.which("bash"):
+        needs.missing("bash")
+    gh = f"""case "$*" in
+  api*) printf '%s\\n' {public};;
+  *isDraft*) echo true;;
+  *isImmutable*) echo true;;
+  *) echo "$@" >> asked;;
+esac"""
+    env = {**stand_in(tmp_path, gh=gh), "GITHUB_REF_NAME": tag, "GITHUB_REPOSITORY": "o/r"}
+    step = workflow("release.yml").split("- name: Publish it\n", 1)[1].split("run: |\n", 1)[1]
+    subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", step], cwd=tmp_path, env=env, check=True)
+    assert (tmp_path / "asked").read_text(encoding="utf-8") == f"release edit {tag} --draft=false{'' if latest else ' --latest=false'}\n"
 
 
 COMMIT, OBJECT = "c" * 40, "d" * 40
@@ -518,7 +675,8 @@ def test_a_failure_changes_nothing(copy, run, monkeypatch):
 @pytest.fixture
 def github(tmp_path, monkeypatch, capsys):
     """A clone of a repository that has v0.1.0, with a `gh` that answers from files and notes what it is
-    asked, and a `gpg` that signs nothing. Returns functions for git and for the script."""
+    asked, a `gpg` that signs nothing, and an `ssh` that finds GitHub in a folder. Returns functions for git and
+    for the script."""
     if sys.platform == "win32":
         pytest.skip("the programs that stand in for others are shell scripts")
     if not shutil.which("git"):
@@ -528,6 +686,7 @@ def github(tmp_path, monkeypatch, capsys):
     for name, script in {
         "gh": f"""echo "$@" >> '{tmp_path}/asked'; if [ "$1" = api ]; then cat '{tmp_path}/runs'; else echo https://example.org/pull/1; fi""",
         "gpg": """cat > /dev/null; printf '\\n[GNUPG:] SIG_CREATED \\n' >&2; printf -- '-----BEGIN PGP SIGNATURE-----\\n\\nx\\n-----END PGP SIGNATURE-----\\n'""",
+        "ssh": f"""cd '{tmp_path}' && for command; do :; done && eval "git ${{command#git-}}\"""",
     }.items():
         (programs / name).write_text(f"#!/bin/sh\n{script}\n", encoding="utf-8")
         (programs / name).chmod(0o755)
@@ -535,6 +694,9 @@ def github(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    monkeypatch.setenv("GIT_SSH", str(programs / "ssh"))
+    monkeypatch.setenv("GIT_SSH_VARIANT", "simple")
+    monkeypatch.delenv("GIT_SSH_COMMAND", raising=False)
     for who in ("AUTHOR", "COMMITTER"):
         for what in ("NAME", "EMAIL"):
             monkeypatch.setenv(f"GIT_{who}_{what}", "a@example.org")
@@ -561,7 +723,7 @@ def github(tmp_path, monkeypatch, capsys):
     git("init", "--quiet", "--bare", str(origin))
     git("init", "--quiet", "--initial-branch", "main")
     git("config", "gpg.program", str(programs / "gpg"))
-    git("remote", "add", "origin", str(origin))
+    git("remote", "add", "origin", "git@github.com:AAraKKe/braced.git")
     commit("Release 0.1.0", **{"pyproject.toml": project("0.1.0"), "CHANGELOG.md": changelog(ONE)})
     git("tag", "v0.1.0")
     entries(clone / "changelog.d", **{"7_fixed": "New."})
@@ -592,6 +754,72 @@ def test_prepare_opens_a_pull_request(github):
     assert git("status", "--porcelain") == ""
     asked = git.asked.read_text(encoding="utf-8")
     assert asked.startswith("pr create --repo AAraKKe/braced --base main --head release-0.1.1 --title Release 0.1.1 --body 0.1.1 follows from 0.1.0")
+
+
+def test_ci_yml_does_not_cancel_the_run_of_a_release(github):
+    """The group of a release is its own. ci.yml knows it by its title."""
+    group = re.search(r"^concurrency:\n.*?^  group: >-\n(.*?)^  #", workflow("ci.yml"), re.M | re.S)[1]
+    titles = re.findall(r"startsWith\(github\.event\.head_commit\.message, '([^']+)'\)", group)
+    assert titles == ["Release ", "Merge commit from fork"] and re.search(r"&& github\.sha \|\| 'any' \}\}$", group.rstrip())
+    git, script = github
+    script("prepare")
+    assert git("log", "-1", "--format=%s", "origin/release-0.1.1").startswith(titles[0])
+    assert " --title Release 0.1.1 " in git.asked.read_text(encoding="utf-8")
+
+
+WEEKLY = sorted(p.name for p in (needs.ROOT / ".github" / "workflows").glob("*.yml") if "  schedule:\n" in p.read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("name", WEEKLY)
+def test_forks_run_the_weekly_workflows_only_by_hand(name):
+    """The first job has the condition, and all others wait for one that has it."""
+    guard = "    if: github.event_name != 'schedule' || !github.event.repository.fork\n"
+    text = workflow(name)
+    jobs = re.split(r"^  (?=[\w-]+:\n)", text.split("\njobs:\n", 1)[1], flags=re.M)[1:]
+    first = jobs[0].split(":", 1)[0]
+    assert {"audit.yml", "fuzz.yml", "linux-32bit.yml", "packages.yml"} <= set(WEEKLY)
+    assert guard in jobs[0]
+    assert all(guard in job or f"    needs: {first}\n" in job for job in jobs)
+
+
+@pytest.mark.parametrize("address, accepted", [
+    ("https://github.com/AAraKKe/braced", True),
+    ("https://github.com/AAraKKe/braced.git", True),
+    ("https://github.com/AAraKKe/braced/", True),
+    ("https://name@github.com/AAraKKe/braced.git", True),
+    ("https://name:token@github.com/AAraKKe/braced.git", True),
+    ("git@github.com:AAraKKe/braced.git", True),
+    ("git@github.com:/AAraKKe/braced", True),
+    ("github.com:AAraKKe/braced.git", True),
+    ("ssh://git@github.com/AAraKKe/braced.git", True),
+    ("ssh://git@github.com:22/AAraKKe/braced.git", True),
+    ("ssh://git@ssh.github.com:443/AAraKKe/braced.git", True),
+    ("https://github.com/someone/braced.git", False),
+    ("https://github.com/AAraKKe/braced-py", False),
+    ("https://github.com/AAraKKe/bracedXgit", False),
+    ("https://example.org/AAraKKe/braced.git", False),
+    ("https://example.org/github.com/AAraKKe/braced.git", False),
+    ("https://github.com.example.org/AAraKKe/braced.git", False),
+    ("https://github.com@example.org/AAraKKe/braced.git", False),
+    ("https://example.org?@github.com/AAraKKe/braced.git", False),              # the address ends before the @
+    ("https://example.org#@github.com/AAraKKe/braced.git", False),
+    ("https://example.org\\@github.com/AAraKKe/braced.git", False),
+    ("ssh://example.org?@github.com/AAraKKe/braced.git", False),
+    ("https://notgithub.com/AAraKKe/braced.git", False),
+    ("git@example.org:AAraKKe/braced.git", False),
+    ("git@example.org:github.com/AAraKKe/braced.git", False),
+    ("ssh://git@example.org/AAraKKe/braced.git", False),
+    ("/home/me/AAraKKe/braced.git", False),
+])
+def test_the_remote_must_be_on_github(monkeypatch, address, accepted):
+    asked = []
+    monkeypatch.setattr(release, "run", lambda *command: asked.append(command[1]) or address)
+    if accepted:
+        release.fetch()
+    else:
+        with pytest.raises(SystemExit, match="releases are made in"):
+            release.fetch()
+    assert asked == ["remote", "fetch"][:1 + accepted]
 
 
 @pytest.mark.parametrize("problem, message", [
@@ -838,4 +1066,30 @@ def test_changelog_yml_wants_an_entry(tmp_path, towncrier, changes, passed):
 def test_machines_are_those_of_the_matrix():
     assert {m["name"] for m in release.machines()} == {
         f"{system}-{processor}" for system in ("manylinux", "musllinux") for processor in ("x86_64", "aarch64")} | {
+        "manylinux-i686", "manylinux-armv7l"} | {
         f"{system}-{processor}" for system in ("macos", "windows") for processor in ("x86_64", "arm64")}
+
+
+@pytest.mark.parametrize("machine, processors, tested", [
+    ("x86_64", ["x86_64", "x86_64"], "x86_64"),
+    ("x86_64", ["i686", "i686"], "i686"),
+    ("x86_64", ["i686", "x86_64"], "x86_64"),       # one for i686 does not take the place of the machine's own
+    ("x86_64", ["x86_64", "i686"], "x86_64"),
+    ("aarch64", ["x86_64", "aarch64"], "aarch64"),
+    ("aarch64", ["x86_64"], None),
+    ("aarch64", ["i686"], None),                    # that would need an emulator
+    ("x86_64", [], None),
+])
+def test_wheels_that_are_tested_on_an_old_glibc(monkeypatch, machine, processors, tested):
+    old = load(needs.ROOT / "tools" / "ci" / "test_old_glibc.py")
+    commands = []
+    monkeypatch.setattr(old.platform, "machine", lambda: machine)
+    monkeypatch.setattr(old.subprocess, "call", lambda command: commands.append(command) or 0)
+    wheels = [f"braced-1-cp31{i}-cp31{i}-manylinux2014_{p}.manylinux_2_17_{p}.whl" for i, p in enumerate(processors)]
+    with pytest.raises(SystemExit) as end:
+        old.outside([str(needs.ROOT / "wheelhouse" / w) for w in wheels])
+    if tested is None:
+        assert end.value.code == f"no wheel for glibc 2.17 on {machine}" and not commands
+    else:
+        assert end.value.code == 0 and old.IMAGES[tested] in commands[0]
+        assert [os.path.basename(a) for a in commands[0] if a.endswith(".whl")] == [w for w in wheels if w.endswith(f"_{tested}.whl")]

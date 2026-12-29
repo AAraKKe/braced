@@ -48,6 +48,11 @@ typedef struct {
     unsigned opts;
     int depth;          /* open containers */
     int default_calls;  /* nested default() results being written */
+    /* The lowest address of the thread's stack, and how much of it to leave. Never added up: the stack of a 32-bit
+     * program can end so close to 4 GiB that the sum wraps around. Not _Thread_local: if there is no memory for that,
+     * the first use in a thread ends the process on some systems. */
+    uintptr_t stack_end; /* 0: not asked yet; UINTPTR_MAX: unknown */
+    size_t stack_reserve;
     /* OPT_SORT_KEYS: stack of snapshots, one run per open dict */
     sort_item *items;
     size_t nitems, capitems;
@@ -397,16 +402,18 @@ static BR_NOINLINE uint8_t *put_newline(ser *s, uint8_t *p, uint8_t first, int s
     return p;
 }
 
+static int stack_exhausted(ser *s);
+
 /* Opens a non-empty container and takes a reference to it for the duration. Enforces the depth
  * limit and checks the C stack every 16 levels: a frame here is small, but `default` can nest
- * dumps() calls inside each other. Pair with leave(). */
+ * dumps() calls inside each other, and a sanitizer makes it several times larger. Pair with leave(). */
 BR_INLINE int enter(ser *s, PyObject *o)
 {
     if (BR_UNLIKELY(s->depth >= BR_DUMPS_MAX_DEPTH)) {
         fail("Recursion limit reached");
         return -1;
     }
-    if (BR_UNLIKELY((s->depth & 15) == 15) && Py_EnterRecursiveCall(" in braced.dumps")) {
+    if (BR_UNLIKELY((s->depth & 15) == 15) && (stack_exhausted(s) || Py_EnterRecursiveCall(" in braced.dumps"))) {
         return -1;
     }
     s->depth++;
@@ -790,24 +797,24 @@ static BR_NOINLINE uint8_t *write_fragment(ser *s, uint8_t *p, PyObject *o, uint
     return fail("braced.Fragment's content is not of type bytes or str");
 }
 
-/* Re-entrant `default` callbacks are bounded by what is left of this thread's stack. Before 3.14
- * Py_EnterRecursiveCall() counts calls, whatever the size of the stack; since then it looks at the
+/* Nesting and re-entrant `default` callbacks are bounded by what is left of this thread's stack. Before
+ * 3.14 Py_EnterRecursiveCall() counts calls, whatever the size of the stack; since then it looks at the
  * stack pointer but leaves less room than one nested dumps() can need (~60 KiB). */
 #define BR_STACK_RESERVE_MIN ((size_t)128 << 10)
 #define BR_STACK_RESERVE_MAX ((size_t)1 << 20)
-static _Thread_local uintptr_t stack_limit; /* 0: not asked yet; 1: unknown */
 
-static BR_COLD void find_stack_limit(void)
+static BR_COLD void find_stack_end(ser *s)
 {
     uintptr_t low = 0;
-    size_t size = 0;
+    size_t size = 0, unusable = 0;
 #if defined(_WIN32)
     ULONG_PTR bottom, top;
     ULONG guarantee = 0; /* asks for the current one; it and three guard pages cannot be used */
     GetCurrentThreadStackLimits(&bottom, &top);
     SetThreadStackGuarantee(&guarantee);
-    low = bottom + guarantee + 3 * 4096;
-    size = top - low;
+    low = bottom;
+    size = top - bottom;
+    unusable = guarantee + 3 * 4096;
 #elif defined(__APPLE__)
     pthread_t me = pthread_self();
     size = pthread_get_stacksize_np(me);
@@ -827,29 +834,32 @@ static BR_COLD void find_stack_limit(void)
     struct rlimit lim;
     if (low != 0 && syscall(SYS_gettid) == getpid() && getrlimit(RLIMIT_STACK, &lim) == 0) {
         size_t may = lim.rlim_cur < ((rlim_t)128 << 20) ? (size_t)lim.rlim_cur : (size_t)128 << 20;
-        if (may > size) {
-            low -= may - size;
-            size = may;
-        }
+        size_t more = may > size ? may - size : 0;
+        more = more > low - 1 ? low - 1 : more; /* 0 means something else */
+        low -= more;
+        size += more;
     }
 #endif
 #endif
     if (low == 0) {
-        stack_limit = 1;
+        s->stack_end = UINTPTR_MAX;
         return;
     }
     size_t reserve = size / 8;
     reserve = reserve < BR_STACK_RESERVE_MIN ? BR_STACK_RESERVE_MIN : reserve;
     reserve = reserve > BR_STACK_RESERVE_MAX ? BR_STACK_RESERVE_MAX : reserve;
-    stack_limit = low + reserve;
+    s->stack_end = low;
+    s->stack_reserve = reserve + unusable;
 }
 
-static int stack_exhausted(void)
+static int stack_exhausted(ser *s)
 {
-    if (BR_UNLIKELY(stack_limit == 0)) {
-        find_stack_limit();
+    if (BR_UNLIKELY(s->stack_end == 0)) {
+        find_stack_end(s);
     }
-    if (BR_UNLIKELY((uintptr_t)__builtin_frame_address(0) < stack_limit)) {
+    uintptr_t here = (uintptr_t)__builtin_frame_address(0);
+    /* On a stack other than the thread's own nothing is known. */
+    if (BR_UNLIKELY(here >= s->stack_end && here - s->stack_end < s->stack_reserve)) {
         PyErr_SetString(PyExc_RecursionError, "maximum recursion depth exceeded in braced.dumps");
         return 1;
     }
@@ -868,7 +878,7 @@ static BR_COLD uint8_t *write_default(ser *s, uint8_t *p, PyObject *o, uint8_t p
     if (Py_EnterRecursiveCall(" in braced.dumps default")) {
         return fail_type(o);
     }
-    if (stack_exhausted()) {
+    if (stack_exhausted(s)) {
         Py_LeaveRecursiveCall();
         return fail_type(o);
     }
@@ -917,11 +927,21 @@ static BR_NOINLINE uint8_t *write_other_p(ser *s, uint8_t *p, PyObject *o, uint8
 
 static PyObject *str_default, *str_option; /* interned */
 
-int br_dumps_init(PyObject *module)
+int br_dumps_init(void)
 {
-    str_default = PyUnicode_InternFromString("default");
-    str_option = PyUnicode_InternFromString("option");
-    return str_default != NULL && str_option != NULL ? 0 : -1;
+    /* Not again: other threads may be using them. */
+    if (str_default == NULL) {
+        str_default = PyUnicode_InternFromString("default");
+    }
+    if (str_default != NULL && str_option == NULL) {
+        str_option = PyUnicode_InternFromString("option");
+    }
+    return str_option == NULL ? -1 : 0;
+}
+
+void br_dumps_forget(void)
+{
+    str_default = str_option = NULL;
 }
 
 static int keyword_is(PyObject *name, PyObject *interned, const char *text)
@@ -1002,6 +1022,8 @@ PyObject *br_dumps(PyObject *module, PyObject *const *args, Py_ssize_t nargs, Py
     s.default_ = dflt == Py_None ? NULL : dflt;
     s.depth = 0;
     s.default_calls = 0;
+    s.stack_end = 0;
+    s.stack_reserve = 0;
     s.items = NULL;
     s.nitems = s.capitems = 0;
 

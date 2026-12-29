@@ -17,19 +17,20 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 DOCUMENT = ROOT / "docs" / "inventory.md"
 CRATES = ("braced-core", "braced-tables", "braced-simd", "braced-py")
-TEST_FILES = ("fake_sys.rs", "fake_dict310.rs", "tests.rs")
+TEST_FILES = ("fake_sys.rs", "tests.rs")
 MACROS = {"neon.rs": "neon", "sse.rs": "sse", "sys.rs": "stopping"}      # each has a macro of this name with one block
 
 # Methods of `Gil`, and functions that get one by `&mut`, that use `unsafe` without `settle` in front of it.
 NO_SETTLE = {
     "settle_all": "is the part of `settle` that takes the references",
+    "Once::set": "writes to a place of its own; nothing is dropped",
     "give_back": "gives back a reference that is not the last one; `settle` comes before the one that may be",
     "enter_recursive": "`settle` only before 3.12, where the failure can start the garbage collector, and only if the counter does not show that the call cannot fail; later it runs no Python code",
     "leave_recursive": "changes a counter",
-    "Once::set": "writes to a place of its own; nothing is dropped",
     "self_check": "runs at import, when nothing is owed; frees its objects through `Gil`",
     "register": "`Gil::at_exit`, the only call, does",
     "set_known": "runs at import; only takes back memory of its own",
+    "Locking::new": "exists without the GIL only, where nothing is ever owed",
     "Types::matches": "only reads the fields of the object that it made; all calls go through methods of `Gil`",
 }
 
@@ -45,6 +46,7 @@ STRUCTURES = (
     ("PyDictKeysObject", "internal/pycore_dict.h", "`dict`",
      "dk_refcnt dk_version dk_kind dk_log2_size dk_log2_index_bytes dk_nentries dk_usable",
      "to copy the key table that CPython made for a sequence of keys, and share or copy it again for each dict"),
+    ("PyDictKeysObject", "internal/pycore_dict.h", "`dict`, without the GIL", "dk_mutex", "to give a copy a lock that nobody holds"),
     ("PyDictUnicodeEntry", "internal/pycore_dict.h", "`dict`", "me_key me_value", "the entries of these tables"),
     ("PyDictValues", "internal/pycore_dict.h", "`dict`, 3.13 and later", "capacity size embedded valid values",
      "the values of a dict that shares its key table, and the order of insertion behind them"),
@@ -60,9 +62,9 @@ C_FILES = ("csrc/common/*.[ch]", "csrc/loads/*.[ch]")
 # Names with a leading underscore or from internal headers that the C code uses: kind, versions, what for.
 PRIVATE_NAME = r"\b(?:_Py\w+|DK_\w+|DICT_KEYS_\w+|SHARED_KEYS_\w+|get_insertion_order_array)"
 PRIVATE_C = {
-    "_PyDict_NewPresized": ("exported function", "3.10 to 3.15", "a dict with room for its items"),
+    "_PyDict_NewPresized": ("exported function", "all", "a dict with room for its items"),
     "_PyDict_SetItem_Take2": ("exported function", "3.14, 3.15", "`PyDict_SetItem` that takes over both references"),
-    "_Py_IsFinalizing": ("exported function", "3.10 to 3.12", "`Py_IsFinalizing`, which is public since 3.13"),
+    "_Py_IsFinalizing": ("exported function", "3.11, 3.12", "`Py_IsFinalizing`, which is public since 3.13"),
     "_PyGCHead_NEXT": ("inline function or macro", "as the feature `gc`", "the lists of the garbage collector"),
     "_PyGCHead_PREV": ("inline function or macro", "as the feature `gc`", "the same"),
     "_PyGCHead_SET_NEXT": ("inline function or macro", "as the feature `gc`", "the same"),
@@ -77,11 +79,8 @@ PRIVATE_RUST = {
     "_Py_NoneStruct": ("exported object", "all", "`None`; `Py_None` is a macro for its address"),
     "_Py_TrueStruct": ("exported object", "all", "`True`; `Py_True` is a macro for its address"),
     "_Py_FalseStruct": ("exported object", "all", "`False`; `Py_False` is a macro for its address"),
-    "_PyObject_LookupAttr": ("exported function", "3.10 to 3.12", "an attribute that may be missing; later versions have `PyObject_GetOptionalAttr`"),
-    "_Py_IsFinalizing": ("exported function", "3.10 to 3.12", "`Py_IsFinalizing`, which is public since 3.13"),
-    "_PyDict_Next": ("exported function", "3.10", "the test at import: `PyDict_Next` that also returns the hash"),
-    "_PyDict_SizeOf": ("exported function", "3.10", "the test at import: the size of a dict with its table"),
-    "_PyDict_NewPresized": ("exported function", "3.10", "the test at import: a table of a certain size with few entries"),
+    "_PyObject_LookupAttr": ("exported function", "3.11, 3.12", "an attribute that may be missing; later versions have `PyObject_GetOptionalAttr`"),
+    "_Py_IsFinalizing": ("exported function", "3.11, 3.12", "`Py_IsFinalizing`, which is public since 3.13"),
     "_PyBytes_Resize": ("exported function, documented", "all", "cuts the `bytes` object of the output to its final size"),
 }
 
@@ -89,7 +88,10 @@ PRIVATE_RUST = {
 PRIVATE_BUILD = {
     "_PyLong_NON_SIZE_BITS": ("constant", "3.12 and later", "compared with the one that `dumps` uses, see below"),
     "_PyLong_SIGN_MASK": ("constant", "3.12 and later", "the same"),
-    "DICT_KEYS_UNICODE": ("constant", "3.11 and later", "the same"),
+    "_Py_IMMORTAL_REFCNT_LOCAL": ("constant", "3.14 and later without the GIL", "the same"),
+    "_Py_STATICALLY_ALLOCATED_FLAG": ("constant", "3.14 and later without the GIL", "the same"),
+    "_Py_REF_SHARED_SHIFT": ("constant", "3.14 and later without the GIL", "the same"),
+    "DICT_KEYS_UNICODE": ("constant", "all", "the same"),
     "DICT_KEYS_SPLIT": ("constant", "3.13 and later", "the same"),
     "get_insertion_order_array": ("inline function", "3.13 and later", "to compare where `dumps` looks for the order of a dict that shares its keys"),
 }
@@ -371,8 +373,7 @@ def cpython_section():
     constants = re.findall(r'^    \("(\w+)", "(.+)"\),$', build, re.M)
     # and those in private headers, with the value that it expects
     pattern = r'^    \(\s*"\w+",\s*"((?:[^"\\]|\\.)+)",\s*\w+,?\s*\),$'
-    only_310 = re.search(r"^const DICT_310_CONSTANTS.*?^\];", build, re.M | re.S)[0]
-    private_constants = [re.findall(pattern, text, re.M | re.S) for text in (build.replace(only_310, ""), only_310)]
+    private_constants = re.findall(pattern, build, re.M | re.S)
     # Shorthands that build.rs defines: what they stand for in the newer versions, where they are not 0.
     short = {a: b[1:-1] if b[0] + b[-1] == "()" else b
              for a, b in reversed(re.findall(r"^#define (\w+_VALUE) (.+)$", build, re.M))}
@@ -383,6 +384,8 @@ def cpython_section():
             structures.setdefault(m[1], []).append(m[2])
         elif m := re.fullmatch(r"sizeof\((Py\w+)\)", c):
             structures.setdefault(m[1], []).append("")
+        elif m := re.fullmatch(r"BITS\((\w+)\)", c):
+            structures.setdefault("PyASCIIObject", []).append("state." + m[1])
         else:
             other.append(c)
     real = {"LONG_DIGIT_FIELD": "ob_digit", "LONG_TAG_FIELD": "lv_tag"}
@@ -393,21 +396,27 @@ def cpython_section():
     for name, fields in structures.items():
         size = "yes" if "" in fields else ""
         layout.append([f"`{name}`", ", ".join(f"`{real.get(f, f)}`" for f in fields if f), size])
-    hidden, hidden_310 = [[re.sub(r"\\\n\s*", "", c) for c in found] for found in private_constants]
-    if len(hidden) + len(hidden_310) != len(re.findall(r"^    \(", build, re.M)) - len(constants):
+    hidden = [re.sub(r"\\\n\s*", "", c) for c in private_constants]
+    if len(hidden) != len(re.findall(r"^    \(", build, re.M)) - len(constants):
         raise Problem("constants in build.rs that tools/inventory.py cannot read")
-    releases = re.findall(r"\{0x[0-9A-F]+, 0x[0-9A-F]+\},\s*/\* (.+?) \*/", read(ROOT / "csrc/loads/fastobj.h"))
-    installers, everywhere = [r for r in releases if " to " not in r and "," not in r], [r for r in releases if " to " in r or "," in r]
+    header = read(ROOT / "csrc/loads/fastobj.h")
+    releases = {}
+    for name in ("BR_TESTED_RELEASES", "BR_TESTED_INSTALLERS", "BR_TESTED_FREE_THREADED"):
+        lists = re.findall(rf"#define {name}\b((?:.*\\\n)+.*)", header)
+        found = [r for text in lists for r in re.findall(r"\{0x[0-9A-F]+, 0x[0-9A-F]+\},\s*/\* (.+?) \*/", text)]
+        assert found, name
+        releases[name] = "; ".join(found)
     written = [[f"`{name}`", re.sub(r"[\w/]+\.h", r"`\g<0>`", header), feature,
                 ", ".join(f"`{m}`" for m in members.split()) or "none", what] for name, header, feature, members, what in STRUCTURES]
     return {
         "structures": table(["Structure", "Header", "Feature", "Members", "For"], written),
         "names": table(["Name", "Kind", "CPython", "Used by", "For"], names),
-        "releases": f"- on all systems: {'; '.join(everywhere)}\n- on Windows and macOS also: {'; '.join(installers)}",
-        "layouts": table(["Structure", "Offsets compared", "Size compared"], layout)
+        "releases": f"- on all systems: {releases['BR_TESTED_RELEASES']}\n"
+                    f"- on Windows and macOS also: {releases['BR_TESTED_INSTALLERS']}\n"
+                    f"- without the GIL (`BR_TESTED_FREE_THREADED`): {releases['BR_TESTED_FREE_THREADED']}",
+        "layouts": table(["Structure", "Places compared", "Size compared"], layout)
         + "\n\nBesides structures, these values are compared: " + ", ".join(f"`{cell(c)}`" for c in other) + ".",
         "dicts": "\n".join(f"- `{c}`" for c in hidden),
-        "dicts310": "\n".join(f"- `{c}`" for c in hidden_310),
     }
 
 

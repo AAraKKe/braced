@@ -18,7 +18,7 @@ mod write;
 
 pub use array::widen;
 pub use host::{AsciiStr, Host, Value};
-pub use braced_simd::{U8x16, tail};
+pub use braced_simd::{U8x16, tail, tail_from};
 pub use out::{FIRST, Memory, Output, SCALE, Scratch, Storage, boxed, scratch};
 pub use write::{Error, MAX_DEPTH, dumps, flag};
 

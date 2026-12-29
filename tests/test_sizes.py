@@ -3,9 +3,11 @@ tools/check_wheel.py that look at it, and the description of the package."""
 
 import os
 import re
+import shutil
 import struct
 import subprocess
 import sys
+import tomllib
 import zipfile
 
 import needs
@@ -19,6 +21,7 @@ if not (needs.ROOT / "tools" / "sections.py").is_file():
 sys.path.insert(0, str(needs.ROOT / "tools"))
 try:
     import check_wheel
+    import release
     import sections
     import size_report
 finally:
@@ -54,7 +57,7 @@ def test_layout_of_this_build(path):
         pytest.skip("not ELF or Mach-O")
 
 
-def elf(loads, relro=None, machine=62, now=True, sections=(), eh_frame=None, stack=6, dynamic=()):
+def elf(loads, relro=None, machine=62, now=True, sections=((6, 0x3000, 0x4000),), eh_frame=None, stack=6, dynamic=()):
     """A 64-bit ELF file with program headers and sections: loads are (flags, offset, address, size, alignment),
     sections (flags, offset, size). eh_frame is (whether the program header is there, size of the section), for
     .eh_frame or, on 32-bit Arm, .ARM.exidx. stack: the flags of PT_GNU_STACK. dynamic: more (tag, value).
@@ -63,7 +66,7 @@ def elf(loads, relro=None, machine=62, now=True, sections=(), eh_frame=None, sta
     end would find it within a page."""
     headers = [(1, flags, offset, address, address, size, size, align) for flags, offset, address, size, align in loads]
     if relro:
-        headers.append((0x6474E552, 4, relro[0] - 0x1100, relro[0], relro[0], relro[1] - 0x100, relro[1], 1))
+        headers.append((0x6474E552, 4, relro[0] - 0x1100, relro[0], relro[0], max(relro[1] - 0x100, 0), relro[1], 1))
     if stack is not None:
         headers.append((0x6474E551, stack, 0, 0, 0, 0, 0, 16))
     sections = [(0, flags, offset, size) for flags, offset, size in sections]
@@ -95,7 +98,10 @@ RELRO = (0x9100, 0xF00)
 @pytest.mark.parametrize("change, problem", [
     ({}, None),
     ({"relro": None}, "no RELRO"),
+    ({"relro": (0x9000, 0)}, "no RELRO, or an empty one"),
     ({"relro": (0x9100, 0x700)}, "RELRO ends at 0x9800"),
+    ({"sections": ()}, "no section headers"),
+    ({"sections": ((0, 0, 0), (0, 0x3000, 0x4000), (6, 0x3000, 0))}, "no section headers"),
     ({"now": False}, "bound lazily"),
     ({"loads": [(4, 0, 0, 0x3100, 0x1000), *GOOD[1:]]}, "shares pages"),            # constants on the first page of code
     ({"loads": [GOOD[0], GOOD[1], (6, 0x7800, 0x9800, 0x800, 0x1000)], "relro": (0x9800, 0x800)}, "shares pages"),
@@ -123,6 +129,148 @@ def test_layout_rules(change, problem):
     arguments = {"loads": GOOD, "relro": RELRO, **change}
     found = list(check_wheel.layout(elf(**arguments)))
     assert found == [] if problem is None else any(problem in f for f in found), found
+
+
+def pe(directory, section=b".pdata", size=0x100, stored=0x200, magic=0x20B, signature=b"PE\0\0", count=16,
+       stated=16):
+    """A DLL for 64-bit Windows: the exception directory (address, size), and a section at 0x3000. count: how many
+    directories there are, stated: how many it says there are."""
+    directories = ([(0, 0)] * 3 + [directory] + [(0, 0)] * 12)[:count]
+    optional = struct.pack("<H106xI", magic, stated) + b"".join(struct.pack("<II", *d) for d in directories)
+    head = b"MZ".ljust(0x3C, b"\0") + struct.pack("<I", 0x40) + signature
+    sections = [(b".text", 0x1000, 0x1000, 0x1000), (section, size, 0x3000, stored)]
+    return (head + struct.pack("<HHIIIHH", 0x8664, len(sections), 0, 0, 0, len(optional), 0x2022) + optional
+            + b"".join(struct.pack("<8s4I16x", *s, 0x400) for s in sections))
+
+
+@pytest.mark.parametrize("arguments, good", [
+    ({"directory": (0x3000, 0x100)}, True),
+    ({"directory": (0x3010, 0xC)}, True),
+    ({"directory": (0, 0)}, False),
+    ({"directory": (0x3000, 0)}, False),
+    ({"directory": (0x1000, 0x100)}, False),                                            # in another section
+    ({"directory": (0x2FFC, 0x100)}, False),
+    ({"directory": (0x3010, 0x100)}, False),                                            # beyond its end
+    ({"directory": (0x3000, 0x100), "stored": 0x80}, False),                          # not all of it in the file
+    ({"directory": (0x3000, 0x100), "section": b".none"}, False),
+])
+def test_unwinding_on_windows(arguments, good):
+    found = list(check_wheel.unwinding(pe(**arguments)))
+    assert found == ([] if good else ["no .pdata, or no exception directory in it, so a panic cannot unwind"])
+
+
+@pytest.mark.parametrize("change", [
+    {"magic": 0x10B},                                                                 # 32 bits
+    {"signature": b"NE\0\0"},
+    {"stated": 0},
+    {"stated": 3},
+    {"count": 0},                                                                     # the sections follow at once
+    {"count": 0, "stated": 0},
+])
+def test_unwinding_of_another_kind_of_file(change):
+    """There the exception directory is at another place, or there is none."""
+    module = pe((0x3000, 0x100), **change)
+    assert list(check_wheel.unwinding(module)) == ["not a DLL for 64-bit Windows, so its unwind tables were not found"]
+    with pytest.raises(ValueError):
+        list(check_wheel.imports(module))
+
+
+def test_unwinding_of_a_file_that_ends_early():
+    module = pe((0x3000, 0x100))
+    for length in range(2, len(module) - 16):               # the last 16 bytes of a section header say nothing about its place
+        assert list(check_wheel.unwinding(module[:length])) != []
+
+
+def needing(*dlls):
+    """A DLL for 64-bit Windows with an import table for these. It is at the start of `.text`, which follows the headers."""
+    module = bytearray(pe((0x3000, 0x100), count=16))
+    module += bytes(0x400 - len(module))
+    at = 0x1000 + 20 * (len(dlls) + 1)
+    table, names = b"", b""
+    for dll in dlls:
+        table += struct.pack("<5I", 0x1F00, 0, 0, at + len(names), 0x1F00)
+        names += dll.encode() + b"\0"
+    module += (table + bytes(20) + names).ljust(0x1000, b"\0")
+    struct.pack_into("<2I", module, 0x40 + 24 + 112 + 8, 0x1000, len(table) + 20)
+    return bytes(module)
+
+
+@pytest.mark.parametrize("abi, dlls, problems", [
+    ("cp314", ["python314.dll", "KERNEL32.dll", "VCRUNTIME140.dll"], []),
+    ("cp314t", ["python314t.dll", "KERNEL32.dll"], []),
+    ("cp314", ["python314t.dll"], ["needs python314t.dll", "does not need python314.dll"]),
+    ("cp314t", ["python314.dll"], ["needs python314.dll", "does not need python314t.dll"]),
+    ("cp314", ["python315.dll"], ["needs python315.dll", "does not need python314.dll"]),
+    ("cp314", ["python314.dll", "python3.dll"], ["needs python3.dll"]),
+    ("cp314", ["KERNEL32.dll"], ["does not need python314.dll"]),
+])
+def test_libraries_on_windows(tmp_path, abi, dlls, problems):
+    """A module needs the DLL of the Python that the wheel is for, and besides only those that every system has."""
+    assert list(check_wheel.imports(needing(*dlls))) == dlls
+    path = tmp_path / f"braced-1-cp314-{abi}-win_amd64.whl"
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr("braced-1.dist-info/METADATA", "Name: braced\nVersion: 1\n\n")
+        z.writestr("braced/_braced.pyd", needing(*dlls))
+    found = [p.removeprefix("braced/_braced.pyd: ").partition(",")[0] for p in check_wheel.problems(str(path)) if "need" in p]
+    assert found == problems
+
+
+def problems_with(folder, platform, module):
+    """What check_wheel.py says about the C module in a wheel for this platform."""
+    path = folder / f"braced-1-cp314-cp314-{platform}.whl"
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr("braced-1.dist-info/METADATA", "Name: braced\nVersion: 1\n\n")
+        z.writestr("braced/_braced.so", module)
+    return [p for p in check_wheel.problems(str(path)) if p.startswith("braced/_braced.so: ")]
+
+
+@pytest.mark.parametrize("magic, good", [
+    (b"\xcf\xfa\xed\xfe", True),
+    (b"\xca\xfe\xba\xbe", False),                                                       # universal
+    (b"\xca\xfe\xba\xbf", False),
+    (b"\xce\xfa\xed\xfe", False),                                                       # 32 bits
+    (b"\xfe\xed\xfa\xcf", False),                                                       # big-endian
+])
+def test_only_modules_for_one_processor(tmp_path, magic, good):
+    found = problems_with(tmp_path, "macosx_11_0_arm64", magic + b"\x0c\0\0\1" + bytes(24) + b"\0" + b"1\0")
+    assert found == ([] if good else ["braced/_braced.so: not a module for arm64 alone, which the wheel is for",
+                                      "braced/_braced.so: neither ELF nor 64-bit Mach-O for one processor, so it was not checked"])
+
+
+@pytest.mark.parametrize("versions, refused", [
+    ("2.2.5 2.3 2.3.4 2.14 2.17", ""),
+    ("2.17 2.18", "2.18"),
+    ("2.4 2.28", "2.28"),
+    ("2.17.1", "2.17.1"),
+    ("2.34.1", "2.34.1"),
+    ("3.0", "3.0"),
+    ("3.4.5", "3.4.5"),
+    ("2.17 PRIVATE", "PRIVATE"),
+    ("ABI_DT_RELR", "ABI_DT_RELR"),
+    ("2", "2"),
+    ("", ""),
+])
+def test_versions_of_glibc(tmp_path, versions, refused):
+    names = b"\0" + b"".join(b"GLIBC_%s\0" % v.encode() for v in versions.split())
+    platform = "manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64"
+    found = [p for p in problems_with(tmp_path, platform, elf(GOOD, RELRO) + names) if "GLIBC" in p]
+    assert found == ([f"braced/_braced.so: needs GLIBC_{refused}, which glibc 2.17 does not offer"] if refused else [])
+
+
+@pytest.mark.parametrize("platforms, problems", [
+    ("manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64", []),
+    ("musllinux_1_2_aarch64", []),
+    ("manylinux_2_17_i686.manylinux_2_28_x86_64", ["tags for more than one processor"]),
+    ("manylinux_2_28_x86_64.manylinux_2_17_i686", ["tags for more than one processor"]),
+    ("manylinux2014_aarch64.manylinux_2_17_x86_64", ["tags for more than one processor"]),
+    ("manylinux2014_x86_64", []),                                                  # the same as manylinux_2_17
+    ("manylinux_2_28_x86_64", ["the oldest glibc in the name is 2.28, not 2.17"]),
+])
+def test_platforms_in_the_name(tmp_path, platforms, problems):
+    path = tmp_path / f"braced-1-cp314-cp314-{platforms}.whl"
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr("braced-1.dist-info/METADATA", "Name: braced\nVersion: 1\n\n")
+    assert [p for p in check_wheel.problems(str(path)) if p.startswith(("tags for", "the oldest glibc"))] == problems
 
 
 def elf32(machine, align, relro_end, big=False):
@@ -185,6 +333,89 @@ def test_unwinding_rules(eh_frame, problems):
     assert len(found) == len(problems) and all(p in f for p, f in zip(problems, found)), found
 
 
+def macho_with_functions(starts, processor=7):
+    """A 64-bit Mach-O file with nothing but the table of where its functions begin."""
+    table = bytearray()
+    for last, start in zip([0, *starts], starts):
+        value = start - last
+        while value > 0x7F:
+            table.append(value & 0x7F | 0x80)
+            value >>= 7
+        table.append(value)
+    table += bytes(8 - len(table) % 8)
+    header = struct.pack("<8I", 0xFEEDFACF, 0x01000000 | processor, 3, 6, 1, 16, 0, 0)
+    return header + struct.pack("<4I", 0x26, 16, 48, len(table)) + bytes(table)
+
+
+@pytest.mark.parametrize("starts, problem", [
+    (range(0x1000, 0x9000, 64), None),
+    ([*range(0x1000, 0x9000, 64), 0x9020], "1 of 513 functions do not begin"),
+    (range(0x1010, 0x9010, 64), "512 of 512 functions do not begin"),
+    (range(0x1000, 0x1100, 64), "only 4 functions found"),
+    ([], "only 0 functions found"),
+])
+def test_alignment_rules(starts, problem):
+    module = macho_with_functions(starts)
+    assert check_wheel.function_starts(module) == list(starts)
+    found = list(check_wheel.alignment(module))
+    assert found == [] if problem is None else len(found) == 1 and problem in found[0], found
+    # Only the modules for Intel Macs are made that way.
+    assert list(check_wheel.alignment(macho_with_functions(starts, processor=12))) == []
+    assert list(check_wheel.alignment(elf(GOOD, RELRO))) == []
+
+
+def test_functions_of_a_damaged_file():
+    table = macho_with_functions(range(0x1000, 0x9000, 64))
+    no_table = table[:32] + struct.pack("<I", 0x27) + table[36:]
+    assert "only 0 functions" in next(check_wheel.alignment(no_table))
+    # A command without a length, and more of them than the file has room for
+    endless = table[:16] + struct.pack("<I", 2**32 - 1) + table[20:32] + struct.pack("<2I", 0x27, 0) + table[40:]
+    beyond = table[:36] + struct.pack("<I", 2**31) + table[40:]
+    short = table[:32] + struct.pack("<2I", 0x26, 8) + table[40:]
+    cut = [table[:-1], table[:-8], table[:44] + struct.pack("<I", 100) + table[48:]]       # the last one says so itself
+    for damaged, problem in [(endless, "wrong size"), (beyond, "wrong size"), (short, "wrong size"), (table[:40], "wrong size"),
+                             *((c, "cut off") for c in cut)]:
+        with pytest.raises(ValueError, match=problem):
+            list(check_wheel.alignment(damaged))
+    with pytest.raises(struct.error):
+        list(check_wheel.alignment(table[:36]))
+
+
+@pytest.mark.parametrize("tag, processor, problems", [
+    ("macosx_10_12_x86_64", 7, 0), ("macosx_11_0_arm64", 12, 0), ("macosx_10_12_x86_64", 12, 2), ("macosx_11_0_arm64", 7, 2),
+    ("macosx_11_0_universal2", 12, 2), ("macosx_10_12_x86_64.macosx_11_0_x86_64", 7, 0),
+    # No module fits both, whichever comes last.
+    ("macosx_10_15_x86_64.macosx_11_0_arm64", 12, 2), ("macosx_11_0_arm64.macosx_10_15_x86_64", 12, 2),
+    ("macosx_10_15_x86_64.macosx_11_0_arm64", 7, 2),
+])
+def test_processor_of_a_mac_wheel(tmp_path, tag, processor, problems):
+    path = tmp_path / f"braced-1-cp314-cp314-{tag}.whl"
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr("braced-1.dist-info/METADATA", "Name: braced\nVersion: 1\n\n")
+        for name in ("_braced", "_dumps_rs"):
+            z.writestr(f"braced/{name}.cpython-314-darwin.so", macho_with_functions(range(0x1000, 0x9000, 64), processor))
+    found = [p for p in check_wheel.problems(str(path)) if "not a module for" in p]
+    assert len(found) == problems, found
+
+
+def test_alignment_of_this_build():
+    module = getattr(braced, "_dumps_rs", None)
+    if module is None:
+        pytest.skip("Rust dumps not in use")
+    data = open(module.__file__, "rb").read()
+    if data[:8] != check_wheel.PROCESSORS["x86_64"]:
+        pytest.skip("only modules for Intel Macs are made that way")
+    if os.environ.get("PROFILE") == "asan":
+        pytest.skip("without link-time optimization, the functions of the standard library stay as they were compiled")
+    build = needs.rust_build()
+    env = build.toolchain_env(os.environ)
+    # Without a toolchain the module comes from a wheel, which must have it.
+    toolchain = all(shutil.which(program, path=env.get("PATH")) for program in ("rustc", "cargo"))
+    if toolchain and not build.accepted(env, build.ALIGN_FUNCTIONS):
+        pytest.skip("this rustc does not know the option, so rust/build.py leaves it out")
+    assert list(check_wheel.alignment(data)) == []
+
+
 def test_unwinding_of_this_build():
     """The Rust module has the tables through which its panics unwind, and check_wheel.py finds them."""
     module = getattr(braced, "_dumps_rs", None)
@@ -201,6 +432,26 @@ def test_unwinding_of_this_build():
     assert list(check_wheel.unwinding(b"\0" * 64)) != []
 
 
+@pytest.mark.parametrize("platforms, needs_glibc, problems", [
+    ("manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64", 17, []),
+    ("manylinux2014_i686.manylinux_2_17_i686", 4, []),
+    ("manylinux_2_31_armv7l", 30, []),
+    ("manylinux1_i686.manylinux_2_28_i686.manylinux_2_5_i686", 4, ["2.5, not 2.17"]),
+    ("manylinux2010_x86_64", 12, ["2.12, not 2.17"]),
+    ("manylinux_2_28_aarch64", 17, ["2.28, not 2.17"]),
+    ("manylinux2014_i686.manylinux_2_17_i686", 28, ["needs GLIBC_2.28, which glibc 2.17"]),
+    ("manylinux2014_armv7l.manylinux_2_17_armv7l", 17, ["2.17, not 2.31"]),
+    ("manylinux_2_31_armv7l", 34, ["needs GLIBC_2.34, which glibc 2.31"]),
+])
+def test_glibc_of_a_wheel(tmp_path, platforms, needs_glibc, problems):
+    path = tmp_path / f"braced-1-cp314-cp314-{platforms}.whl"
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr("braced-1.dist-info/METADATA", "Name: braced\nVersion: 1\n\n")
+        z.writestr("braced/_braced.so", b"\0GLIBC_2.4\0GLIBC_2.%d\0" % needs_glibc)
+    found = [p for p in check_wheel.problems(str(path)) if "glibc" in p.lower()]
+    assert len(found) == len(problems) and all(p in f for p, f in zip(problems, found)), found
+
+
 def wheel(folder, tag, size):
     path = folder / f"braced-1-{tag}.whl"
     with zipfile.ZipFile(path, "w") as z:
@@ -210,7 +461,8 @@ def wheel(folder, tag, size):
 
 @pytest.mark.parametrize("tag, platform", [
     ("cp315-cp315-manylinux_2_28_x86_64", ("cp315", "manylinux-x86_64")),
-    ("cp310-cp310-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64", ("cp310", "manylinux-aarch64")),
+    ("cp315-cp315t-manylinux_2_28_x86_64", ("cp315t", "manylinux-x86_64")),
+    ("cp311-cp311-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64", ("cp311", "manylinux-aarch64")),
     ("cp313-cp313-musllinux_1_2_aarch64", ("cp313", "musllinux-aarch64")),
     ("cp312-cp312-macosx_11_0_arm64", ("cp312", "macos-arm64")),
     ("cp315-cp315-macosx_10_15_x86_64", ("cp315", "macos-x86_64")),
@@ -221,8 +473,46 @@ def test_platform(tag, platform):
     assert size_report.platform(f"braced-1-{tag}.whl") == platform
 
 
+def test_report_compares_with_others_only_when_asked(tmp_path, monkeypatch, capsys):
+    ours = wheel(tmp_path, "cp315-cp315-win_amd64", 50000)
+    (tmp_path / "other").mkdir()
+    other = wheel(tmp_path / "other", "cp315-cp315-win_amd64", 25000)
+    asked = []
+    monkeypatch.setattr(size_report, "download", lambda requirement, *_: asked.append(requirement) or other)
+    monkeypatch.setattr(sys, "argv", ["size_report.py", "--no-budget", str(ours)])
+    size_report.main()
+    lines = capsys.readouterr().out.splitlines()
+    assert asked == []
+    assert lines[0] == "### Wheel sizes in KB (1000 bytes)"
+    assert lines[2:5] == ["| wheel | compressed | installed |", "|---|--:|--:|", "| cp315-cp315-win_amd64 | 50 | 50 |"]
+    sys.argv += ["--other", "json-in-c==1.0"]
+    size_report.main()
+    lines = capsys.readouterr().out.splitlines()
+    assert asked == ["json-in-c==1.0"]
+    assert lines[0].endswith(", next to json-in-c 1.0")
+    assert lines[4] == "| cp315-cp315-win_amd64 | 50 | 25 | 2.00 | 50 | 25 | 2.00 |"
+
+
+def test_download_for_each_abi(tmp_path, monkeypatch):
+    """A project may have a wheel for the build with the GIL only. That one is not taken for the other build."""
+    asked = []
+
+    def pip(command, **_):
+        abi, folder = command[command.index("--abi") + 1], command[command.index("-d") + 1]
+        asked.append(abi)
+        if abi == "cp314":
+            os.makedirs(folder)
+            open(os.path.join(folder, "other-1-cp314-cp314-win_amd64.whl"), "w").close()
+        return subprocess.CompletedProcess(command, abi != "cp314")
+
+    monkeypatch.setattr(size_report.subprocess, "run", pip)
+    for _ in range(2):
+        found = [size_report.download("other==1", f"braced-1-cp314-{abi}-win_amd64.whl", tmp_path) for abi in ("cp314", "cp314t")]
+        assert found[0].name == "other-1-cp314-cp314-win_amd64.whl" and found[1] is None
+    assert asked == ["cp314", "cp314t", "cp314t"]
+
+
 def test_budget(tmp_path):
-    tomllib = pytest.importorskip("tomllib")
     rows = [{"ours": size_report.measure(wheel(tmp_path, "cp315-cp315-manylinux_2_28_x86_64", 50000)), "other": None},
             {"ours": size_report.measure(wheel(tmp_path, "cp314-cp314-win_amd64", 1000)), "other": None},
             {"ours": size_report.measure(wheel(tmp_path, "cp313-cp313-musllinux_1_2_aarch64", 70000)), "other": None}]
@@ -244,6 +534,7 @@ def test_budget(tmp_path):
     assert new["platform_margin"] == current["platform_margin"]
     assert new["limits"]["macos-arm64"] == current["limits"]["macos-arm64"]  # platforms without a wheel keep theirs
     assert size_report.check_budget(rows, new) == []
+    assert list(new["limits"]["macos-arm64"]) == sorted(new["limits"]["macos-arm64"])
     limit = new["limits"]["manylinux-x86_64"]["cp315"][1]
     assert limit % 1000 == 0 and installed + current["margin"]["installed"] <= limit < installed + current["margin"]["installed"] + 1000
     for plat in ("manylinux-aarch64", "musllinux-aarch64"):                         # one page of 64 KiB more
@@ -292,14 +583,13 @@ def test_page_size_of_the_link(machine, page):
 
 def test_budget_covers_what_ci_builds():
     """Every platform that CI builds wheels for has limits for every Python that it builds them for."""
-    tomllib = pytest.importorskip("tomllib")
     budget = tomllib.loads((needs.ROOT / "tools" / "size_budget.toml").read_text(encoding="utf-8"))
-    machines = re.findall(r'"name": "([\w-]+)"', (needs.ROOT / "tools" / "ci" / "matrix.py").read_text(encoding="utf-8"))
-    assert "manylinux-aarch64" in machines
-    pyproject = tomllib.loads((needs.ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    pythons = {b.split("-")[0] for b in pyproject["tool"]["cibuildwheel"]["build"].split()}
+    machines = release.machines()
+    assert "manylinux-aarch64" in {m["name"] for m in machines}
+    pythons = release.pythons((needs.ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     for machine in machines:
-        assert set(budget["limits"].get(machine, {})) >= pythons, machine
+        built = {"cp" + p.replace(".", "") for p in release.wheels_of(machine, pythons)}
+        assert set(budget["limits"].get(machine["name"], {})) == built, machine["name"]
 
 
 def test_links_of_the_description():
@@ -316,37 +606,15 @@ def test_links_of_the_description():
     tag = f"/AAraKKe/braced/{{}}v{braced.__version__}/"
     for path in found:
         if (needs.ROOT / "docs").is_dir():                  # not in the source distribution
-            assert (needs.ROOT / path).exists(), path
+            assert (needs.ROOT / path).is_dir() if path.endswith("/") else (needs.ROOT / path).is_file(), path
         host, kind = ("raw.githubusercontent.com", "") if path.endswith(".svg") else ("github.com", "tree/" if path.endswith("/") else "blob/")
         assert f"https://{host}{tag.format(kind)}{path}" in p.stdout, path
 
 
-def test_how_the_links_are_made_absolute(tmp_path, monkeypatch):
-    """The function of setup.py, without the rest of that file, which would build the package."""
-    source = (needs.ROOT / "setup.py").read_text(encoding="utf-8")
-    names = {"re": re}
-    exec(source[source.index("def description():"):source.index("\nsetup(")], names)
-    (tmp_path / "pyproject.toml").write_text('[project]\nversion = "1.2.3"\n', encoding="utf-8")
-    code = "`x[0](y)` \n```python\nhandlers[kind](value)\n```\n"
-    (tmp_path / "README.md").write_text(code + "[a](docs/a.md#b) [![b](c.png)](./d/) ![e](/f.svg) [g](#h) [i](https://example.org/)" + code, encoding="utf-8")
-    monkeypatch.chdir(tmp_path)
-    page, raw = "https://github.com/AAraKKe/braced", "https://raw.githubusercontent.com/AAraKKe/braced/v1.2.3"
-    assert names["description"]() == (f"{code}[a]({page}/blob/v1.2.3/docs/a.md#b) [![b]({raw}/c.png)]({page}/tree/v1.2.3/d/) ![e]({raw}/f.svg) "
-                                      f"[g](#h) [i](https://example.org/){code}")
-
-
-@pytest.mark.parametrize("text, problems", [
-    ("[a](https://example.org/a) [b](#b) `x[0](y)`\n\n```python\nhandlers[kind](value)\n```\n", 0),
-    ("[a](docs/a.md)", 1),
-    ("![a](a.png)", 1),
-    ("[a]\n\n[a]: docs/a.md", 1),
-    ("[a]\n\n[a]: https://example.org/a", 0),
-    ("<img src='a.svg'>", 1),
-    ("<img src=a.svg>", 1),
-    ('<source srcset="https://example.org/a.svg, b.svg 2x">', 1),
-])
-def test_links_that_do_not_work_on_pypi(text, problems):
-    assert len(list(check_wheel.relative_links(f"Name: a\nDescription-Content-Type: text/markdown\n\n## A\n\n{text}"))) == problems
+def test_a_link_in_the_description_that_does_not_work_is_found():
+    """tests/test_markdown_links.py has the forms of links."""
+    meta = "Name: a\nDescription-Content-Type: text/markdown\n\n## A\n\n[a](docs/a.md) `x[0](y)`"
+    assert list(check_wheel.relative_links(meta)) == ["the description has the relative link docs/a.md"]
 
 
 def test_a_missing_description_is_found():

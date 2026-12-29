@@ -20,6 +20,9 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
+FREE_THREADED = bool(sysconfig.get_config_var("Py_GIL_DISABLED"))
+# Has CPython take everything from malloc. A free-threaded Python does not know that setting.
+FROM_MALLOC = {} if FREE_THREADED else {"PYTHONMALLOC": "malloc"}
 REQUIRE_ALL = os.environ.get("BRACED_REQUIRE_ALL", "") not in ("", "0")
 
 
@@ -41,11 +44,15 @@ def module(name):
 def numpy():
     """NumPy. Where it has no wheels, see the group `test` in pyproject.toml, its absence is no mistake."""
     machine = platform.machine()
-    wheels = machine in ("x86_64", "aarch64", "arm64", "AMD64") or machine == "ARM64" and sys.version_info >= (3, 11)
+    wheels = sys.maxsize > 2**32 and machine in ("x86_64", "aarch64", "arm64", "AMD64", "ARM64")
     if not wheels and importlib.util.find_spec("numpy") is None:
         version = "{}.{}".format(*sys.version_info)
-        pytest.skip(f"NumPy has no wheels for Python {version} on {sys.platform} {machine}", allow_module_level=True)
-    return module("numpy")
+        bits = 64 if sys.maxsize > 2**32 else 32
+        pytest.skip(f"NumPy has no wheels for {bits}-bit Python {version} on {sys.platform} {machine}", allow_module_level=True)
+    np = module("numpy")
+    if FREE_THREADED and np.lib.NumpyVersion(np.__version__) < "2.4.2":
+        missing("NumPy 2.4.2 or newer: without the GIL, dumps leaves the arrays of older versions to default")
+    return np
 
 
 def data():
@@ -91,6 +98,8 @@ def build():
 
 def _build_windows(source, out, *args):
     out = str(Path(out).absolute())
+    if FREE_THREADED:       # the headers are those of both builds, and choose the objects and the library by this
+        args = ("/DPy_GIL_DISABLED=1", *args)
     subprocess.run([compiler(), "/nologo", "--target=" + rust_build().target(os.environ), "/std:c11", "/O1", "/W3", "/MD",
                     "/I" + sysconfig.get_path("include"), f"/Fo{out}.obj", f"/Fe{out}", str(source), "-fuse-ld=lld",
                     *args, "/link", "/NOIMPLIB", "/LIBPATH:" + str(Path(sys.base_exec_prefix, "libs"))], check=True)

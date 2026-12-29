@@ -1,10 +1,6 @@
 /* braced loads: key and value-string caches (see cache.h). */
 #include "cache.h"
 
-br_key_entry br_keys[BR_KEY_SLOTS + 1];
-br_val_entry br_vals[BR_VAL_SLOTS];
-uint64_t br_seed;
-
 #define M(n) ((1ULL << (8 * (n))) - 1)
 const uint64_t br_head_mask[17][2] = {
     {0, 0},       {M(1), 0},    {M(2), 0},    {M(3), 0},    {M(4), 0},    {M(5), 0},
@@ -13,11 +9,11 @@ const uint64_t br_head_mask[17][2] = {
 };
 #undef M
 
-int br_cache_init(void)
+int br_cache_init(br_cache *cache)
 {
     for (size_t i = 0; i <= BR_KEY_SLOTS; i++) {
-        if (br_keys[i].key == NULL) {
-            br_keys[i].a = 1; /* with ma == 0 this matches nothing */
+        if (cache->keys[i].key == NULL) {
+            cache->keys[i].a = 1; /* with ma == 0 this matches nothing */
         }
     }
     /* Slot choice follows CPython's per-process string hash seed, so slot collisions
@@ -31,26 +27,18 @@ int br_cache_init(void)
     if (h == -1) {
         return -1;
     }
-    br_seed = (uint64_t)h;
+    cache->seed = (uint64_t)h;
     return 0;
 }
 
-void br_cache_forget(void)
-{
-    memset(br_keys, 0, sizeof(br_keys));
-    memset(br_vals, 0, sizeof(br_vals));
-    br_seed = 0;
-}
-
-void br_cache_release(void)
+void br_cache_release(br_cache *cache)
 {
     for (size_t i = 0; i <= BR_KEY_SLOTS; i++) {
-        Py_XDECREF(br_keys[i].key);
+        Py_XDECREF(cache->keys[i].key);
     }
     for (size_t i = 0; i < BR_VAL_SLOTS; i++) {
-        Py_XDECREF(br_vals[i].str);
+        Py_XDECREF(cache->vals[i].str);
     }
-    br_cache_forget();
 }
 
 BR_NOINLINE PyObject *br_key_insert(br_key_entry *e, const uint8_t *s, size_t n, PyObject *str)

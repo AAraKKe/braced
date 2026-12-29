@@ -6,7 +6,7 @@ content and must be able to explain it, however it was written.
 
 ## The project
 
-braced is a JSON library for CPython 3.10 to 3.15 with the interface of orjson. It is one Python package with two extension
+braced is a JSON library for CPython 3.11 to 3.15 with the interface of orjson. It is one Python package with two extension
 modules. Both are required, and there is no fallback.
 
 | Path | Contents |
@@ -19,7 +19,7 @@ modules. Both are required, and there is no fallback.
 | `csrc/dumps/` | a C `dumps`, used **only** to check the Rust one. Not in the wheels |
 | `tests/`, `tests/security/` | pytest suite; hostile input, memory failures, threads |
 | `verify/` | fuzzing harness |
-| `bench/` | benchmarks against orjson |
+| `bench/` | benchmarks against orjson and other JSON libraries |
 | `tools/`, `.github/` | release checks and CI |
 
 Read [docs/architecture.md](docs/architecture.md) before you change how something works, and
@@ -47,12 +47,14 @@ You need `make`, a C compiler and Rust 1.89 or newer. Rebuild after every change
 
 A change that breaks one of these will not be merged, even if all tests pass.
 
-1. **A crash is never acceptable.** For any input and any object the outcome is a correct result or a Python exception.
+1. **A crash is never acceptable.** For any input and any object the outcome is a correct result or a Python exception. The one
+   exception: on free-threaded Python, a program that frees or replaces the memory of a NumPy array while another thread serializes it, see
+   [Limits](docs/security.md#limits).
 2. **`braced-core` stays free of `unsafe`.** Do not remove `#![forbid(unsafe_code)]`. New `unsafe` elsewhere needs a reason
    and a `SAFETY` comment.
 3. **Anything that can run Python code ends all borrows.** In the `Host` trait such methods take `&mut self`. In `braced-py`
    they call `Gil::settle` first. The compiler does not check the second part, so check it yourself. Releasing a reference
-   can run Python code, too.
+   can run Python code, too. Waiting for a lock counts as well: other threads run meanwhile.
 4. **A cache hit compares length and bytes.** A hash only selects the slot.
 5. **Every write to the output checks its own space.** Never rely on space reserved for an earlier value.
 6. **Reads in `loads` follow the rules at the top of `csrc/loads/reader.h`.**

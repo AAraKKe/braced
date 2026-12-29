@@ -15,7 +15,8 @@ braced follows [Semantic Versioning](https://semver.org). The public interface i
 - the supported versions of CPython, platforms and processors.
 
 Not part of it: the text of error messages, the modules `braced._braced` and `braced._dumps_rs`, the variables that begin with
-`BRACED_`, how the package is built, and speed, size and memory use.
+`BRACED_`, how the package is built, and speed, size and memory use. Nor is the support for free-threaded Python, as long as it is
+experimental: what is different there can change in any version.
 
 | Change | Kind | From 1.0 on | Before 1.0 |
 |---|---|---|---|
@@ -44,7 +45,8 @@ replaced.
 Each [GitHub Release](https://github.com/AAraKKe/braced/releases) belongs to a signed tag `vX.Y.Z` and has
 
 - a wheel for each supported version of CPython on each platform: Linux with glibc and with musl, macOS, and Windows, all on x86-64 and
-  64-bit Arm, see [building.md](building.md#wheels-and-source-distribution),
+  64-bit Arm, and 32-bit Linux with glibc on i686 and ARMv7; on the 64-bit ones also a wheel each for free-threaded 3.14
+  and 3.15, see [building.md](building.md#wheels-and-source-distribution),
 - the source distribution,
 - `SHA256SUMS`, with the checksums of these files.
 
@@ -75,11 +77,21 @@ Fixed for a given commit: the version of Rust, the checksum of its installer on 
 [cibuildwheel](https://cibuildwheel.pypa.io) with the digests of its Linux images, and the Python packages used in the build and the tests,
 with their checksums ([`tools/ci/`](../tools/ci)). That includes what pip needs to build a package that has no wheel for a
 platform: pip refuses a build dependency that is not in the list or has another checksum. That is pip 26.3, the version that
-cibuildwheel sets; it is not certain that later versions do the same. Some tools that cibuildwheel itself
-installs, such as `virtualenv` and `delocate`, have a fixed version but no checksum. The dates of the files in a wheel are that of the
+cibuildwheel sets; it is not certain that later versions do the same. cibuildwheel comes from a fixed commit, and the packages
+that it needs to run have checksums, too. What it then installs next to each Python has a fixed version but no checksum: `pip`, `build` and
+`virtualenv` with what they need, `delocate` on macOS and `delvewheel` on Windows. The same goes for Python on Windows,
+which comes from NuGet. Neither the version nor the checksum is fixed for `nuget.exe`, and for `certifi`, which cibuildwheel installs
+together with the Python from python.org on macOS: both are the newest ones. The dates of the files in a wheel are that of the
 commit. No cache is used, so nothing from another run can get into a release.
 
-Not fixed: the machines that GitHub provides, and with them the compiler and SDK on macOS and Windows.
+Not fixed: the machines that GitHub provides, and with them the compiler and SDK on macOS and Windows. Some of its Arm machines cannot
+run 32-bit code. There the armv7l wheels are built and tested with QEMU, from an image with a fixed digest
+([`arm32.sh`](../tools/ci/arm32.sh)). The log of the job says which it was. The test that an i686 wheel refuses old processors
+installs QEMU from Debian's package archive, in whatever version that has. It runs in a container that can only read the project, so it
+cannot change the wheels.
+
+For 32-bit Linux, some of the test packages have no wheels. They are compiled in the container that builds the wheels, between the builds,
+from sources with the checksums of the list.
 
 In practice, two runs of the workflow for the same commit in December 2026 gave byte for byte the same wheels on Linux and on
 macOS for Intel. The source distribution had the same contents, but not the same checksum, because the archive

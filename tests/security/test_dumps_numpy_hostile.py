@@ -22,6 +22,8 @@ from braced import *
 assert braced.dumps.__module__ == "braced._dumps_rs"
 N = OPT_SERIALIZE_NUMPY
 V2 = int(np.__version__.split(".")[0]) >= 2
+# Dimensions that go with others and elements of 8 bytes: NumPy limits the product without the zeros.
+BIG, SQUARE = (2**40, 2**31) if sys.maxsize > 2**32 else (2**27, 2**15)
 BOOL = "numpy.bool" if V2 else "numpy.bool_"
 def dump(o, **kw): return braced.dumps(o, option=N | kw.pop("option", 0), **kw)
 def message(o, **kw): return str(raises(JSONEncodeError, dump, o, **kw))
@@ -44,16 +46,16 @@ def capsule(shape=(3,), strides=(8,), nd=1, kind=b"i", size=8, flags=0x501 | 0x2
     keep.append((s, t, i))
     return new(ctypes.addressof(i), None, None)
 keep = []
-capsules = [capsule(), capsule(shape=(-1,)), capsule(shape=(2**62, 2**62), strides=(0, 0), nd=2), capsule(nd=-1),
+capsules = [capsule(), capsule(shape=(-1,)), capsule(shape=(sys.maxsize // 2 + 1,) * 2, strides=(0, 0), nd=2), capsule(nd=-1),
             capsule(nd=10**6), capsule(size=-8), capsule(size=3), capsule(flags=0), capsule(two=3), capsule(kind=b"O"),
-            capsule(shape=(2**40,), data=None), capsule(strides=(-8,)), None, 5, "x"]
+            capsule(shape=(BIG,), data=None), capsule(strides=(-8,)), None, 5, "x"]
 asked = []
 def make(name, base=object, **ns):
     def get(self, key):
         asked.append(key)
         return base.__getattribute__(self, key)
     return type(name, (base,), {"__module__": "numpy", "__getattribute__": get, **ns})
-interface = {"shape": (2**40,), "typestr": "<i8", "data": (16, False), "version": 3}
+interface = {"shape": (BIG,), "typestr": "<i8", "data": (16, False), "version": 3}
 """
 
 CASES = {
@@ -95,7 +97,8 @@ a, i = np.arange(3), np.int64(5)
 real = np.ndarray, np.int64
 class Fake: pass
 np.ndarray = np.int64 = np.dtype = Fake
-sys.modules["numpy"] = types.SimpleNamespace(ndarray=Fake, int64=Fake, bool=Fake)
+# without the GIL, the version decides about arrays: test_numpy_without_a_lock
+sys.modules["numpy"] = types.SimpleNamespace(ndarray=Fake, int64=Fake, bool=Fake, __version__=np.__version__)
 assert dump([a, i]) == b"[[0,1,2],5]"
 assert message(Fake()) == NOT + "Fake"
 for m in [m for m in sys.modules if m.startswith("numpy")]: del sys.modules[m]
@@ -115,7 +118,7 @@ for T in (np.int64, np.float32, np.float64):
 from numpy.lib.stride_tricks import as_strided
 a = np.arange(24.0).reshape(2, 3, 4)
 for b in (a.T, a[::-1], a[:, ::-1], a[..., ::-1], a[:, :, ::2], a[:, 1:2], np.asfortranarray(a), a.swapaxes(0, 1),
-          np.broadcast_to(a, (5, 2, 3, 4)), np.broadcast_to(np.float64(1), (2**40,)),
+          np.broadcast_to(a, (5, 2, 3, 4)), np.broadcast_to(np.float64(1), (BIG,)),
           as_strided(a, (3,), (1,)), as_strided(a, (3,), (0,)), as_strided(a, (3, 3), (24, 8))[:, :2]):
     if b.flags.c_contiguous: continue
     assert message(b) == LAYOUT
@@ -138,12 +141,12 @@ if V2:
         assert message([deep], option=option) == "Recursion limit reached"
     assert dump(np.zeros((1,) * 63 + (0,))) == b"[" * 64 + b"]" * 64
 # no elements, whatever the other dimensions are
-for shape in ((0,), (0, 5), (0, 2**40), (0, 2**31, 2**31), (3, 0), (3, 0, 2**40)):
+for shape in ((0,), (0, 5), (0, BIG), (0, SQUARE, SQUARE), (3, 0), (3, 0, BIG)):
     a = np.empty(shape, "i1")
     assert dump(a) == (b"[]" if shape[0] == 0 else b"[[],[],[]]"), shape
     assert json.loads(dump(a, option=OPT_INDENT_2)) == json.loads(dump(a))
 # their text can be longer than any memory
-for shape in ((2**40, 0), (2**31, 2**31, 0), (2**20, 2**20, 0), (2**25, 0, 5)):
+for shape in ((BIG, 0), (SQUARE, SQUARE, 0), (2**20, BIG >> 20, 0), (2**25, 0, 5)):
     for option in (0, OPT_INDENT_2):
         for kw in ({}, {"default": lambda o: o.tolist()}):
             assert "without elements is too large" in message(np.empty(shape, "i1"), option=option, **kw)
@@ -346,7 +349,6 @@ def want(v, unit):
     if unit in "YM":
         year, month = (v, 0) if unit == "Y" else divmod(v, 12)
         return "%04d-%02d-01T00:00:00" % (year + 1970, month + 1) if 0 <= year + 1970 <= 9999 else None
-    if unit == "ns" and not -2**63 < v < 2**63: return None
     micros = v * SECONDS[unit] * 10**6 if unit in SECONDS else v * 10**6 // PARTS[unit]
     # 400 years later, for year 0
     try: t = datetime.datetime(2370, 1, 1) + datetime.timedelta(days=micros // 86400_000000, microseconds=micros % 86400_000000)
@@ -394,7 +396,7 @@ assert dump({np.str_("a"): np.int64(1)}, option=OPT_NON_STR_KEYS) == b'{"a":1}'
 """,
     "references": """
 warnings.simplefilter("ignore")
-arrays = [np.arange(5), np.arange(6)[::2], np.zeros(3, ">i8"), np.zeros(3, "M8[7D]"), np.zeros(3, "M8[ps]"), np.empty((2**40, 0)),
+arrays = [np.arange(5), np.arange(6)[::2], np.zeros(3, ">i8"), np.zeros(3, "M8[7D]"), np.zeros(3, "M8[ps]"), np.empty((BIG, 0)),
           np.array([2**60]).astype("M8[s]"), np.array(1), np.array([None])]
 dtypes = [a.dtype for a in arrays]
 def call(o, **kw):
@@ -438,7 +440,108 @@ for bits, dtype in ((0x7ff0000000000001, "f8"), (0xfff8000000000000, "f8"), (0x7
 
 @pytest.mark.parametrize("name", CASES)
 def test_dumps_numpy_hostile(name):
+    if needs.FREE_THREADED and name == "data_type_replaced_by_the_collector":
+        pytest.skip("a thread makes 512 new containers before the collector can start, and a call here makes only a few")
     run(TOOLS + CASES[name])
+
+
+def test_other_threads_use_the_array():
+    """What programs do with arrays that several threads share: write to them, replace them, let go of them. The output has
+    the shape that the array had. An element that is written meanwhile can be a mixture of the bytes from before and after."""
+    run(TOOLS + """
+import random
+warnings.simplefilter("ignore")
+sys.setswitchinterval(1e-5)
+SHAPES = [(6000,), (60, 100), (20, 30, 10), (3,)]
+TYPES = ["i8", "f8", "i4", "f4", "u1", "bool", "M8[s]"]
+def new(r): return np.full(r.choice(SHAPES), r.randrange(2)).astype(r.choice(TYPES))
+shared = [new(random.Random(i)) for i in range(12)]
+failures, written, refused, stop = [], [0], [0], False
+def flat(x):
+    while type(x) is list and x and type(x[0]) is list: x = [z for y in x for z in y]
+    return x
+def shape(x): return (len(x), *shape(x[0])) if type(x) is list else ()
+def write(r):
+    a = r.choice(shared)
+    for doc in (a, [a, 1], {"a": a}):
+        out = json.loads(dump(doc, option=r.choice((0, OPT_INDENT_2))))
+        out = out if doc is a else out[0] if type(doc) is list else out["a"]
+        assert shape(out) == a.shape, (shape(out), a.shape)
+        kinds = {type(v) for v in flat(out)}
+        assert len(kinds) == 1 and (a.itemsize > 1 or set(flat(out)) <= {0, 1}), (a.dtype, set(flat(out)))
+    written[0] += 1
+def views(r):   # which go at once, and with them maybe the last reference to the memory
+    a = np.arange(5000)
+    lists = [a[10:4000].reshape(-1, 10), a[:7]]
+    del a
+    assert dump(lists[1]) == b"[0,1,2,3,4,5,6]"
+    assert dump(lists).startswith(b"[[[10,11,")
+def change(r):
+    a = r.choice(shared)
+    k = r.randrange(4)
+    if k == 0: a[...] = r.randrange(2)
+    elif k == 1: a[..., 1:] = a[..., :-1].copy()
+    elif k == 2: np.copyto(a, a[..., ::-1].copy())
+    else:
+        try: a.resize(7)            # NumPy sees that others use it
+        except ValueError: refused[0] += 1
+def replace(r):
+    shared[r.randrange(len(shared))] = new(r)
+    time.sleep(0.0005)
+def loop(f, i):
+    r = random.Random(i)
+    try:
+        while not stop: f(r)
+    except BaseException as e: failures.append(repr(e)[:300])
+threads = [threading.Thread(target=loop, args=v) for v in zip((write, write, write, views, change, change, replace), range(7))]
+for t in threads: t.start()
+end = time.monotonic() + 2
+while not failures and (time.monotonic() < end or not (written[0] > 20 and refused[0])) and time.monotonic() < end + 60: time.sleep(0.05)
+stop = True
+for t in threads: t.join()
+assert not failures, failures
+assert written[0] > 20 and refused[0], (written, refused)
+""")
+
+
+@pytest.mark.skipif(not needs.FREE_THREADED, reason="with the GIL, no array is exported")
+def test_exports_end():
+    """The export goes with the call. The collector never sees what holds it, so other threads cannot find that either."""
+    run(TOOLS + """
+class Y: pass
+arrays = [np.arange(3000), np.zeros(3000, "M8[s]"), np.arange(6)[::2], np.zeros((), "i8"), np.zeros(2, ">i8"), np.zeros(1, "M8[ps]"), np.zeros(1, "m8[s]")]
+seen = []
+def look(o):
+    seen.append([x for x in gc.get_objects() if type(x).__name__ == "PyCapsule" and "NULL" in repr(x)])
+    return 1
+before = [sys.getrefcount(a) for a in arrays]
+look(None)
+for a in arrays:
+    for kw in ({}, {"default": look}):
+        for _ in range(3):
+            try: dump([a, Y()] if kw else a, **kw)
+            except JSONEncodeError: pass
+del a
+assert [sys.getrefcount(a) for a in arrays] == before
+assert len(seen) > 20 and all(len(s) == len(seen[0]) for s in seen)
+a = np.arange(3000); dump(a); a.resize(5, refcheck=False); assert dump(a) == b"[0,1,2,3,4]"
+""")
+
+
+@pytest.mark.parametrize("version", ['"2.4.1"', '"2.3.5"', "None", "2.5", "gone"])
+def test_numpy_without_a_lock(version):
+    """Older versions of NumPy do not lock an array that they export, so without the GIL it goes to `default`."""
+    change = 'del sys.modules["numpy"]' if version == "gone" else f"np.__version__ = {version}"
+    run(TOOLS + f"""
+{change}
+arrays = [np.arange(3), np.arange(4)[::2], np.zeros(2, "M8[s]"), np.zeros(0)]
+if {needs.FREE_THREADED}:
+    assert [message(a) for a in arrays] == [NOT + "numpy.ndarray"] * 4
+    assert dump(arrays, default=lambda a: a.tolist() if a.dtype.kind != "M" else "d") == b'[[0,1,2],[0,2],"d",[]]'
+else:
+    assert dump(arrays[0]) == b"[0,1,2]"
+assert dump([np.int64(5), np.float32(0.5), np.datetime64(0, "s")]) == b'[5,0.5,"1970-01-01T00:00:00"]'
+""")
 
 
 def test_allocation_failures(tmp_path):
@@ -451,7 +554,7 @@ lib.oom_call.argtypes = [ctypes.py_object, ctypes.py_object, ctypes.py_object, c
 """ + """
 warnings.simplefilter("ignore")
 docs = [(np.array([1, 2]), b"[1,2]"), (np.array([1]).astype("M8[25s]"), b'["1970-01-01T00:00:25"]'), (np.int64(5), b"5"),
-        (np.datetime64(0, "s"), b'"1970-01-01T00:00:00"'), (np.arange(20000), dump(list(range(20000)))),
+        (np.datetime64(0, "s"), b'"1970-01-01T00:00:00"'), (np.arange(20000), braced.dumps(list(range(20000)))),
         (np.arange(4)[::2], LAYOUT), (np.zeros(1, "M8[ps]"), "unsupported numpy.datetime64 unit: picoseconds")]
 docs = [(doc, want, N) for doc, want in docs]
 # the output grows while the array, and the type of its elements, are held

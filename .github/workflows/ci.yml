@@ -1,8 +1,9 @@
 # Every push to main and every pull request: the tests on Linux and Windows for each supported CPython,
 # and for the oldest and the newest on Linux on Arm and macOS, the slow tests, the Rust tests, sanitizers
-# and a short fuzzing run, on x86-64 and 64-bit Arm where the code differs, and a check of the workflow
-# files. A pull request that changes how the wheels are built, as every release does, also gets the
-# wheels for all platforms and their sizes. packages.yml has them every week, with the benchmarks.
+# and a short fuzzing run, on x86-64 and 64-bit Arm where the code differs, the tests on 32-bit x86, and a
+# check of the workflow files. A pull request that changes how the wheels are built, as every release does,
+# also gets the wheels for all platforms and their sizes. packages.yml has them every week, with the
+# benchmarks, and linux-32bit.yml has the other checks for 32-bit systems.
 #
 # Pull requests from forks get a read-only token and no secrets; nothing here needs more. In a fork
 # it runs without any setting: CONTRIBUTING.md describes what runs where.
@@ -17,7 +18,7 @@ on:
       platforms:
         description: Platforms to build and test wheels for
         type: choice
-        options: [none, linux, linux-macos, windows, all]
+        options: [none, linux, linux-macos, linux-32bit, windows, all]
         default: none
 
 permissions:
@@ -27,7 +28,13 @@ permissions:
 cache-mode: none
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  # Only one run of a group can wait: the next one cancels it. A release needs the run of its commit on main, so
+  # that one gets a group of its own. It is known by the title that tools/release.py gives it, or by the one that
+  # GitHub gives a merge from an advisory, see .github/RELEASING.md.
+  group: >-
+    ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}-${{
+    (startsWith(github.event.head_commit.message, 'Release ') || startsWith(github.event.head_commit.message, 'Merge commit from fork'))
+    && github.sha || 'any' }}
   # release.yml asks whether the run for a commit on main passed, so those are left to finish.
   cancel-in-progress: ${{ github.event_name != 'push' }}
 
@@ -40,13 +47,11 @@ jobs:
       fail-fast: false
       matrix:
         runner: [ubuntu-24.04, windows-2025, windows-11-arm]
-        python: ["3.10", "3.11", "3.12", "3.13", "3.14", "3.15"]
-        exclude:  # actions/setup-python has none
-          - {runner: windows-11-arm, python: "3.10"}
+        python: ["3.11", "3.12", "3.13", "3.14", "3.15"]
         include:
-          - {runner: ubuntu-24.04-arm, python: "3.10"}
+          - {runner: ubuntu-24.04-arm, python: "3.11"}
           - {runner: ubuntu-24.04-arm, python: "3.15"}
-          - {runner: macos-15, python: "3.10"}
+          - {runner: macos-15, python: "3.11"}
           - {runner: macos-15, python: "3.15"}
     defaults:
       run:
@@ -64,16 +69,69 @@ jobs:
       - run: python -m pip install --build-constraint tools/ci/requirements-build.txt --require-hashes -r tools/ci/requirements-test.txt
       - name: The lock has all that the group `test` asks for (if not, run `make locks`)
         run: python -m pip install --no-index --group test
+      - name: The other libraries of the benchmark, for its tests
+        if: matrix.python == '3.15'
+        run: |
+          python -m pip install --require-hashes -r tools/ci/requirements-bench.txt
+          python -m pip install --no-index --group bench
       - name: Build, then the tests
         run: make test PY=python ARGS="-rs -n auto"
       - name: orjson's own test suite
         run: python tools/run_orjson_suite.py -q -rs
       - name: The tests with NumPy 1  # it has no wheels for Windows on Arm
-        if: (matrix.python == '3.10' || matrix.python == '3.12') && matrix.runner != 'windows-11-arm'
+        if: (matrix.python == '3.11' || matrix.python == '3.12') && matrix.runner != 'windows-11-arm'
         run: |
           python -m pip install --require-hashes -r tools/ci/requirements-numpy1.txt
           PYTHONPATH=src python -m pytest -q -rs -n auto -k numpy tests
           python tools/run_orjson_suite.py -q -k numpy
+
+  free-threaded:
+    # Builds of Python without the GIL. The structures are compared with the headers there, and some of them depend on the
+    # compiler and the processor. The build only warns if the headers have other dicts than `dumps` knows; then the test
+    # `dicts_are_known` fails.
+    name: free-threaded ${{ matrix.runner }} cp${{ matrix.python }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm, windows-2025]
+        python: ["3.14t", "3.15t"]
+        include:
+          - {runner: windows-11-arm, python: "3.15t"}
+          - {runner: macos-15, python: "3.15t"}
+          # The oldest releases that are supported. The fast objects are off there.
+          - {runner: ubuntu-24.04, python: "3.14.1t"}
+          - {runner: ubuntu-24.04, python: "3.15.0t"}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+      # Not all of the group `test` can be installed there, orjson for one. The tests that need the rest are skipped.
+      - run: python -m pip install --only-binary ':all:' --require-hashes -c tools/ci/requirements-test.txt pytest pytest-xdist setuptools numpy pendulum
+      - name: Unit tests of braced-py
+        run: |
+          python -c 'import sysconfig; assert sysconfig.get_config_var("Py_GIL_DISABLED")'
+          make test-rust PY=python ARGS="-p braced-py"
+      - name: Build without the C `dumps`, which would switch the GIL on
+        run: python setup.py -q build_ext --inplace --build-temp build/release
+      - name: The tests
+        run: |
+          python tools/fetch_test_data.py
+          PYTHONPATH=src python -m pytest -q -rs -n auto tests
+      - name: orjson's own test suite
+        run: PYTHONPATH=src python tools/run_orjson_suite.py -q -rs
+      - name: The tests with several threads again, for longer and one at a time
+        # -v: the log then names the test that runs, even if the job is stopped
+        env:
+          BRACED_THREAD_SECONDS: "8"
+        run: PYTHONPATH=src python -m pytest -v -rs --durations=10 tests/security/test_loads_threads.py tests/security/test_dumps_threads.py
 
   slow:
     name: slow ${{ matrix.runner }}
@@ -139,10 +197,51 @@ jobs:
           PYTHONPATH=src python -m pytest -q -rs -p no:cacheprovider tests/security/test_dumps_panic.py | tee panic-tests.txt
           if grep -qi skipped panic-tests.txt; then echo 'a test of panics was skipped'; exit 1; fi
 
-  miri:
-    # Looks for undefined behaviour in the unsafe Rust code.
+  oldest-rust-musl:
+    # The module built by the oldest supported Rust on musl, which the other jobs build with that Rust
+    # only on glibc. With musl the module links GCC's unwinder statically (setup.py), and with GNU ld,
+    # which this build uses, what the unwinder needs has to come after it on the link line.
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build with Rust 1.89 in musllinux_1_2 and run the tests
+        # The musllinux_1_2 image that cibuildwheel 4.4.0 pins for the wheels, 2026.12.09-1.
+        run: >-
+          docker run --rm -v "$PWD:/src:ro"
+          quay.io/pypa/musllinux_1_2_aarch64@sha256:9f39d449253e828321c748953154385febda6a1b71e4d03fec13a58294371a39
+          sh /src/tools/ci/oldest_rust_musl.sh
+
+  linux-32bit:
+    # One 32-bit system, in a container. linux-32bit.yml has the others every week, with sanitizers, fuzzing and
+    # Miri, and the wheels for 32-bit systems are tested where they are built.
+    name: 32-bit i686 cp3.14
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: python3 tools/fetch_test_data.py
+      - name: Start the container
+        run: tools/ci/start_32bit.sh linux/386 3.14
+      - name: Unit tests of the crates
+        run: docker exec py make test-rust
+      - name: Build, then the tests
+        run: docker exec py make test ARGS="-rs -n auto"
+
+  miri:
+    # Looks for undefined behaviour in the unsafe Rust code. The parts are in rust/test.sh. linux-32bit.yml does the
+    # same for 32-bit x86, with the GIL.
+    name: miri ${{ matrix.part }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ["14", "11", "14t"]
     env:
       BRACED_MIRI_TOOLCHAIN: nightly-2026-12-11
     steps:
@@ -154,6 +253,8 @@ jobs:
           python-version: "3.14"
       - run: rustup toolchain install "$BRACED_MIRI_TOOLCHAIN" --profile minimal --component miri,rust-src
       - name: Unit tests of the crates under Miri
+        env:
+          BRACED_MIRI_PARTS: ${{ matrix.part }}
         run: make test-rust PY=python ARGS=miri
 
   sanitizers:
@@ -177,6 +278,22 @@ jobs:
         run: make test-asan PY=python ARGS="-rs -n auto"
       - name: Fuzzing
         run: python verify/run_all.py --asan --seconds 60 --seed "$GITHUB_RUN_NUMBER"
+
+  threads:
+    # The tests with several threads under ThreadSanitizer, on a Python without the GIL that the script builds with it.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      BRACED_TSAN_TOOLCHAIN: nightly-2026-12-11
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: sudo apt-get -qq update && sudo apt-get -qq install -y clang lld llvm libssl-dev zlib1g-dev libffi-dev
+      - run: rustup toolchain install "$BRACED_TSAN_TOOLCHAIN" --profile minimal --component rust-src
+      - name: ThreadSanitizer needs addresses that are not too random
+        run: sudo sysctl vm.mmap_rnd_bits=28
+      - run: tools/ci/tsan.sh build/tsan
 
   fuzz:
     # fuzz.yml has the long runs. To repeat a run, use the seed that is printed.
@@ -241,9 +358,10 @@ jobs:
           PLATFORMS: ${{ inputs.platforms || 'none' }}
         run: |
           files=(
-            pyproject.toml setup.py MANIFEST.in 'rust/*.toml' rust/Cargo.lock rust/build.py
+            pyproject.toml setup.py markdown_links.py MANIFEST.in 'rust/*.toml' rust/Cargo.lock rust/build.py
             tools/ci tools/rustenv.sh tools/check_wheel.py tools/size_report.py tools/size_budget.toml tools/sections.py
             tools/test_installed.py tools/fetch_test_data.py tools/run_orjson_suite.py
+            fuzz/malloc_bytes.c # preloaded in a test of the wheels for musl
             csrc/loads/fastobj.h # the releases of CPython that the test of a wheel wants to be listed
             .github/workflows/wheels.yml .github/workflows/sizes.yml
           )
@@ -267,7 +385,7 @@ jobs:
   ok:
     # The one status to require in the rules for main.
     if: always()
-    needs: [test, slow, rust, miri, sanitizers, fuzz, workflows, plan, wheels, sizes]
+    needs: [test, free-threaded, slow, rust, oldest-rust-musl, linux-32bit, miri, sanitizers, threads, fuzz, workflows, plan, wheels, sizes]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

@@ -38,19 +38,19 @@ development build.
 ## Module life cycle
 
 Both modules work in the main interpreter only and refuse to load in a subinterpreter. The caches, the
-exception classes and the tables of type pointers are shared by the whole process and are protected by the
-global interpreter lock (GIL). Free-threaded builds of CPython are not supported for the same reason.
+exception classes and the tables of type pointers are shared by the whole process.
 
 State is released when the interpreter ends, so a program that embeds Python can finalize it and start it
 again ([`tests/test_loads_reinit.py`](../tests/test_loads_reinit.py),
 [`tests/test_dumps_rs_interpreters.py`](../tests/test_dumps_rs_interpreters.py)). Each module learns of the end
 twice. A capsule in the dict of the interpreter is freed when finalization clears that dict; then the module releases its objects,
-unless a call is running. Python code can reach the dict, always since 3.13; if it removes the capsule before the end, the module goes on, and the
+unless a call or an import is running, which then does it at its end. An import of `_braced` in which this happened fails. Python code can reach the dict, always since 3.13; if it removes the capsule before the end, the module goes on, and the
 objects stay. When the interpreter is gone, a function registered with `Py_AtExit` resets the static variables without
 touching the objects, so nothing of one interpreter is used in the next. Finalizers that run after the release can still call
 `loads`, which then sets up its caches for that call; `dumps` raises `RuntimeError`.
 
-At import, `_braced` first refuses a subinterpreter, then an x86-64 processor without SSE4.2 and POPCNT. It creates the
+At import, `_braced` first refuses a subinterpreter, then an x86-64 processor without SSE4.2 and POPCNT, or a 32-bit x86 one
+without SSE2, SSE3, SSSE3 and SSE4.1. It creates the
 exception classes, the options and the caches, and tests which [fast objects](#fast-objects) it can use. `_dumps_rs` is imported
 second. It [checks CPython's layouts](#checking-cpythons-layouts) and looks up the objects that it needs, such as the exception
 class and `Fragment`. What is seldom needed, such as the types of `datetime`, is looked up at first use.
@@ -104,7 +104,7 @@ least 128 bytes are readable, and anything of unbounded length checks the limit 
 zero-filled buffer on the stack and parsing goes on there. Nothing relies on the bytes behind the caller's
 object. Sanitizer builds check the rule with assertions.
 
-`loads` has SIMD code for little-endian AArch64 (NEON) and, for scanning strings and whitespace, x86-64 (SSE2). Elsewhere, and for decoding blocks of non-ASCII text and digits on x86-64, it uses portable C. `dumps` has it for AArch64 (NEON) and x86-64 (SSE4.1, as part of x86-64-v2, which the C module checks for at import).
+`loads` has SIMD code for little-endian AArch64 (NEON) and x86 (SSE2, and on x86-64 SSSE3 for non-ASCII text). Elsewhere, and for blocks of digits on x86, it uses portable C. Non-ASCII strings go through the loops in [`strings.c`](../csrc/loads/strings.c), which decode one character after the other or, on AArch64, runs of characters of the same length. On x86-64, but not on 32-bit x86, longer strings go through [`text.c`](../csrc/loads/text.c) instead, except those with emoji among other characters. That code decodes 16 bytes at a time. In mixed text its branches are always the same, so it helps most where characters of different lengths take turns, such as Greek with its spaces or German with its umlauts. It has shorter loops for runs of characters of the same length. The number of bytes and characters and the largest byte, which are known before the `str` is made, select one of the two. `dumps` has it for AArch64 (NEON) and x86 (SSE4.1, which the C module checks for at import, on x86-64 as part of x86-64-v2).
 
 ### Parser
 
@@ -124,7 +124,7 @@ of one of the two kinds, the parser stops trying that loop.
 
 Other code in the process may have set the processor to another rounding mode, or to treat subnormal numbers as zero. The results of
 `loads` and `dumps` do not depend on that: they come from integer arithmetic, or from operations that give the right result in every
-mode. The one exception is a division for short numbers on Arm, which is used only if the processor rounds to nearest.
+mode. The one exception is a division for short numbers on 64-bit Arm, which is used only if the processor rounds to nearest.
 
 Strings must be valid UTF-8, and lone surrogate escapes are rejected.
 
@@ -148,6 +148,10 @@ last time, including its closing quote, and skips the general path if the bytes 
 has a known sequence, its dict can be built from a prepared key table. Documents without repeated structure
 switch this off for themselves, and integers that do not repeat do the same for their cache. See [`shape.h`](../csrc/loads/shape.h).
 
+The caches, the shapes and the stack that is [kept for the next call](#memory-and-threads) are declared together in
+[`state.h`](../csrc/loads/state.h). With the GIL there is one set of them, in static variables. Without it there are several, and the
+parser gets a pointer to the one that it uses.
+
 The caches live as long as the interpreter, and so do the keys and short strings in them. The same holds for the stack
 of finished values, up to 1 MiB: allocating it for each call can cost as much as the parsing.
 
@@ -159,15 +163,16 @@ depends on CPython's private structures is in [`fastobj.c`](../csrc/loads/fastob
 
 | Feature | What it does | CPython |
 |---|---|---|
-| `list` | fills the item array of a new list | 3.10 and later |
+| `list` | fills the item array of a new list | 3.11 and later |
 | `dict` | builds a dict from a prepared key table | 3.11 and later |
-| `gc` | hands new containers to the garbage collector's next generation when a collection is due anyway | 3.12, 3.13, 3.14.5 and later, 3.15 |
+| `gc` | hands new containers to the garbage collector's next generation when a collection is due anyway | 3.12, 3.13, 3.14.5 and later, 3.15, with the GIL |
 
 A feature is active only if all of these hold:
 
-1. It was compiled in: a listed minor version, 64-bit, not a debug or free-threaded build.
+1. It was compiled in: a listed minor version, 64-bit, not a debug build.
 2. Both the release braced was built with and the release it runs on are in `BR_TESTED_RELEASES` in
-   [`fastobj.h`](../csrc/loads/fastobj.h). Pre-releases never are.
+   [`fastobj.h`](../csrc/loads/fastobj.h). Pre-releases never are. Free-threaded builds have other structures and a list of
+   their own, `BR_TESTED_FREE_THREADED`.
 3. A self-test at import passes. It first only reads objects that CPython made and compares them with the
    expected layout; after that it builds some and compares those.
 
@@ -191,7 +196,7 @@ braced._braced.fast_objects_off   # the others, with the reason
 Two environment variables, read at import, change the decision:
 
 - `BRACED_SAFE_OBJECTS=1` turns all three features off, and with them the
-  [direct reading of dicts](#checking-cpythons-layouts) in `dumps`, also on 3.10. It wins over the other one.
+  [direct reading of dicts](#checking-cpythons-layouts) in `dumps`. It wins over the other one.
 - `BRACED_UNTESTED_OBJECTS=1` drops condition 2 for final releases of a listed minor version. It is meant for
   testing a new release ([procedure](building.md#listing-a-new-cpython-release-as-tested)).
 
@@ -206,8 +211,8 @@ Four crates separate the logic from the code that touches Python:
 |---|---|---|
 | [`braced-core`](../rust/braced-core) | traversal, options, strings, numbers, dates, output buffer | `#![forbid(unsafe_code)]` |
 | [`braced-tables`](../rust/braced-tables) | constant tables | denied, except for the attribute that places two tables in a section |
-| [`braced-simd`](../rust/braced-simd) | a 16-byte vector type with a safe interface: NEON, SSE4.1 or portable | the code for NEON and SSE4.1, and one block in `lib.rs` |
-| [`braced-py`](../rust/braced-py) | the extension module: everything that touches CPython | in six files |
+| [`braced-simd`](../rust/braced-simd) | a 16-byte vector type with a safe interface: NEON, SSE4.1 or portable | the code for NEON and SSE4.1, and two blocks in `lib.rs` |
+| [`braced-py`](../rust/braced-py) | the extension module: everything that touches CPython | in nine files |
 
 ```mermaid
 flowchart TD
@@ -227,17 +232,17 @@ flowchart TD
    arrays have files of their own next to it.
 4. Whenever it needs something from an object, it asks the `Host`, which `braced-py` implements in
    [`host.rs`](../rust/braced-py/src/host.rs) with the `unsafe` code of [`object.rs`](../rust/braced-py/src/object.rs) and, for arrays,
-   [`object/numpy.rs`](../rust/braced-py/src/object/numpy.rs). For dicts on Python 3.10 there is
-   [`object/dict310.rs`](../rust/braced-py/src/object/dict310.rs).
+   [`object/numpy.rs`](../rust/braced-py/src/object/numpy.rs).
 5. `dumps` makes a `bytes` object of the output, or in `report` an exception of the error.
 
 ### The `Host` trait
 
 `braced-core` does not know Python. It sees the object graph through the `Host` trait
-([`host.rs`](../rust/braced-core/src/host.rs)), which hands out two kinds of handle:
+([`host.rs`](../rust/braced-core/src/host.rs)), which hands out three kinds of handle:
 
 - `Ref<'q, K>` is a borrowed reference. It is cheap, and it exists only while the host is borrowed shared.
 - `Held<K>` owns a reference and can be kept.
+- `Locked<K>` borrows the `Held<K>` of a list or dict that was given to `Host::locked`. Only through it can the contents be read.
 
 ### The rule for references
 
@@ -258,6 +263,15 @@ again after it. Documentation tests with `compile_fail` keep this rule from bein
 The traversal also re-reads the length of a list after each callback. A list that shrank ends early, and one that grew
 is written up to its original length. A dict whose size changed raises `RuntimeError`, as iteration in Python does.
 
+`Host::locked` is there for a Python without the GIL, in which other threads can change a container while
+`dumps` waits for its lock. It locks a container, runs a closure and unlocks the container, however the closure ends, so no code can forget that.
+It follows the same rule: it takes the host by `&mut`, and the containers around are looked up
+again afterwards. Only the container that was locked last may be read, as Python can give up the other locks when it waits. The
+compiler checks this, too: `Host::locked` takes an `Around`, a value without contents that borrows the container around, so that one
+cannot be read before the inner one is unlocked. With the
+GIL, there is nothing to lock, and the closure is part of the function around it. Without it, a row of numbers in a list of rows, which is otherwise read without a
+reference of its own, has to be locked like any other list (`Host::PARALLEL`).
+
 ### Output buffer
 
 `braced-core` writes through safe slices ([`out.rs`](../rust/braced-core/src/out.rs)). Each token, for example
@@ -270,8 +284,8 @@ between calls; longer ones go into growing `bytes` blocks.
 
 Rust's `Box::new`, `format!` and the like end the process if an allocation fails, so `dumps` does not use them. It
 reserves memory with functions that report a failure, which becomes `MemoryError`. Thread-local variables have the same
-problem in the C library and Rust. What is kept between calls belongs to the module instead and is protected by the GIL, and
-the end of each thread's stack is kept in a slot from `pthread_key_create`.
+problem in the C library and Rust. What is kept between calls belongs to the module instead. The GIL protects it, or it is
+in a pool from which each call takes its own. The end of each thread's stack is kept in a slot from `pthread_key_create`.
 
 ### Owed references
 
@@ -286,10 +300,12 @@ it. That needs a list as the first item, empty or with a number at both ends, an
 lists or dicts. Then it takes no reference of its own and is not counted for this call, only for the limit of 254 levels.)
 Before Python 3.12, when that call fails it makes the
 `RecursionError` at once, and making it can start the garbage collector, which runs Python code. So the references are
-taken before the call if it can fail. On 3.10 and 3.11 `dumps` reads the counter that the call compares with the limit,
+taken before the call if it can fail. On 3.11 `dumps` reads the counter that the call compares with the limit,
 in the thread state, and takes them only within 64 levels of the limit. Otherwise it would take them at every 16th level,
 which makes deeply nested documents slower. The counter is read only on the tested releases (or with
-`BRACED_UNTESTED_OBJECTS=1`), and only if a test at import shows that it moves as expected. Otherwise the references are always taken. Since 3.12 the collector does
+`BRACED_UNTESTED_OBJECTS=1`), on 32-bit systems too, and only if a test at import shows that it moves as expected; then
+`braced._dumps_rs.fast_recursion` is true. With `BRACED_SAFE_OBJECTS=1`, in a build with `BRACED_NO_FAST_OBJECTS` and on a
+debug build of Python it is not read. Without it the references are always taken. Since 3.12 the collector does
 not start in the middle of the call.
 
 An allocation that fails makes an exception, too, and memory for the output is asked for while objects are borrowed. Before
@@ -307,16 +323,19 @@ The `Host` trait describes an array as a data type, a shape and `Elements`, whic
 [`array.rs`](../rust/braced-core/src/array.rs) in `braced-core` turns them into text: one loop for each data type, and no
 Python object for any element. Large integers, and floats with [few decimals](../rust/braced-core/src/decimals.rs), have
 loops of their own. Which integers are large depends on the processor and on the length of the rows. Some numbers of a block
-select the loop; each of them writes any number correctly. Arrays of up to eight integers have a small loop, too. NumPy's
-structures, which are part of its stable C interface, are known only to
+select the loop; each of them writes any number correctly. Arrays of up to eight integers have a small loop, too. With
+`OPT_INDENT_2`, all data types share the code that walks through the array, and a loop is chosen for each block of 64 elements:
+one for integers, one for large integers, one for floats with few decimals, and one for everything else. A complete set of loops
+for this layout would almost double the code for arrays. NumPy's structures, which are part of its stable C interface, are known only to
 [`object/numpy.rs`](../rust/braced-py/src/object/numpy.rs) and `layout.rs` in `braced-py`.
 
 ### Checking CPython's layouts
 
 `braced-py` reads a number of CPython structures. [`build.rs`](../rust/braced-py/build.rs) has the C compiler
 evaluate the same offsets from the headers of the target Python, and the build fails if they differ from
-[`layout.rs`](../rust/braced-py/src/layout.rs). The C compiler checks the declared functions as well. What it
-cannot evaluate is compared at import, and a difference raises `ImportError`.
+[`layout.rs`](../rust/braced-py/src/layout.rs). For a bit-field, a C function sets it and looks which bits of the object
+changed. The C compiler checks the declared functions as well. In addition, a few objects are read at import, and a difference
+raises `ImportError`.
 
 The tables with the entries of dicts are the only private structures among them. `PyDict_Next`, the exported function
 for reading it, costs more than writing a short key. So entries are read directly if the table is of the kind for
@@ -324,16 +343,15 @@ keys that are exactly `str` and if the feature `dict` of [`loads`](#fast-objects
 same tests and switches. In addition, both ways are compared on one dict at import. `braced._dumps_rs.fast_dicts` says
 whether this is on. All other dicts are read with `PyDict_Next`.
 
-On Python 3.10 the entries are read directly as well, from tables for keys of any type. There `loads` has no such feature,
-and CPython's headers do not describe the table. So braced has a declaration of its own, and a more thorough test at import,
-which goes through tables of all sizes up to 65536 ([details](inventory.md#python-310)). It takes about 0.1 ms.
+On 32-bit systems all dicts are read with `PyDict_Next`, on every version.
+
+The entries lie side by side, but the keys and values anywhere in memory. On x86-64, where `dumps` reads the entries directly, it
+therefore asks the processor to fetch the key and the value of the entry 12 places ahead while it writes one. That is a hint and
+reads nothing. It helps with dicts that are too large for the caches, such as `wide_dict` in the [benchmarks](benchmarks.md). It is
+not done for dicts that share their keys, nor on AArch64, where there was no measurable difference.
 
 Python code can run while a value nested in a dict is written, so each time the loop comes back to the dict it checks the
-table again, as on later versions. On 3.10 that check is longer. In documents in which every dict holds a container, it
-costs about 25 instructions per dict on a Neoverse-N2. In the benchmark `deep_nesting`, `dumps` is about 5 % slower on
-Linux x86-64 (AMD EPYC 9V45 and 9V74, Xeon 6975P-C) than when it reads such dicts with `PyDict_Next`. The check could be
-skipped when no Python code has run, but that would depend on how references are taken on the way down. Before 3.12 it
-would also apply only to the innermost 16 levels, so the check stays.
+table again.
 
 The instances of a class usually share the table with their keys, and each has only an array of values and the order in
 which they were added. Since 3.13 these are read directly, too, with a second comparison at import, and
@@ -352,9 +370,6 @@ that runs in the middle of a call cannot make an answer wrong. The metaclass is 
 the same when it changes. What belongs to an instance is never remembered, nor is the content of `__dataclass_fields__`.
 Neither are subclasses of `str`, `int`, `list` and `dict`: whether they count as dataclasses depends on the options.
 
-Python 3.10 starts again at the first number after 2<sup>32</sup> of them. That many changes do not happen between two
-objects of one call in practice: they would take minutes.
-
 ### Depth, stack and panics
 
 Containers may nest 254 levels deep. Before callbacks and at intervals during the descent, the code compares
@@ -362,8 +377,7 @@ the stack pointer with the end of the thread's stack and raises `RecursionError`
 ([`stack.rs`](../rust/braced-py/src/stack.rs)). A Rust panic, which would be a bug in braced, is caught and becomes
 `SystemError`, whose message gives the file and line of the panic: a path in the repository, or in the standard library.
 The module installs a panic hook that prints nothing and keeps that place, without allocating
-([`hook.rs`](../rust/braced-py/src/hook.rs)). One place for the process suffices because the module's Rust code runs
-only with the GIL, and from the hook until the panic is caught it runs no Python code. When the system refuses a request
+([`hook.rs`](../rust/braced-py/src/hook.rs)). There is room for the places of four threads at once. When the system refuses a request
 that is small and the thread panics (`std::thread::panicking()`, true from the start of the panic until it is caught),
 the module's allocator serves it from a small reserve ([`reserve.rs`](../rust/braced-py/src/reserve.rs)), so that the
 text of the panic's message, its payload and the unwinder's exception object exist also when memory runs out. A larger
@@ -386,7 +400,7 @@ request, such as one for the output, fails in the ordinary way.
   end; another call that starts in the meantime, from a callback or on another thread, finds none and allocates its own.
 - After a Rust panic, the references that the call held are not given back. The objects stay in memory.
 
-**Threads.** Neither function releases the GIL, so a long document blocks other threads while it is processed. They can run
+**Threads**, in a build with the GIL. Neither function releases the GIL, so a long document blocks other threads while it is processed. They can run
 when a call executes Python code: in `dumps` for example a `default` function or a finalizer, in `loads` the methods
 `__buffer__` and `__release_buffer__` of an input object, the creation of an exception, and, before Python 3.12, finalizers when
 an allocation starts the garbage collector. Caches and other static variables are changed only with the GIL, and `loads` and `dumps` can be called again from
@@ -397,13 +411,115 @@ A daemon thread can be in such code when Python ends. CPython never gives it the
 `pthread_exit`, or, since 3.14 and in later releases of 3.13, lets it wait for ever. In glibc `pthread_exit` unwinds the stack. In
 Rust code destructors would then run without the GIL, and catching this kind of unwinding ends the process. So in builds for
 glibc and Python before 3.14, the functions of CPython that can run Python code are called through wrappers that stop the
-thread for good at that moment (`stopping` in [`sys.rs`](../rust/braced-py/src/sys.rs)). To glibc such a thread has begun to exit: a later
+thread for good at that moment (`stopping` in [`sys.rs`](../rust/braced-py/src/sys.rs)). They also do if a program that embeds Python has
+already started it again by then: a thread of the interpreter before has no thread state any more. To glibc a stopped thread has begun to exit: a later
 `setuid`, for example, does not reach it, unlike a thread that CPython itself lets wait. If anything else unwinds the stack while
-Python is not ending, `dumps` writes a message to stderr after about a second and aborts the process. `loads` needs nothing of the kind,
+Python is not ending, `dumps` writes a message to stderr after about a second and aborts the process. There is one exception: on
+3.11, a thread whose state a program made on another thread looks like one that CPython has ended, so it stops for
+good. If it holds the GIL, all of Python waits for it. `loads` needs nothing of the kind,
 as C has no destructors.
+On 32-bit Arm the functions of CPython have no unwind tables, unless it was built with them. There the unwinding ends before it gets
+to the module, and the thread is gone without having run anything there.
 
-**Without the GIL** none of that would hold. The build of `_dumps_rs` stops for a free-threaded Python, and
-subinterpreters are refused at import, also those that share the GIL of the main one.
+### Without the GIL
+
+Support for free-threaded builds of CPython is experimental. braced can be built for 3.14.1 and later, and for 3.15. It does not switch
+the GIL on. The build stops for 3.13, and the import refuses 3.14.0. Subinterpreters are refused, as everywhere. `loads`
+works like this there:
+
+- **Caches.** Everything that a call changes is in one struct, `br_state` in [`state.h`](../csrc/loads/state.h). With the
+  GIL the same parts are static variables. Without it a call takes one from a pool of 64 ([`pool.c`](../csrc/loads/pool.c)) and puts it back at its
+  end. Taking is an atomic exchange with `NULL`, so no other call can have the same one, and nobody waits. A call that finds
+  none makes a new one, which is freed later if the pool is full. A thread begins to look at a place that depends on its
+  identifier, so it usually gets the one that it had before.
+- **Containers.** `gc.get_objects()` gives other threads every list and dict as soon as it exists. For that CPython stops
+  all threads, each at a place where it waits or runs bytecode. So `loads` first allocates the memory for the contents of a
+  container and fills it, then creates the container, and then only sets its fields. An allocation in between could wait,
+  because a program can replace the allocators of CPython. For the same reason containers are not made before their children
+  there, as they are with the GIL.
+- **Locks of objects.** A thread that waits for something gives up the lock of an object that it has
+  ([critical sections](https://docs.python.org/3/c-api/init.html#python-critical-section-api)). So between
+  `BR_BEGIN_SECTION` and `BR_END_SECTION` nothing is allocated, released or called that could wait.
+- **Input.** A `bytearray` is copied with its lock, so the copy has the contents from before or after a call of one of its
+  methods in another thread. Writing through a `memoryview` of it does not take that lock, and other objects with a buffer,
+  such as an `array` or an `mmap`, have none. Then the copy can be a mixture. That gives another result or a
+  `JSONDecodeError`, and nothing worse, because only the copy is parsed.
+- **Dicts from a template** get a key table of their own. Sharing the table, as the instances of a class do, would need a
+  counter and a lock for it.
+- **The end of Python.** A daemon thread can be in the middle of a call. What is in the pool is released, and a state that
+  is still in use is left alone.
+- **A forked child** has only the thread that forked. It finds the pool without what other threads had taken.
+- **The import** can run in several threads at the same time. What belongs to the process is made completely before one
+  atomic operation makes it visible, or under one lock, which is never held while Python code can run, and which
+  no import takes once all of that is made. The first import decides about the [fast objects](#fast-objects) for all.
+- **A fork during the first import** in another thread leaves a child that cannot import braced: it waits for ever. That is so
+  for every module, as the thread that has the lock of the module in `importlib` is not there any more. The locks of
+  `_braced` and `_dumps_rs` for their first import are lost in the same way.
+
+`dumps` reads objects that other threads can change at the same time. In a build with the GIL it owes references and locks
+nothing. Without the GIL:
+
+- **References** are taken, and never owed. The counts belong to one thread, which changes its part without an atomic operation
+  ([`biased.rs`](../rust/braced-py/src/object/biased.rs)). What a locked container holds is alive as long as the lock is held, so for a string or a
+  number in it no reference is taken.
+- **Locks.** A list or dict is read inside of a critical section, CPython's way to lock an object, and `Host::locked`
+  is the only place that begins and ends one. For a container in a container there are two, and so on. A critical section is not a lock that is held to its end. As soon as the
+  thread waits, for another lock, for the collector or in Python code, CPython gives up all locks of the thread. When it goes
+  on, only that of the innermost container is there again. That is why threads that lock the same containers in a different
+  order cannot wait for each other for ever.
+- **After each wait** everything about the outer containers can have changed. The rule that is there for callbacks covers that, too: whatever can wait
+  takes the `Host` by `&mut`, so nothing that was read from a container can be used afterwards. The place in a list is a number that is compared with
+  the length again, and for a dict the table is compared.
+- **What is written** is, for each container, what was in it at one moment or another. If nobody changes a document, the output is
+  the same as with the GIL. If the number of keys of a dict changes while something in it is written, `dumps` raises `RuntimeError`, as an iteration
+  in Python does. With the GIL that takes a callback; without it, another thread is enough.
+- **Output memory** is allocated while containers are locked, so the allocation must not wait. CPython's allocator and `tracemalloc` do
+  not, and neither does an allocation that fails: CPython takes the lock for its spare `MemoryError` objects without giving up others
+  (`get_memory_error` in `Objects/exceptions.c`). An allocator that a program has set with `PyMem_SetAllocator` must not detach the
+  thread state while it waits. CPython relies on the same when a list or dict grows. Nothing else is allocated by CPython while
+  something that was read from a container is still in use.
+- **Memory** that calls leave for later ones, the output buffer and the estimate of its size, is in a pool of 64 places
+  ([`pool.rs`](../rust/braced-py/src/pool.rs)), as in `loads`. What CPython notes about a lock is on the stack, as with its own macros.
+- **The end of Python.** CPython 3.14 lets C code attach a new thread while the interpreter ends, so a call can begin while the
+  objects of the module are being released. Each call therefore says that it runs before it looks for them, and the release takes them
+  away before it looks for calls. If there is one, they stay in memory.
+- **NumPy arrays** are read through the buffer protocol, because NumPy changes the fields of an array without a lock. The buffer that NumPy
+  exports has its own shape, strides and format. `dumps` takes everything from there, compares it with the number of bytes in the
+  buffer, and keeps the export until the array is written. The export has a reference to the array, and NumPy does not
+  resize an array to which others have references. This needs NumPy 2.4.2, so `dumps` reads the version when it sees the first
+  array, and leaves the arrays of older ones to `default`. A capsule that the garbage collector does not know owns the
+  export, so other threads cannot find it. The elements can change at any time. `dumps` copies each of them once and can write
+  any bytes. `datetime64` cannot be exported, so `dumps` exports a view of the array as integers. NumPy has ways to free the
+  memory in spite of the export. See [the limits](security.md#limits). Scalars never change.
+
+What `dumps` reads falls into three groups:
+
+| How it is read | What |
+|---|---|
+| Without a lock, as it does not change while a thread that is attached to the interpreter reads it | the type of an object; all of an `int`, `float`, `bytes`, `date`, `time`, `datetime` and `timedelta`; the items of a tuple; the length, kind and characters of a string; the kind and size of a key table; of a type its name, the size of its instances and the address of its namespace; members and their descriptions in types |
+| With an atomic operation | the flags and the version of a type; the UTF-8 form of a string, which appears later; the owner and the counts of references; the length of a list or dict, because one that is empty is written without being locked |
+| Only inside of a critical section | the items of a list; of a dict, the key table and its entries, the values and their order. The object to lock is the list or the dict itself, also for the `__dict__` of an instance whose attributes are stored in the instance. For what is stored in `__slots__`, and to get the `__dict__`, it is the instance |
+
+What this relies on in CPython, in all releases of 3.14 and 3.15 unless stated otherwise:
+
+- **The type of an object and the name of a type** are changed while all other threads are stopped, or nobody else has a reference to the object (`object_set_class` and
+  `type_set_name` in `Objects/typeobject.c`), except that 3.14.0 changes the name without that. That is why the import
+  refuses 3.14.0. The size of its instances and its namespace are set when a type is made (`type_new_alloc`,
+  `PyType_Ready`). The contents of the namespace are only read through functions of CPython.
+- **The UTF-8 form of a string**: `unicode_fill_utf8` in `Objects/unicodeobject.c` stores the length and then, with release, the
+  address. Whoever sees the address, read with acquire, sees the length and the text. Neither changes after that.
+- **The entries of a key table that dicts share**: `insert_split_key` in `Objects/dictobject.c` stores the key and then, without
+  an order between the two, the number of entries. So the number does not say which keys a reader can see, and it is not used. A dict's own
+  order of its values names only keys that were there before the dict used them. `dumps` reads those, and
+  has no reference to any other entry of the table. All values of a dict are set when they are allocated (`new_dict_with_shared_keys`,
+  `_PyObject_InitInlineValues`).
+- **The attributes of an instance**: `_PyObject_StoreInstanceAttribute` locks the instance as long as its `__dict__` has not been
+  asked for, and from then on the dict, also if the values are still in the instance. `PyMember_SetOne` in
+  `Python/structmember.c` locks the instance.
+
+Two fields next to these are written at any time and never read: the hash of a string, and whether it is interned. So the
+characters of a short string are loaded with at most 7 of the bytes in front of them, in two parts, where a build with the GIL loads 16 bytes at once
+(`tail_from` in `braced-simd`).
 
 ## Build variants
 

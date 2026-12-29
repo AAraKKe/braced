@@ -3,9 +3,16 @@ import sys
 import threading
 
 
+# CPython 3.14.0 to 3.14.2 start a thread whose stack is too small for any Python code, and then wait for ever for its first
+# step. Later ones refuse such a size, with this limit: https://github.com/python/cpython/issues/143191
+MINIMUM = 52 << 10 if (3, 14) <= sys.version_info < (3, 14, 3) else 0
+
+
 def run(size, target, *args):
     """Calls target in a new thread with a stack of `size` bytes, 0 for the default, waits for its
     end, and raises what it raised. ValueError if this Python does not allow such a size."""
+    if 0 < size < MINIMUM:
+        raise ValueError(f"size must be at least {MINIMUM} bytes")
     raised = []
 
     def work():

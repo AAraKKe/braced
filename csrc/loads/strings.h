@@ -38,12 +38,26 @@ BR_INLINE void br_copy16(uint8_t *dst, const uint8_t *src, size_t n)
     }
 }
 
+/* The characters of a str that PyUnicode_New(n, 127) has just made. Such a str is ASCII, and its characters follow the
+ * structure. PyUnicode_1BYTE_DATA has the same offset, but loads the state of the str to choose it: that load has to
+ * wait, because the state was written a moment ago in smaller parts. */
+BR_INLINE uint8_t *br_new_ascii_data(PyObject *u)
+{
+#if PY_VERSION_HEX < 0x03100000
+    uint8_t *const d = (uint8_t *)((PyASCIIObject *)u + 1);
+    BR_CHECK(d == PyUnicode_1BYTE_DATA(u));
+    return d;
+#else
+    return PyUnicode_1BYTE_DATA(u);
+#endif
+}
+
 /* New ASCII str of n >= 1 bytes known to be ASCII. */
 BR_INLINE PyObject *br_str_ascii(const uint8_t *s, size_t n)
 {
     PyObject *u = PyUnicode_New((Py_ssize_t)n, 127);
     if (BR_LIKELY(u != NULL)) {
-        uint8_t *d = (uint8_t *)PyUnicode_1BYTE_DATA(u);
+        uint8_t *d = br_new_ascii_data(u);
         if (n <= 16) {
             br_copy16(d, s, n);
         }
@@ -62,7 +76,7 @@ BR_INLINE br_v16 br_special(br_v16 v)
     return br_vor(br_vcontrol_or_high(v), br_vor(br_veq(v, '"'), br_veq(v, '\\')));
 }
 
-BR_INLINE uint64_t br_special_mask(br_v16 v)
+BR_INLINE br_mask br_special_mask(br_v16 v)
 {
     return br_vmask(br_special(v));
 }
@@ -77,7 +91,7 @@ BR_INLINE int br_is_special(uint8_t b)
 BR_INLINE unsigned br_plain16(const uint8_t *s)
 {
 #if BR_SIMD
-    uint64_t m = br_special_mask(br_vload(s));
+    br_mask m = br_special_mask(br_vload(s));
     return m == 0 ? 16 : br_vfirst(m);
 #else
     unsigned i = 0;
@@ -93,7 +107,7 @@ BR_INLINE const uint8_t *br_skip_plain(const uint8_t *s, const uint8_t *lim)
 {
 #if BR_SIMD
     while (BR_LIKELY(lim - s >= 16)) {
-        uint64_t m = br_special_mask(br_vload(s));
+        br_mask m = br_special_mask(br_vload(s));
         if (m != 0) {
             return s + br_vfirst(m);
         }
@@ -108,14 +122,14 @@ BR_INLINE const uint8_t *br_skip_plain(const uint8_t *s, const uint8_t *lim)
 
 /* The same for a run that may be long. On EPYC 9V45 the speed of the loop above depends on where it is in the code of
  * the parser: padding in front of it, without any other change, made strings of 1200 bytes take a third longer. So on
- * x86-64 there is no loop in the parser: the first 64 bytes are looked at one step after the other, and a function of
+ * x86 there is no loop in the parser: the first 64 bytes are looked at one step after the other, and a function of
  * its own does the rest, and everything near the end of the input. */
 #if BR_SSE
 const uint8_t *br_skip_plain_long(const uint8_t *s, const uint8_t *lim);
 BR_INLINE const uint8_t *br_skip_run(const uint8_t *s, const uint8_t *lim)
 {
     if (BR_LIKELY(lim - s >= 64)) {
-        uint64_t m;
+        br_mask m;
         if ((m = br_special_mask(br_vload(s))) != 0) {
             return s + br_vfirst(m);
         }

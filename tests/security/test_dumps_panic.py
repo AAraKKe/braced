@@ -69,20 +69,37 @@ for args, kwargs in (((1, 2), {}), ((), {"x": 1}), ((1,), {"x": 1})):
 """)
 
 
-def test_many_panics_keep_no_memory():
-    """Each panic frees what it raised with, and the output buffer that it took from the call before. A leak of
-    16 bytes per panic would be 780 KiB in every round."""
+def test_many_panics_keep_no_memory(tmp_path):
+    """Each panic frees what it raised with, and the output buffer that it took from the call before. A leak would be
+    50000 blocks, of Python's allocator or of malloc, or with 16 bytes per panic 780 KiB.
+
+    Without the GIL the size of the process says little: it can grow by more than the limit in several rounds, although
+    nothing is kept. So it is only compared there if malloc cannot tell what it has handed out, as on Windows."""
+    env = {}
+    if needs.FREE_THREADED and MUSL:
+        env = needs.preload(needs.library(os.path.join(ROOT, "fuzz", "malloc_bytes.c"), tmp_path))
     run(SETUP + """
 import memory
 def many(n):
     for _ in range(n):
         assert dumps([1]) == b"[1]"
         panics()
+    gc.collect()        # what `raises` returns is in a cycle, with any exception
 many(5000)
-grown = memory.kept(lambda: many(50000), 256)
-assert grown[-1] < 256, f"KiB more after each round of 50000 panics: {grown}"
+before = memory.malloced()      # first, because it makes objects that stay
+blocks = sys.getallocatedblocks()
+many(50000)
+more = sys.getallocatedblocks() - blocks
+assert more < 5000, f"{more} of Python's blocks more after 50000 panics"
+if before is not None:
+    (size, count), after = before, memory.malloced()
+    assert after[0] - size < 256, f"{after[0] - size} KiB of malloc more after 50000 panics"
+    assert count is None or after[1] - count < 5000, f"{after[1] - count} blocks of malloc more after 50000 panics"
+if before is None or not FREE_THREADED:
+    grown = memory.kept(lambda: many(50000), 256)
+    assert grown[-1] < 256, f"KiB more after each round of 50000 panics: {grown}"
 check()
-""")
+""", **env)
 
 
 def test_panic_in_one_thread_while_others_call_dumps():
@@ -196,6 +213,7 @@ import ctypes, sys, threading
 lib = ctypes.PyDLL(sys.argv[1])
 lib.oom_call.restype = ctypes.py_object
 lib.oom_call.argtypes = [ctypes.py_object, ctypes.py_object, ctypes.py_object, ctypes.c_long, ctypes.c_int]
+lib.oom_prepare()    # before the thread
 lib.oom_failed_size.restype = ctypes.c_size_t
 from braced import dumps
 from braced._dumps_rs import _panic_for_tests as probe
@@ -232,15 +250,20 @@ def limit(mode, k):
     """How the process ends at this failure point, if it is the limit that docs/security.md describes: the
     first allocation of a thread's first panic is that of the module's thread-local storage on systems that
     allocate it when it is first used. "glibc": it does so with malloc, which was seen with glibc 2.28 on
-    x86-64 and is expected of later versions. "glibc, perhaps": it may, or not: on 64-bit Arm glibc placed the storage at load, and
-    glibc 2.17 on x86-64 did not take it from malloc."""
+    x86-64 and i686, and with 2.31 on 32-bit Arm. It is expected of later versions, and on 32-bit Arm from
+    2.28 on. "glibc, perhaps": it may, or not: on 64-bit Arm glibc placed the storage at load, and glibc 2.17
+    on x86-64 did not take it from malloc."""
     if k or mode == "later":
         return None
     if sys.platform == "darwin":
         return "dyld"
     if GLIBC:
         new = tuple(map(int, LIBC_VERSION.split(".")[:2])) >= (2, 28)
-        return "glibc" if platform.machine() == "x86_64" and new else "glibc, perhaps"
+        # A 64-bit kernel may give its own name to a 32-bit process, and setarch a 32-bit name to a 64-bit one.
+        machine, small = platform.machine(), sys.maxsize < 2**32
+        x86 = machine in ("x86_64", "i386", "i486", "i586", "i686")
+        arm32 = small and (machine == "aarch64" or machine.startswith("arm"))
+        return "glibc" if new and (x86 or arm32) else "glibc, perhaps"
     return None
 
 
@@ -261,7 +284,7 @@ def test_malloc_failures_in_a_panic(mode, panic, tmp_path):
     first, which shows that the module's allocator knows that a panic has begun before then. The one
     exception is asserted, too, so that it cannot widen or go away unnoticed; see `limit`."""
     library = needs.library(os.path.join(ROOT, "fuzz", "alloc_failures.c"), tmp_path, "-DFAIL_MALLOC")
-    env = dict(os.environ, PYTHONMALLOC="malloc", **needs.preload(library))
+    env = dict(os.environ, **needs.FROM_MALLOC, **needs.preload(library))
     env["PYTHONPATH"] = PACKAGE
     unwinder = False
     for once in (1, 0):
@@ -302,6 +325,7 @@ import ctypes, sys, threading
 lib = ctypes.PyDLL(sys.argv[1])
 lib.oom_call.restype = ctypes.py_object
 lib.oom_call.argtypes = [ctypes.py_object, ctypes.py_object, ctypes.py_object, ctypes.c_long, ctypes.c_int]
+lib.oom_prepare()    # before the thread
 from braced import dumps, OPT_INDENT_2, OPT_SORT_KEYS
 from braced._dumps_rs import _panic_for_tests as probe
 doc = {"b": [1, {"d": 2, "c": 3}], "a": "x"}
@@ -336,7 +360,7 @@ def test_malloc_failures_outside_a_panic(before, tmp_path):
     makes small requests of Rust, while every allocation fails from the k-th on, for every k: one of them is
     the first request of Rust. "after": a panic has been caught before, in another thread."""
     library = needs.library(os.path.join(ROOT, "fuzz", "alloc_failures.c"), tmp_path, "-DFAIL_MALLOC")
-    env = dict(os.environ, PYTHONMALLOC="malloc", **needs.preload(library))
+    env = dict(os.environ, **needs.FROM_MALLOC, **needs.preload(library))
     env["PYTHONPATH"] = PACKAGE
     p = subprocess.run([sys.executable, "-c", OUTSIDE, library, before], env=env, capture_output=True, text=True,
                        timeout=300, preexec_fn=no_core)
@@ -376,7 +400,7 @@ def test_many_panics_without_memory(tmp_path):
     each gives back the blocks of the reserve that it took, or after a few the reserve would be empty and a
     panic would end the process."""
     library = needs.library(os.path.join(ROOT, "fuzz", "alloc_failures.c"), tmp_path, "-DFAIL_MALLOC")
-    env = dict(os.environ, PYTHONMALLOC="malloc", **needs.preload(library))
+    env = dict(os.environ, **needs.FROM_MALLOC, **needs.preload(library))
     env["PYTHONPATH"] = PACKAGE
     p = subprocess.run([sys.executable, "-c", MANY, library], env=env, capture_output=True, text=True,
                        timeout=300, preexec_fn=no_core)

@@ -18,6 +18,7 @@ python -m pip install --group changelog
 """
 import argparse
 import datetime
+import fnmatch
 import hashlib
 import json
 import os
@@ -29,8 +30,13 @@ import sys
 from pathlib import Path, PurePosixPath
 
 ROOT = Path(__file__).resolve().parent.parent
-REPOSITORY = "AAraKKe/braced"
+sys.path.append(str(ROOT))
+import markdown_links  # noqa: E402
+
+REPOSITORY = markdown_links.REPOSITORY
 URL = f"https://github.com/{REPOSITORY}"
+# How Git writes the address of the repository: HTTPS, SSH, and SSH through the port of HTTPS.
+ORIGIN = re.compile(rf"(?:(?:https|ssh)://(?:[\w.:%~+-]*@)?(?:ssh\.)?github\.com(?::\d+)?/|(?:[\w.-]+@)?github\.com:/?){REPOSITORY}(?:\.git)?/?")
 NUMBER = r"(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)"
 VERSION_LINE = re.compile(r'^version = "(.+)"$', re.M)
 
@@ -68,15 +74,28 @@ def with_version(pyproject, version):
 
 
 def pythons(pyproject):
-    """The minor versions of CPython that cibuildwheel is told to build for, in pyproject.toml."""
+    """The versions of CPython that cibuildwheel is told to build for, in pyproject.toml, such as 3.14 and 3.14t."""
     build = re.search(r'^build = "(.+)"$', pyproject, re.M)[1]
-    return sorted(int(re.fullmatch(r"cp3(\d+)-\*", pattern)[1]) for pattern in build.split())
+    return sorted(("3." + re.fullmatch(r"cp3(\d+t?)-\*", pattern)[1] for pattern in build.split()), key=by_version)
+
+
+def by_version(python):
+    return int(re.fullmatch(r"3\.(\d+)t?", python)[1]), python
+
+
+def wheels_of(machine, pythons):
+    """Those of `pythons` for which a machine in tools/ci/matrix.py builds a wheel. Its `skip` has the same patterns as cibuildwheel."""
+    system, processor = machine["name"].split("-")
+    system = {"macos": "macosx", "windows": "win"}.get(system, system)
+    processor = "amd64" if (system, processor) == ("win", "x86_64") else processor
+    names = {p: f"cp{p.replace('.', '')}-{system}_{processor}" for p in pythons}
+    return [p for p in pythons if not any(fnmatch.fnmatchcase(names[p], skip) for skip in machine.get("skip", "").split())]
 
 
 def split(changelog):
     """The changelog as (text above the sections, [(heading, body)], link definitions)."""
     head, *rest = re.split(r"^## ", changelog, flags=re.M)
-    sections = [tuple(part.split("\n", 1)) for part in rest]
+    sections = [part.partition("\n")[::2] for part in rest]
     if not sections:
         raise SystemExit("CHANGELOG.md has no sections")
     title, last = sections[-1]
@@ -113,6 +132,8 @@ def read_entries(folder):
         match = ENTRY.fullmatch(path.name)
         if not match or match[1] not in KINDS:
             raise SystemExit(f"{folder.name}/{path.name}: the name must be NUMBER.KIND.md or +NAME.KIND.md, where KIND is one of {', '.join(KINDS)}")
+        if not path.is_file():
+            raise SystemExit(f"{folder.name}/{path.name} is not a file")
         if not path.read_text(encoding="utf-8").strip():
             raise SystemExit(f"{folder.name}/{path.name} is empty")
         entries[path] = match[1]
@@ -139,6 +160,9 @@ def check(pyproject, changelog, entries=(), tag=None):
     if version != versions[0]:
         raise SystemExit(f"pyproject.toml has the version {version}, but the newest section of CHANGELOG.md is {versions[0]}. "
                          "Only `python tools/release.py prepare` changes the two")
+    # The section becomes the release notes. Better to find this now than when the tag is there.
+    if problems := list(markdown_links.problems(markdown_links.absolute(sections[0][1], version))):
+        raise SystemExit(f"CHANGELOG.md: the section of {version} has {'; '.join(problems)}")
     if tag is not None and tag != "v" + version:
         raise SystemExit(f"the tag {tag} needs the version {tag[1:]} in pyproject.toml and a section for it in CHANGELOG.md")
     if tag is not None and entries:
@@ -208,7 +232,7 @@ def run(*command):
 def fetch():
     """Brings origin/main and the tags up to date, if origin is the repository that releases."""
     origin = run("git", "remote", "get-url", "--push", "origin")
-    if not re.search(rf"[/:]{REPOSITORY}(\.git)?/?$", origin):
+    if not ORIGIN.fullmatch(origin):
         raise SystemExit(f"the remote origin is {origin}, but releases are made in {URL}")
     run("git", "fetch", "--quiet", "--tags", "origin", "main")
 
@@ -291,9 +315,9 @@ def tag(yes):
 
 def notes(pyproject, changelog):
     """The section of the version as Markdown that works outside the repository."""
-    blob = f"{URL}/blob/v{check(pyproject, changelog)}"
-    body = re.sub(r"\]\((?![a-z]+:|#)", f"]({blob}/", split(changelog)[1][0][1])
-    return f"{body}\n\nHow to verify the files: [docs/releases.md]({blob}/docs/releases.md#verifying-a-download).\n"
+    version = check(pyproject, changelog)
+    text = f"{split(changelog)[1][0][1]}\n\nHow to verify the files: [docs/releases.md](docs/releases.md#verifying-a-download).\n"
+    return markdown_links.absolute(text, version)
 
 
 def machines():
@@ -312,23 +336,23 @@ def platform_tag(machine):
 def bundle(version, expected, machines, artifacts, out):
     """Copies the sdist and the wheels of all machines to `out` and writes SHA256SUMS.
     `artifacts` has one folder for each artifact of wheels.yml. Each machine must have one wheel for
-    each minor version in `expected`. Returns a table of the wheels."""
+    each version in `expected`, sorted as by `pythons`, that it does not skip. Returns a table of the wheels."""
     sdist = [p.name for p in (artifacts / "sdist").glob("*")]
     if sdist != [f"braced-{version}.tar.gz"]:
         raise SystemExit(f"expected the sdist braced-{version}.tar.gz, found {sdist}")
     files, table = {sdist[0]: artifacts / "sdist" / sdist[0]}, ["| Machine | CPython |", "|---|---|"]
     for machine in machines:
-        name = machine["name"]
+        name, wanted = machine["name"], wheels_of(machine, expected)
         found, platform = [], platform_tag(name)
         for wheel in (artifacts / f"wheels-{name}").glob("*"):
-            match = re.fullmatch(rf"braced-{re.escape(version)}-cp3(\d+)-cp3\1-{platform}(?:\.{platform})*\.whl", wheel.name)
+            match = re.fullmatch(rf"braced-{re.escape(version)}-cp3(\d+)-cp3\1(t?)-{platform}(?:\.{platform})*\.whl", wheel.name)
             if not match or wheel.name in files:
                 raise SystemExit(f"{name}: unexpected file {wheel.name}")
             files[wheel.name] = wheel
-            found.append(int(match[1]))
-        if sorted(found) != expected:
-            raise SystemExit(f"{name}: expected wheels for CPython 3.{expected}, found 3.{sorted(found)}")
-        table.append(f"| {name} | {', '.join(f'3.{minor}' for minor in expected)} |")
+            found.append(f"3.{match[1]}{match[2]}")
+        if sorted(found, key=by_version) != wanted:
+            raise SystemExit(f"{name}: expected wheels for CPython {wanted}, found {sorted(found, key=by_version)}")
+        table.append(f"| {name} | {', '.join(wanted)} |")
     out.mkdir(parents=True)
     sums = []
     for name, path in sorted(files.items()):

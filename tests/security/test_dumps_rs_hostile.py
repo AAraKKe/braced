@@ -237,12 +237,13 @@ def changes(o):
     def drop_and_clear(): d = vars(o[0]); o.clear(); d.clear()
     return (delete, reorder, replace_all, same_size, add, many, other_instances, general, new_dict, drop_dict,
             drop_instance, drop_and_clear)
-count = 0
+from sys import getrefcount
+count = checked = 0
 for trigger in TRIGGERS:
     for option in (0, OPT_INDENT_2, OPT_SORT_KEYS, OPT_NON_STR_KEYS):
         for at in (0, 2, 5):
             for m in range(12):
-                for which in range(3):
+                for which in range(4):
                     o = []
                     def act():
                         if o and type(o[0]) is cls and "a" in vars(o[0]): changes(o)[m]()
@@ -253,12 +254,24 @@ for trigger in TRIGGERS:
                     for i, n in enumerate(NAMES): setattr(x, n, t if i == at else n * 30)
                     if at == 2:  # now a new attribute ends the sharing
                         for i in range(40): setattr(cls(), "full%d" % i, 1)
-                    root = vars(x) if which == 0 else x if which == 1 else [x, [x, vars(x)], [vars(x)]]
+                    if which == 3: vars(x)[1] = 2; del vars(x)[1]  # a dict of its own, which is written with its list
+                    root = vars(x) if which == 0 else x if which == 1 else [{"k": [vars(x)]}, x, [x, vars(x)]]
                     o[:] = [x]
+                    if which >= 2:  # the first callback runs inside the list with only a dict; all references are given back
+                        only, attributes = root[0]["k"], root[0]["k"][0]
+                        def references():
+                            dicts = getrefcount(attributes) - (vars(x) is attributes)
+                            return getrefcount(only), dicts, getrefcount(x) - sum(i is x for i in o)
+                        before = references()
+                        outcome(root, option=option, **kwargs)
+                        if FREE_THREADED and references() != before: gc.collect()  # CPython defers the release of a replaced `__dict__` there
+                        assert references() == before, (trigger, option, at, m)
+                        checked += 1
+                        del only, attributes, references
                     del t, x  # if only the dict is written, the list has the last reference to the instance
-                    outcome(root, option=option, **kwargs)
+                    if which < 2: outcome(root, option=option, **kwargs)
                     count += 1
-assert count == len(TRIGGERS) * 4 * 3 * 12 * 3
+assert count == len(TRIGGERS) * 4 * 3 * 12 * 4 == checked * 2
 """,
     "every_callback_mutates_as_a_key": """
 for trigger in TRIGGERS:
@@ -357,7 +370,7 @@ for bad in (None, "x", 1.5, -1, 1 << 128, 1 << 500, True, type("I", (int,), {})(
     raises(JSONEncodeError, dumps, bad_key, option=OPT_NON_STR_KEYS)
 u = uuid.uuid4(); object.__delattr__(u, "int")
 raises(JSONEncodeError, dumps, u)
-for v in (0, 1, (1 << 30) - 1, 1 << 30, 1 << 120, (1 << 128) - 1):
+for v in (0, 1, 1 << 15, (1 << 30) - 1, 1 << 30, (1 << 120) - 1, 1 << 120, (1 << 128) - 1):
     assert dumps(uuid.UUID(int=v)) == b'"%s"' % str(uuid.UUID(int=v)).encode()
 # a hook that mutates the list while the UUID is being read
 class Hook:
@@ -470,7 +483,7 @@ class I(int):
     def __int__(self): raise ValueError
     def __index__(self): raise ValueError
     def __str__(self): raise ValueError
-for v in (0, 1, -1, 1 << 29, 1 << 30, -(1 << 60), (1 << 63) - 1, -(1 << 63), 1 << 63, (1 << 64) - 1):
+for v in (0, 1, -1, (1 << 15) - 1, 1 << 15, -(1 << 15), 1 << 29, 1 << 30, (1 << 45) - 1, 1 << 45, (1 << 60) - 1, -(1 << 60), (1 << 63) - 1, -(1 << 63), 1 << 63, (1 << 64) - 1):
     assert dumps([I(v)]) == b"[%d]" % v
     assert dumps({I(v): 0}, option=OPT_NON_STR_KEYS) == b'{"%d":0}' % v
 for v in (1 << 64, -(1 << 63) - 1, 1 << 90, 1 << 200):
@@ -612,13 +625,15 @@ class E(enum.Enum):
     A = 1
     @property
     def value(self): time.sleep(0); return "v"
-for _ in range(1): threading.Thread(target=mutate, daemon=True).start()
+other = threading.Thread(target=mutate, daemon=True)
+other.start()
 end = time.time() + 2
 root = [E.A, shared, E.A, shared["list"], E.A, NOON.replace(tzinfo=TZ(lambda: time.sleep(0) or datetime.timedelta(0)))]
 while time.time() < end:
     for i in range(40): shared["list"].append(E.A); shared["dict"]["e%d" % i] = E.A
     outcome(root); outcome(root, option=OPT_SORT_KEYS)
 stop = True
+other.join()
 """,
     "reentrant_through_every_callback": """
 for trigger in TRIGGERS:
@@ -866,14 +881,17 @@ class L(list): pass
 @dataclasses.dataclass
 class C: a: object
 class Again: pass
+class Instance:
+    def __init__(self, d): self.k = d
 CACHE = OPT_CACHE_UTF8
 shapes = [(lambda d: [d], 0), (lambda d: (d,), 0), (lambda d: {"k": d}, 0), (lambda d: {"k": d}, OPT_SORT_KEYS | OPT_INDENT_2),
-          (lambda d: {5: d}, OPT_NON_STR_KEYS), (lambda d: L([d]), 0), (C, 0), (lambda d: {"\u65e5": d}, CACHE)]
+          (lambda d: {5: d}, OPT_NON_STR_KEYS), (lambda d: L([d]), 0), (C, 0), (lambda d: {"\u65e5": d}, CACHE),
+          (lambda d: [{"k": d}], 0), (lambda d: [vars(Instance(d))], 0)]  # these two add two levels
 docs = []
 for make, option in shapes:
     for leaf in (["leaf", 1.5, 2**63, NOON, uuid.UUID(int=0)], [Again()]):
         d = leaf
-        for _ in range(253): d = make(d)
+        for _ in range(253 // (2 if type(make(0)) is list and type(make(0)[0]) is dict else 1)): d = make(d)
         docs.append((d, option, leaf))
 done = {True: 0, False: 0}
 def work(d, option):

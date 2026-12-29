@@ -33,10 +33,11 @@ The GitHub release comes last, so there is never one without the packages on PyP
 
 ## Prepare
 
-1. `main` is green, and the last weekly runs of `packages`, `fuzz` and `audit` are, too.
+1. `main` is green, and the last weekly runs of `packages`, `fuzz`, `linux-32bit` and `audit` are, too.
 2. The machines in [`matrix.py`](../tools/ci/matrix.py) are those that this release supports: Linux with glibc and with musl, macOS, and
-   Windows, each on x86-64 and 64-bit Arm. A release needs a wheel from each of them for every version of CPython in `pyproject.toml`; if
-   one is missing, `release.yml` stops before it attests anything.
+   Windows, each on x86-64 and 64-bit Arm, and Linux with glibc on i686 and armv7l. A release needs a wheel from each
+   of them for every version of CPython in `pyproject.toml`, except those that its `skip` leaves out: free-threaded Python on 32-bit
+   Linux. If one is missing, `release.yml` stops before it attests anything.
 3. Update the locked packages with `make locks`, in a pull request of its own, if that was not done lately.
 4. On the newest commit of `main`, run
 
@@ -58,7 +59,9 @@ The GitHub release comes last, so there is never one without the packages on PyP
    ```
 
    Its summary shows the wheels and the release notes; the files are in the artifact `release`.
-7. Merge, and wait until `ci` has passed on `main`. It builds no wheels there. If a change to the build was merged since the wheels of the pull request
+7. Merge, and wait until `ci` has passed on `main`. It builds no wheels there. Keep the title `Release X.Y.Z` for the commit: `ci` knows a release by
+   it, and does not cancel its run when more is merged while it waits. If commits are pushed without a pull request, the release has to be the last one of
+   the push, because `ci` runs only for that one. If a change to the build was merged since the wheels of the pull request
    were built, update its branch first, so that they are built again.
 
 ## Tag
@@ -77,10 +80,13 @@ public at that point except the tag and the attestations.
 
 **If it fails:**
 
-- For a reason that has nothing to do with the code, such as the network: "Re-run failed jobs". Do not start the workflow by hand on the
+- For a reason that has nothing to do with the code, such as the network, or `manylinux-armv7l` on a machine that is too slow because it
+  has to emulate 32-bit Arm: "Re-run failed jobs". Do not start the workflow by hand on the
   tag; it refuses that. If the job `draft` stopped halfway, delete the
   incomplete draft first. The job `pypi` leaves out what an earlier attempt has uploaded.
   Never choose "Re-run all jobs" once `pypi` has started: that builds the files again, and new ones may differ from those that are on PyPI already.
+- Because PyPI has files of this version from another build: the job `pypi` lists them and uploads nothing. If they come from an earlier attempt of
+  this run, the version cannot be completed: [yank](#a-bad-release) it and release the next one. If `release.yml` did not build them, it is a break-in, see there.
 - Because of the code or a workflow: the tag stays, without a release. Fix the problem, with an entry of the kind `fixed` which says that this version
   was not published, and release the next one.
 
@@ -101,7 +107,7 @@ delete it.
 
 After the upload, the job `publish` compares the files on PyPI and in the draft with those that were built, and makes the draft public. If
 one of them differs, it stops and the draft stays a draft. With immutable releases turned on, the tag and the files can no longer be
-changed from then on.
+changed from then on. GitHub shows the release as the latest one, unless a higher version is public already or this is 0.0.x.
 
 Check the [page on PyPI](https://pypi.org/project/braced/). `pyproject.toml` keeps the version of this release until the next one is prepared.
 
@@ -120,11 +126,12 @@ trusted publisher on PyPI, and publish a security advisory.
 
 ## A security release
 
-A report arrives as a draft [security advisory](https://github.com/AAraKKe/braced/security/advisories). Until the fix is released, nothing about it goes into an
-issue, a pull request, a branch or a run of GitHub Actions in this repository.
+A report arrives as a draft [security advisory](https://github.com/AAraKKe/braced/security/advisories). Until the fix is merged, nothing about it goes into an
+issue, a pull request, a branch or a run of GitHub Actions in this repository. A problem that input data cannot trigger can be
+fixed in a normal pull request instead.
 
-1. Answer within the time that [SECURITY.md](../SECURITY.md) promises. Determine which versions are affected and how severe it is, and
-   request a CVE in the advisory; that can take some days.
+1. Answer within the time that [SECURITY.md](../SECURITY.md) promises. Determine which versions are affected and how severe it is. If the
+   advisory is going to be published, request a CVE in it; that can take some days.
 2. Start a temporary private fork from the advisory and fix the problem there, with a test. GitHub runs no workflows in it, so run
    everything yourself: `make test test-slow test-asan test-rust`, orjson's suite, and the fuzzing harness.
 3. Put the release into the same change: describe the fix in `changelog.d/+NAME.security.md`, without a number because there is no public
@@ -133,6 +140,7 @@ issue, a pull request, a branch or a run of GitHub Actions in this repository.
 4. Merge it from the advisory. GitHub applies no branch rules to that merge, and from now on the fix is public. Go on without a
    break: as there was no pull request, nobody has built the wheels yet. Start `gh workflow run ci.yml --ref main -f platforms=all`, wait
    for it and for the run of the merge, then tag and approve as above.
-5. When the files can be installed, publish the advisory with the fixed version, and thank the reporter there.
+5. When the files can be installed, tell the reporter. If the advisory is published, name the fixed version and thank the reporter
+   there.
 
 If the problem is in another project, such as CPython or orjson, it is reported to that project in private, and not mentioned here.

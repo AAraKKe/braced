@@ -154,13 +154,17 @@ size, arrays of it are supported, and scalars go to `default`.
   case.
 - **`datetime64`** has no time zone. `OPT_NAIVE_UTC`, `OPT_UTC_Z` and `OPT_OMIT_MICROSECONDS` apply as they do to a
   `datetime.datetime`. Digits after the microseconds are dropped. Units from years to nanoseconds work, with multiples such as
-  `datetime64[15m]`; smaller units are an error. Years 0 to 9999 can be written, with nanoseconds only 1677 to 2262, the range of 64 bits. `NaT` and
+  `datetime64[15m]`; smaller units are an error. Years 0 to 9999 can be written, in single nanoseconds only 1677 to 2262, the range of 64 bits. `NaT` and
   values outside of these are an error, also if there is a `default`.
 - **Keys** of dicts cannot be NumPy scalars, not even with `OPT_NON_STR_KEYS`.
 - **Arrays without elements** are written as the lists that they correspond to. One whose empty brackets would
   take more than 64 MiB is an error: an array of shape `(10**9, 0)` has no data but a text of 3 GB.
 
-NumPy is not a dependency. braced never imports it, and recognizes its types when it meets them.
+On [free-threaded builds](#platforms), arrays need NumPy 2.4.2 or newer. Those of older versions go to `default`.
+
+NumPy is not a dependency. braced never imports it, and recognizes its types when it meets them. NumPy has no
+wheels for 32-bit Linux. braced is tested there with one built from source, for Python 3.14 on i686, and on 32-bit Arm when
+the machine runs that code itself (see [verification](verification.md#where-each-check-runs)).
 
 ## Differences
 
@@ -173,7 +177,9 @@ NumPy is not a dependency. braced never imports it, and recognizes its types whe
 | `Fragment` | has a read-only attribute `contents`; the type annotations do not call it a tuple |
 | `JSONEncodeError` | a class of its own, derived from `TypeError`. In orjson it is another name for `TypeError`, so an `except` clause with it catches more there |
 | Input of `loads` | subclasses of `bytes` and other objects with a contiguous buffer are accepted as well |
-| Options | `OPT_CACHE_UTF8` exists only in braced; orjson does not know its value |
+| Options | `OPT_CACHE_UTF8` exists only in braced; orjson does not know its value. A value with a bit that stands for no option is an error, where orjson may ignore it |
+| Nesting limit | tuples count towards the 254 levels of `dumps` like all other containers. orjson writes tuples that are nested more deeply |
+| Dicts that change | if a dict changes its size during the call, for example in `default`, `dumps` raises `RuntimeError`, which `except TypeError` does not catch |
 
 ### Details that braced defines
 
@@ -198,17 +204,30 @@ braced is an early version. This is what it is built for and tested on.
 
 | | Works | Does not work |
 |---|---|---|
-| Python | CPython 3.10 to 3.15 with the GIL | free-threaded builds (rejected at build time), PyPy, GraalPy |
+| Python | CPython 3.11 to 3.15; experimental: free-threaded builds of 3.14.1 and later, and of 3.15 | free-threaded builds of 3.13 and 3.14.0 and for 32-bit systems, PyPy, GraalPy; CPython 3.10, for which braced 0.0.2 is the last version |
 | Interpreters | the main interpreter, also after the host has ended and restarted Python | subinterpreters: the import raises `ImportError` |
-| Wheels | Linux (glibc 2.17 and musl 1.2), macOS and Windows, each for x86-64 and 64-bit Arm | |
-| Word size | 64-bit | 32-bit |
+| Wheels, 64-bit | Linux (glibc 2.17 and musl 1.2), macOS and Windows, each for x86-64 and 64-bit Arm; also for free-threaded builds of 3.14 and 3.15 | other systems: `pip` builds braced from source |
+| Wheels, 32-bit | Linux with glibc: i686 from 2.17, ARMv7 with hardware floating point (armv7l) from 2.31 | musl, Windows, free-threaded builds |
+| Processors | x86-64 with SSE4.2 and POPCNT (x86-64-v2), i686 with SSSE3 and SSE4.1; every 64-bit Arm; ARMv7 with VFPv3-D16 | older x86 ones: the import raises `ImportError` |
 
-Free-threaded builds and subinterpreters are excluded because caches and exception classes are shared by the
-whole process and protected by the GIL.
+Subinterpreters are excluded because caches and exception classes are shared by the whole process.
+
+On free-threaded builds `loads` and `dumps` run in several threads at the same time, and importing braced leaves the GIL off. Two
+things are different there:
+
+- `dumps` raises `RuntimeError` if another thread adds or removes keys of a dict while it writes something in that dict. Other changes by other
+  threads end up in the output or not. Each container is written as it was at one moment or another.
+- NumPy arrays need NumPy 2.4.2 or newer; those of older versions go to `default`. While an array is serialized, other threads may write to
+  its elements, but must not [resize it, set its `shape`, `strides` or `dtype`, or call its `__setstate__`](security.md#limits).
 
 CPython patch releases that braced does not list as tested work, more slowly: unless both the release that braced was
 built with and the one it runs on are listed, `loads` builds lists and dicts, and `dumps` reads the entries of dicts, through
 CPython's public functions. See [fast objects](architecture.md#fast-objects) and [building.md](building.md#cpython-releases).
+
+On a 32-bit system the results are the same, for integers of up to 64 bits as well. Two things differ: the
+[fast objects](architecture.md#fast-objects) are off, so lists and dicts are built and dicts are read with CPython's
+functions, and a document can have at most 2 GiB, the limit of CPython for any object there. The address space usually runs
+out before that.
 
 ## How compatibility is checked
 
@@ -227,10 +246,12 @@ The tests are not part of this repository. CI runs the suite on each supported P
 wheel.
 
 The script leaves out three tests that compare a name with the string `orjson`: `test_dumps_module_str` and
-`test_loads_module_str` in `test_api.py`, and `test_fragment_repr` in `test_fragment.py`.
+`test_loads_module_str` in `test_api.py`, and `test_fragment_repr` in `test_fragment.py`. On free-threaded Python it also
+leaves out two that expect `loads` to refuse a `memoryview` and a `BytesIO` buffer
+there; braced accepts both.
 
 **12 tests are skipped** by conditions in the suite itself (4 on Python 3.15), when all packages of the dependency group
-`test` are installed (NumPy and pandas have none for Python 3.10 on Windows for Arm):
+`test` are installed:
 
 | Reason | Tests |
 |---|---|
