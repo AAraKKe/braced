@@ -276,6 +276,23 @@ wheel is compressed again, at deflate's highest level, by [`recompress_wheel.py`
 
 ### Size
 
+The wheels for CPython 3.15 in the last published run (1 KB = 1000 bytes):
+
+<!-- sizes:start -->
+| Wheel | Download | Installed |
+| --- | --: | --: |
+| macOS, Apple Silicon | 193 KB | 456 KB |
+| Linux, Arm | 197 KB | 563 KB |
+| Linux, x86-64 | 205 KB | 423 KB |
+| macOS, Intel | 205 KB | 412 KB |
+| Windows, x86-64 | 199 KB | 396 KB |
+| Windows, Arm | 191 KB | 367 KB |
+| Alpine Linux, Arm | 214 KB | 561 KB |
+| Alpine Linux, x86-64 | 223 KB | 459 KB |
+<!-- sizes:end -->
+
+Much of the installed size on Linux for Arm is [padding](#compiler-options) between segments, which takes disk space but no memory.
+
 [`tools/size_report.py`](../tools/size_report.py) lists the size of each wheel, compressed and installed, and sorts the bytes of
 each module into kinds: code, constants, data, relocations, unwind tables, symbols, headers, and padding, of which it lists the
 gaps between segments ([`tools/sections.py`](../tools/sections.py) reads ELF, Mach-O and PE files). CI runs it in the job `sizes`. It fails if a wheel is larger than its limit in

@@ -105,21 +105,6 @@ A few details behind the averages:
 - **Linux x86-64:** the `dumps` figure depends on the processor that GitHub assigns, so its error bar is wide.
 - **Error bars:** every figure comes from three jobs for each machine, with 12 processes each. The bar reaches over the 95% intervals of all three.
 
-The sizes of the wheels, for CPython 3.15. On Linux Arm, much of the installed size is empty padding for systems with 64 KB memory pages; it uses disk space, not memory. The wheels for 32-bit Linux are not in the table, see [docs/building.md](docs/building.md).
-
-<!-- sizes:start -->
-| Wheel | Download | Installed |
-| --- | --: | --: |
-| macOS, Apple Silicon | 193 KB | 456 KB |
-| Linux, Arm | 197 KB | 563 KB |
-| Linux, x86-64 | 205 KB | 423 KB |
-| macOS, Intel | 205 KB | 412 KB |
-| Windows, x86-64 | 199 KB | 396 KB |
-| Windows, Arm | 191 KB | 367 KB |
-| Alpine Linux, Arm | 214 KB | 561 KB |
-| Alpine Linux, x86-64 | 223 KB | 459 KB |
-<!-- sizes:end -->
-
 See [docs/benchmarks.md](docs/benchmarks.md) for the benchmark method, fixtures, and full per-document numbers.
 
 ## Where it is slower

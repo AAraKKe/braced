@@ -12,10 +12,10 @@ import statistics
 from typing import NamedTuple
 
 BASELINE, CANDIDATE, OLD, CONTROL = "orjson", "braced", "base", " (control)"
-# The others in libraries.py, in the order of the tables, with the names that the tables show
+# The others in libraries.py, with the names that the tables show
 OTHERS = {"ssrjson": "ssrJSON", "msgspec": "msgspec", "jiter": "jiter", "pydantic_core": "pydantic-core", "ujson": "ujson",
           "rapidjson": "python-rapidjson", "simplejson": "simplejson", "json": "Python's `json`"}
-TITLES = {BASELINE: BASELINE, **OTHERS}
+TITLES = {lib: OTHERS.get(lib, lib) for lib in ("ssrjson", BASELINE, *OTHERS)}      # in the order of the tables
 OPS = {"loads": "loads", "dumps": "dumps", "dumps_fresh": "dumps, fresh objects", "numpy": "dumps, NumPy"}
 REAL = ("twitter", "github", "citm_catalog", "canada")
 MEANS = {"all": "all documents", "real": "the real documents"}      # geometric means

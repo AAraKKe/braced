@@ -171,13 +171,18 @@ def faster_than_braced(machines, names):
     return table(["machine", "operation", "faster than braced in every job", "only in some of the jobs"], rows)
 
 
+def versions(machines):
+    """Of each library that was measured on one of them."""
+    found = {lib: joined(m.runs[0]["libs"][lib]["version"] for m in machines if lib in m.runs[0]["libs"]) for lib in TITLES}
+    return {lib: v for lib, v in found.items() if v}
+
+
 def other_libraries(machines, names=None, absent="not installed"):
     """`absent`: why a library was not measured."""
     names = names or [m.name for m in machines]
     ops = list(dict.fromkeys(op for m in machines for op in m.library_ops))
-    versions = {lib: joined(m.runs[0]["libs"][lib]["version"] for m in machines if lib in m.runs[0]["libs"]) for lib in TITLES}
     parts = ["### braced against each library (the library = 1, higher is faster)", LEGEND + ". In brackets: the error bar.",
-             f"Python {joined(m.python for m in machines)}. Versions: " + ", ".join(f"{TITLES[lib]} {v}" for lib, v in versions.items() if v) + "."]
+             f"Python {joined(m.python for m in machines)}. Versions: " + ", ".join(f"{TITLES[lib]} {v}" for lib, v in versions(machines).items()) + "."]
     parts.append("Processors: " + "; ".join(f"{name}: {m.processor}" for m, name in zip(machines, names)) + ".")
     if any(m.absent for m in machines):
         parts.append(f"“{absent}”: the library is not measured there.")

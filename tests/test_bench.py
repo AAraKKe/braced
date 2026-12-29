@@ -7,11 +7,13 @@ import math
 import os
 import platform
 import random
+import re
 import shutil
 import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
+from xml.etree import ElementTree
 
 import pytest
 
@@ -379,25 +381,71 @@ def test_publish_refuses(tmp_path, monkeypatch, change, message):
 
 
 def test_publish(tmp_path, monkeypatch):
+    import merge
     import publish
+    import stats
     monkeypatch.setattr(publish, "ROOT", tmp_path / "root")
     for folder in ("assets", "docs"):
         (tmp_path / "root" / folder).mkdir(parents=True)
-    readme, page = tmp_path / "root" / "README.md", tmp_path / "root" / "docs" / "benchmarks.md"
-    readme.write_text("Text.\n<!-- bench:start -->\nold\n<!-- bench:end -->\n<!-- sizes:start -->\nold\n<!-- sizes:end -->\nMore.\n")
+    readme, page, building = (tmp_path / "root" / name for name in ("README.md", "docs/benchmarks.md", "docs/building.md"))
+    readme.write_text("Text.\n<!-- bench:start -->\nold\n<!-- bench:end -->\nMore.\n")
+    building.write_text("<!-- sizes:start -->\nold\n<!-- sizes:end -->\n")
     page.write_text("<!-- libraries:start -->\nold\n<!-- libraries:end -->\n<!-- results:start -->\nold\n<!-- results:end -->\n")
-    results(tmp_path, effect=2.0)
+    deep = [["jiter", op, "made_up_3", "too deep"] for op in ("loads", "dumps")]
+    results(tmp_path, effect=2.0, every=lambda r: (forget(r, "jiter", "loads", "made_up_3"), forget(r, "jiter", "dumps", "made_up_3"), r["unable"].extend(deep)))
     publish.main(tmp_path)
     text = readme.read_text(encoding="utf-8")
-    assert "old" not in text and text.startswith("Text.\n") and text.endswith("More.\n")
-    assert "| Alpine Linux, Arm | 1 KB | 2 KB |" in text
-    assert text.count("| macOS, Intel |") == text.count("| Windows, Arm |") == 3 and "missing" not in text
-    assert text.count("–") == 2 * len(MACHINES) * 3       # an error bar for each mean, machine and operation
+    assert "old" not in text and text.startswith("Text.\n") and text.endswith("More.\n") and "missing" not in text and " KB" not in text
+    assert "| Alpine Linux, Arm | 1 KB | 2 KB |" in building.read_text(encoding="utf-8")
+    rows = [line.strip("| ").split(" | ") for line in text.splitlines() if line.startswith("| ")]
+    assert [row[0] for row in rows] == 2 * ["Library", "---", *(f"{name}<br><sub>1</sub>" for name in (
+        "ssrJSON", "orjson", "msgspec", "jiter&nbsp;¹", "pydantic-core", "ujson", "python-rapidjson", "simplejson")), "Python's `json`"]
+    assert rows[0][1:] == ["macOS<br>Apple Silicon", "Linux<br>Arm", "Linux<br>x86-64", "macOS<br>Intel", "Windows<br>x86-64", "Windows<br>Arm"]
+    machines = {m.name: m for m in merge.read(tmp_path)}
+    for op, table in (("loads", rows[2:11]), ("dumps", rows[13:])):
+        for lib, row in zip(stats.TITLES, table, strict=True):
+            for name, cell in zip([n for n in publish.MACHINES if n not in publish.ORJSON_ONLY], row[1:], strict=True):
+                m = machines[f"{name}-cp315"]
+                expected = "no wheel" if lib in m.absent else m.libraries[lib][op, "real"][0].marked()
+                assert re.sub("<br>|&nbsp;", " ", re.sub("</?sub>", "", cell)) == expected
+    assert sum(row.count("no wheel") for row in rows) == 2 * 2
+    assert "3 jobs for each machine" in text and "jiter with `made_up_3`. None of the four is among them." in text and publish.NO_MEAN not in text
     libraries = page.read_text(encoding="utf-8").partition("<!-- libraries:end -->")[0]
     assert "| ssrJSON | ▲ " in libraries and libraries.count("no wheel |") == 2 * 2 and "missing" not in libraries and "old" not in libraries
     assert "32-bit" not in libraries        # only orjson is measured there
     assert "`made_up_14`" in page.read_text(encoding="utf-8") and "`np_25`" in page.read_text(encoding="utf-8")
-    assert "with error bars" in (tmp_path / "root" / "assets" / "charts" / "speedup.svg").read_text(encoding="utf-8")
+    for name in ("speedup.svg", "speedup-dark.svg"):
+        title = ElementTree.parse(tmp_path / "root" / "assets" / "charts" / name).getroot()[0].text
+        assert "with error bars" in title and "Linux x86-64" in title and len(re.findall(r"[A-Za-z] \d\d % \([\d.]+–[\d.]+\)", title)) == 2 * 9
+
+
+def test_publish_what_a_library_cannot_do(tmp_path):
+    """Without one of the real documents there is no mean, which the table and the chart say. A library that is faster is shown like the others."""
+    import merge
+    import publish
+    kw = {"documents": REAL, "effect": 2.0, "others": {"ssrjson": 4.0, "msgspec": 1.0}, "unable": [["msgspec", "loads", "canada", "another result"]],
+          "absent": [lib for lib in publish.OTHERS if lib not in ("ssrjson", "msgspec")]}
+    m = merge.Machine("x", [made_up(i, **kw) for i in (1, 2)])
+    m.machine = publish.CHART
+    text = publish.overview([m])
+    rows = [line.split(" | ")[1].rstrip(" |") for line in text.splitlines() if line.startswith("| ")]
+    assert rows[2].startswith("▼&nbsp;0.5") and rows[4] == publish.NO_MEAN and rows[15].startswith("▲&nbsp;2.0") and rows[5] == "no wheel"
+    assert "msgspec with `canada`. “no mean”: one of the four is among them." in text
+    svg = publish.chart(m, publish.THEMES[""])
+    title = ElementTree.fromstring(svg)[0].text
+    assert re.search(r"loads: ssrJSON (199|20\d) % .*msgspec no mean, jiter no wheel", title) and svg.count(">no mean<") == 1
+
+
+@pytest.mark.parametrize("ratio, text", [
+    ((2, 1.9, 2.1), "50 %"), ((0.5, 0.4, 0.6), "200 %"), ((15, 14, 16), "6.7 %"), ((1.001, 0.99, 1.01), "100 %"),
+    ((1.002, 1.001, 1.003), "99.8 %"), ((0.998, 0.997, 0.999), "100.2 %"),
+])
+def test_percent(ratio, text):
+    """Nothing that is measurably faster or slower than braced has its 100 %."""
+    import publish
+    import stats
+    label, value, low, high = publish.percent(stats.Ratio(*ratio))
+    assert label == text and low < value < high and value == pytest.approx(100 / ratio[0])
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="the program that stands in for Python is a shell script")

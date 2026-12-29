@@ -265,8 +265,12 @@ each of them, so its results can be published. To start one by hand:
 ```sh
 gh workflow run packages.yml
 gh run download RUN -D build/results
-python bench/publish.py build/results      # writes the tables and charts in this page and the README
+python bench/publish.py build/results      # writes the tables in this page, the README and building.md, and the chart
 ```
+
+The README compares braced with every library, on every 64-bit machine, by the mean of the four real documents. It has no mean of all documents,
+because [some libraries cannot do all of them](#other-json-libraries), and means of different documents cannot be compared. Its chart shows one
+machine, Linux x86-64, where every library has a wheel. There, unlike in the tables, braced is 100 % and the bars are the speeds of the libraries.
 
 [`bench/merge.py`](../bench/merge.py) makes the tables of a run's summary, and [`bench/stats.py`](../bench/stats.py) has the formulas.
 
