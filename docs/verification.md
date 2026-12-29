@@ -198,6 +198,10 @@ covers the Rust code with its vector instructions and optimizations. It finds ac
 free, and decisions that depend on uninitialised memory. It does not find an access outside of an object on the stack, or
 inside of the right block but at the wrong place. It is slow, so the number of cases is small.
 
+On Arm, Valgrind says of Python 3.11 alone that it uses values that nobody has set. The script tries that first, and if so,
+leaves out reports of this kind where Python's own code uses the value. A value of braced that Python uses is then not
+found there, but in the runs with other versions.
+
 ### Fuzzing
 
 [`verify/`](../verify) generates cases from a seed, runs them in child processes, and treats a crash, a hang and a result that
