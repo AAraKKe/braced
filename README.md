@@ -78,25 +78,35 @@ Replacing `import orjson` with `import braced as orjson` covers the shared API; 
 Benchmarks compare `braced` against `orjson` 3.13.0 on GitHub's CI machines across all test documents (geometric mean). On CPython 3.15:
 
 <!-- bench:start -->
-All 18 documents:
+`loads`, braced against each library (2 = braced is twice as fast):
 
-| Machine | Processor | `loads` | `dumps` | `dumps`, new objects |
-| --- | --- | --: | --: | --: |
-| macOS, Apple Silicon | Apple M1 (Virtual) | ▲ 1.74 (1.70–1.80) | ▲ 1.72 (1.67–1.78) | ▲ 1.87 (1.81–1.92) |
-| Linux, Arm | Neoverse-N2 | ▲ 1.52 (1.51–1.53) | ▲ 1.26 (1.25–1.27) | ▲ 1.38 (1.36–1.39) |
-| Linux, x86-64 | AMD EPYC 7763 64-Core Processor / Intel(R) Xeon(R) 6975P-C | ▲ 1.64 (1.56–1.69) | ▲ 1.12 (1.04–1.25) | ▲ 1.25 (1.18–1.38) |
-| macOS, Intel | Intel(R) Core(TM) i7-8700B CPU @ 3.20GHz | ▲ 1.53 (1.51–1.54) | ▲ 1.23 (1.21–1.24) | ▲ 1.32 (1.30–1.33) |
+| Library | macOS<br>Apple Silicon | Linux<br>Arm | Linux<br>x86-64 | macOS<br>Intel | Windows<br>x86-64 | Windows<br>Arm |
+| --- | --: | --: | --: | --: | --: | --: |
+| ssrJSON<br><sub>0.0.27</sub> | ▲&nbsp;2.10<br><sub>(1.99–2.27)</sub> | ▲&nbsp;1.86<br><sub>(1.81–1.90)</sub> | ▲&nbsp;1.81<br><sub>(1.74–1.90)</sub> | no wheel | ▲&nbsp;2.15<br><sub>(2.06–2.24)</sub> | no wheel |
+| orjson<br><sub>3.13.0</sub> | ▲&nbsp;2.07<br><sub>(1.99–2.19)</sub> | ▲&nbsp;1.82<br><sub>(1.80–1.84)</sub> | ▲&nbsp;1.84<br><sub>(1.76–1.89)</sub> | ▲&nbsp;1.80<br><sub>(1.71–1.91)</sub> | ▲&nbsp;2.34<br><sub>(2.26–2.43)</sub> | ▲&nbsp;1.89<br><sub>(1.85–1.96)</sub> |
+| msgspec<br><sub>0.23.0</sub> | ▲&nbsp;2.32<br><sub>(2.23–2.42)</sub> | ▲&nbsp;2.13<br><sub>(2.09–2.17)</sub> | ▲&nbsp;2.10<br><sub>(2.03–2.17)</sub> | ▲&nbsp;1.95<br><sub>(1.85–2.04)</sub> | ▲&nbsp;2.51<br><sub>(2.40–2.64)</sub> | ▲&nbsp;2.14<br><sub>(2.08–2.18)</sub> |
+| jiter&nbsp;¹<br><sub>0.21.0</sub> | ▲&nbsp;2.24<br><sub>(2.11–2.38)</sub> | ▲&nbsp;2.15<br><sub>(2.10–2.22)</sub> | ▲&nbsp;2.01<br><sub>(1.95–2.07)</sub> | ▲&nbsp;2.02<br><sub>(1.95–2.11)</sub> | ▲&nbsp;2.47<br><sub>(2.41–2.52)</sub> | ▲&nbsp;2.64<br><sub>(2.60–2.69)</sub> |
+| pydantic-core&nbsp;¹<br><sub>2.50.5</sub> | ▲&nbsp;2.51<br><sub>(2.36–2.73)</sub> | ▲&nbsp;2.57<br><sub>(2.54–2.61)</sub> | ▲&nbsp;2.65<br><sub>(2.55–2.75)</sub> | ▲&nbsp;2.12<br><sub>(2.00–2.27)</sub> | ▲&nbsp;3.21<br><sub>(3.15–3.29)</sub> | ▲&nbsp;2.68<br><sub>(2.61–2.80)</sub> |
+| ujson<br><sub>6.1.0</sub> | ▲&nbsp;3.41<br><sub>(3.25–3.57)</sub> | ▲&nbsp;3.10<br><sub>(3.06–3.15)</sub> | ▲&nbsp;3.02<br><sub>(2.87–3.18)</sub> | ▲&nbsp;3.02<br><sub>(2.93–3.14)</sub> | ▲&nbsp;4.28<br><sub>(4.15–4.46)</sub> | ▲&nbsp;3.36<br><sub>(3.32–3.43)</sub> |
+| python-rapidjson<br><sub>1.26</sub> | ▲&nbsp;6.74<br><sub>(6.38–7.10)</sub> | ▲&nbsp;5.21<br><sub>(4.95–5.40)</sub> | ▲&nbsp;5.57<br><sub>(5.09–5.96)</sub> | ▲&nbsp;4.43<br><sub>(4.28–4.64)</sub> | ▲&nbsp;8.61<br><sub>(8.43–8.88)</sub> | ▲&nbsp;5.91<br><sub>(5.81–6.03)</sub> |
+| simplejson<br><sub>4.3.0</sub> | ▲&nbsp;6.71<br><sub>(6.34–6.96)</sub> | ▲&nbsp;4.83<br><sub>(4.75–4.90)</sub> | ▲&nbsp;5.31<br><sub>(4.87–5.60)</sub> | ▲&nbsp;4.68<br><sub>(4.55–4.91)</sub> | ▲&nbsp;7.36<br><sub>(7.15–7.54)</sub> | ▲&nbsp;5.81<br><sub>(5.72–5.89)</sub> |
+| Python's `json` | ▲&nbsp;6.22<br><sub>(5.96–6.40)</sub> | ▲&nbsp;4.85<br><sub>(4.79–4.94)</sub> | ▲&nbsp;5.52<br><sub>(5.17–5.79)</sub> | ▲&nbsp;4.59<br><sub>(4.44–4.76)</sub> | ▲&nbsp;6.97<br><sub>(6.79–7.13)</sub> | ▲&nbsp;5.86<br><sub>(5.70–6.09)</sub> |
 
-The four real documents among them:
+`dumps`, braced against each library (2 = braced is twice as fast):
 
-| Machine | Processor | `loads` | `dumps` | `dumps`, new objects |
-| --- | --- | --: | --: | --: |
-| macOS, Apple Silicon | Apple M1 (Virtual) | ▲ 2.00 (1.93–2.14) | ▲ 1.45 (1.34–1.57) | ▲ 1.55 (1.40–1.65) |
-| Linux, Arm | Neoverse-N2 | ▲ 1.72 (1.70–1.74) | ▲ 1.23 (1.22–1.25) | ▲ 1.28 (1.26–1.30) |
-| Linux, x86-64 | AMD EPYC 7763 64-Core Processor / Intel(R) Xeon(R) 6975P-C | ▲ 1.82 (1.72–1.89) | = 1.09 (0.99–1.30) | ▲ 1.16 (1.06–1.34) |
-| macOS, Intel | Intel(R) Core(TM) i7-8700B CPU @ 3.20GHz | ▲ 1.72 (1.68–1.76) | = 0.971 (0.939–1.002) | ▲ 1.06 (1.02–1.10) |
+| Library | macOS<br>Apple Silicon | Linux<br>Arm | Linux<br>x86-64 | macOS<br>Intel | Windows<br>x86-64 | Windows<br>Arm |
+| --- | --: | --: | --: | --: | --: | --: |
+| ssrJSON<br><sub>0.0.27</sub> | ▲&nbsp;1.26<br><sub>(1.19–1.34)</sub> | ▲&nbsp;1.04<br><sub>(1.03–1.05)</sub> | =&nbsp;0.98<br><sub>(0.95–1.04)</sub> | no wheel | =&nbsp;1.03<br><sub>(0.99–1.07)</sub> | no wheel |
+| orjson<br><sub>3.13.0</sub> | ▲&nbsp;2.01<br><sub>(1.80–2.24)</sub> | ▲&nbsp;1.51<br><sub>(1.46–1.55)</sub> | ▲&nbsp;1.24<br><sub>(1.19–1.34)</sub> | ▲&nbsp;1.47<br><sub>(1.41–1.53)</sub> | ▲&nbsp;1.23<br><sub>(1.19–1.27)</sub> | ▲&nbsp;1.49<br><sub>(1.44–1.51)</sub> |
+| msgspec<br><sub>0.23.0</sub> | ▲&nbsp;2.36<br><sub>(2.25–2.46)</sub> | ▲&nbsp;1.90<br><sub>(1.85–1.93)</sub> | ▲&nbsp;2.00<br><sub>(1.93–2.07)</sub> | ▲&nbsp;2.15<br><sub>(2.05–2.30)</sub> | ▲&nbsp;2.12<br><sub>(2.00–2.22)</sub> | ▲&nbsp;2.03<br><sub>(1.95–2.10)</sub> |
+| jiter&nbsp;¹<br><sub>0.21.0</sub> | ▲&nbsp;2.20<br><sub>(2.10–2.34)</sub> | ▲&nbsp;2.01<br><sub>(1.97–2.06)</sub> | ▲&nbsp;2.17<br><sub>(2.11–2.27)</sub> | ▲&nbsp;2.30<br><sub>(2.16–2.47)</sub> | ▲&nbsp;2.23<br><sub>(2.15–2.30)</sub> | ▲&nbsp;2.22<br><sub>(2.19–2.29)</sub> |
+| pydantic-core&nbsp;¹<br><sub>2.50.5</sub> | ▲&nbsp;4.77<br><sub>(4.46–5.01)</sub> | ▲&nbsp;4.07<br><sub>(3.90–4.41)</sub> | ▲&nbsp;4.66<br><sub>(4.46–4.85)</sub> | ▲&nbsp;5.40<br><sub>(4.95–5.72)</sub> | ▲&nbsp;4.40<br><sub>(3.83–4.83)</sub> | ▲&nbsp;4.96<br><sub>(4.66–5.22)</sub> |
+| ujson<br><sub>6.1.0</sub> | ▲&nbsp;11.14<br><sub>(10.49–11.71)</sub> | ▲&nbsp;7.44<br><sub>(7.04–8.23)</sub> | ▲&nbsp;9.15<br><sub>(8.89–9.35)</sub> | ▲&nbsp;12.04<br><sub>(10.84–13.76)</sub> | ▲&nbsp;8.62<br><sub>(8.16–9.21)</sub> | ▲&nbsp;7.89<br><sub>(7.35–8.32)</sub> |
+| python-rapidjson<br><sub>1.26</sub> | ▲&nbsp;13.31<br><sub>(12.54–14.03)</sub> | ▲&nbsp;10.05<br><sub>(9.55–10.35)</sub> | ▲&nbsp;9.59<br><sub>(9.26–10.04)</sub> | ▲&nbsp;10.54<br><sub>(9.50–12.37)</sub> | ▲&nbsp;10.82<br><sub>(10.23–11.36)</sub> | ▲&nbsp;9.99<br><sub>(9.61–10.48)</sub> |
+| simplejson<br><sub>4.3.0</sub> | ▲&nbsp;25.95<br><sub>(24.45–27.19)</sub> | ▲&nbsp;20.86<br><sub>(19.71–23.27)</sub> | ▲&nbsp;28.24<br><sub>(26.92–29.04)</sub> | ▲&nbsp;32.24<br><sub>(30.06–34.85)</sub> | ▲&nbsp;26.57<br><sub>(25.03–28.23)</sub> | ▲&nbsp;22.46<br><sub>(21.13–23.58)</sub> |
+| Python's `json` | ▲&nbsp;14.99<br><sub>(13.93–15.81)</sub> | ▲&nbsp;10.89<br><sub>(10.35–12.01)</sub> | ▲&nbsp;13.12<br><sub>(12.87–13.42)</sub> | ▲&nbsp;14.98<br><sub>(13.31–17.66)</sub> | ▲&nbsp;14.36<br><sub>(13.64–15.02)</sub> | ▲&nbsp;12.81<br><sub>(12.56–13.13)</sub> |
 
-▲ faster, ▼ slower, = no measurable difference (the interval contains 1). In brackets: the error bar.
+▲ faster, ▼ slower, = no measurable difference (the interval contains 1). In brackets: the error bar. Geometric mean of the four real documents, CPython 3.15.3 / 3.15.2, 3 jobs for each machine. “no wheel”: the library has none for that machine. ¹ Not measured with every document of the benchmark, because the library refuses it or gives another result: jiter and pydantic-core with `deep_nesting`. None of the four is among them.
 <!-- bench:end -->
 
 A few details behind the averages:
@@ -104,21 +114,6 @@ A few details behind the averages:
 - **Real documents:** `loads` is faster for `twitter`, `github`, `citm_catalog` and `canada` on all four machines, from **1.20 (1.17–1.24)** to **2.41 (2.21–2.72)**. `dumps` is faster on both Arm machines in 7 of 8 cases, and `github` on Apple Silicon shows no measurable difference. On Linux x86-64 only `github` is measurably faster. On the Intel Mac the other three are faster and `github` is slower, at **0.56 (0.51–0.59)**.
 - **Linux x86-64:** the `dumps` figure depends on the processor that GitHub assigns, so its error bar is wide.
 - **Error bars:** every figure comes from three jobs for each machine, with 12 processes each. The bar reaches over the 95% intervals of all three.
-
-The sizes of the wheels, for CPython 3.15. On Linux Arm, much of the installed size is empty padding for systems with 64 KB memory pages; it uses disk space, not memory. The wheels for 32-bit Linux are not in the table, see [docs/building.md](docs/building.md).
-
-<!-- sizes:start -->
-| Wheel | Download | Installed |
-| --- | --: | --: |
-| macOS, Apple Silicon | 193 KB | 456 KB |
-| Linux, Arm | 197 KB | 563 KB |
-| Linux, x86-64 | 205 KB | 423 KB |
-| macOS, Intel | 205 KB | 412 KB |
-| Windows, x86-64 | 199 KB | 396 KB |
-| Windows, Arm | 191 KB | 367 KB |
-| Alpine Linux, Arm | 214 KB | 561 KB |
-| Alpine Linux, x86-64 | 223 KB | 459 KB |
-<!-- sizes:end -->
 
 See [docs/benchmarks.md](docs/benchmarks.md) for the benchmark method, fixtures, and full per-document numbers.
 

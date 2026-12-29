@@ -221,7 +221,7 @@ are 95 % intervals. The column "bars without 1" of the [noise table](#noise-each
 
 ### The cost of the loop
 
-Every measurement includes the loop and the call from Python, about 10 to 30 ns for each call. The benchmark measures that with a function that
+Every measurement includes the loop and the call from Python, about 10 to 30 ns for each call, 30 to 75 ns on the Intel Macs, and 400 to 500 ns in Python 3.15 on 32-bit x86. The benchmark measures that with a function that
 does nothing and stores it, but does not subtract it. It only matters for `tiny_doc`. Cases in which it
 takes more than 5 % of the time, or more than the difference between the libraries, have the sign †.
 
@@ -265,8 +265,12 @@ each of them, so its results can be published. To start one by hand:
 ```sh
 gh workflow run packages.yml
 gh run download RUN -D build/results
-python bench/publish.py build/results      # writes the tables and charts in this page and the README
+python bench/publish.py build/results      # writes the tables in this page, the README and building.md, and the chart
 ```
+
+The README compares braced with every library, on every 64-bit machine, by the mean of the four real documents. It has no mean of all documents,
+because [some libraries cannot do all of them](#other-json-libraries), and means of different documents cannot be compared. Its chart shows one
+machine, Linux x86-64, where every library has a wheel. There, unlike in the tables, braced is 100 % and the bars are the speeds of the libraries.
 
 [`bench/merge.py`](../bench/merge.py) makes the tables of a run's summary, and [`bench/stats.py`](../bench/stats.py) has the formulas.
 
@@ -312,21 +316,40 @@ How to read it:
 
 ### Where braced is slower
 
-Some cases are expected to be slower than orjson, or to gain less than others:
+The tables below list every such case. In the published results there are these. A cause is given only where a measurement supports it.
+
+Slower than orjson:
+
+| Case | Where | Reason |
+|---|---|---|
+| `dumps` of the same non-ASCII strings again (`str_nonascii` in the operation `dumps`) | all 64-bit systems | orjson stores the UTF-8 form of a string in the string object and copies it the next time. braced does not store anything in the caller's strings, so it converts them on each call. With fresh objects braced is faster. `OPT_CACHE_UTF8` makes braced store them, too; the benchmark does not set it. See [compatibility](compatibility.md#opt_cache_utf8) |
+| `dumps` of deeply nested containers (`deep_nesting`) | 32-bit x86, Python 3.15 | At every 16th level braced asks Python whether the recursion limit is reached. In Python 3.15 this looks up a thread-local variable, and in the Debian images of Python for i686 that saves and restores all vector registers: one check took 127 to 174 ns, against 2 to 3 ns without the lookup (AMD EPYC 9V45 and 7763). For 200 levels, the checks take more time than the whole difference. With Python 3.11 braced is not slower |
+
+Slower than another library. The other libraries were measured with Python 3.15 on 64-bit systems:
+
+| Case | Library and system | Reason |
+|---|---|---|
+| `dumps` of `str_nonascii` | ssrJSON, jiter and msgspec, on some systems | They store the UTF-8 form as well |
+| `dumps` of `twitter` | ssrJSON, on Linux, and on Windows for x86-64 | The same: much of the text is not ASCII. In a separate comparison in which ssrJSON did not store it, braced was faster on Linux for Arm, and there was no measurable difference on x86-64 |
+| `dumps` of `deep_nesting` | ssrJSON, wherever it has a wheel | braced makes a call for every two levels, a list and the dict in it. If there are too many, the returns no longer fit into the processor's memory for return addresses. On an Apple M5 the time for each level rises by a third from about 110 levels on, and ssrJSON's does not. That is most of the difference there: 23 % with the 200 levels of this document, up to 5 % with 100 or fewer. The other processors were not examined |
+| `dumps` of `ints_large` and `canada` | ssrJSON, on Linux for x86-64 | Not known |
+| `loads` of `str_nonascii` | ssrJSON, on Linux for Arm | On Arm, braced decodes characters of different lengths one after the other. A [decoder for 16 bytes at a time](architecture.md#bounded-reading) like that for x86-64 made this document about 11 % faster there, but other text up to 4 % slower, so it is not used |
+| `loads` of `wide_dict` | ssrJSON, on Windows for x86-64 | Not known |
+
+Faster than orjson, but by less than elsewhere:
 
 | Case | Reason |
 |---|---|
-| `dumps` of the same non-ASCII strings again (`str_nonascii` in the operation `dumps`) | braced does not store UTF-8 forms in the caller's strings, so it converts them on each call. `OPT_CACHE_UTF8` changes that; the benchmark does not set it. See [compatibility](compatibility.md#opt_cache_utf8) |
-| the first `dumps` with `OPT_CACHE_UTF8` | it creates the copies |
-| very small documents | the fixed cost of a call dominates, and there is little left to gain |
-| documents whose keys do not repeat (`wide_dict` in `loads`) | the key cache and the prediction of keys find nothing to reuse |
-| `loads` without fast objects | each object is built through the public functions |
-| `dumps` of deeply nested containers (`deep_nesting`) | Not explained so far; the tables below have the measurements |
+| `dumps` of very small documents (`tiny_doc`) | the fixed cost of a call dominates, and there is little left to gain |
+| `loads` of documents whose keys do not repeat (`wide_dict`) | the key cache and the prediction of keys find nothing to reuse |
+| `dumps` of strings on x86-64 processors with AVX-512 | orjson uses these instructions; braced uses at most SSE4.1 on every x86-64 processor. With AVX-512 hidden from it, orjson took 1.26 to 1.38 times as long for `twitter`, and more than 4 times as long for `str_ascii_short` (AMD EPYC 9V45, Intel Xeon 6975P-C) |
 
 Some operations are not part of the benchmark, and its results say nothing about them. These do more work than plain data:
 
 | Operation | Reason |
 |---|---|
+| the first `dumps` with `OPT_CACHE_UTF8` | it creates the copies |
+| `loads` without [fast objects](architecture.md#fast-objects) on 64-bit systems | each object is built through the public functions |
 | `OPT_SORT_KEYS`, most of all on dicts that are already in order | all entries are copied first, each with its own references, and a sort key is prepared for each, even if nothing has to move in the end |
 | `UUID`, enums | they take the general path: the type is found by several checks, attributes are read through Python's interface, and each object in use is kept alive by a reference. The fast path is for plain data |
 | dataclasses | each instance is asked for its `__dict__` through Python's interface. What is known about the type is [remembered](architecture.md#dataclasses) during the call, and the `__dict__` is written like any dict. Without a `__dict__`, each attribute is looked up by its name |
@@ -337,7 +360,121 @@ Some operations are not part of the benchmark, and its results say nothing about
 ## Other JSON libraries
 
 <!-- libraries:start -->
-There is no published measurement yet.
+### braced against each library (the library = 1, higher is faster)
+
+▲ faster, ▼ slower, = no measurable difference (the interval contains 1). In brackets: the error bar.
+
+Python 3.15.3 / 3.15.2. Versions: ssrJSON 0.0.27, orjson 3.13.0, msgspec 0.23.0, jiter 0.21.0, pydantic-core 2.50.5, ujson 6.1.0, python-rapidjson 1.26, simplejson 4.3.0, Python's `json` 3.15.3 / 3.15.2.
+
+Processors: macOS, Apple Silicon: Apple M1 (Virtual); Linux, Arm: Neoverse-V3 / Neoverse-N2; Linux, x86-64: AMD EPYC 9V45 96-Core Processor / AMD EPYC 9V74 80-Core Processor; macOS, Intel: Intel(R) Core(TM) i7-8700B CPU @ 3.20GHz; Windows, x86-64: AMD EPYC 9V45 96-Core Processor / INTEL(R) XEON(R) PLATINUM 8573C; Windows, Arm: Cobalt 100 / Cobalt 200.
+
+“no wheel”: the library is not measured there.
+
+Geometric mean of the four real documents, `loads`:
+
+| library | macOS, Apple Silicon | Linux, Arm | Linux, x86-64 | macOS, Intel | Windows, x86-64 | Windows, Arm |
+| --- | --: | --: | --: | --: | --: | --: |
+| ssrJSON | ▲ 2.10 (1.99–2.27) | ▲ 1.86 (1.81–1.90) | ▲ 1.81 (1.74–1.90) | no wheel | ▲ 2.15 (2.06–2.24) | no wheel |
+| orjson | ▲ 2.07 (1.99–2.19) | ▲ 1.82 (1.80–1.84) | ▲ 1.84 (1.76–1.89) | ▲ 1.80 (1.71–1.91) | ▲ 2.34 (2.26–2.43) | ▲ 1.89 (1.85–1.96) |
+| msgspec | ▲ 2.32 (2.23–2.42) | ▲ 2.13 (2.09–2.17) | ▲ 2.10 (2.03–2.17) | ▲ 1.95 (1.85–2.04) | ▲ 2.51 (2.40–2.64) | ▲ 2.14 (2.08–2.18) |
+| jiter | ▲ 2.24 (2.11–2.38) | ▲ 2.15 (2.10–2.22) | ▲ 2.01 (1.95–2.07) | ▲ 2.02 (1.95–2.11) | ▲ 2.47 (2.41–2.52) | ▲ 2.64 (2.60–2.69) |
+| pydantic-core | ▲ 2.51 (2.36–2.73) | ▲ 2.57 (2.54–2.61) | ▲ 2.65 (2.55–2.75) | ▲ 2.12 (2.00–2.27) | ▲ 3.21 (3.15–3.29) | ▲ 2.68 (2.61–2.80) |
+| ujson | ▲ 3.41 (3.25–3.57) | ▲ 3.10 (3.06–3.15) | ▲ 3.02 (2.87–3.18) | ▲ 3.02 (2.93–3.14) | ▲ 4.28 (4.15–4.46) | ▲ 3.36 (3.32–3.43) |
+| python-rapidjson | ▲ 6.74 (6.38–7.10) | ▲ 5.21 (4.95–5.40) | ▲ 5.57 (5.09–5.96) | ▲ 4.43 (4.28–4.64) | ▲ 8.61 (8.43–8.88) | ▲ 5.91 (5.81–6.03) |
+| simplejson | ▲ 6.71 (6.34–6.96) | ▲ 4.83 (4.75–4.90) | ▲ 5.31 (4.87–5.60) | ▲ 4.68 (4.55–4.91) | ▲ 7.36 (7.15–7.54) | ▲ 5.81 (5.72–5.89) |
+| Python's `json` | ▲ 6.22 (5.96–6.40) | ▲ 4.85 (4.79–4.94) | ▲ 5.52 (5.17–5.79) | ▲ 4.59 (4.44–4.76) | ▲ 6.97 (6.79–7.13) | ▲ 5.86 (5.70–6.09) |
+
+Geometric mean of the four real documents, `dumps`:
+
+| library | macOS, Apple Silicon | Linux, Arm | Linux, x86-64 | macOS, Intel | Windows, x86-64 | Windows, Arm |
+| --- | --: | --: | --: | --: | --: | --: |
+| ssrJSON | ▲ 1.26 (1.19–1.34) | ▲ 1.04 (1.03–1.05) | = 0.98 (0.95–1.04) | no wheel | = 1.03 (0.99–1.07) | no wheel |
+| orjson | ▲ 2.01 (1.80–2.24) | ▲ 1.51 (1.46–1.55) | ▲ 1.24 (1.19–1.34) | ▲ 1.47 (1.41–1.53) | ▲ 1.23 (1.19–1.27) | ▲ 1.49 (1.44–1.51) |
+| msgspec | ▲ 2.36 (2.25–2.46) | ▲ 1.90 (1.85–1.93) | ▲ 2.00 (1.93–2.07) | ▲ 2.15 (2.05–2.30) | ▲ 2.12 (2.00–2.22) | ▲ 2.03 (1.95–2.10) |
+| jiter | ▲ 2.20 (2.10–2.34) | ▲ 2.01 (1.97–2.06) | ▲ 2.17 (2.11–2.27) | ▲ 2.30 (2.16–2.47) | ▲ 2.23 (2.15–2.30) | ▲ 2.22 (2.19–2.29) |
+| pydantic-core | ▲ 4.77 (4.46–5.01) | ▲ 4.07 (3.90–4.41) | ▲ 4.66 (4.46–4.85) | ▲ 5.40 (4.95–5.72) | ▲ 4.40 (3.83–4.83) | ▲ 4.96 (4.66–5.22) |
+| ujson | ▲ 11.14 (10.49–11.71) | ▲ 7.44 (7.04–8.23) | ▲ 9.15 (8.89–9.35) | ▲ 12.04 (10.84–13.76) | ▲ 8.62 (8.16–9.21) | ▲ 7.89 (7.35–8.32) |
+| python-rapidjson | ▲ 13.31 (12.54–14.03) | ▲ 10.05 (9.55–10.35) | ▲ 9.59 (9.26–10.04) | ▲ 10.54 (9.50–12.37) | ▲ 10.82 (10.23–11.36) | ▲ 9.99 (9.61–10.48) |
+| simplejson | ▲ 25.95 (24.45–27.19) | ▲ 20.86 (19.71–23.27) | ▲ 28.24 (26.92–29.04) | ▲ 32.24 (30.06–34.85) | ▲ 26.57 (25.03–28.23) | ▲ 22.46 (21.13–23.58) |
+| Python's `json` | ▲ 14.99 (13.93–15.81) | ▲ 10.89 (10.35–12.01) | ▲ 13.12 (12.87–13.42) | ▲ 14.98 (13.31–17.66) | ▲ 14.36 (13.64–15.02) | ▲ 12.81 (12.56–13.13) |
+
+This covers plain Python objects only. msgspec and pydantic-core are made for more than that: reading into predefined types, validation, and serializing models. jiter is the JSON parser of pydantic-core as a package of its own.
+
+`dumps` writes the same objects again and again. Libraries that store the UTF-8 form of strings in the objects profit from that with text that is not ASCII, which three of the four real documents contain; braced does it only on request.
+
+Documents that a library cannot handle, or for which its result is another one, so that it is not measured with them:
+
+- jiter, `loads`, `deep_nesting`: ValueError: recursion limit exceeded at line 1 column 602
+- pydantic-core, `loads`, `deep_nesting`: ValueError: recursion limit exceeded at line 1 column 602
+- jiter, `dumps`, `deep_nesting`: RecursionError: containers nested more than 200 deep, or a circular reference
+- pydantic-core, `dumps`, `deep_nesting`: PydanticSerializationError: Error serializing to JSON: ValueError: Maximum serialization depth exceeded (Windows, x86-64, Windows, Arm)
+
+Each document, `loads`: braced against all of these libraries, with the name of the fastest one (“A / B”: not the same one in every job):
+
+| document | macOS, Apple Silicon | Linux, Arm | Linux, x86-64 | macOS, Intel | Windows, x86-64 | Windows, Arm |
+| --- | --: | --: | --: | --: | --: | --: |
+| `twitter` | ▲ 2.49 (2.34–2.66) orjson | ▲ 2.18 (2.15–2.21) orjson | ▲ 2.17 (2.14–2.21) orjson | ▲ 2.05 (1.90–2.28) orjson | ▲ 2.45 (2.38–2.53) ssrJSON | ▲ 2.18 (2.14–2.24) orjson |
+| `github` | ▲ 1.63 (1.51–1.75) ssrJSON | ▲ 1.53 (1.50–1.58) ssrJSON | ▲ 1.50 (1.47–1.55) ssrJSON | ▲ 1.73 (1.63–1.81) jiter / orjson | ▲ 1.71 (1.65–1.79) ssrJSON | ▲ 1.81 (1.79–1.84) orjson |
+| `citm_catalog` | ▲ 2.37 (2.08–2.68) orjson | ▲ 2.12 (1.95–2.24) orjson | ▲ 2.04 (1.88–2.19) orjson | ▲ 2.06 (1.91–2.27) orjson | ▲ 2.68 (2.44–2.94) orjson / msgspec | ▲ 2.18 (2.09–2.35) orjson / msgspec |
+| `canada` | ▲ 1.63 (1.54–1.76) orjson | ▲ 1.32 (1.29–1.37) orjson | ▲ 1.34 (1.18–1.47) ssrJSON / orjson | ▲ 1.39 (1.32–1.49) orjson | ▲ 1.72 (1.56–1.86) ssrJSON | ▲ 1.48 (1.42–1.55) orjson |
+| `small_dicts` | ▲ 2.47 (2.17–2.61) msgspec / jiter | ▲ 2.26 (2.07–2.40) ssrJSON | ▲ 2.21 (2.01–2.35) ssrJSON / orjson | ▲ 1.99 (1.87–2.15) msgspec | ▲ 2.41 (2.25–2.60) ssrJSON | ▲ 2.11 (1.97–2.26) orjson |
+| `tiny_doc` | ▲ 1.41 (1.33–1.50) ssrJSON † | ▲ 1.62 (1.53–1.67) ssrJSON † | ▲ 1.55 (1.50–1.60) ssrJSON † | ▲ 1.61 (1.49–1.84) msgspec † | ▲ 1.63 (1.57–1.69) ssrJSON † | ▲ 1.66 (1.48–1.77) msgspec † |
+| `ints_small` | ▲ 3.17 (2.83–3.49) orjson | ▲ 2.45 (2.42–2.48) orjson | ▲ 2.35 (2.18–2.51) orjson / ssrJSON | ▲ 2.60 (2.41–2.82) orjson | ▲ 2.72 (2.39–3.38) ssrJSON | ▲ 2.18 (2.08–2.40) orjson |
+| `ints_large` | ▲ 1.23 (1.18–1.31) jiter | ▲ 1.10 (1.06–1.16) jiter / orjson | = 0.988 (0.976–1.005) ssrJSON | ▲ 1.18 (1.09–1.25) pydantic-core | ▲ 1.06 (1.02–1.10) jiter | ▲ 1.13 (1.08–1.15) pydantic-core |
+| `floats` | ▲ 1.44 (1.36–1.54) orjson / ssrJSON | ▲ 1.09 (1.04–1.11) orjson | ▲ 1.12 (1.10–1.16) ssrJSON | ▲ 1.14 (1.07–1.20) orjson | ▲ 1.29 (1.18–1.45) ssrJSON | ▲ 1.25 (1.21–1.35) orjson |
+| `floats_short` | ▲ 1.25 (1.18–1.34) orjson | ▲ 1.11 (1.11–1.12) orjson | ▲ 1.11 (1.10–1.13) ssrJSON | = 1.02 (0.95–1.09) orjson | ▲ 1.13 (1.10–1.16) ssrJSON | ▲ 1.03 (1.01–1.10) orjson |
+| `bools_nulls` | ▲ 2.55 (2.40–2.70) ssrJSON | ▲ 2.42 (2.37–2.47) ssrJSON | ▲ 2.38 (2.22–2.51) ssrJSON | ▲ 3.90 (3.66–4.10) pydantic-core | ▲ 3.28 (3.04–3.57) ssrJSON | ▲ 2.69 (2.60–2.74) orjson |
+| `str_ascii_short` | ▲ 2.02 (1.78–2.25) jiter | ▲ 2.10 (1.92–2.27) jiter | ▲ 1.73 (1.55–1.94) jiter | ▲ 2.29 (2.10–2.59) jiter | ▲ 2.88 (2.57–3.13) ssrJSON | ▲ 2.51 (2.38–2.63) pydantic-core / jiter |
+| `str_ascii_long` | ▲ 1.24 (1.17–1.27) jiter / pydantic-core | ▲ 1.31 (1.29–1.33) jiter | ▲ 1.08 (1.05–1.10) ssrJSON | ▲ 1.10 (1.02–1.19) jiter | ▲ 1.12 (1.09–1.20) jiter | ▲ 1.34 (1.30–1.37) jiter / pydantic-core |
+| `str_nonascii` | = 1.111 (0.997–1.220) ssrJSON | ▼ 0.93 (0.92–0.97) ssrJSON | = 1.07 (0.99–1.10) ssrJSON | ▲ 1.34 (1.26–1.41) orjson | ▲ 1.33 (1.26–1.43) ssrJSON | ▲ 1.39 (1.32–1.43) ujson |
+| `str_escapes` | ▲ 1.64 (1.57–1.69) orjson | ▲ 1.16 (1.12–1.19) orjson | ▲ 1.22 (1.17–1.24) orjson | ▲ 2.02 (1.78–2.19) orjson / python-rapidjson | ▲ 1.55 (1.38–1.89) orjson | ▲ 1.34 (1.33–1.36) orjson |
+| `deep_nesting` | ▲ 1.82 (1.61–2.00) ssrJSON / orjson | ▲ 1.85 (1.73–1.95) orjson | ▲ 1.71 (1.57–1.83) ujson / orjson | ▲ 1.61 (1.52–1.79) orjson | ▲ 1.87 (1.60–2.32) ujson | ▲ 1.72 (1.60–1.89) orjson |
+| `nested_num_lists` | ▲ 1.86 (1.71–2.08) orjson | ▲ 1.73 (1.67–1.79) orjson | ▲ 1.76 (1.70–1.82) orjson | ▲ 1.50 (1.41–1.65) orjson | ▲ 1.73 (1.66–1.82) ssrJSON | ▲ 1.57 (1.50–1.65) orjson |
+| `wide_dict` | = 1.07 (0.99–1.17) ssrJSON | ▲ 1.02 (1.01–1.04) ssrJSON | = 0.953 (0.930–1.004) ssrJSON | ▲ 1.10 (1.04–1.18) orjson | ▼ 0.924 (0.854–0.997) ssrJSON | ▲ 1.23 (1.14–1.30) orjson |
+| `short_rows` | ▲ 1.78 (1.60–1.94) ujson / ssrJSON | ▲ 1.71 (1.60–1.78) orjson | ▲ 1.76 (1.59–1.91) ssrJSON / orjson | ▲ 1.44 (1.35–1.53) orjson | ▲ 1.80 (1.61–2.06) ssrJSON | ▲ 1.48 (1.38–1.56) orjson |
+
+Each document, `dumps`: braced against all of these libraries, with the name of the fastest one (“A / B”: not the same one in every job):
+
+| document | macOS, Apple Silicon | Linux, Arm | Linux, x86-64 | macOS, Intel | Windows, x86-64 | Windows, Arm |
+| --- | --: | --: | --: | --: | --: | --: |
+| `twitter` | ▲ 1.36 (1.17–1.59) ssrJSON | ▼ 0.91 (0.87–0.98) ssrJSON | ▼ 0.86 (0.83–0.92) ssrJSON | ▲ 1.30 (1.13–1.45) orjson | ▼ 0.94 (0.89–0.99) ssrJSON | ▲ 1.46 (1.39–1.54) orjson |
+| `github` | ▲ 1.25 (1.15–1.39) ssrJSON | ▲ 1.21 (1.19–1.22) ssrJSON | ▲ 1.18 (1.15–1.22) ssrJSON | ▲ 1.71 (1.55–1.89) orjson | ▲ 1.20 (1.17–1.25) ssrJSON | ▲ 1.62 (1.55–1.68) orjson |
+| `citm_catalog` | ▲ 1.40 (1.25–1.57) ssrJSON | = 1.028 (0.996–1.069) ssrJSON | = 1.00 (0.93–1.11) ssrJSON | ▲ 1.45 (1.30–1.62) orjson | = 0.96 (0.87–1.04) ssrJSON | ▲ 1.44 (1.34–1.52) orjson |
+| `canada` | = 1.06 (0.96–1.13) ssrJSON | = 1.044 (0.996–1.077) ssrJSON | ▼ 0.91 (0.88–0.99) ssrJSON | ▲ 1.44 (1.35–1.54) orjson | = 1.03 (0.97–1.12) ssrJSON / orjson | ▲ 1.43 (1.40–1.46) orjson |
+| `small_dicts` | ▲ 1.37 (1.18–1.62) ssrJSON | ▲ 1.14 (1.10–1.17) ssrJSON | ▲ 1.10 (1.06–1.16) ssrJSON | ▲ 1.49 (1.29–1.81) orjson | ▲ 1.23 (1.16–1.37) orjson | ▲ 1.62 (1.52–1.75) orjson |
+| `tiny_doc` | ▲ 1.26 (1.22–1.31) orjson † | ▲ 1.38 (1.33–1.42) orjson † | ▲ 1.34 (1.21–1.42) orjson † | ▲ 1.21 (1.11–1.29) orjson † | ▲ 1.23 (1.16–1.28) orjson † | ▲ 1.27 (1.23–1.30) orjson † |
+| `ints_small` | ▲ 2.18 (2.04–2.31) orjson | ▲ 1.74 (1.72–1.75) orjson | ▲ 1.50 (1.39–1.57) ssrJSON / orjson | ▲ 1.84 (1.59–2.04) msgspec / orjson | ▲ 1.72 (1.56–2.02) ssrJSON | ▲ 1.74 (1.72–1.77) orjson |
+| `ints_large` | ▲ 1.23 (1.08–1.36) msgspec / ssrJSON | = 1.05 (0.98–1.09) ssrJSON | ▼ 0.95 (0.94–0.96) ssrJSON | ▲ 1.125 (1.001–1.234) msgspec | = 1.01 (0.99–1.03) ssrJSON | ▲ 1.26 (1.21–1.37) msgspec |
+| `floats` | ▲ 1.47 (1.34–1.62) ssrJSON | ▲ 1.26 (1.15–1.31) ssrJSON | = 0.98 (0.95–1.03) ssrJSON | ▲ 1.81 (1.45–2.06) orjson | ▲ 1.08 (1.02–1.12) ssrJSON | ▲ 1.52 (1.43–1.74) orjson |
+| `floats_short` | ▲ 1.38 (1.27–1.59) ssrJSON | ▲ 1.25 (1.15–1.30) ssrJSON | = 0.99 (0.94–1.04) ssrJSON | ▲ 1.58 (1.43–1.77) jiter | ▲ 1.08 (1.01–1.15) ssrJSON | ▲ 1.48 (1.36–1.67) jiter |
+| `bools_nulls` | ▲ 4.21 (3.85–4.48) orjson | ▲ 3.35 (2.89–3.62) orjson | ▲ 1.94 (1.18–2.42) orjson | ▲ 3.28 (2.75–3.98) orjson | ▲ 3.51 (3.11–4.40) ssrJSON | ▲ 3.15 (2.97–3.59) orjson |
+| `str_ascii_short` | ▲ 2.44 (2.23–2.67) ssrJSON | ▲ 1.77 (1.47–1.96) ssrJSON | ▲ 1.34 (1.23–1.55) orjson | ▲ 3.27 (2.39–4.35) orjson | ▲ 1.44 (1.31–1.52) ssrJSON | ▲ 3.38 (2.73–4.58) orjson |
+| `str_ascii_long` | ▲ 2.61 (1.92–3.53) orjson | ▲ 1.52 (1.41–1.70) orjson | = 0.84 (0.64–1.12) ssrJSON | ▲ 2.37 (2.04–3.03) orjson | ▲ 1.55 (1.35–1.74) orjson | ▲ 1.80 (1.65–1.89) orjson |
+| `str_nonascii` | ▼ 0.44 (0.40–0.51) orjson | ▼ 0.36 (0.35–0.39) orjson | ▼ 0.30 (0.25–0.39) ssrJSON | ▼ 0.67 (0.58–0.77) orjson | ▼ 0.52 (0.49–0.56) orjson | ▼ 0.37 (0.35–0.41) orjson |
+| `str_escapes` | ▲ 1.77 (1.65–1.90) orjson | ▲ 1.32 (1.24–1.44) jiter | ▲ 1.16 (1.07–1.32) ssrJSON | ▲ 1.132 (1.002–1.244) orjson | ▲ 1.51 (1.45–1.61) ssrJSON | ▲ 1.42 (1.36–1.48) orjson / jiter |
+| `deep_nesting` | ▼ 0.89 (0.81–0.98) ssrJSON | ▼ 0.92 (0.84–0.98) ssrJSON | ▼ 0.93 (0.88–0.97) ssrJSON | = 1.00 (0.89–1.10) orjson | ▼ 0.91 (0.86–0.95) ssrJSON | ▲ 1.08 (1.04–1.15) orjson |
+| `nested_num_lists` | ▲ 3.12 (2.82–3.59) orjson | ▲ 2.42 (2.14–2.66) orjson | ▲ 2.26 (1.93–2.65) ssrJSON | ▲ 2.56 (2.28–2.89) orjson | ▲ 2.55 (1.93–3.40) ssrJSON | ▲ 2.27 (2.06–2.47) orjson |
+| `wide_dict` | ▲ 1.53 (1.24–1.82) ssrJSON | ▲ 1.26 (1.19–1.32) ssrJSON | ▲ 1.34 (1.12–1.51) ssrJSON | ▲ 2.45 (1.94–3.08) orjson / msgspec | ▲ 1.54 (1.37–1.72) ssrJSON | ▲ 1.88 (1.74–2.11) orjson |
+| `short_rows` | ▲ 1.83 (1.73–1.95) orjson | ▲ 1.53 (1.36–1.65) orjson | ▲ 1.35 (1.18–1.42) ssrJSON / orjson | ▲ 1.56 (1.32–1.75) orjson | ▲ 1.51 (1.38–1.76) ssrJSON | ▲ 1.47 (1.38–1.62) orjson |
+
+Where another library is faster:
+
+| machine | operation | faster than braced in every job | only in some of the jobs |
+| --- | --- | --- | --- |
+| macOS, Apple Silicon | loads | none | none |
+| macOS, Apple Silicon | dumps | ssrJSON `str_nonascii` 0.65 (0.57–0.75), ssrJSON `deep_nesting` 0.89 (0.81–0.98), orjson `str_nonascii` 0.44 (0.40–0.51), jiter `str_nonascii` 0.80 (0.71–0.91) | none |
+| Linux, Arm | loads | ssrJSON `str_nonascii` 0.93 (0.92–0.97) | none |
+| Linux, Arm | dumps | ssrJSON `twitter` 0.91 (0.87–0.98), ssrJSON `str_nonascii` 0.39 (0.35–0.45), ssrJSON `deep_nesting` 0.92 (0.84–0.98), orjson `str_nonascii` 0.36 (0.35–0.39), msgspec `str_nonascii` 0.79 (0.74–0.84), jiter `str_nonascii` 0.51 (0.48–0.57) | ssrJSON `ints_large` 1.05 (0.98–1.09) |
+| Linux, x86-64 | loads | none | ssrJSON `ints_large` 0.988 (0.976–1.005), ssrJSON `wide_dict` 0.953 (0.930–1.004), jiter `ints_large` 1.02 (0.99–1.07) |
+| Linux, x86-64 | dumps | ssrJSON `twitter` 0.86 (0.83–0.92), ssrJSON `canada` 0.91 (0.88–0.99), ssrJSON `ints_large` 0.95 (0.94–0.96), ssrJSON `str_nonascii` 0.30 (0.25–0.39), ssrJSON `deep_nesting` 0.93 (0.88–0.97), orjson `str_nonascii` 0.37 (0.31–0.50) | ssrJSON `citm_catalog` 1.00 (0.93–1.11), ssrJSON `floats` 0.98 (0.95–1.03), ssrJSON `floats_short` 0.99 (0.94–1.04), ssrJSON `str_ascii_long` 0.84 (0.64–1.12), msgspec `str_nonascii` 1.14 (0.91–1.67), jiter `str_nonascii` 0.73 (0.55–1.06) |
+| macOS, Intel | loads | none | none |
+| macOS, Intel | dumps | orjson `str_nonascii` 0.67 (0.58–0.77) | none |
+| Windows, x86-64 | loads | ssrJSON `wide_dict` 0.924 (0.854–0.997) | none |
+| Windows, x86-64 | dumps | ssrJSON `twitter` 0.94 (0.89–0.99), ssrJSON `str_nonascii` 0.78 (0.71–0.83), ssrJSON `deep_nesting` 0.91 (0.86–0.95), orjson `str_nonascii` 0.52 (0.49–0.56) | ssrJSON `citm_catalog` 0.96 (0.87–1.04) |
+| Windows, Arm | loads | none | none |
+| Windows, Arm | dumps | orjson `str_nonascii` 0.37 (0.35–0.41), msgspec `str_nonascii` 0.936 (0.892–0.997), jiter `str_nonascii` 0.71 (0.67–0.77) | none |
+
+† The case is so short that the loop of the benchmark and the call itself are a noticeable part of it: more than 5 % of the time, or more than the difference between the libraries. Both are in the times of both libraries, so the real ratio is further from 1.
 <!-- libraries:end -->
 
 ## Results
@@ -349,287 +486,838 @@ There is no published measurement yet.
 
 Geometric mean of all documents:
 
-| machine | processor | Python | fast objects | jobs | loads | dumps | dumps, fresh objects |
-| --- | --- | --- | --- | --- | --: | --: | --: |
-| macos-arm64-cp310 | Apple M1 (Virtual) | 3.10.11 | none | 3 | ▲ 1.51 (1.46–1.55) | ▲ 1.39 (1.36–1.43) | ▲ 1.49 (1.45–1.54) |
-| macos-arm64-cp315 | Apple M1 (Virtual) | 3.15.3 | list, dict, gc | 3 | ▲ 1.74 (1.70–1.80) | ▲ 1.72 (1.67–1.78) | ▲ 1.87 (1.81–1.92) |
-| macos-x86_64-cp310 | Intel(R) Core(TM) i7-8700B CPU @ 3.20GHz | 3.10.22 | none | 3 | ▲ 1.45 (1.41–1.48) | ▲ 1.20 (1.15–1.24) | ▲ 1.27 (1.24–1.30) |
-| macos-x86_64-cp315 | Intel(R) Core(TM) i7-8700B CPU @ 3.20GHz | 3.15.3 | list, dict, gc | 3 | ▲ 1.53 (1.51–1.54) | ▲ 1.23 (1.21–1.24) | ▲ 1.32 (1.30–1.33) |
-| manylinux-aarch64-cp310 | Neoverse-N2 / Neoverse-V3 | 3.10.22 | list | 3 | ▲ 1.33 (1.32–1.35) | ▲ 1.31 (1.28–1.35) | ▲ 1.41 (1.38–1.44) |
-| manylinux-aarch64-cp315 | Neoverse-N2 | 3.15.3 | list, dict, gc | 3 | ▲ 1.52 (1.51–1.53) | ▲ 1.26 (1.25–1.27) | ▲ 1.38 (1.36–1.39) |
-| manylinux-x86_64-cp310 | AMD EPYC 9V45 96-Core Processor / AMD EPYC 9V74 80-Core Processor | 3.10.22 | list | 3 | ▲ 1.42 (1.40–1.44) | = 1.02 (0.99–1.04) | ▲ 1.14 (1.11–1.16) |
-| manylinux-x86_64-cp315 | AMD EPYC 7763 64-Core Processor / Intel(R) Xeon(R) 6975P-C | 3.15.2 | list, dict, gc | 3 | ▲ 1.64 (1.56–1.69) | ▲ 1.12 (1.04–1.25) | ▲ 1.25 (1.18–1.38) |
+| machine | processor | Python | fast objects | jobs | loads | dumps | dumps, fresh objects | dumps, NumPy |
+| --- | --- | --- | --- | --- | --: | --: | --: | --: |
+| macos-arm64-cp311 | Apple M1 (Virtual) | 3.11.9 | list, dict | 3 | ▲ 1.87 (1.82–1.92) | ▲ 2.11 (2.07–2.15) | ▲ 2.16 (2.10–2.24) | ▲ 2.67 (2.62–2.72) |
+| macos-arm64-cp315 | Apple M1 (Virtual) | 3.15.3 | list, dict, gc | 3 | ▲ 2.02 (1.95–2.07) | ▲ 2.12 (2.04–2.18) | ▲ 2.20 (2.11–2.27) | ▲ 2.72 (2.66–2.76) |
+| macos-x86_64-cp311 | Intel(R) Core(TM) i7-8700B CPU @ 3.20GHz | 3.11.9 | list, dict | 3 | ▲ 1.81 (1.77–1.84) | ▲ 1.64 (1.56–1.70) | ▲ 1.63 (1.59–1.68) | ▲ 2.43 (2.31–2.56) |
+| macos-x86_64-cp315 | Intel(R) Core(TM) i7-8700B CPU @ 3.20GHz | 3.15.3 | list, dict, gc | 3 | ▲ 1.82 (1.78–1.87) | ▲ 1.69 (1.64–1.73) | ▲ 1.67 (1.64–1.71) | ▲ 2.47 (2.41–2.54) |
+| manylinux-aarch64-cp311 | Neoverse-N2 / Neoverse-V3 | 3.11.18 | list, dict | 3 | ▲ 1.64 (1.62–1.65) | ▲ 1.59 (1.54–1.69) | ▲ 1.67 (1.62–1.73) | ▲ 2.04 (1.97–2.16) |
+| manylinux-aarch64-cp315 | Neoverse-V3 / Neoverse-N2 | 3.15.3 | list, dict, gc | 3 | ▲ 1.75 (1.74–1.77) | ▲ 1.61 (1.51–1.68) | ▲ 1.70 (1.64–1.80) | ▲ 2.18 (2.06–2.26) |
+| manylinux-i686-cp311 | AMD EPYC 9V45 96-Core Processor / Intel(R) Xeon(R) 6973P-C / Intel(R) Xeon(R) 6975P-C | 3.11.18 | none | 3 | ▲ 2.08 (1.99–2.25) | ▲ 1.97 (1.82–2.16) | ▲ 1.89 (1.83–1.99) | missing |
+| manylinux-i686-cp315 | AMD EPYC 9V74 80-Core Processor / AMD EPYC 9V45 96-Core Processor | 3.15.3 | none | 3 | ▲ 1.50 (1.46–1.54) | ▲ 1.82 (1.70–1.99) | ▲ 1.98 (1.86–2.13) | missing |
+| manylinux-x86_64-cp311 | AMD EPYC 7763 64-Core Processor / AMD EPYC 9V45 96-Core Processor / AMD EPYC 9V74 80-Core Processor | 3.11.18 | list, dict | 3 | ▲ 1.75 (1.70–1.81) | ▲ 1.42 (1.32–1.56) | ▲ 1.53 (1.46–1.66) | ▲ 2.12 (2.07–2.18) |
+| manylinux-x86_64-cp315 | AMD EPYC 9V45 96-Core Processor / AMD EPYC 9V74 80-Core Processor | 3.15.2 | list, dict, gc | 3 | ▲ 1.86 (1.80–1.91) | ▲ 1.36 (1.32–1.39) | ▲ 1.50 (1.43–1.53) | ▲ 2.24 (2.16–2.28) |
+| windows-arm64-cp311 | Cobalt 200 / Cobalt 100 | 3.11.9 | list, dict | 3 | ▲ 1.67 (1.65–1.68) | ▲ 1.61 (1.55–1.72) | ▲ 1.68 (1.64–1.75) | ▲ 2.11 (2.03–2.23) |
+| windows-arm64-cp315 | Cobalt 100 / Cobalt 200 | 3.15.3 | list, dict, gc | 3 | ▲ 1.72 (1.71–1.75) | ▲ 1.58 (1.53–1.68) | ▲ 1.69 (1.66–1.74) | ▲ 2.17 (2.08–2.32) |
+| windows-x86_64-cp311 | INTEL(R) XEON(R) PLATINUM 8573C / Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz / AMD EPYC 9V74 80-Core Processor | 3.11.9 | list, dict | 3 | ▲ 2.20 (2.07–2.31) | ▲ 1.62 (1.58–1.66) | ▲ 1.69 (1.63–1.73) | ▲ 2.35 (2.27–2.42) |
+| windows-x86_64-cp315 | AMD EPYC 9V45 96-Core Processor / INTEL(R) XEON(R) PLATINUM 8573C | 3.15.3 | list, dict, gc | 3 | ▲ 2.35 (2.22–2.57) | ▲ 1.63 (1.60–1.66) | ▲ 1.69 (1.64–1.73) | ▲ 2.44 (2.40–2.50) |
 
 Geometric mean of the four real documents:
 
 | machine | processor | Python | fast objects | jobs | loads | dumps | dumps, fresh objects |
 | --- | --- | --- | --- | --- | --: | --: | --: |
-| macos-arm64-cp310 | Apple M1 (Virtual) | 3.10.11 | none | 3 | ▲ 1.28 (1.24–1.33) | = 1.07 (0.99–1.15) | = 1.094 (0.998–1.179) |
-| macos-arm64-cp315 | Apple M1 (Virtual) | 3.15.3 | list, dict, gc | 3 | ▲ 2.00 (1.93–2.14) | ▲ 1.45 (1.34–1.57) | ▲ 1.55 (1.40–1.65) |
-| macos-x86_64-cp310 | Intel(R) Core(TM) i7-8700B CPU @ 3.20GHz | 3.10.22 | none | 3 | ▲ 1.26 (1.23–1.29) | = 0.94 (0.77–1.04) | ▲ 1.06 (1.02–1.10) |
-| macos-x86_64-cp315 | Intel(R) Core(TM) i7-8700B CPU @ 3.20GHz | 3.15.3 | list, dict, gc | 3 | ▲ 1.72 (1.68–1.76) | = 0.971 (0.939–1.002) | ▲ 1.06 (1.02–1.10) |
-| manylinux-aarch64-cp310 | Neoverse-N2 / Neoverse-V3 | 3.10.22 | list | 3 | ▲ 1.13 (1.11–1.15) | ▲ 1.26 (1.24–1.28) | ▲ 1.29 (1.28–1.31) |
-| manylinux-aarch64-cp315 | Neoverse-N2 | 3.15.3 | list, dict, gc | 3 | ▲ 1.72 (1.70–1.74) | ▲ 1.23 (1.22–1.25) | ▲ 1.28 (1.26–1.30) |
-| manylinux-x86_64-cp310 | AMD EPYC 9V45 96-Core Processor / AMD EPYC 9V74 80-Core Processor | 3.10.22 | list | 3 | ▲ 1.20 (1.18–1.22) | ▲ 1.06 (1.03–1.10) | ▲ 1.09 (1.03–1.13) |
-| manylinux-x86_64-cp315 | AMD EPYC 7763 64-Core Processor / Intel(R) Xeon(R) 6975P-C | 3.15.2 | list, dict, gc | 3 | ▲ 1.82 (1.72–1.89) | = 1.09 (0.99–1.30) | ▲ 1.16 (1.06–1.34) |
+| macos-arm64-cp311 | Apple M1 (Virtual) | 3.11.9 | list, dict | 3 | ▲ 1.63 (1.57–1.73) | ▲ 1.93 (1.80–2.18) | ▲ 1.91 (1.76–2.15) |
+| macos-arm64-cp315 | Apple M1 (Virtual) | 3.15.3 | list, dict, gc | 3 | ▲ 2.07 (1.99–2.19) | ▲ 2.01 (1.80–2.24) | ▲ 1.99 (1.72–2.20) |
+| macos-x86_64-cp311 | Intel(R) Core(TM) i7-8700B CPU @ 3.20GHz | 3.11.9 | list, dict | 3 | ▲ 1.54 (1.46–1.59) | ▲ 1.47 (1.41–1.54) | ▲ 1.50 (1.44–1.56) |
+| macos-x86_64-cp315 | Intel(R) Core(TM) i7-8700B CPU @ 3.20GHz | 3.15.3 | list, dict, gc | 3 | ▲ 1.80 (1.71–1.91) | ▲ 1.47 (1.41–1.53) | ▲ 1.48 (1.40–1.61) |
+| manylinux-aarch64-cp311 | Neoverse-N2 / Neoverse-V3 | 3.11.18 | list, dict | 3 | ▲ 1.46 (1.42–1.47) | ▲ 1.49 (1.43–1.54) | ▲ 1.48 (1.44–1.52) |
+| manylinux-aarch64-cp315 | Neoverse-V3 / Neoverse-N2 | 3.15.3 | list, dict, gc | 3 | ▲ 1.82 (1.80–1.84) | ▲ 1.51 (1.46–1.55) | ▲ 1.50 (1.45–1.58) |
+| manylinux-i686-cp311 | AMD EPYC 9V45 96-Core Processor / Intel(R) Xeon(R) 6973P-C / Intel(R) Xeon(R) 6975P-C | 3.11.18 | none | 3 | ▲ 1.66 (1.59–1.77) | ▲ 1.55 (1.50–1.60) | ▲ 1.59 (1.53–1.64) |
+| manylinux-i686-cp315 | AMD EPYC 9V74 80-Core Processor / AMD EPYC 9V45 96-Core Processor | 3.15.3 | none | 3 | ▲ 1.21 (1.19–1.22) | ▲ 1.48 (1.45–1.54) | ▲ 1.80 (1.71–1.88) |
+| manylinux-x86_64-cp311 | AMD EPYC 7763 64-Core Processor / AMD EPYC 9V45 96-Core Processor / AMD EPYC 9V74 80-Core Processor | 3.11.18 | list, dict | 3 | ▲ 1.54 (1.51–1.55) | ▲ 1.29 (1.17–1.42) | ▲ 1.32 (1.20–1.44) |
+| manylinux-x86_64-cp315 | AMD EPYC 9V45 96-Core Processor / AMD EPYC 9V74 80-Core Processor | 3.15.2 | list, dict, gc | 3 | ▲ 1.84 (1.76–1.89) | ▲ 1.24 (1.19–1.34) | ▲ 1.28 (1.23–1.35) |
+| windows-arm64-cp311 | Cobalt 200 / Cobalt 100 | 3.11.9 | list, dict | 3 | ▲ 1.59 (1.56–1.64) | ▲ 1.47 (1.43–1.52) | ▲ 1.50 (1.47–1.53) |
+| windows-arm64-cp315 | Cobalt 100 / Cobalt 200 | 3.15.3 | list, dict, gc | 3 | ▲ 1.89 (1.85–1.96) | ▲ 1.49 (1.44–1.51) | ▲ 1.51 (1.47–1.55) |
+| windows-x86_64-cp311 | INTEL(R) XEON(R) PLATINUM 8573C / Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz / AMD EPYC 9V74 80-Core Processor | 3.11.9 | list, dict | 3 | ▲ 1.83 (1.76–1.90) | ▲ 1.25 (1.20–1.29) | ▲ 1.33 (1.28–1.38) |
+| windows-x86_64-cp315 | AMD EPYC 9V45 96-Core Processor / INTEL(R) XEON(R) PLATINUM 8573C | 3.15.3 | list, dict, gc | 3 | ▲ 2.34 (2.26–2.43) | ▲ 1.23 (1.19–1.27) | ▲ 1.32 (1.26–1.37) |
 
 Single documents:
 
 | machine | operation | faster | no measurable difference | slower | slower |
 | --- | --- | --- | --- | --- | --- |
-| macos-arm64-cp310 | loads | 17 | 1 | 0 | none |
-| macos-arm64-cp310 | dumps | 14 | 1 | 3 | `tiny_doc` 0.90 (0.84–0.97), `str_nonascii` 0.52 (0.47–0.55), `deep_nesting` 0.84 (0.74–0.97) |
-| macos-arm64-cp310 | dumps, fresh objects | 15 | 2 | 1 | `deep_nesting` 0.82 (0.76–0.87) |
-| macos-arm64-cp315 | loads | 17 | 1 | 0 | none |
-| macos-arm64-cp315 | dumps | 15 | 2 | 1 | `str_nonascii` 0.49 (0.45–0.58) |
-| macos-arm64-cp315 | dumps, fresh objects | 16 | 2 | 0 | none |
-| macos-x86_64-cp310 | loads | 17 | 0 | 1 | `wide_dict` 0.93 (0.86–0.97) |
-| macos-x86_64-cp310 | dumps | 12 | 2 | 4 | `github` 0.51 (0.28–0.68), `str_nonascii` 0.44 (0.38–0.55), `str_escapes` 0.66 (0.60–0.74), `deep_nesting` 0.78 (0.70–0.86) |
-| macos-x86_64-cp310 | dumps, fresh objects | 12 | 3 | 3 | `github` 0.60 (0.55–0.66), `str_escapes` 0.69 (0.63–0.77), `deep_nesting` 0.83 (0.74–0.88) |
-| macos-x86_64-cp315 | loads | 15 | 3 | 0 | none |
-| macos-x86_64-cp315 | dumps | 13 | 1 | 4 | `github` 0.56 (0.51–0.59), `str_nonascii` 0.42 (0.38–0.48), `str_escapes` 0.73 (0.68–0.79), `deep_nesting` 0.78 (0.72–0.85) |
-| macos-x86_64-cp315 | dumps, fresh objects | 14 | 0 | 4 | `github` 0.60 (0.55–0.64), `bools_nulls` 0.88 (0.86–0.91), `str_escapes` 0.73 (0.70–0.78), `deep_nesting` 0.85 (0.82–0.90) |
-| manylinux-aarch64-cp310 | loads | 14 | 1 | 3 | `ints_large` 0.90 (0.89–0.91), `str_escapes` 0.93 (0.92–0.93), `wide_dict` 0.91 (0.88–0.94) |
-| manylinux-aarch64-cp310 | dumps | 16 | 0 | 2 | `str_nonascii` 0.38 (0.35–0.40), `deep_nesting` 0.89 (0.85–0.92) |
-| manylinux-aarch64-cp310 | dumps, fresh objects | 17 | 0 | 1 | `deep_nesting` 0.88 (0.85–0.92) |
-| manylinux-aarch64-cp315 | loads | 15 | 0 | 3 | `ints_large` 0.95 (0.95–0.96), `str_escapes` 0.92 (0.92–0.93), `wide_dict` 0.95 (0.94–0.96) |
-| manylinux-aarch64-cp315 | dumps | 16 | 0 | 2 | `str_nonascii` 0.39 (0.37–0.41), `deep_nesting` 0.90 (0.88–0.92) |
-| manylinux-aarch64-cp315 | dumps, fresh objects | 17 | 0 | 1 | `deep_nesting` 0.88 (0.86–0.91) |
-| manylinux-x86_64-cp310 | loads | 17 | 0 | 1 | `wide_dict` 0.96 (0.94–0.97) |
-| manylinux-x86_64-cp310 | dumps | 8 | 4 | 6 | `ints_small` 0.86 (0.80–0.90), `bools_nulls` 0.73 (0.50–0.84), `str_nonascii` 0.31 (0.30–0.32), `str_escapes` 0.89 (0.88–0.92), `deep_nesting` 0.90 (0.86–0.95), `wide_dict` 0.90 (0.87–0.93) |
-| manylinux-x86_64-cp310 | dumps, fresh objects | 9 | 4 | 5 | `ints_small` 0.87 (0.83–0.90), `bools_nulls` 0.77 (0.61–0.87), `str_escapes` 0.90 (0.88–0.93), `deep_nesting` 0.92 (0.88–0.95), `wide_dict` 0.92 (0.89–0.93) |
-| manylinux-x86_64-cp315 | loads | 17 | 1 | 0 | none |
-| manylinux-x86_64-cp315 | dumps | 7 | 8 | 3 | `str_nonascii` 0.36 (0.32–0.44), `str_escapes` 0.83 (0.72–0.90), `deep_nesting` 0.94 (0.86–0.99) |
-| manylinux-x86_64-cp315 | dumps, fresh objects | 10 | 6 | 2 | `str_escapes` 0.84 (0.72–0.90), `deep_nesting` 0.92 (0.81–0.98) |
+| macos-arm64-cp311 | loads | 19 | 0 | 0 | none |
+| macos-arm64-cp311 | dumps | 18 | 0 | 1 | `str_nonascii` 0.47 (0.41–0.56) |
+| macos-arm64-cp311 | dumps, fresh objects | 19 | 0 | 0 | none |
+| macos-arm64-cp311 | dumps, NumPy | 26 | 0 | 0 | none |
+| macos-arm64-cp315 | loads | 19 | 0 | 0 | none |
+| macos-arm64-cp315 | dumps | 18 | 0 | 1 | `str_nonascii` 0.44 (0.40–0.51) |
+| macos-arm64-cp315 | dumps, fresh objects | 19 | 0 | 0 | none |
+| macos-arm64-cp315 | dumps, NumPy | 26 | 0 | 0 | none |
+| macos-x86_64-cp311 | loads | 19 | 0 | 0 | none |
+| macos-x86_64-cp311 | dumps | 17 | 1 | 1 | `str_nonascii` 0.51 (0.40–0.63) |
+| macos-x86_64-cp311 | dumps, fresh objects | 17 | 2 | 0 | none |
+| macos-x86_64-cp311 | dumps, NumPy | 26 | 0 | 0 | none |
+| macos-x86_64-cp315 | loads | 18 | 1 | 0 | none |
+| macos-x86_64-cp315 | dumps | 17 | 1 | 1 | `str_nonascii` 0.67 (0.58–0.77) |
+| macos-x86_64-cp315 | dumps, fresh objects | 18 | 1 | 0 | none |
+| macos-x86_64-cp315 | dumps, NumPy | 26 | 0 | 0 | none |
+| manylinux-aarch64-cp311 | loads | 19 | 0 | 0 | none |
+| manylinux-aarch64-cp311 | dumps | 18 | 0 | 1 | `str_nonascii` 0.37 (0.35–0.39) |
+| manylinux-aarch64-cp311 | dumps, fresh objects | 19 | 0 | 0 | none |
+| manylinux-aarch64-cp311 | dumps, NumPy | 26 | 0 | 0 | none |
+| manylinux-aarch64-cp315 | loads | 19 | 0 | 0 | none |
+| manylinux-aarch64-cp315 | dumps | 18 | 0 | 1 | `str_nonascii` 0.36 (0.35–0.39) |
+| manylinux-aarch64-cp315 | dumps, fresh objects | 19 | 0 | 0 | none |
+| manylinux-aarch64-cp315 | dumps, NumPy | 26 | 0 | 0 | none |
+| manylinux-i686-cp311 | loads | 19 | 0 | 0 | none |
+| manylinux-i686-cp311 | dumps | 16 | 3 | 0 | none |
+| manylinux-i686-cp311 | dumps, fresh objects | 16 | 3 | 0 | none |
+| manylinux-i686-cp315 | loads | 18 | 1 | 0 | none |
+| manylinux-i686-cp315 | dumps | 16 | 2 | 1 | `deep_nesting` 0.84 (0.81–0.90) |
+| manylinux-i686-cp315 | dumps, fresh objects | 18 | 0 | 1 | `deep_nesting` 0.86 (0.81–0.94) |
+| manylinux-x86_64-cp311 | loads | 19 | 0 | 0 | none |
+| manylinux-x86_64-cp311 | dumps | 18 | 0 | 1 | `str_nonascii` 0.38 (0.32–0.51) |
+| manylinux-x86_64-cp311 | dumps, fresh objects | 19 | 0 | 0 | none |
+| manylinux-x86_64-cp311 | dumps, NumPy | 26 | 0 | 0 | none |
+| manylinux-x86_64-cp315 | loads | 19 | 0 | 0 | none |
+| manylinux-x86_64-cp315 | dumps | 17 | 1 | 1 | `str_nonascii` 0.37 (0.31–0.50) |
+| manylinux-x86_64-cp315 | dumps, fresh objects | 18 | 1 | 0 | none |
+| manylinux-x86_64-cp315 | dumps, NumPy | 26 | 0 | 0 | none |
+| windows-arm64-cp311 | loads | 18 | 1 | 0 | none |
+| windows-arm64-cp311 | dumps | 17 | 1 | 1 | `str_nonascii` 0.37 (0.35–0.39) |
+| windows-arm64-cp311 | dumps, fresh objects | 18 | 1 | 0 | none |
+| windows-arm64-cp311 | dumps, NumPy | 26 | 0 | 0 | none |
+| windows-arm64-cp315 | loads | 19 | 0 | 0 | none |
+| windows-arm64-cp315 | dumps | 18 | 0 | 1 | `str_nonascii` 0.37 (0.35–0.41) |
+| windows-arm64-cp315 | dumps, fresh objects | 19 | 0 | 0 | none |
+| windows-arm64-cp315 | dumps, NumPy | 26 | 0 | 0 | none |
+| windows-x86_64-cp311 | loads | 19 | 0 | 0 | none |
+| windows-x86_64-cp311 | dumps | 17 | 1 | 1 | `str_nonascii` 0.49 (0.44–0.52) |
+| windows-x86_64-cp311 | dumps, fresh objects | 17 | 2 | 0 | none |
+| windows-x86_64-cp311 | dumps, NumPy | 26 | 0 | 0 | none |
+| windows-x86_64-cp315 | loads | 19 | 0 | 0 | none |
+| windows-x86_64-cp315 | dumps | 18 | 0 | 1 | `str_nonascii` 0.52 (0.49–0.56) |
+| windows-x86_64-cp315 | dumps, fresh objects | 18 | 1 | 0 | none |
+| windows-x86_64-cp315 | dumps, NumPy | 26 | 0 | 0 | none |
 
 Jobs on the same type of machine that differ by more than their error bars:
 
-- macos-arm64-cp310, loads, `str_ascii_long`: 3.78 (3.46–4.12) on Apple M1 (Virtual); 3.75 (3.58–3.94) on Apple M1 (Virtual); 3.50 (3.43–3.56) on Apple M1 (Virtual)
-- macos-arm64-cp310, loads, `deep_nesting`: 1.07 (1.02–1.13) on Apple M1 (Virtual); 1.00 (0.97–1.04) on Apple M1 (Virtual); 1.06 (1.04–1.09) on Apple M1 (Virtual)
-- macos-arm64-cp310, loads, `nested_num_lists`: 1.31 (1.26–1.36) on Apple M1 (Virtual); 1.26 (1.13–1.40) on Apple M1 (Virtual); 1.22 (1.20–1.24) on Apple M1 (Virtual)
-- macos-arm64-cp315, loads, `nested_num_lists`: 1.85 (1.71–2.00) on Apple M1 (Virtual); 1.64 (1.61–1.67) on Apple M1 (Virtual); 1.71 (1.60–1.83) on Apple M1 (Virtual)
-- macos-x86_64-cp310, loads, `small_dicts`: 1.57 (1.51–1.63) on Intel(R) Core(TM) i7-8700B CPU @ 3.20GHz; 1.48 (1.39–1.59) on Intel(R) Core(TM) i7-8700B CPU @ 3.20GHz; 1.46 (1.42–1.51) on Intel(R) Core(TM) i7-8700B CPU @ 3.20GHz
-- macos-x86_64-cp310, dumps, fresh objects, `str_ascii_short`: 2.09 (1.95–2.25) on Intel(R) Core(TM) i7-8700B CPU @ 3.20GHz; 2.32 (2.25–2.39) on Intel(R) Core(TM) i7-8700B CPU @ 3.20GHz; 2.22 (2.13–2.32) on Intel(R) Core(TM) i7-8700B CPU @ 3.20GHz
-- macos-x86_64-cp315, dumps, fresh objects, `canada`: 1.25 (1.22–1.28) on Intel(R) Core(TM) i7-8700B CPU @ 3.20GHz; 1.33 (1.26–1.40) on Intel(R) Core(TM) i7-8700B CPU @ 3.20GHz; 1.19 (1.14–1.25) on Intel(R) Core(TM) i7-8700B CPU @ 3.20GHz
-- manylinux-aarch64-cp310, loads, `github`: 1.21 (1.20–1.23) on Neoverse-N2; 1.21 (1.20–1.23) on Neoverse-N2; 1.18 (1.17–1.19) on Neoverse-V3
-- manylinux-aarch64-cp310, loads, `citm_catalog`: 1.10 (1.09–1.11) on Neoverse-N2; 1.10 (1.10–1.10) on Neoverse-N2; 1.17 (1.17–1.18) on Neoverse-V3
-- manylinux-aarch64-cp310, loads, `canada`: 0.99 (0.98–0.99) on Neoverse-N2; 0.99 (0.98–0.99) on Neoverse-N2; 1.04 (1.04–1.04) on Neoverse-V3
-- manylinux-aarch64-cp310, loads, `small_dicts`: 1.30 (1.29–1.32) on Neoverse-N2; 1.31 (1.30–1.32) on Neoverse-N2; 1.39 (1.39–1.40) on Neoverse-V3
-- manylinux-aarch64-cp310, loads, `tiny_doc`: 1.44 (1.42–1.46) on Neoverse-N2; 1.44 (1.42–1.45) on Neoverse-N2; 1.51 (1.50–1.52) on Neoverse-V3
-- manylinux-aarch64-cp310, loads, `ints_small`: 3.53 (3.49–3.58) on Neoverse-N2; 3.49 (3.45–3.53) on Neoverse-N2; 3.94 (3.90–3.98) on Neoverse-V3
-- manylinux-aarch64-cp310, loads, `floats`: 1.03 (1.03–1.03) on Neoverse-N2; 1.03 (1.03–1.03) on Neoverse-N2; 1.09 (1.09–1.10) on Neoverse-V3
-- manylinux-aarch64-cp310, loads, `bools_nulls`: 1.44 (1.42–1.46) on Neoverse-N2; 1.44 (1.42–1.45) on Neoverse-N2; 1.36 (1.35–1.37) on Neoverse-V3
-- manylinux-aarch64-cp310, loads, `str_ascii_long`: 2.95 (2.90–3.00) on Neoverse-N2; 2.94 (2.92–2.96) on Neoverse-N2; 2.60 (2.57–2.63) on Neoverse-V3
-- manylinux-aarch64-cp310, loads, `str_nonascii`: 1.20 (1.19–1.20) on Neoverse-N2; 1.19 (1.19–1.19) on Neoverse-N2; 1.18 (1.17–1.19) on Neoverse-V3
-- manylinux-aarch64-cp310, loads, `str_escapes`: 0.92 (0.92–0.93) on Neoverse-N2; 0.92 (0.92–0.92) on Neoverse-N2; 0.93 (0.92–0.93) on Neoverse-V3
-- manylinux-aarch64-cp310, loads, `deep_nesting`: 1.01 (1.01–1.01) on Neoverse-N2; 1.02 (1.01–1.02) on Neoverse-N2; 1.05 (1.05–1.06) on Neoverse-V3
-- manylinux-aarch64-cp310, loads, `nested_num_lists`: 1.16 (1.15–1.16) on Neoverse-N2; 1.16 (1.16–1.16) on Neoverse-N2; 1.25 (1.25–1.26) on Neoverse-V3
-- manylinux-aarch64-cp310, loads, `wide_dict`: 0.88 (0.88–0.89) on Neoverse-N2; 0.90 (0.89–0.91) on Neoverse-N2; 0.94 (0.94–0.94) on Neoverse-V3
-- manylinux-aarch64-cp310, dumps, `canada`: 1.22 (1.21–1.23) on Neoverse-N2; 1.22 (1.21–1.22) on Neoverse-N2; 1.10 (1.08–1.12) on Neoverse-V3
-- manylinux-aarch64-cp310, dumps, `small_dicts`: 1.40 (1.38–1.42) on Neoverse-N2; 1.38 (1.37–1.40) on Neoverse-N2; 1.47 (1.45–1.48) on Neoverse-V3
-- manylinux-aarch64-cp310, dumps, `tiny_doc`: 1.17 (1.15–1.19) on Neoverse-N2; 1.16 (1.14–1.18) on Neoverse-N2; 1.07 (1.05–1.09) on Neoverse-V3
-- manylinux-aarch64-cp310, dumps, `ints_large`: 1.50 (1.50–1.50) on Neoverse-N2; 1.50 (1.49–1.50) on Neoverse-N2; 1.61 (1.60–1.62) on Neoverse-V3
-- manylinux-aarch64-cp310, dumps, `floats`: 1.29 (1.28–1.31) on Neoverse-N2; 1.32 (1.31–1.33) on Neoverse-N2; 1.49 (1.36–1.64) on Neoverse-V3
-- manylinux-aarch64-cp310, dumps, `bools_nulls`: 1.23 (1.22–1.24) on Neoverse-N2; 1.23 (1.22–1.23) on Neoverse-N2; 1.33 (1.32–1.35) on Neoverse-V3
-- manylinux-aarch64-cp310, dumps, `str_ascii_short`: 3.14 (3.07–3.22) on Neoverse-N2; 3.19 (3.11–3.28) on Neoverse-N2; 4.54 (4.40–4.68) on Neoverse-V3
-- manylinux-aarch64-cp310, dumps, `str_ascii_long`: 1.69 (1.60–1.79) on Neoverse-N2; 1.66 (1.56–1.77) on Neoverse-N2; 1.50 (1.43–1.58) on Neoverse-V3
-- manylinux-aarch64-cp310, dumps, `str_nonascii`: 0.38 (0.37–0.40) on Neoverse-N2; 0.39 (0.38–0.40) on Neoverse-N2; 0.36 (0.35–0.36) on Neoverse-V3
-- manylinux-aarch64-cp310, dumps, `str_escapes`: 1.08 (1.07–1.08) on Neoverse-N2; 1.08 (1.07–1.08) on Neoverse-N2; 1.10 (1.10–1.10) on Neoverse-V3
-- manylinux-aarch64-cp310, dumps, `wide_dict`: 1.37 (1.36–1.38) on Neoverse-N2; 1.35 (1.35–1.36) on Neoverse-N2; 1.58 (1.56–1.59) on Neoverse-V3
-- manylinux-aarch64-cp310, dumps, fresh objects, `github`: 1.38 (1.34–1.41) on Neoverse-N2; 1.38 (1.35–1.40) on Neoverse-N2; 1.42 (1.40–1.43) on Neoverse-V3
-- manylinux-aarch64-cp310, dumps, fresh objects, `canada`: 1.22 (1.22–1.23) on Neoverse-N2; 1.22 (1.21–1.22) on Neoverse-N2; 1.14 (1.10–1.18) on Neoverse-V3
-- manylinux-aarch64-cp310, dumps, fresh objects, `small_dicts`: 1.44 (1.43–1.44) on Neoverse-N2; 1.44 (1.43–1.44) on Neoverse-N2; 1.48 (1.47–1.49) on Neoverse-V3
-- manylinux-aarch64-cp310, dumps, fresh objects, `tiny_doc`: 1.17 (1.16–1.18) on Neoverse-N2; 1.16 (1.14–1.18) on Neoverse-N2; 1.028 (1.003–1.053) on Neoverse-V3
-- manylinux-aarch64-cp310, dumps, fresh objects, `ints_small`: 1.58 (1.57–1.59) on Neoverse-N2; 1.62 (1.60–1.63) on Neoverse-N2; 1.61 (1.59–1.62) on Neoverse-V3
-- manylinux-aarch64-cp310, dumps, fresh objects, `ints_large`: 1.50 (1.50–1.50) on Neoverse-N2; 1.50 (1.50–1.50) on Neoverse-N2; 1.61 (1.61–1.62) on Neoverse-V3
-- manylinux-aarch64-cp310, dumps, fresh objects, `floats`: 1.28 (1.27–1.29) on Neoverse-N2; 1.28 (1.27–1.28) on Neoverse-N2; 1.52 (1.41–1.64) on Neoverse-V3
-- manylinux-aarch64-cp310, dumps, fresh objects, `floats_short`: 1.32 (1.31–1.33) on Neoverse-N2; 1.32 (1.31–1.33) on Neoverse-N2; 1.50 (1.41–1.59) on Neoverse-V3
-- manylinux-aarch64-cp310, dumps, fresh objects, `bools_nulls`: 1.23 (1.22–1.23) on Neoverse-N2; 1.23 (1.22–1.24) on Neoverse-N2; 1.35 (1.34–1.36) on Neoverse-V3
-- manylinux-aarch64-cp310, dumps, fresh objects, `str_ascii_short`: 3.01 (2.96–3.07) on Neoverse-N2; 3.10 (3.06–3.13) on Neoverse-N2; 3.27 (3.19–3.37) on Neoverse-V3
-- manylinux-aarch64-cp310, dumps, fresh objects, `str_ascii_long`: 1.45 (1.43–1.47) on Neoverse-N2; 1.46 (1.45–1.47) on Neoverse-N2; 1.38 (1.36–1.40) on Neoverse-V3
-- manylinux-aarch64-cp310, dumps, fresh objects, `str_escapes`: 1.08 (1.07–1.08) on Neoverse-N2; 1.08 (1.08–1.08) on Neoverse-N2; 1.10 (1.09–1.11) on Neoverse-V3
-- manylinux-aarch64-cp310, dumps, fresh objects, `deep_nesting`: 0.85 (0.85–0.86) on Neoverse-N2; 0.86 (0.86–0.87) on Neoverse-N2; 0.91 (0.90–0.92) on Neoverse-V3
-- manylinux-aarch64-cp310, dumps, fresh objects, `nested_num_lists`: 1.76 (1.76–1.77) on Neoverse-N2; 1.77 (1.76–1.77) on Neoverse-N2; 1.80 (1.79–1.81) on Neoverse-V3
-- manylinux-aarch64-cp310, dumps, fresh objects, `wide_dict`: 1.36 (1.35–1.37) on Neoverse-N2; 1.37 (1.36–1.38) on Neoverse-N2; 1.55 (1.52–1.57) on Neoverse-V3
-- manylinux-aarch64-cp315, dumps, `github`: 1.45 (1.44–1.47) on Neoverse-N2; 1.42 (1.40–1.44) on Neoverse-N2; 1.44 (1.42–1.46) on Neoverse-N2
-- manylinux-aarch64-cp315, dumps, fresh objects, `canada`: 1.22 (1.21–1.22) on Neoverse-N2; 1.23 (1.22–1.23) on Neoverse-N2; 1.23 (1.22–1.24) on Neoverse-N2
-- manylinux-aarch64-cp315, dumps, fresh objects, `ints_small`: 1.63 (1.62–1.64) on Neoverse-N2; 1.63 (1.62–1.64) on Neoverse-N2; 1.61 (1.60–1.62) on Neoverse-N2
-- manylinux-aarch64-cp315, dumps, fresh objects, `str_ascii_short`: 2.55 (2.53–2.57) on Neoverse-N2; 2.64 (2.61–2.67) on Neoverse-N2; 2.77 (2.70–2.84) on Neoverse-N2
-- manylinux-aarch64-cp315, dumps, fresh objects, `str_ascii_long`: 1.37 (1.36–1.38) on Neoverse-N2; 1.39 (1.38–1.40) on Neoverse-N2; 1.41 (1.40–1.43) on Neoverse-N2
-- manylinux-x86_64-cp310, loads, `citm_catalog`: 1.13 (1.12–1.13) on AMD EPYC 9V45 96-Core Processor; 1.19 (1.17–1.20) on AMD EPYC 9V74 80-Core Processor; 1.17 (1.14–1.20) on AMD EPYC 9V45 96-Core Processor
-- manylinux-x86_64-cp310, loads, `canada`: 1.11 (1.10–1.12) on AMD EPYC 9V45 96-Core Processor; 1.12 (1.11–1.13) on AMD EPYC 9V74 80-Core Processor; 1.14 (1.13–1.16) on AMD EPYC 9V45 96-Core Processor
-- manylinux-x86_64-cp310, loads, `tiny_doc`: 1.57 (1.45–1.71) on AMD EPYC 9V45 96-Core Processor; 1.52 (1.50–1.54) on AMD EPYC 9V74 80-Core Processor; 1.65 (1.61–1.68) on AMD EPYC 9V45 96-Core Processor
-- manylinux-x86_64-cp310, loads, `ints_small`: 3.99 (3.92–4.07) on AMD EPYC 9V45 96-Core Processor; 3.87 (3.83–3.91) on AMD EPYC 9V74 80-Core Processor; 4.02 (3.95–4.09) on AMD EPYC 9V45 96-Core Processor
-- manylinux-x86_64-cp310, loads, `ints_large`: 1.16 (1.15–1.17) on AMD EPYC 9V45 96-Core Processor; 1.11 (1.11–1.12) on AMD EPYC 9V74 80-Core Processor; 1.17 (1.16–1.17) on AMD EPYC 9V45 96-Core Processor
-- manylinux-x86_64-cp310, loads, `floats`: 1.09 (1.08–1.09) on AMD EPYC 9V45 96-Core Processor; 1.08 (1.08–1.08) on AMD EPYC 9V74 80-Core Processor; 1.09 (1.09–1.09) on AMD EPYC 9V45 96-Core Processor
-- manylinux-x86_64-cp310, loads, `floats_short`: 1.06 (1.05–1.07) on AMD EPYC 9V45 96-Core Processor; 1.04 (1.03–1.04) on AMD EPYC 9V74 80-Core Processor; 1.06 (1.05–1.07) on AMD EPYC 9V45 96-Core Processor
-- manylinux-x86_64-cp310, loads, `bools_nulls`: 1.66 (1.65–1.67) on AMD EPYC 9V45 96-Core Processor; 1.60 (1.59–1.61) on AMD EPYC 9V74 80-Core Processor; 1.66 (1.64–1.67) on AMD EPYC 9V45 96-Core Processor
-- manylinux-x86_64-cp310, loads, `str_ascii_long`: 2.52 (2.42–2.62) on AMD EPYC 9V45 96-Core Processor; 3.17 (3.12–3.22) on AMD EPYC 9V74 80-Core Processor; 2.55 (2.46–2.63) on AMD EPYC 9V45 96-Core Processor
-- manylinux-x86_64-cp310, loads, `str_nonascii`: 1.16 (1.16–1.17) on AMD EPYC 9V45 96-Core Processor; 1.14 (1.13–1.15) on AMD EPYC 9V74 80-Core Processor; 1.15 (1.14–1.16) on AMD EPYC 9V45 96-Core Processor
-- manylinux-x86_64-cp310, loads, `str_escapes`: 1.06 (1.05–1.06) on AMD EPYC 9V45 96-Core Processor; 1.04 (1.04–1.04) on AMD EPYC 9V74 80-Core Processor; 1.06 (1.05–1.07) on AMD EPYC 9V45 96-Core Processor
-- manylinux-x86_64-cp310, loads, `deep_nesting`: 1.11 (1.10–1.12) on AMD EPYC 9V45 96-Core Processor; 1.09 (1.08–1.09) on AMD EPYC 9V74 80-Core Processor; 1.12 (1.11–1.13) on AMD EPYC 9V45 96-Core Processor
-- manylinux-x86_64-cp310, loads, `nested_num_lists`: 1.19 (1.18–1.20) on AMD EPYC 9V45 96-Core Processor; 1.25 (1.24–1.25) on AMD EPYC 9V74 80-Core Processor; 1.20 (1.19–1.21) on AMD EPYC 9V45 96-Core Processor
-- manylinux-x86_64-cp310, loads, `wide_dict`: 0.96 (0.95–0.96) on AMD EPYC 9V45 96-Core Processor; 0.97 (0.96–0.97) on AMD EPYC 9V74 80-Core Processor; 0.95 (0.94–0.95) on AMD EPYC 9V45 96-Core Processor
-- manylinux-x86_64-cp310, dumps, `github`: 1.21 (1.19–1.22) on AMD EPYC 9V45 96-Core Processor; 1.22 (1.19–1.25) on AMD EPYC 9V74 80-Core Processor; 1.17 (1.16–1.18) on AMD EPYC 9V45 96-Core Processor
-- manylinux-x86_64-cp310, dumps, `citm_catalog`: 0.99 (0.95–1.03) on AMD EPYC 9V45 96-Core Processor; 1.026 (1.001–1.052) on AMD EPYC 9V74 80-Core Processor; 0.95 (0.92–0.99) on AMD EPYC 9V45 96-Core Processor
-- manylinux-x86_64-cp310, dumps, `canada`: 1.12 (1.11–1.13) on AMD EPYC 9V45 96-Core Processor; 1.21 (1.21–1.22) on AMD EPYC 9V74 80-Core Processor; 1.13 (1.12–1.14) on AMD EPYC 9V45 96-Core Processor
-- manylinux-x86_64-cp310, dumps, `small_dicts`: 1.08 (1.04–1.12) on AMD EPYC 9V45 96-Core Processor; 1.17 (1.15–1.19) on AMD EPYC 9V74 80-Core Processor; 1.07 (1.03–1.11) on AMD EPYC 9V45 96-Core Processor
-- manylinux-x86_64-cp310, dumps, `ints_small`: 0.89 (0.87–0.90) on AMD EPYC 9V45 96-Core Processor; 0.81 (0.80–0.83) on AMD EPYC 9V74 80-Core Processor; 0.89 (0.88–0.90) on AMD EPYC 9V45 96-Core Processor
-- manylinux-x86_64-cp310, dumps, `ints_large`: 1.91 (1.89–1.94) on AMD EPYC 9V45 96-Core Processor; 1.54 (1.53–1.55) on AMD EPYC 9V74 80-Core Processor; 1.92 (1.90–1.93) on AMD EPYC 9V45 96-Core Processor
-- manylinux-x86_64-cp310, dumps, `floats`: 1.19 (1.19–1.20) on AMD EPYC 9V45 96-Core Processor; 1.37 (1.36–1.38) on AMD EPYC 9V74 80-Core Processor; 1.19 (1.19–1.19) on AMD EPYC 9V45 96-Core Processor
-- manylinux-x86_64-cp310, dumps, `floats_short`: 1.30 (1.29–1.31) on AMD EPYC 9V45 96-Core Processor; 1.02 (1.01–1.02) on AMD EPYC 9V74 80-Core Processor; 1.30 (1.29–1.31) on AMD EPYC 9V45 96-Core Processor
-- manylinux-x86_64-cp310, dumps, `bools_nulls`: 0.84 (0.83–0.84) on AMD EPYC 9V45 96-Core Processor; 0.55 (0.50–0.61) on AMD EPYC 9V74 80-Core Processor; 0.84 (0.84–0.84) on AMD EPYC 9V45 96-Core Processor
-- manylinux-x86_64-cp310, dumps, `str_ascii_short`: 1.22 (1.19–1.25) on AMD EPYC 9V45 96-Core Processor; 1.47 (1.43–1.51) on AMD EPYC 9V74 80-Core Processor; 1.21 (1.17–1.25) on AMD EPYC 9V45 96-Core Processor
-- manylinux-x86_64-cp310, dumps, `deep_nesting`: 0.94 (0.93–0.95) on AMD EPYC 9V45 96-Core Processor; 0.88 (0.86–0.89) on AMD EPYC 9V74 80-Core Processor; 0.90 (0.89–0.92) on AMD EPYC 9V45 96-Core Processor
-- manylinux-x86_64-cp310, dumps, `nested_num_lists`: 1.60 (1.57–1.63) on AMD EPYC 9V45 96-Core Processor; 1.42 (1.39–1.44) on AMD EPYC 9V74 80-Core Processor; 1.60 (1.58–1.62) on AMD EPYC 9V45 96-Core Processor
-- manylinux-x86_64-cp310, dumps, `wide_dict`: 0.92 (0.91–0.92) on AMD EPYC 9V45 96-Core Processor; 0.91 (0.89–0.93) on AMD EPYC 9V74 80-Core Processor; 0.88 (0.87–0.90) on AMD EPYC 9V45 96-Core Processor
-- manylinux-x86_64-cp310, dumps, fresh objects, `citm_catalog`: 0.94 (0.92–0.96) on AMD EPYC 9V45 96-Core Processor; 0.99 (0.98–1.01) on AMD EPYC 9V74 80-Core Processor; 0.94 (0.92–0.96) on AMD EPYC 9V45 96-Core Processor
-- manylinux-x86_64-cp310, dumps, fresh objects, `canada`: 1.13 (1.11–1.15) on AMD EPYC 9V45 96-Core Processor; 1.22 (1.21–1.23) on AMD EPYC 9V74 80-Core Processor; 1.11 (1.09–1.13) on AMD EPYC 9V45 96-Core Processor
-- manylinux-x86_64-cp310, dumps, fresh objects, `small_dicts`: 1.04 (1.01–1.08) on AMD EPYC 9V45 96-Core Processor; 1.16 (1.14–1.18) on AMD EPYC 9V74 80-Core Processor; 1.031 (0.997–1.066) on AMD EPYC 9V45 96-Core Processor
-- manylinux-x86_64-cp310, dumps, fresh objects, `ints_small`: 0.89 (0.88–0.90) on AMD EPYC 9V45 96-Core Processor; 0.84 (0.83–0.85) on AMD EPYC 9V74 80-Core Processor; 0.89 (0.88–0.90) on AMD EPYC 9V45 96-Core Processor
-- manylinux-x86_64-cp310, dumps, fresh objects, `ints_large`: 1.88 (1.86–1.90) on AMD EPYC 9V45 96-Core Processor; 1.55 (1.53–1.56) on AMD EPYC 9V74 80-Core Processor; 1.84 (1.82–1.87) on AMD EPYC 9V45 96-Core Processor
-- manylinux-x86_64-cp310, dumps, fresh objects, `floats`: 1.18 (1.18–1.19) on AMD EPYC 9V45 96-Core Processor; 1.37 (1.36–1.37) on AMD EPYC 9V74 80-Core Processor; 1.19 (1.18–1.20) on AMD EPYC 9V45 96-Core Processor
-- manylinux-x86_64-cp310, dumps, fresh objects, `floats_short`: 1.32 (1.31–1.32) on AMD EPYC 9V45 96-Core Processor; 1.006 (1.003–1.008) on AMD EPYC 9V74 80-Core Processor; 1.31 (1.30–1.32) on AMD EPYC 9V45 96-Core Processor
-- manylinux-x86_64-cp310, dumps, fresh objects, `bools_nulls`: 0.86 (0.86–0.87) on AMD EPYC 9V45 96-Core Processor; 0.63 (0.61–0.65) on AMD EPYC 9V74 80-Core Processor; 0.85 (0.85–0.86) on AMD EPYC 9V45 96-Core Processor
-- manylinux-x86_64-cp310, dumps, fresh objects, `str_ascii_short`: 1.10 (1.09–1.12) on AMD EPYC 9V45 96-Core Processor; 1.17 (1.15–1.19) on AMD EPYC 9V74 80-Core Processor; 1.10 (1.09–1.12) on AMD EPYC 9V45 96-Core Processor
-- manylinux-x86_64-cp310, dumps, fresh objects, `str_ascii_long`: 1.07 (1.05–1.09) on AMD EPYC 9V45 96-Core Processor; 1.27 (1.24–1.30) on AMD EPYC 9V74 80-Core Processor; 1.09 (1.07–1.12) on AMD EPYC 9V45 96-Core Processor
-- manylinux-x86_64-cp310, dumps, fresh objects, `str_escapes`: 0.89 (0.88–0.91) on AMD EPYC 9V45 96-Core Processor; 0.88 (0.88–0.89) on AMD EPYC 9V74 80-Core Processor; 0.91 (0.89–0.93) on AMD EPYC 9V45 96-Core Processor
-- manylinux-x86_64-cp310, dumps, fresh objects, `nested_num_lists`: 1.67 (1.65–1.69) on AMD EPYC 9V45 96-Core Processor; 1.48 (1.47–1.49) on AMD EPYC 9V74 80-Core Processor; 1.63 (1.60–1.65) on AMD EPYC 9V45 96-Core Processor
-- manylinux-x86_64-cp310, dumps, fresh objects, `wide_dict`: 0.91 (0.90–0.92) on AMD EPYC 9V45 96-Core Processor; 0.93 (0.92–0.93) on AMD EPYC 9V74 80-Core Processor; 0.91 (0.89–0.93) on AMD EPYC 9V45 96-Core Processor
-- manylinux-x86_64-cp315, loads, `twitter`: 1.95 (1.94–1.96) on AMD EPYC 7763 64-Core Processor; 2.06 (2.05–2.07) on Intel(R) Xeon(R) 6975P-C; 2.04 (2.03–2.06) on Intel(R) Xeon(R) 6975P-C
-- manylinux-x86_64-cp315, loads, `github`: 1.92 (1.90–1.94) on AMD EPYC 7763 64-Core Processor; 1.86 (1.85–1.87) on Intel(R) Xeon(R) 6975P-C; 1.85 (1.84–1.86) on Intel(R) Xeon(R) 6975P-C
-- manylinux-x86_64-cp315, loads, `citm_catalog`: 1.89 (1.87–1.91) on AMD EPYC 7763 64-Core Processor; 2.26 (2.22–2.31) on Intel(R) Xeon(R) 6975P-C; 2.26 (2.19–2.33) on Intel(R) Xeon(R) 6975P-C
-- manylinux-x86_64-cp315, loads, `canada`: 1.28 (1.26–1.29) on AMD EPYC 7763 64-Core Processor; 1.44 (1.42–1.45) on Intel(R) Xeon(R) 6975P-C; 1.42 (1.40–1.43) on Intel(R) Xeon(R) 6975P-C
-- manylinux-x86_64-cp315, loads, `small_dicts`: 2.10 (2.08–2.11) on AMD EPYC 7763 64-Core Processor; 2.35 (2.30–2.40) on Intel(R) Xeon(R) 6975P-C; 2.37 (2.32–2.43) on Intel(R) Xeon(R) 6975P-C
-- manylinux-x86_64-cp315, loads, `tiny_doc`: 2.09 (2.07–2.12) on AMD EPYC 7763 64-Core Processor; 2.03 (2.01–2.06) on Intel(R) Xeon(R) 6975P-C; 2.06 (2.05–2.07) on Intel(R) Xeon(R) 6975P-C
-- manylinux-x86_64-cp315, loads, `ints_large`: 1.10 (1.08–1.12) on AMD EPYC 7763 64-Core Processor; 1.17 (1.17–1.18) on Intel(R) Xeon(R) 6975P-C; 1.17 (1.17–1.17) on Intel(R) Xeon(R) 6975P-C
-- manylinux-x86_64-cp315, loads, `floats`: 1.11 (1.09–1.13) on AMD EPYC 7763 64-Core Processor; 1.20 (1.20–1.21) on Intel(R) Xeon(R) 6975P-C; 1.20 (1.19–1.20) on Intel(R) Xeon(R) 6975P-C
-- manylinux-x86_64-cp315, loads, `bools_nulls`: 1.47 (1.39–1.55) on AMD EPYC 7763 64-Core Processor; 1.60 (1.59–1.60) on Intel(R) Xeon(R) 6975P-C; 1.59 (1.58–1.60) on Intel(R) Xeon(R) 6975P-C
-- manylinux-x86_64-cp315, loads, `str_ascii_long`: 2.77 (2.73–2.80) on AMD EPYC 7763 64-Core Processor; 3.51 (3.49–3.54) on Intel(R) Xeon(R) 6975P-C; 3.52 (3.44–3.60) on Intel(R) Xeon(R) 6975P-C
-- manylinux-x86_64-cp315, loads, `str_nonascii`: 1.17 (1.16–1.18) on AMD EPYC 7763 64-Core Processor; 1.28 (1.27–1.29) on Intel(R) Xeon(R) 6975P-C; 1.28 (1.28–1.29) on Intel(R) Xeon(R) 6975P-C
-- manylinux-x86_64-cp315, loads, `str_escapes`: 1.13 (1.12–1.13) on AMD EPYC 7763 64-Core Processor; 1.21 (1.20–1.21) on Intel(R) Xeon(R) 6975P-C; 1.21 (1.20–1.21) on Intel(R) Xeon(R) 6975P-C
-- manylinux-x86_64-cp315, loads, `deep_nesting`: 1.59 (1.57–1.62) on AMD EPYC 7763 64-Core Processor; 1.78 (1.67–1.90) on Intel(R) Xeon(R) 6975P-C; 1.82 (1.69–1.95) on Intel(R) Xeon(R) 6975P-C
-- manylinux-x86_64-cp315, loads, `wide_dict`: 1.03 (1.02–1.04) on AMD EPYC 7763 64-Core Processor; 1.00 (0.99–1.01) on Intel(R) Xeon(R) 6975P-C; 1.005 (0.996–1.014) on Intel(R) Xeon(R) 6975P-C
-- manylinux-x86_64-cp315, dumps, `twitter`: 1.21 (1.19–1.23) on AMD EPYC 7763 64-Core Processor; 0.99 (0.95–1.04) on Intel(R) Xeon(R) 6975P-C; 1.02 (0.98–1.05) on Intel(R) Xeon(R) 6975P-C
-- manylinux-x86_64-cp315, dumps, `github`: 1.49 (1.44–1.55) on AMD EPYC 7763 64-Core Processor; 1.19 (1.18–1.21) on Intel(R) Xeon(R) 6975P-C; 1.19 (1.17–1.21) on Intel(R) Xeon(R) 6975P-C
-- manylinux-x86_64-cp315, dumps, `citm_catalog`: 1.19 (1.15–1.23) on AMD EPYC 7763 64-Core Processor; 0.96 (0.94–0.98) on Intel(R) Xeon(R) 6975P-C; 0.96 (0.94–0.98) on Intel(R) Xeon(R) 6975P-C
-- manylinux-x86_64-cp315, dumps, `canada`: 1.25 (1.24–1.25) on AMD EPYC 7763 64-Core Processor; 0.89 (0.87–0.92) on Intel(R) Xeon(R) 6975P-C; 0.90 (0.88–0.92) on Intel(R) Xeon(R) 6975P-C
-- manylinux-x86_64-cp315, dumps, `small_dicts`: 1.56 (1.51–1.60) on AMD EPYC 7763 64-Core Processor; 1.11 (1.10–1.12) on Intel(R) Xeon(R) 6975P-C; 1.11 (1.09–1.12) on Intel(R) Xeon(R) 6975P-C
-- manylinux-x86_64-cp315, dumps, `tiny_doc`: 1.18 (1.16–1.20) on AMD EPYC 7763 64-Core Processor; 1.10 (1.08–1.13) on Intel(R) Xeon(R) 6975P-C; 1.10 (1.08–1.12) on Intel(R) Xeon(R) 6975P-C
-- manylinux-x86_64-cp315, dumps, `ints_small`: 1.41 (1.39–1.43) on AMD EPYC 7763 64-Core Processor; 1.91 (1.91–1.92) on Intel(R) Xeon(R) 6975P-C; 1.92 (1.91–1.92) on Intel(R) Xeon(R) 6975P-C
-- manylinux-x86_64-cp315, dumps, `ints_large`: 1.52 (1.51–1.54) on AMD EPYC 7763 64-Core Processor; 2.05 (2.04–2.06) on Intel(R) Xeon(R) 6975P-C; 2.06 (2.02–2.10) on Intel(R) Xeon(R) 6975P-C
-- manylinux-x86_64-cp315, dumps, `floats`: 1.31 (1.31–1.32) on AMD EPYC 7763 64-Core Processor; 0.86 (0.86–0.87) on Intel(R) Xeon(R) 6975P-C; 0.87 (0.86–0.87) on Intel(R) Xeon(R) 6975P-C
-- manylinux-x86_64-cp315, dumps, `floats_short`: 1.08 (1.07–1.08) on AMD EPYC 7763 64-Core Processor; 0.96 (0.95–0.96) on Intel(R) Xeon(R) 6975P-C; 0.96 (0.95–0.96) on Intel(R) Xeon(R) 6975P-C
-- manylinux-x86_64-cp315, dumps, `bools_nulls`: 1.09 (1.08–1.10) on AMD EPYC 7763 64-Core Processor; 0.93 (0.92–0.95) on Intel(R) Xeon(R) 6975P-C; 0.93 (0.91–0.96) on Intel(R) Xeon(R) 6975P-C
-- manylinux-x86_64-cp315, dumps, `str_ascii_short`: 3.68 (3.61–3.75) on AMD EPYC 7763 64-Core Processor; 1.04 (1.03–1.05) on Intel(R) Xeon(R) 6975P-C; 1.06 (1.05–1.06) on Intel(R) Xeon(R) 6975P-C
-- manylinux-x86_64-cp315, dumps, `str_nonascii`: 0.43 (0.42–0.44) on AMD EPYC 7763 64-Core Processor; 0.33 (0.33–0.34) on Intel(R) Xeon(R) 6975P-C; 0.33 (0.32–0.33) on Intel(R) Xeon(R) 6975P-C
-- manylinux-x86_64-cp315, dumps, `str_escapes`: 0.72 (0.72–0.73) on AMD EPYC 7763 64-Core Processor; 0.89 (0.88–0.89) on Intel(R) Xeon(R) 6975P-C; 0.89 (0.89–0.90) on Intel(R) Xeon(R) 6975P-C
-- manylinux-x86_64-cp315, dumps, `deep_nesting`: 0.90 (0.86–0.95) on AMD EPYC 7763 64-Core Processor; 0.97 (0.95–0.99) on Intel(R) Xeon(R) 6975P-C; 0.96 (0.93–0.99) on Intel(R) Xeon(R) 6975P-C
-- manylinux-x86_64-cp315, dumps, `nested_num_lists`: 1.85 (1.80–1.90) on AMD EPYC 7763 64-Core Processor; 2.21 (2.19–2.24) on Intel(R) Xeon(R) 6975P-C; 2.21 (2.20–2.22) on Intel(R) Xeon(R) 6975P-C
-- manylinux-x86_64-cp315, dumps, `wide_dict`: 1.22 (1.16–1.27) on AMD EPYC 7763 64-Core Processor; 0.94 (0.92–0.96) on Intel(R) Xeon(R) 6975P-C; 0.97 (0.96–0.98) on Intel(R) Xeon(R) 6975P-C
-- manylinux-x86_64-cp315, dumps, fresh objects, `twitter`: 1.63 (1.60–1.65) on AMD EPYC 7763 64-Core Processor; 1.37 (1.33–1.42) on Intel(R) Xeon(R) 6975P-C; 1.38 (1.34–1.41) on Intel(R) Xeon(R) 6975P-C
-- manylinux-x86_64-cp315, dumps, fresh objects, `github`: 1.36 (1.31–1.41) on AMD EPYC 7763 64-Core Processor; 1.10 (1.07–1.12) on Intel(R) Xeon(R) 6975P-C; 1.10 (1.08–1.11) on Intel(R) Xeon(R) 6975P-C
-- manylinux-x86_64-cp315, dumps, fresh objects, `citm_catalog`: 1.12 (1.09–1.15) on AMD EPYC 7763 64-Core Processor; 0.97 (0.95–0.99) on Intel(R) Xeon(R) 6975P-C; 0.98 (0.97–0.99) on Intel(R) Xeon(R) 6975P-C
-- manylinux-x86_64-cp315, dumps, fresh objects, `canada`: 1.26 (1.24–1.27) on AMD EPYC 7763 64-Core Processor; 0.92 (0.90–0.93) on Intel(R) Xeon(R) 6975P-C; 0.92 (0.90–0.94) on Intel(R) Xeon(R) 6975P-C
-- manylinux-x86_64-cp315, dumps, fresh objects, `small_dicts`: 1.56 (1.53–1.58) on AMD EPYC 7763 64-Core Processor; 1.15 (1.13–1.16) on Intel(R) Xeon(R) 6975P-C; 1.15 (1.14–1.16) on Intel(R) Xeon(R) 6975P-C
-- manylinux-x86_64-cp315, dumps, fresh objects, `tiny_doc`: 1.12 (1.09–1.15) on AMD EPYC 7763 64-Core Processor; 1.06 (1.04–1.08) on Intel(R) Xeon(R) 6975P-C; 1.06 (1.03–1.09) on Intel(R) Xeon(R) 6975P-C
-- manylinux-x86_64-cp315, dumps, fresh objects, `ints_small`: 1.41 (1.40–1.42) on AMD EPYC 7763 64-Core Processor; 1.96 (1.94–1.99) on Intel(R) Xeon(R) 6975P-C; 1.96 (1.92–1.99) on Intel(R) Xeon(R) 6975P-C
-- manylinux-x86_64-cp315, dumps, fresh objects, `ints_large`: 1.53 (1.52–1.53) on AMD EPYC 7763 64-Core Processor; 2.05 (2.04–2.05) on Intel(R) Xeon(R) 6975P-C; 2.05 (2.04–2.06) on Intel(R) Xeon(R) 6975P-C
-- manylinux-x86_64-cp315, dumps, fresh objects, `floats`: 1.32 (1.32–1.32) on AMD EPYC 7763 64-Core Processor; 0.86 (0.86–0.87) on Intel(R) Xeon(R) 6975P-C; 0.86 (0.85–0.86) on Intel(R) Xeon(R) 6975P-C
-- manylinux-x86_64-cp315, dumps, fresh objects, `floats_short`: 1.07 (1.07–1.07) on AMD EPYC 7763 64-Core Processor; 0.95 (0.94–0.96) on Intel(R) Xeon(R) 6975P-C; 0.95 (0.94–0.95) on Intel(R) Xeon(R) 6975P-C
-- manylinux-x86_64-cp315, dumps, fresh objects, `bools_nulls`: 1.09 (1.09–1.10) on AMD EPYC 7763 64-Core Processor; 1.08 (1.07–1.08) on Intel(R) Xeon(R) 6975P-C; 1.07 (1.05–1.09) on Intel(R) Xeon(R) 6975P-C
-- manylinux-x86_64-cp315, dumps, fresh objects, `str_ascii_short`: 3.39 (3.34–3.44) on AMD EPYC 7763 64-Core Processor; 1.04 (1.03–1.06) on Intel(R) Xeon(R) 6975P-C; 1.04 (1.01–1.06) on Intel(R) Xeon(R) 6975P-C
-- manylinux-x86_64-cp315, dumps, fresh objects, `str_ascii_long`: 1.33 (1.31–1.34) on AMD EPYC 7763 64-Core Processor; 0.95 (0.94–0.96) on Intel(R) Xeon(R) 6975P-C; 0.95 (0.94–0.96) on Intel(R) Xeon(R) 6975P-C
-- manylinux-x86_64-cp315, dumps, fresh objects, `str_escapes`: 0.73 (0.72–0.73) on AMD EPYC 7763 64-Core Processor; 0.89 (0.89–0.90) on Intel(R) Xeon(R) 6975P-C; 0.90 (0.89–0.90) on Intel(R) Xeon(R) 6975P-C
-- manylinux-x86_64-cp315, dumps, fresh objects, `deep_nesting`: 0.84 (0.81–0.88) on AMD EPYC 7763 64-Core Processor; 0.96 (0.94–0.98) on Intel(R) Xeon(R) 6975P-C; 0.95 (0.94–0.96) on Intel(R) Xeon(R) 6975P-C
-- manylinux-x86_64-cp315, dumps, fresh objects, `nested_num_lists`: 1.95 (1.94–1.96) on AMD EPYC 7763 64-Core Processor; 2.27 (2.26–2.28) on Intel(R) Xeon(R) 6975P-C; 2.29 (2.27–2.30) on Intel(R) Xeon(R) 6975P-C
-- manylinux-x86_64-cp315, dumps, fresh objects, `wide_dict`: 1.24 (1.22–1.26) on AMD EPYC 7763 64-Core Processor; 0.9865 (0.9732–0.9999) on Intel(R) Xeon(R) 6975P-C; 0.9862 (0.9726–0.9999) on Intel(R) Xeon(R) 6975P-C
+- macos-arm64-cp311, loads, `citm_catalog`: 1.44 (1.36–1.51) on Apple M1 (Virtual); 1.38 (1.34–1.42) on Apple M1 (Virtual); 1.62 (1.52–1.73) on Apple M1 (Virtual)
+- macos-arm64-cp311, loads, `ints_large`: 1.61 (1.58–1.64) on Apple M1 (Virtual); 1.52 (1.47–1.58) on Apple M1 (Virtual); 1.59 (1.52–1.66) on Apple M1 (Virtual)
+- macos-arm64-cp311, dumps, NumPy, `np_i64_points`: 5.67 (5.40–5.95) on Apple M1 (Virtual); 5.34 (5.00–5.70) on Apple M1 (Virtual); 5.17 (4.96–5.40) on Apple M1 (Virtual)
+- macos-arm64-cp315, dumps, NumPy, `np_f64`: 3.82 (3.69–3.95) on Apple M1 (Virtual); 3.56 (3.47–3.65) on Apple M1 (Virtual); 3.74 (3.62–3.87) on Apple M1 (Virtual)
+- macos-arm64-cp315, dumps, NumPy, `np_bool`: 2.80 (2.62–2.99) on Apple M1 (Virtual); 2.68 (2.54–2.82) on Apple M1 (Virtual); 3.01 (2.89–3.13) on Apple M1 (Virtual)
+- macos-x86_64-cp311, dumps, fresh objects, `tiny_doc`: 1.17 (1.13–1.21) on Intel(R) Core(TM) i7-8700B CPU @ 3.20GHz; 1.31 (1.21–1.41) on Intel(R) Core(TM) i7-8700B CPU @ 3.20GHz; 1.10 (1.03–1.17) on Intel(R) Core(TM) i7-8700B CPU @ 3.20GHz
+- macos-x86_64-cp315, loads, `canada`: 1.44 (1.39–1.49) on Intel(R) Core(TM) i7-8700B CPU @ 3.20GHz; 1.35 (1.32–1.38) on Intel(R) Core(TM) i7-8700B CPU @ 3.20GHz; 1.39 (1.33–1.44) on Intel(R) Core(TM) i7-8700B CPU @ 3.20GHz
+- macos-x86_64-cp315, loads, `str_escapes`: 1.92 (1.78–2.06) on Intel(R) Core(TM) i7-8700B CPU @ 3.20GHz; 2.19 (2.09–2.30) on Intel(R) Core(TM) i7-8700B CPU @ 3.20GHz; 2.10 (2.02–2.19) on Intel(R) Core(TM) i7-8700B CPU @ 3.20GHz
+- macos-x86_64-cp315, loads, `deep_nesting`: 1.69 (1.59–1.79) on Intel(R) Core(TM) i7-8700B CPU @ 3.20GHz; 1.59 (1.54–1.65) on Intel(R) Core(TM) i7-8700B CPU @ 3.20GHz; 1.55 (1.52–1.57) on Intel(R) Core(TM) i7-8700B CPU @ 3.20GHz
+- macos-x86_64-cp315, dumps, `floats`: 1.60 (1.45–1.77) on Intel(R) Core(TM) i7-8700B CPU @ 3.20GHz; 1.93 (1.82–2.06) on Intel(R) Core(TM) i7-8700B CPU @ 3.20GHz; 1.92 (1.80–2.05) on Intel(R) Core(TM) i7-8700B CPU @ 3.20GHz
+- manylinux-aarch64-cp311, loads, `github`: 1.82 (1.81–1.82) on Neoverse-N2; 1.65 (1.64–1.66) on Neoverse-V3; 1.82 (1.81–1.83) on Neoverse-N2
+- manylinux-aarch64-cp311, loads, `citm_catalog`: 1.38 (1.37–1.39) on Neoverse-N2; 1.34 (1.33–1.35) on Neoverse-V3; 1.37 (1.36–1.38) on Neoverse-N2
+- manylinux-aarch64-cp311, loads, `canada`: 1.06 (1.06–1.07) on Neoverse-N2; 1.07 (1.07–1.08) on Neoverse-V3; 1.06 (1.05–1.06) on Neoverse-N2
+- manylinux-aarch64-cp311, loads, `small_dicts`: 1.77 (1.74–1.79) on Neoverse-N2; 1.84 (1.81–1.86) on Neoverse-V3; 1.76 (1.74–1.79) on Neoverse-N2
+- manylinux-aarch64-cp311, loads, `ints_small`: 5.77 (5.68–5.87) on Neoverse-N2; 6.48 (6.34–6.62) on Neoverse-V3; 5.82 (5.73–5.90) on Neoverse-N2
+- manylinux-aarch64-cp311, loads, `ints_large`: 1.17 (1.17–1.18) on Neoverse-N2; 1.10 (1.09–1.10) on Neoverse-V3; 1.17 (1.16–1.18) on Neoverse-N2
+- manylinux-aarch64-cp311, loads, `floats`: 1.05 (1.05–1.06) on Neoverse-N2; 1.11 (1.10–1.12) on Neoverse-V3; 1.04 (1.04–1.05) on Neoverse-N2
+- manylinux-aarch64-cp311, loads, `floats_short`: 1.12 (1.12–1.12) on Neoverse-N2; 1.17 (1.16–1.18) on Neoverse-V3; 1.12 (1.11–1.12) on Neoverse-N2
+- manylinux-aarch64-cp311, loads, `bools_nulls`: 3.24 (3.23–3.24) on Neoverse-N2; 3.12 (3.11–3.13) on Neoverse-V3; 3.24 (3.23–3.24) on Neoverse-N2
+- manylinux-aarch64-cp311, loads, `str_ascii_short`: 3.09 (2.93–3.27) on Neoverse-N2; 2.81 (2.72–2.91) on Neoverse-V3; 3.06 (2.92–3.21) on Neoverse-N2
+- manylinux-aarch64-cp311, loads, `str_ascii_long`: 2.90 (2.82–2.98) on Neoverse-N2; 2.59 (2.57–2.61) on Neoverse-V3; 2.92 (2.90–2.94) on Neoverse-N2
+- manylinux-aarch64-cp311, loads, `str_nonascii`: 1.19 (1.18–1.20) on Neoverse-N2; 1.14 (1.14–1.14) on Neoverse-V3; 1.18 (1.17–1.20) on Neoverse-N2
+- manylinux-aarch64-cp311, loads, `str_escapes`: 1.13 (1.13–1.13) on Neoverse-N2; 1.08 (1.08–1.09) on Neoverse-V3; 1.13 (1.12–1.13) on Neoverse-N2
+- manylinux-aarch64-cp311, loads, `deep_nesting`: 1.19 (1.18–1.21) on Neoverse-N2; 1.15 (1.14–1.16) on Neoverse-V3; 1.20 (1.19–1.21) on Neoverse-N2
+- manylinux-aarch64-cp311, loads, `nested_num_lists`: 1.22 (1.22–1.22) on Neoverse-N2; 1.32 (1.31–1.33) on Neoverse-V3; 1.22 (1.21–1.22) on Neoverse-N2
+- manylinux-aarch64-cp311, loads, `wide_dict`: 1.21 (1.19–1.22) on Neoverse-N2; 1.19 (1.18–1.20) on Neoverse-V3; 1.22 (1.21–1.23) on Neoverse-N2
+- manylinux-aarch64-cp311, dumps, `twitter`: 1.33 (1.29–1.37) on Neoverse-N2; 1.41 (1.39–1.43) on Neoverse-V3; 1.39 (1.35–1.44) on Neoverse-N2
+- manylinux-aarch64-cp311, dumps, `github`: 1.75 (1.72–1.79) on Neoverse-N2; 1.83 (1.81–1.85) on Neoverse-V3; 1.77 (1.74–1.80) on Neoverse-N2
+- manylinux-aarch64-cp311, dumps, `citm_catalog`: 1.37 (1.34–1.40) on Neoverse-N2; 1.48 (1.46–1.51) on Neoverse-V3; 1.41 (1.39–1.43) on Neoverse-N2
+- manylinux-aarch64-cp311, dumps, `canada`: 1.38 (1.36–1.39) on Neoverse-N2; 1.43 (1.41–1.45) on Neoverse-V3; 1.38 (1.37–1.40) on Neoverse-N2
+- manylinux-aarch64-cp311, dumps, `small_dicts`: 1.64 (1.62–1.66) on Neoverse-N2; 1.76 (1.74–1.78) on Neoverse-V3; 1.61 (1.59–1.63) on Neoverse-N2
+- manylinux-aarch64-cp311, dumps, `tiny_doc`: 1.31 (1.30–1.33) on Neoverse-N2; 1.46 (1.44–1.49) on Neoverse-V3; 1.31 (1.29–1.33) on Neoverse-N2
+- manylinux-aarch64-cp311, dumps, `ints_small`: 1.86 (1.84–1.88) on Neoverse-N2; 1.91 (1.89–1.93) on Neoverse-V3; 1.90 (1.87–1.94) on Neoverse-N2
+- manylinux-aarch64-cp311, dumps, `ints_large`: 1.57 (1.57–1.57) on Neoverse-N2; 1.65 (1.65–1.66) on Neoverse-V3; 1.57 (1.57–1.57) on Neoverse-N2
+- manylinux-aarch64-cp311, dumps, `floats`: 1.47 (1.44–1.50) on Neoverse-N2; 1.58 (1.54–1.61) on Neoverse-V3; 1.47 (1.45–1.49) on Neoverse-N2
+- manylinux-aarch64-cp311, dumps, `floats_short`: 1.50 (1.47–1.54) on Neoverse-N2; 1.66 (1.63–1.70) on Neoverse-V3; 1.51 (1.49–1.53) on Neoverse-N2
+- manylinux-aarch64-cp311, dumps, `bools_nulls`: 3.10 (3.10–3.11) on Neoverse-N2; 3.60 (3.57–3.62) on Neoverse-V3; 3.10 (3.09–3.10) on Neoverse-N2
+- manylinux-aarch64-cp311, dumps, `str_ascii_short`: 3.19 (3.12–3.25) on Neoverse-N2; 4.53 (4.47–4.59) on Neoverse-V3; 3.12 (3.06–3.17) on Neoverse-N2
+- manylinux-aarch64-cp311, dumps, `str_escapes`: 1.54 (1.53–1.54) on Neoverse-N2; 1.67 (1.67–1.67) on Neoverse-V3; 1.54 (1.53–1.54) on Neoverse-N2
+- manylinux-aarch64-cp311, dumps, `deep_nesting`: 1.04 (1.04–1.05) on Neoverse-N2; 1.16 (1.15–1.18) on Neoverse-V3; 1.04 (1.02–1.05) on Neoverse-N2
+- manylinux-aarch64-cp311, dumps, `nested_num_lists`: 2.53 (2.43–2.63) on Neoverse-N2; 2.88 (2.76–3.00) on Neoverse-V3; 2.62 (2.49–2.77) on Neoverse-N2
+- manylinux-aarch64-cp311, dumps, `wide_dict`: 1.83 (1.79–1.88) on Neoverse-N2; 2.18 (2.14–2.22) on Neoverse-V3; 1.80 (1.77–1.84) on Neoverse-N2
+- manylinux-aarch64-cp311, dumps, fresh objects, `citm_catalog`: 1.34 (1.32–1.35) on Neoverse-N2; 1.39 (1.38–1.40) on Neoverse-V3; 1.36 (1.35–1.38) on Neoverse-N2
+- manylinux-aarch64-cp311, dumps, fresh objects, `canada`: 1.39 (1.38–1.40) on Neoverse-N2; 1.45 (1.42–1.49) on Neoverse-V3; 1.39 (1.38–1.40) on Neoverse-N2
+- manylinux-aarch64-cp311, dumps, fresh objects, `small_dicts`: 1.62 (1.60–1.64) on Neoverse-N2; 1.77 (1.76–1.78) on Neoverse-V3; 1.66 (1.65–1.67) on Neoverse-N2
+- manylinux-aarch64-cp311, dumps, fresh objects, `ints_small`: 1.69 (1.65–1.72) on Neoverse-N2; 1.67 (1.65–1.69) on Neoverse-V3; 1.80 (1.74–1.85) on Neoverse-N2
+- manylinux-aarch64-cp311, dumps, fresh objects, `ints_large`: 1.56 (1.56–1.57) on Neoverse-N2; 1.63 (1.63–1.64) on Neoverse-V3; 1.57 (1.57–1.57) on Neoverse-N2
+- manylinux-aarch64-cp311, dumps, fresh objects, `floats`: 1.40 (1.39–1.41) on Neoverse-N2; 1.72 (1.64–1.81) on Neoverse-V3; 1.40 (1.40–1.41) on Neoverse-N2
+- manylinux-aarch64-cp311, dumps, fresh objects, `floats_short`: 1.46 (1.45–1.47) on Neoverse-N2; 1.72 (1.65–1.78) on Neoverse-V3; 1.46 (1.45–1.47) on Neoverse-N2
+- manylinux-aarch64-cp311, dumps, fresh objects, `bools_nulls`: 3.02 (3.00–3.04) on Neoverse-N2; 3.42 (3.33–3.51) on Neoverse-V3; 3.07 (3.05–3.08) on Neoverse-N2
+- manylinux-aarch64-cp311, dumps, fresh objects, `str_ascii_short`: 2.55 (2.45–2.66) on Neoverse-N2; 2.90 (2.77–3.04) on Neoverse-V3; 2.85 (2.71–2.98) on Neoverse-N2
+- manylinux-aarch64-cp311, dumps, fresh objects, `str_ascii_long`: 1.35 (1.34–1.37) on Neoverse-N2; 1.31 (1.30–1.32) on Neoverse-V3; 1.38 (1.36–1.41) on Neoverse-N2
+- manylinux-aarch64-cp311, dumps, fresh objects, `str_escapes`: 1.50 (1.49–1.51) on Neoverse-N2; 1.61 (1.58–1.64) on Neoverse-V3; 1.52 (1.51–1.53) on Neoverse-N2
+- manylinux-aarch64-cp311, dumps, fresh objects, `deep_nesting`: 1.02 (1.01–1.02) on Neoverse-N2; 1.08 (1.06–1.11) on Neoverse-V3; 1.02 (1.01–1.03) on Neoverse-N2
+- manylinux-aarch64-cp311, dumps, fresh objects, `nested_num_lists`: 2.72 (2.66–2.78) on Neoverse-N2; 2.90 (2.82–2.99) on Neoverse-V3; 2.81 (2.78–2.83) on Neoverse-N2
+- manylinux-aarch64-cp311, dumps, fresh objects, `wide_dict`: 1.68 (1.66–1.70) on Neoverse-N2; 1.77 (1.74–1.81) on Neoverse-V3; 1.72 (1.69–1.74) on Neoverse-N2
+- manylinux-aarch64-cp311, dumps, fresh objects, `short_rows`: 1.56 (1.53–1.58) on Neoverse-N2; 1.53 (1.51–1.54) on Neoverse-V3; 1.63 (1.60–1.66) on Neoverse-N2
+- manylinux-aarch64-cp311, dumps, NumPy, `np_f64`: 1.29 (1.28–1.29) on Neoverse-N2; 1.34 (1.33–1.35) on Neoverse-V3; 1.29 (1.28–1.29) on Neoverse-N2
+- manylinux-aarch64-cp311, dumps, NumPy, `np_f64_short`: 2.27 (2.26–2.27) on Neoverse-N2; 2.12 (2.12–2.13) on Neoverse-V3; 2.26 (2.25–2.27) on Neoverse-N2
+- manylinux-aarch64-cp311, dumps, NumPy, `np_f32`: 1.32 (1.31–1.33) on Neoverse-N2; 1.40 (1.39–1.41) on Neoverse-V3; 1.31 (1.30–1.32) on Neoverse-N2
+- manylinux-aarch64-cp311, dumps, NumPy, `np_f16`: 1.36 (1.23–1.51) on Neoverse-N2; 1.46 (1.45–1.47) on Neoverse-V3; 1.29 (1.28–1.30) on Neoverse-N2
+- manylinux-aarch64-cp311, dumps, NumPy, `np_i32`: 1.78 (1.77–1.79) on Neoverse-N2; 2.29 (2.28–2.30) on Neoverse-V3; 1.77 (1.77–1.78) on Neoverse-N2
+- manylinux-aarch64-cp311, dumps, NumPy, `np_i64`: 2.70 (2.65–2.74) on Neoverse-N2; 3.10 (3.08–3.13) on Neoverse-V3; 2.75 (2.74–2.76) on Neoverse-N2
+- manylinux-aarch64-cp311, dumps, NumPy, `np_i64_small`: 1.85 (1.83–1.86) on Neoverse-N2; 2.31 (2.28–2.34) on Neoverse-V3; 1.83 (1.82–1.85) on Neoverse-N2
+- manylinux-aarch64-cp311, dumps, NumPy, `np_u64`: 2.19 (2.17–2.21) on Neoverse-N2; 2.56 (2.54–2.58) on Neoverse-V3; 2.21 (2.20–2.21) on Neoverse-N2
+- manylinux-aarch64-cp311, dumps, NumPy, `np_i16`: 2.28 (2.27–2.29) on Neoverse-N2; 3.05 (3.03–3.07) on Neoverse-V3; 2.27 (2.25–2.28) on Neoverse-N2
+- manylinux-aarch64-cp311, dumps, NumPy, `np_u8`: 2.60 (2.58–2.61) on Neoverse-N2; 3.65 (3.60–3.71) on Neoverse-V3; 2.58 (2.56–2.59) on Neoverse-N2
+- manylinux-aarch64-cp311, dumps, NumPy, `np_bool`: 4.79 (4.64–4.94) on Neoverse-N2; 5.79 (5.72–5.87) on Neoverse-V3; 4.59 (4.31–4.89) on Neoverse-N2
+- manylinux-aarch64-cp311, dumps, NumPy, `np_datetime`: 2.39 (2.37–2.41) on Neoverse-N2; 2.48 (2.45–2.52) on Neoverse-V3; 2.38 (2.38–2.38) on Neoverse-N2
+- manylinux-aarch64-cp311, dumps, NumPy, `np_datetime_ns`: 1.65 (1.62–1.67) on Neoverse-N2; 1.69 (1.66–1.72) on Neoverse-V3; 1.64 (1.63–1.64) on Neoverse-N2
+- manylinux-aarch64-cp311, dumps, NumPy, `np_f64_points`: 2.00 (1.98–2.02) on Neoverse-N2; 2.21 (2.18–2.24) on Neoverse-V3; 1.99 (1.97–2.00) on Neoverse-N2
+- manylinux-aarch64-cp311, dumps, NumPy, `np_i64_points`: 4.85 (4.79–4.91) on Neoverse-N2; 5.81 (5.71–5.90) on Neoverse-V3; 4.88 (4.82–4.93) on Neoverse-N2
+- manylinux-aarch64-cp311, dumps, NumPy, `np_i64_3`: 1.53 (1.52–1.54) on Neoverse-N2; 1.37 (1.35–1.38) on Neoverse-V3; 1.52 (1.49–1.55) on Neoverse-N2
+- manylinux-aarch64-cp311, dumps, NumPy, `np_f64_3`: 1.41 (1.40–1.43) on Neoverse-N2; 1.24 (1.22–1.25) on Neoverse-V3; 1.40 (1.39–1.41) on Neoverse-N2
+- manylinux-aarch64-cp311, dumps, NumPy, `np_datetime_1`: 1.25 (1.24–1.25) on Neoverse-N2; 1.25 (1.24–1.27) on Neoverse-V3; 1.23 (1.22–1.24) on Neoverse-N2
+- manylinux-aarch64-cp311, dumps, NumPy, `np_arrays`: 1.43 (1.42–1.45) on Neoverse-N2; 1.24 (1.22–1.26) on Neoverse-V3; 1.43 (1.42–1.44) on Neoverse-N2
+- manylinux-aarch64-cp311, dumps, NumPy, `np_scalar_i64`: 1.45 (1.40–1.49) on Neoverse-N2; 1.64 (1.60–1.68) on Neoverse-V3; 1.42 (1.39–1.45) on Neoverse-N2
+- manylinux-aarch64-cp311, dumps, NumPy, `np_scalars_f64`: 1.53 (1.48–1.59) on Neoverse-N2; 1.93 (1.89–1.98) on Neoverse-V3; 1.52 (1.48–1.56) on Neoverse-N2
+- manylinux-aarch64-cp311, dumps, NumPy, `np_scalars_f32`: 1.39 (1.33–1.45) on Neoverse-N2; 1.71 (1.67–1.74) on Neoverse-V3; 1.39 (1.31–1.46) on Neoverse-N2
+- manylinux-aarch64-cp311, dumps, NumPy, `np_scalars_datetime`: 12.58 (12.27–12.90) on Neoverse-N2; 11.52 (11.29–11.75) on Neoverse-V3; 12.81 (12.37–13.27) on Neoverse-N2
+- manylinux-aarch64-cp315, loads, `twitter`: 2.18 (2.16–2.19) on Neoverse-V3; 2.16 (2.15–2.18) on Neoverse-V3; 2.20 (2.18–2.21) on Neoverse-N2
+- manylinux-aarch64-cp315, loads, `github`: 1.77 (1.76–1.77) on Neoverse-V3; 1.77 (1.77–1.78) on Neoverse-V3; 1.87 (1.86–1.88) on Neoverse-N2
+- manylinux-aarch64-cp315, loads, `citm_catalog`: 2.17 (2.15–2.20) on Neoverse-V3; 2.22 (2.19–2.24) on Neoverse-V3; 1.97 (1.95–2.00) on Neoverse-N2
+- manylinux-aarch64-cp315, loads, `canada`: 1.35 (1.34–1.37) on Neoverse-V3; 1.31 (1.29–1.33) on Neoverse-V3; 1.30 (1.29–1.32) on Neoverse-N2
+- manylinux-aarch64-cp315, loads, `small_dicts`: 2.46 (2.42–2.49) on Neoverse-V3; 2.42 (2.38–2.46) on Neoverse-V3; 2.17 (2.11–2.24) on Neoverse-N2
+- manylinux-aarch64-cp315, loads, `tiny_doc`: 2.21 (2.18–2.24) on Neoverse-V3; 2.20 (2.18–2.22) on Neoverse-V3; 2.07 (2.05–2.08) on Neoverse-N2
+- manylinux-aarch64-cp315, loads, `ints_large`: 1.11 (1.10–1.11) on Neoverse-V3; 1.10 (1.10–1.10) on Neoverse-V3; 1.16 (1.16–1.16) on Neoverse-N2
+- manylinux-aarch64-cp315, loads, `floats`: 1.11 (1.11–1.11) on Neoverse-V3; 1.10 (1.10–1.11) on Neoverse-V3; 1.05 (1.04–1.05) on Neoverse-N2
+- manylinux-aarch64-cp315, loads, `floats_short`: 1.12 (1.11–1.12) on Neoverse-V3; 1.12 (1.11–1.12) on Neoverse-V3; 1.11 (1.11–1.11) on Neoverse-N2
+- manylinux-aarch64-cp315, loads, `bools_nulls`: 3.23 (3.21–3.24) on Neoverse-V3; 3.22 (3.21–3.23) on Neoverse-V3; 3.16 (3.15–3.18) on Neoverse-N2
+- manylinux-aarch64-cp315, loads, `str_ascii_short`: 2.90 (2.75–3.06) on Neoverse-V3; 2.91 (2.72–3.12) on Neoverse-V3; 3.26 (3.13–3.38) on Neoverse-N2
+- manylinux-aarch64-cp315, loads, `str_ascii_long`: 2.54 (2.52–2.57) on Neoverse-V3; 2.54 (2.52–2.56) on Neoverse-V3; 2.88 (2.85–2.91) on Neoverse-N2
+- manylinux-aarch64-cp315, loads, `str_nonascii`: 1.14 (1.14–1.14) on Neoverse-V3; 1.14 (1.14–1.14) on Neoverse-V3; 1.19 (1.19–1.19) on Neoverse-N2
+- manylinux-aarch64-cp315, loads, `str_escapes`: 1.18 (1.17–1.19) on Neoverse-V3; 1.18 (1.18–1.18) on Neoverse-V3; 1.13 (1.12–1.14) on Neoverse-N2
+- manylinux-aarch64-cp315, loads, `wide_dict`: 1.18 (1.17–1.20) on Neoverse-V3; 1.19 (1.18–1.20) on Neoverse-V3; 1.28 (1.27–1.30) on Neoverse-N2
+- manylinux-aarch64-cp315, dumps, `github`: 1.85 (1.83–1.87) on Neoverse-V3; 1.83 (1.80–1.87) on Neoverse-V3; 1.78 (1.75–1.81) on Neoverse-N2
+- manylinux-aarch64-cp315, dumps, `citm_catalog`: 1.49 (1.46–1.52) on Neoverse-V3; 1.52 (1.50–1.54) on Neoverse-V3; 1.41 (1.39–1.43) on Neoverse-N2
+- manylinux-aarch64-cp315, dumps, `canada`: 1.42 (1.39–1.45) on Neoverse-V3; 1.41 (1.38–1.44) on Neoverse-V3; 1.37 (1.34–1.39) on Neoverse-N2
+- manylinux-aarch64-cp315, dumps, `small_dicts`: 1.76 (1.74–1.78) on Neoverse-V3; 1.75 (1.73–1.77) on Neoverse-V3; 1.61 (1.55–1.66) on Neoverse-N2
+- manylinux-aarch64-cp315, dumps, `tiny_doc`: 1.41 (1.39–1.42) on Neoverse-V3; 1.40 (1.38–1.42) on Neoverse-V3; 1.34 (1.33–1.36) on Neoverse-N2
+- manylinux-aarch64-cp315, dumps, `ints_small`: 1.75 (1.74–1.75) on Neoverse-V3; 1.74 (1.73–1.75) on Neoverse-V3; 1.72 (1.72–1.72) on Neoverse-N2
+- manylinux-aarch64-cp315, dumps, `ints_large`: 1.62 (1.61–1.62) on Neoverse-V3; 1.62 (1.61–1.62) on Neoverse-V3; 1.49 (1.48–1.49) on Neoverse-N2
+- manylinux-aarch64-cp315, dumps, `floats`: 1.71 (1.60–1.83) on Neoverse-V3; 1.72 (1.60–1.85) on Neoverse-V3; 1.46 (1.42–1.50) on Neoverse-N2
+- manylinux-aarch64-cp315, dumps, `floats_short`: 1.68 (1.64–1.71) on Neoverse-V3; 1.77 (1.67–1.86) on Neoverse-V3; 1.52 (1.49–1.56) on Neoverse-N2
+- manylinux-aarch64-cp315, dumps, `bools_nulls`: 3.60 (3.58–3.61) on Neoverse-V3; 3.60 (3.58–3.62) on Neoverse-V3; 2.90 (2.89–2.91) on Neoverse-N2
+- manylinux-aarch64-cp315, dumps, `str_ascii_short`: 4.55 (4.46–4.64) on Neoverse-V3; 4.67 (4.56–4.78) on Neoverse-V3; 2.96 (2.76–3.17) on Neoverse-N2
+- manylinux-aarch64-cp315, dumps, `str_escapes`: 1.67 (1.66–1.67) on Neoverse-V3; 1.65 (1.64–1.66) on Neoverse-V3; 1.48 (1.44–1.51) on Neoverse-N2
+- manylinux-aarch64-cp315, dumps, `deep_nesting`: 1.16 (1.14–1.18) on Neoverse-V3; 1.15 (1.14–1.16) on Neoverse-V3; 1.07 (1.06–1.08) on Neoverse-N2
+- manylinux-aarch64-cp315, dumps, `wide_dict`: 2.13 (2.08–2.17) on Neoverse-V3; 2.07 (2.02–2.13) on Neoverse-V3; 1.81 (1.74–1.88) on Neoverse-N2
+- manylinux-aarch64-cp315, dumps, `short_rows`: 1.55 (1.53–1.57) on Neoverse-V3; 1.60 (1.55–1.65) on Neoverse-V3; 1.44 (1.36–1.51) on Neoverse-N2
+- manylinux-aarch64-cp315, dumps, fresh objects, `github`: 1.51 (1.48–1.54) on Neoverse-V3; 1.66 (1.64–1.68) on Neoverse-V3; 1.54 (1.49–1.58) on Neoverse-N2
+- manylinux-aarch64-cp315, dumps, fresh objects, `citm_catalog`: 1.32 (1.30–1.35) on Neoverse-V3; 1.46 (1.44–1.47) on Neoverse-V3; 1.35 (1.33–1.37) on Neoverse-N2
+- manylinux-aarch64-cp315, dumps, fresh objects, `canada`: 1.39 (1.37–1.41) on Neoverse-V3; 1.44 (1.41–1.46) on Neoverse-V3; 1.38 (1.36–1.39) on Neoverse-N2
+- manylinux-aarch64-cp315, dumps, fresh objects, `small_dicts`: 1.72 (1.69–1.75) on Neoverse-V3; 1.80 (1.79–1.81) on Neoverse-V3; 1.63 (1.60–1.66) on Neoverse-N2
+- manylinux-aarch64-cp315, dumps, fresh objects, `ints_small`: 1.55 (1.53–1.56) on Neoverse-V3; 1.72 (1.71–1.73) on Neoverse-V3; 1.77 (1.75–1.78) on Neoverse-N2
+- manylinux-aarch64-cp315, dumps, fresh objects, `ints_large`: 1.54 (1.52–1.56) on Neoverse-V3; 1.60 (1.60–1.61) on Neoverse-V3; 1.49 (1.48–1.49) on Neoverse-N2
+- manylinux-aarch64-cp315, dumps, fresh objects, `floats`: 1.67 (1.60–1.74) on Neoverse-V3; 1.70 (1.64–1.77) on Neoverse-V3; 1.39 (1.38–1.41) on Neoverse-N2
+- manylinux-aarch64-cp315, dumps, fresh objects, `floats_short`: 1.69 (1.63–1.76) on Neoverse-V3; 1.79 (1.72–1.86) on Neoverse-V3; 1.44 (1.42–1.45) on Neoverse-N2
+- manylinux-aarch64-cp315, dumps, fresh objects, `bools_nulls`: 3.03 (3.00–3.06) on Neoverse-V3; 3.60 (3.57–3.63) on Neoverse-V3; 2.88 (2.87–2.90) on Neoverse-N2
+- manylinux-aarch64-cp315, dumps, fresh objects, `str_ascii_short`: 2.69 (2.60–2.77) on Neoverse-V3; 3.60 (3.54–3.67) on Neoverse-V3; 2.69 (2.60–2.78) on Neoverse-N2
+- manylinux-aarch64-cp315, dumps, fresh objects, `str_ascii_long`: 1.27 (1.26–1.27) on Neoverse-V3; 1.37 (1.35–1.38) on Neoverse-V3; 1.39 (1.38–1.41) on Neoverse-N2
+- manylinux-aarch64-cp315, dumps, fresh objects, `str_nonascii`: 1.82 (1.73–1.92) on Neoverse-V3; 1.77 (1.68–1.85) on Neoverse-V3; 1.99 (1.91–2.08) on Neoverse-N2
+- manylinux-aarch64-cp315, dumps, fresh objects, `str_escapes`: 1.58 (1.56–1.59) on Neoverse-V3; 1.65 (1.65–1.66) on Neoverse-V3; 1.51 (1.50–1.52) on Neoverse-N2
+- manylinux-aarch64-cp315, dumps, fresh objects, `deep_nesting`: 1.10 (1.09–1.12) on Neoverse-V3; 1.14 (1.14–1.15) on Neoverse-V3; 1.06 (1.05–1.08) on Neoverse-N2
+- manylinux-aarch64-cp315, dumps, fresh objects, `nested_num_lists`: 2.40 (2.28–2.52) on Neoverse-V3; 2.73 (2.68–2.77) on Neoverse-V3; 2.55 (2.51–2.59) on Neoverse-N2
+- manylinux-aarch64-cp315, dumps, fresh objects, `wide_dict`: 1.69 (1.67–1.72) on Neoverse-V3; 1.92 (1.90–1.94) on Neoverse-V3; 1.75 (1.72–1.77) on Neoverse-N2
+- manylinux-aarch64-cp315, dumps, fresh objects, `short_rows`: 1.52 (1.49–1.55) on Neoverse-V3; 1.65 (1.64–1.67) on Neoverse-V3; 1.60 (1.57–1.63) on Neoverse-N2
+- manylinux-aarch64-cp315, dumps, NumPy, `np_f64`: 1.37 (1.36–1.38) on Neoverse-V3; 1.42 (1.27–1.58) on Neoverse-V3; 1.30 (1.29–1.31) on Neoverse-N2
+- manylinux-aarch64-cp315, dumps, NumPy, `np_f64_short`: 2.16 (2.15–2.17) on Neoverse-V3; 2.18 (2.08–2.29) on Neoverse-V3; 2.28 (2.26–2.29) on Neoverse-N2
+- manylinux-aarch64-cp315, dumps, NumPy, `np_f32`: 1.40 (1.39–1.41) on Neoverse-V3; 1.40 (1.39–1.41) on Neoverse-V3; 1.33 (1.32–1.34) on Neoverse-N2
+- manylinux-aarch64-cp315, dumps, NumPy, `np_i32`: 2.29 (2.28–2.31) on Neoverse-V3; 2.26 (2.25–2.27) on Neoverse-V3; 1.78 (1.77–1.79) on Neoverse-N2
+- manylinux-aarch64-cp315, dumps, NumPy, `np_i64`: 3.03 (3.00–3.07) on Neoverse-V3; 3.06 (3.05–3.07) on Neoverse-V3; 2.72 (2.70–2.75) on Neoverse-N2
+- manylinux-aarch64-cp315, dumps, NumPy, `np_i64_small`: 2.36 (2.34–2.38) on Neoverse-V3; 2.35 (2.32–2.38) on Neoverse-V3; 1.87 (1.86–1.89) on Neoverse-N2
+- manylinux-aarch64-cp315, dumps, NumPy, `np_i64_mid`: 1.22 (1.20–1.24) on Neoverse-V3; 1.19 (1.18–1.20) on Neoverse-V3; 1.23 (1.21–1.24) on Neoverse-N2
+- manylinux-aarch64-cp315, dumps, NumPy, `np_u64`: 2.48 (2.46–2.51) on Neoverse-V3; 2.50 (2.48–2.51) on Neoverse-V3; 2.24 (2.22–2.27) on Neoverse-N2
+- manylinux-aarch64-cp315, dumps, NumPy, `np_i16`: 3.07 (3.05–3.09) on Neoverse-V3; 3.06 (3.04–3.09) on Neoverse-V3; 2.30 (2.28–2.31) on Neoverse-N2
+- manylinux-aarch64-cp315, dumps, NumPy, `np_u8`: 3.71 (3.69–3.74) on Neoverse-V3; 3.72 (3.67–3.76) on Neoverse-V3; 2.61 (2.59–2.64) on Neoverse-N2
+- manylinux-aarch64-cp315, dumps, NumPy, `np_bool`: 5.97 (5.91–6.03) on Neoverse-V3; 6.03 (5.98–6.08) on Neoverse-V3; 4.77 (4.72–4.83) on Neoverse-N2
+- manylinux-aarch64-cp315, dumps, NumPy, `np_datetime`: 2.49 (2.49–2.50) on Neoverse-V3; 2.49 (2.49–2.50) on Neoverse-V3; 2.38 (2.38–2.38) on Neoverse-N2
+- manylinux-aarch64-cp315, dumps, NumPy, `np_datetime_ns`: 1.64 (1.64–1.64) on Neoverse-V3; 1.64 (1.64–1.64) on Neoverse-V3; 1.64 (1.64–1.65) on Neoverse-N2
+- manylinux-aarch64-cp315, dumps, NumPy, `np_f64_points`: 2.36 (2.32–2.40) on Neoverse-V3; 2.38 (2.26–2.51) on Neoverse-V3; 2.11 (2.08–2.14) on Neoverse-N2
+- manylinux-aarch64-cp315, dumps, NumPy, `np_i64_points`: 6.57 (6.31–6.85) on Neoverse-V3; 6.43 (6.27–6.60) on Neoverse-V3; 5.44 (5.30–5.59) on Neoverse-N2
+- manylinux-aarch64-cp315, dumps, NumPy, `np_i64_3`: 1.44 (1.40–1.47) on Neoverse-V3; 1.43 (1.42–1.45) on Neoverse-V3; 1.64 (1.63–1.66) on Neoverse-N2
+- manylinux-aarch64-cp315, dumps, NumPy, `np_f64_3`: 1.27 (1.26–1.29) on Neoverse-V3; 1.28 (1.27–1.29) on Neoverse-V3; 1.49 (1.48–1.51) on Neoverse-N2
+- manylinux-aarch64-cp315, dumps, NumPy, `np_arrays`: 1.36 (1.35–1.37) on Neoverse-V3; 1.37 (1.35–1.39) on Neoverse-V3; 1.60 (1.58–1.62) on Neoverse-N2
+- manylinux-aarch64-cp315, dumps, NumPy, `np_scalar_i64`: 1.53 (1.50–1.57) on Neoverse-V3; 1.53 (1.51–1.54) on Neoverse-V3; 1.43 (1.42–1.44) on Neoverse-N2
+- manylinux-aarch64-cp315, dumps, NumPy, `np_scalars_f64`: 2.07 (2.02–2.12) on Neoverse-V3; 2.06 (2.01–2.11) on Neoverse-V3; 1.65 (1.58–1.72) on Neoverse-N2
+- manylinux-aarch64-cp315, dumps, NumPy, `np_scalars_f32`: 1.85 (1.82–1.88) on Neoverse-V3; 1.84 (1.81–1.87) on Neoverse-V3; 1.50 (1.44–1.56) on Neoverse-N2
+- manylinux-aarch64-cp315, dumps, NumPy, `np_scalars_bool`: 1.61 (1.53–1.70) on Neoverse-V3; 1.61 (1.49–1.74) on Neoverse-V3; 1.83 (1.70–1.97) on Neoverse-N2
+- manylinux-aarch64-cp315, dumps, NumPy, `np_scalars_datetime`: 13.28 (12.56–14.04) on Neoverse-V3; 13.84 (13.57–14.11) on Neoverse-V3; 15.47 (15.09–15.86) on Neoverse-N2
+- manylinux-i686-cp311, loads, `twitter`: 2.10 (2.04–2.16) on AMD EPYC 9V45 96-Core Processor; 1.83 (1.75–1.90) on Intel(R) Xeon(R) 6973P-C; 1.81 (1.72–1.90) on Intel(R) Xeon(R) 6975P-C
+- manylinux-i686-cp311, loads, `citm_catalog`: 1.76 (1.74–1.77) on AMD EPYC 9V45 96-Core Processor; 1.65 (1.64–1.66) on Intel(R) Xeon(R) 6973P-C; 1.62 (1.62–1.63) on Intel(R) Xeon(R) 6975P-C
+- manylinux-i686-cp311, loads, `canada`: 1.32 (1.31–1.32) on AMD EPYC 9V45 96-Core Processor; 1.29 (1.28–1.30) on Intel(R) Xeon(R) 6973P-C; 1.27 (1.26–1.27) on Intel(R) Xeon(R) 6975P-C
+- manylinux-i686-cp311, loads, `small_dicts`: 1.91 (1.90–1.93) on AMD EPYC 9V45 96-Core Processor; 1.63 (1.61–1.65) on Intel(R) Xeon(R) 6973P-C; 1.64 (1.61–1.66) on Intel(R) Xeon(R) 6975P-C
+- manylinux-i686-cp311, loads, `tiny_doc`: 2.04 (2.02–2.06) on AMD EPYC 9V45 96-Core Processor; 1.93 (1.93–1.94) on Intel(R) Xeon(R) 6973P-C; 1.87 (1.74–2.00) on Intel(R) Xeon(R) 6975P-C
+- manylinux-i686-cp311, loads, `ints_small`: 11.21 (10.13–12.41) on AMD EPYC 9V45 96-Core Processor; 7.23 (6.74–7.75) on Intel(R) Xeon(R) 6973P-C; 7.08 (6.56–7.64) on Intel(R) Xeon(R) 6975P-C
+- manylinux-i686-cp311, loads, `ints_large`: 1.76 (1.71–1.81) on AMD EPYC 9V45 96-Core Processor; 1.86 (1.84–1.88) on Intel(R) Xeon(R) 6973P-C; 1.87 (1.86–1.88) on Intel(R) Xeon(R) 6975P-C
+- manylinux-i686-cp311, loads, `floats`: 1.15 (1.15–1.16) on AMD EPYC 9V45 96-Core Processor; 1.26 (1.26–1.26) on Intel(R) Xeon(R) 6973P-C; 1.26 (1.25–1.26) on Intel(R) Xeon(R) 6975P-C
+- manylinux-i686-cp311, loads, `str_ascii_short`: 5.11 (4.67–5.58) on AMD EPYC 9V45 96-Core Processor; 3.51 (3.25–3.80) on Intel(R) Xeon(R) 6973P-C; 3.44 (3.21–3.69) on Intel(R) Xeon(R) 6975P-C
+- manylinux-i686-cp311, loads, `str_nonascii`: 2.23 (2.20–2.25) on AMD EPYC 9V45 96-Core Processor; 2.32 (2.25–2.39) on Intel(R) Xeon(R) 6973P-C; 2.32 (2.25–2.38) on Intel(R) Xeon(R) 6975P-C
+- manylinux-i686-cp311, loads, `str_escapes`: 1.56 (1.49–1.63) on AMD EPYC 9V45 96-Core Processor; 1.67 (1.66–1.68) on Intel(R) Xeon(R) 6973P-C; 1.64 (1.57–1.71) on Intel(R) Xeon(R) 6975P-C
+- manylinux-i686-cp311, loads, `wide_dict`: 1.61 (1.60–1.62) on AMD EPYC 9V45 96-Core Processor; 1.48 (1.42–1.53) on Intel(R) Xeon(R) 6973P-C; 1.44 (1.38–1.50) on Intel(R) Xeon(R) 6975P-C
+- manylinux-i686-cp311, dumps, `github`: 2.46 (2.33–2.59) on AMD EPYC 9V45 96-Core Processor; 2.42 (2.38–2.45) on Intel(R) Xeon(R) 6973P-C; 2.49 (2.46–2.53) on Intel(R) Xeon(R) 6975P-C
+- manylinux-i686-cp311, dumps, `citm_catalog`: 1.00 (0.93–1.08) on AMD EPYC 9V45 96-Core Processor; 1.13 (1.10–1.15) on Intel(R) Xeon(R) 6973P-C; 1.14 (1.12–1.15) on Intel(R) Xeon(R) 6975P-C
+- manylinux-i686-cp311, dumps, `canada`: 1.40 (1.29–1.51) on AMD EPYC 9V45 96-Core Processor; 1.38 (1.30–1.46) on Intel(R) Xeon(R) 6973P-C; 1.28 (1.27–1.30) on Intel(R) Xeon(R) 6975P-C
+- manylinux-i686-cp311, dumps, `tiny_doc`: 1.18 (1.17–1.19) on AMD EPYC 9V45 96-Core Processor; 1.005 (0.997–1.012) on Intel(R) Xeon(R) 6973P-C; 0.987 (0.972–1.001) on Intel(R) Xeon(R) 6975P-C
+- manylinux-i686-cp311, dumps, `ints_small`: 2.63 (2.42–2.86) on AMD EPYC 9V45 96-Core Processor; 2.67 (2.66–2.67) on Intel(R) Xeon(R) 6973P-C; 2.52 (2.43–2.62) on Intel(R) Xeon(R) 6975P-C
+- manylinux-i686-cp311, dumps, `floats_short`: 1.42 (1.39–1.45) on AMD EPYC 9V45 96-Core Processor; 1.26 (1.26–1.27) on Intel(R) Xeon(R) 6973P-C; 1.22 (1.18–1.26) on Intel(R) Xeon(R) 6975P-C
+- manylinux-i686-cp311, dumps, `bools_nulls`: 6.69 (5.65–7.93) on AMD EPYC 9V45 96-Core Processor; 4.58 (4.04–5.18) on Intel(R) Xeon(R) 6973P-C; 4.27 (3.68–4.95) on Intel(R) Xeon(R) 6975P-C
+- manylinux-i686-cp311, dumps, `str_nonascii`: 1.36 (1.12–1.65) on AMD EPYC 9V45 96-Core Processor; 1.03 (0.93–1.14) on Intel(R) Xeon(R) 6973P-C; 0.94 (0.93–0.94) on Intel(R) Xeon(R) 6975P-C
+- manylinux-i686-cp311, dumps, `deep_nesting`: 1.24 (1.22–1.25) on AMD EPYC 9V45 96-Core Processor; 1.04 (1.02–1.06) on Intel(R) Xeon(R) 6973P-C; 1.019 (1.005–1.033) on Intel(R) Xeon(R) 6975P-C
+- manylinux-i686-cp311, dumps, `nested_num_lists`: 3.23 (2.99–3.49) on AMD EPYC 9V45 96-Core Processor; 3.61 (3.44–3.79) on Intel(R) Xeon(R) 6973P-C; 3.78 (3.68–3.90) on Intel(R) Xeon(R) 6975P-C
+- manylinux-i686-cp311, dumps, `wide_dict`: 2.17 (2.15–2.20) on AMD EPYC 9V45 96-Core Processor; 1.75 (1.64–1.88) on Intel(R) Xeon(R) 6973P-C; 1.76 (1.66–1.86) on Intel(R) Xeon(R) 6975P-C
+- manylinux-i686-cp311, dumps, `short_rows`: 2.30 (2.20–2.41) on AMD EPYC 9V45 96-Core Processor; 1.91 (1.84–1.98) on Intel(R) Xeon(R) 6973P-C; 1.83 (1.76–1.91) on Intel(R) Xeon(R) 6975P-C
+- manylinux-i686-cp311, dumps, fresh objects, `github`: 1.99 (1.91–2.08) on AMD EPYC 9V45 96-Core Processor; 2.15 (2.11–2.18) on Intel(R) Xeon(R) 6973P-C; 2.25 (2.21–2.30) on Intel(R) Xeon(R) 6975P-C
+- manylinux-i686-cp311, dumps, fresh objects, `citm_catalog`: 1.01 (0.94–1.07) on AMD EPYC 9V45 96-Core Processor; 1.11 (1.05–1.17) on Intel(R) Xeon(R) 6973P-C; 1.13 (1.12–1.15) on Intel(R) Xeon(R) 6975P-C
+- manylinux-i686-cp311, dumps, fresh objects, `canada`: 1.52 (1.40–1.66) on AMD EPYC 9V45 96-Core Processor; 1.30 (1.24–1.37) on Intel(R) Xeon(R) 6973P-C; 1.29 (1.27–1.31) on Intel(R) Xeon(R) 6975P-C
+- manylinux-i686-cp311, dumps, fresh objects, `tiny_doc`: 1.14 (1.14–1.15) on AMD EPYC 9V45 96-Core Processor; 0.98 (0.97–0.99) on Intel(R) Xeon(R) 6973P-C; 0.93 (0.92–0.94) on Intel(R) Xeon(R) 6975P-C
+- manylinux-i686-cp311, dumps, fresh objects, `floats`: 1.72 (1.54–1.91) on AMD EPYC 9V45 96-Core Processor; 1.59 (1.49–1.71) on Intel(R) Xeon(R) 6973P-C; 1.38 (1.31–1.45) on Intel(R) Xeon(R) 6975P-C
+- manylinux-i686-cp311, dumps, fresh objects, `floats_short`: 1.38 (1.33–1.43) on AMD EPYC 9V45 96-Core Processor; 1.26 (1.24–1.28) on Intel(R) Xeon(R) 6973P-C; 1.25 (1.23–1.28) on Intel(R) Xeon(R) 6975P-C
+- manylinux-i686-cp311, dumps, fresh objects, `bools_nulls`: 6.63 (5.63–7.80) on AMD EPYC 9V45 96-Core Processor; 4.72 (4.68–4.75) on Intel(R) Xeon(R) 6973P-C; 4.45 (3.94–5.02) on Intel(R) Xeon(R) 6975P-C
+- manylinux-i686-cp311, dumps, fresh objects, `str_ascii_short`: 3.37 (2.85–4.00) on AMD EPYC 9V45 96-Core Processor; 4.95 (4.36–5.61) on Intel(R) Xeon(R) 6973P-C; 5.17 (4.65–5.76) on Intel(R) Xeon(R) 6975P-C
+- manylinux-i686-cp311, dumps, fresh objects, `str_ascii_long`: 1.72 (1.62–1.82) on AMD EPYC 9V45 96-Core Processor; 2.17 (2.15–2.20) on Intel(R) Xeon(R) 6973P-C; 2.37 (2.30–2.45) on Intel(R) Xeon(R) 6975P-C
+- manylinux-i686-cp311, dumps, fresh objects, `deep_nesting`: 1.27 (1.24–1.30) on AMD EPYC 9V45 96-Core Processor; 1.020 (1.003–1.038) on Intel(R) Xeon(R) 6973P-C; 0.982 (0.963–1.003) on Intel(R) Xeon(R) 6975P-C
+- manylinux-i686-cp311, dumps, fresh objects, `wide_dict`: 1.92 (1.86–1.97) on AMD EPYC 9V45 96-Core Processor; 1.87 (1.85–1.89) on Intel(R) Xeon(R) 6973P-C; 1.84 (1.82–1.86) on Intel(R) Xeon(R) 6975P-C
+- manylinux-i686-cp311, dumps, fresh objects, `short_rows`: 2.16 (2.11–2.22) on AMD EPYC 9V45 96-Core Processor; 1.85 (1.77–1.94) on Intel(R) Xeon(R) 6973P-C; 1.81 (1.75–1.88) on Intel(R) Xeon(R) 6975P-C
+- manylinux-i686-cp315, loads, `canada`: 1.02 (1.02–1.02) on AMD EPYC 9V74 80-Core Processor; 1.01 (1.01–1.02) on AMD EPYC 9V45 96-Core Processor; 1.02 (1.02–1.02) on AMD EPYC 9V74 80-Core Processor
+- manylinux-i686-cp315, loads, `tiny_doc`: 1.56 (1.56–1.56) on AMD EPYC 9V74 80-Core Processor; 1.55 (1.55–1.55) on AMD EPYC 9V45 96-Core Processor; 1.56 (1.55–1.56) on AMD EPYC 9V74 80-Core Processor
+- manylinux-i686-cp315, loads, `ints_large`: 1.08 (1.08–1.08) on AMD EPYC 9V74 80-Core Processor; 1.06 (1.05–1.07) on AMD EPYC 9V45 96-Core Processor; 1.08 (1.08–1.08) on AMD EPYC 9V74 80-Core Processor
+- manylinux-i686-cp315, loads, `floats`: 1.03 (1.02–1.03) on AMD EPYC 9V74 80-Core Processor; 1.01 (1.01–1.01) on AMD EPYC 9V45 96-Core Processor; 1.02 (1.02–1.03) on AMD EPYC 9V74 80-Core Processor
+- manylinux-i686-cp315, loads, `str_escapes`: 1.07 (1.07–1.07) on AMD EPYC 9V74 80-Core Processor; 1.06 (1.06–1.07) on AMD EPYC 9V45 96-Core Processor; 1.07 (1.07–1.07) on AMD EPYC 9V74 80-Core Processor
+- manylinux-i686-cp315, dumps, `twitter`: 1.60 (1.59–1.61) on AMD EPYC 9V74 80-Core Processor; 1.65 (1.63–1.68) on AMD EPYC 9V45 96-Core Processor; 1.58 (1.56–1.61) on AMD EPYC 9V74 80-Core Processor
+- manylinux-i686-cp315, dumps, `github`: 2.14 (2.12–2.15) on AMD EPYC 9V74 80-Core Processor; 2.21 (2.20–2.23) on AMD EPYC 9V45 96-Core Processor; 2.13 (2.08–2.17) on AMD EPYC 9V74 80-Core Processor
+- manylinux-i686-cp315, dumps, `canada`: 1.28 (1.26–1.29) on AMD EPYC 9V74 80-Core Processor; 1.32 (1.30–1.35) on AMD EPYC 9V45 96-Core Processor; 1.27 (1.26–1.29) on AMD EPYC 9V74 80-Core Processor
+- manylinux-i686-cp315, dumps, `small_dicts`: 1.45 (1.40–1.49) on AMD EPYC 9V74 80-Core Processor; 1.63 (1.50–1.78) on AMD EPYC 9V45 96-Core Processor; 1.48 (1.40–1.56) on AMD EPYC 9V74 80-Core Processor
+- manylinux-i686-cp315, dumps, `tiny_doc`: 1.04 (1.03–1.05) on AMD EPYC 9V74 80-Core Processor; 1.03 (1.03–1.04) on AMD EPYC 9V45 96-Core Processor; 1.04 (1.04–1.05) on AMD EPYC 9V74 80-Core Processor
+- manylinux-i686-cp315, dumps, `ints_small`: 2.11 (1.98–2.25) on AMD EPYC 9V74 80-Core Processor; 2.73 (2.58–2.89) on AMD EPYC 9V45 96-Core Processor; 2.09 (1.98–2.20) on AMD EPYC 9V74 80-Core Processor
+- manylinux-i686-cp315, dumps, `bools_nulls`: 4.50 (4.48–4.52) on AMD EPYC 9V74 80-Core Processor; 6.79 (6.41–7.19) on AMD EPYC 9V45 96-Core Processor; 3.73 (2.99–4.64) on AMD EPYC 9V74 80-Core Processor
+- manylinux-i686-cp315, dumps, `deep_nesting`: 0.82 (0.81–0.83) on AMD EPYC 9V74 80-Core Processor; 0.89 (0.88–0.90) on AMD EPYC 9V45 96-Core Processor; 0.82 (0.81–0.83) on AMD EPYC 9V74 80-Core Processor
+- manylinux-i686-cp315, dumps, `nested_num_lists`: 2.69 (2.52–2.87) on AMD EPYC 9V74 80-Core Processor; 3.20 (2.91–3.52) on AMD EPYC 9V45 96-Core Processor; 2.64 (2.45–2.84) on AMD EPYC 9V74 80-Core Processor
+- manylinux-i686-cp315, dumps, `wide_dict`: 2.10 (2.08–2.12) on AMD EPYC 9V74 80-Core Processor; 2.35 (2.29–2.40) on AMD EPYC 9V45 96-Core Processor; 2.02 (1.89–2.17) on AMD EPYC 9V74 80-Core Processor
+- manylinux-i686-cp315, dumps, `short_rows`: 1.85 (1.74–1.97) on AMD EPYC 9V74 80-Core Processor; 2.12 (1.99–2.26) on AMD EPYC 9V45 96-Core Processor; 1.86 (1.75–1.99) on AMD EPYC 9V74 80-Core Processor
+- manylinux-i686-cp315, dumps, fresh objects, `twitter`: 3.41 (3.07–3.78) on AMD EPYC 9V74 80-Core Processor; 3.92 (3.80–4.04) on AMD EPYC 9V45 96-Core Processor; 3.55 (3.53–3.57) on AMD EPYC 9V74 80-Core Processor
+- manylinux-i686-cp315, dumps, fresh objects, `canada`: 1.27 (1.25–1.28) on AMD EPYC 9V74 80-Core Processor; 1.31 (1.29–1.34) on AMD EPYC 9V45 96-Core Processor; 1.26 (1.24–1.28) on AMD EPYC 9V74 80-Core Processor
+- manylinux-i686-cp315, dumps, fresh objects, `tiny_doc`: 1.06 (1.05–1.07) on AMD EPYC 9V74 80-Core Processor; 1.05 (1.04–1.06) on AMD EPYC 9V45 96-Core Processor; 1.07 (1.06–1.07) on AMD EPYC 9V74 80-Core Processor
+- manylinux-i686-cp315, dumps, fresh objects, `ints_small`: 2.20 (2.08–2.32) on AMD EPYC 9V74 80-Core Processor; 2.76 (2.69–2.83) on AMD EPYC 9V45 96-Core Processor; 2.12 (2.01–2.23) on AMD EPYC 9V74 80-Core Processor
+- manylinux-i686-cp315, dumps, fresh objects, `bools_nulls`: 4.13 (3.44–4.96) on AMD EPYC 9V74 80-Core Processor; 6.45 (5.48–7.59) on AMD EPYC 9V45 96-Core Processor; 4.64 (4.59–4.68) on AMD EPYC 9V74 80-Core Processor
+- manylinux-i686-cp315, dumps, fresh objects, `str_ascii_long`: 1.75 (1.72–1.77) on AMD EPYC 9V74 80-Core Processor; 1.61 (1.58–1.64) on AMD EPYC 9V45 96-Core Processor; 1.81 (1.79–1.83) on AMD EPYC 9V74 80-Core Processor
+- manylinux-i686-cp315, dumps, fresh objects, `deep_nesting`: 0.83 (0.81–0.84) on AMD EPYC 9V74 80-Core Processor; 0.92 (0.90–0.94) on AMD EPYC 9V45 96-Core Processor; 0.82 (0.81–0.83) on AMD EPYC 9V74 80-Core Processor
+- manylinux-i686-cp315, dumps, fresh objects, `nested_num_lists`: 2.76 (2.60–2.94) on AMD EPYC 9V74 80-Core Processor; 3.39 (3.23–3.57) on AMD EPYC 9V45 96-Core Processor; 2.86 (2.72–3.00) on AMD EPYC 9V74 80-Core Processor
+- manylinux-i686-cp315, dumps, fresh objects, `wide_dict`: 2.07 (2.05–2.10) on AMD EPYC 9V74 80-Core Processor; 2.16 (2.12–2.21) on AMD EPYC 9V45 96-Core Processor; 2.07 (2.05–2.09) on AMD EPYC 9V74 80-Core Processor
+- manylinux-x86_64-cp311, loads, `twitter`: 1.76 (1.74–1.78) on AMD EPYC 7763 64-Core Processor; 1.83 (1.81–1.85) on AMD EPYC 9V45 96-Core Processor; 1.83 (1.81–1.85) on AMD EPYC 9V74 80-Core Processor
+- manylinux-x86_64-cp311, loads, `github`: 1.96 (1.94–1.99) on AMD EPYC 7763 64-Core Processor; 1.92 (1.88–1.95) on AMD EPYC 9V45 96-Core Processor; 1.91 (1.88–1.94) on AMD EPYC 9V74 80-Core Processor
+- manylinux-x86_64-cp311, loads, `citm_catalog`: 1.41 (1.39–1.44) on AMD EPYC 7763 64-Core Processor; 1.34 (1.31–1.36) on AMD EPYC 9V45 96-Core Processor; 1.45 (1.43–1.47) on AMD EPYC 9V74 80-Core Processor
+- manylinux-x86_64-cp311, loads, `canada`: 1.14 (1.12–1.15) on AMD EPYC 7763 64-Core Processor; 1.16 (1.14–1.18) on AMD EPYC 9V45 96-Core Processor; 1.12 (1.12–1.13) on AMD EPYC 9V74 80-Core Processor
+- manylinux-x86_64-cp311, loads, `small_dicts`: 1.82 (1.79–1.85) on AMD EPYC 7763 64-Core Processor; 1.73 (1.71–1.75) on AMD EPYC 9V45 96-Core Processor; 1.81 (1.78–1.85) on AMD EPYC 9V74 80-Core Processor
+- manylinux-x86_64-cp311, loads, `tiny_doc`: 2.26 (2.21–2.30) on AMD EPYC 7763 64-Core Processor; 2.24 (2.21–2.27) on AMD EPYC 9V45 96-Core Processor; 2.16 (2.11–2.21) on AMD EPYC 9V74 80-Core Processor
+- manylinux-x86_64-cp311, loads, `ints_small`: 5.48 (5.03–5.97) on AMD EPYC 7763 64-Core Processor; 7.34 (7.19–7.48) on AMD EPYC 9V45 96-Core Processor; 5.70 (5.56–5.85) on AMD EPYC 9V74 80-Core Processor
+- manylinux-x86_64-cp311, loads, `ints_large`: 1.13 (1.11–1.15) on AMD EPYC 7763 64-Core Processor; 1.18 (1.17–1.19) on AMD EPYC 9V45 96-Core Processor; 1.11 (1.10–1.12) on AMD EPYC 9V74 80-Core Processor
+- manylinux-x86_64-cp311, loads, `floats`: 1.16 (1.14–1.18) on AMD EPYC 7763 64-Core Processor; 1.31 (1.30–1.32) on AMD EPYC 9V45 96-Core Processor; 1.20 (1.20–1.21) on AMD EPYC 9V74 80-Core Processor
+- manylinux-x86_64-cp311, loads, `floats_short`: 1.11 (1.08–1.13) on AMD EPYC 7763 64-Core Processor; 1.31 (1.30–1.32) on AMD EPYC 9V45 96-Core Processor; 1.21 (1.19–1.22) on AMD EPYC 9V74 80-Core Processor
+- manylinux-x86_64-cp311, loads, `bools_nulls`: 3.17 (2.80–3.59) on AMD EPYC 7763 64-Core Processor; 4.68 (4.67–4.70) on AMD EPYC 9V45 96-Core Processor; 3.82 (3.80–3.84) on AMD EPYC 9V74 80-Core Processor
+- manylinux-x86_64-cp311, loads, `str_ascii_long`: 3.22 (3.17–3.28) on AMD EPYC 7763 64-Core Processor; 3.37 (3.30–3.44) on AMD EPYC 9V45 96-Core Processor; 3.34 (3.27–3.41) on AMD EPYC 9V74 80-Core Processor
+- manylinux-x86_64-cp311, loads, `str_nonascii`: 1.36 (1.34–1.37) on AMD EPYC 7763 64-Core Processor; 1.28 (1.22–1.34) on AMD EPYC 9V45 96-Core Processor; 1.29 (1.27–1.32) on AMD EPYC 9V74 80-Core Processor
+- manylinux-x86_64-cp311, loads, `str_escapes`: 1.24 (1.23–1.26) on AMD EPYC 7763 64-Core Processor; 1.22 (1.22–1.23) on AMD EPYC 9V45 96-Core Processor; 1.12 (1.10–1.14) on AMD EPYC 9V74 80-Core Processor
+- manylinux-x86_64-cp311, loads, `deep_nesting`: 1.28 (1.26–1.31) on AMD EPYC 7763 64-Core Processor; 1.27 (1.25–1.30) on AMD EPYC 9V45 96-Core Processor; 1.23 (1.21–1.25) on AMD EPYC 9V74 80-Core Processor
+- manylinux-x86_64-cp311, loads, `nested_num_lists`: 1.30 (1.29–1.31) on AMD EPYC 7763 64-Core Processor; 1.21 (1.20–1.22) on AMD EPYC 9V45 96-Core Processor; 1.27 (1.26–1.28) on AMD EPYC 9V74 80-Core Processor
+- manylinux-x86_64-cp311, loads, `wide_dict`: 1.25 (1.23–1.28) on AMD EPYC 7763 64-Core Processor; 1.21 (1.19–1.22) on AMD EPYC 9V45 96-Core Processor; 1.20 (1.20–1.21) on AMD EPYC 9V74 80-Core Processor
+- manylinux-x86_64-cp311, loads, `short_rows`: 1.36 (1.34–1.38) on AMD EPYC 7763 64-Core Processor; 1.29 (1.24–1.34) on AMD EPYC 9V45 96-Core Processor; 1.41 (1.38–1.45) on AMD EPYC 9V74 80-Core Processor
+- manylinux-x86_64-cp311, dumps, `twitter`: 1.29 (1.27–1.32) on AMD EPYC 7763 64-Core Processor; 1.09 (1.04–1.15) on AMD EPYC 9V45 96-Core Processor; 1.13 (1.10–1.17) on AMD EPYC 9V74 80-Core Processor
+- manylinux-x86_64-cp311, dumps, `github`: 1.67 (1.57–1.78) on AMD EPYC 7763 64-Core Processor; 1.46 (1.43–1.48) on AMD EPYC 9V45 96-Core Processor; 1.48 (1.43–1.53) on AMD EPYC 9V74 80-Core Processor
+- manylinux-x86_64-cp311, dumps, `citm_catalog`: 1.29 (1.27–1.32) on AMD EPYC 7763 64-Core Processor; 1.13 (1.08–1.19) on AMD EPYC 9V45 96-Core Processor; 1.22 (1.19–1.25) on AMD EPYC 9V74 80-Core Processor
+- manylinux-x86_64-cp311, dumps, `canada`: 1.37 (1.35–1.39) on AMD EPYC 7763 64-Core Processor; 1.13 (1.11–1.15) on AMD EPYC 9V45 96-Core Processor; 1.27 (1.26–1.28) on AMD EPYC 9V74 80-Core Processor
+- manylinux-x86_64-cp311, dumps, `small_dicts`: 1.68 (1.64–1.73) on AMD EPYC 7763 64-Core Processor; 1.16 (1.15–1.17) on AMD EPYC 9V45 96-Core Processor; 1.35 (1.33–1.38) on AMD EPYC 9V74 80-Core Processor
+- manylinux-x86_64-cp311, dumps, `tiny_doc`: 1.35 (1.31–1.38) on AMD EPYC 7763 64-Core Processor; 1.49 (1.47–1.52) on AMD EPYC 9V45 96-Core Processor; 1.29 (1.25–1.34) on AMD EPYC 9V74 80-Core Processor
+- manylinux-x86_64-cp311, dumps, `ints_small`: 1.65 (1.60–1.70) on AMD EPYC 7763 64-Core Processor; 1.85 (1.80–1.89) on AMD EPYC 9V45 96-Core Processor; 1.45 (1.39–1.51) on AMD EPYC 9V74 80-Core Processor
+- manylinux-x86_64-cp311, dumps, `ints_large`: 2.21 (2.19–2.23) on AMD EPYC 7763 64-Core Processor; 2.36 (2.33–2.38) on AMD EPYC 9V45 96-Core Processor; 2.23 (2.20–2.27) on AMD EPYC 9V74 80-Core Processor
+- manylinux-x86_64-cp311, dumps, `floats`: 1.44 (1.43–1.45) on AMD EPYC 7763 64-Core Processor; 1.29 (1.27–1.31) on AMD EPYC 9V45 96-Core Processor; 1.57 (1.56–1.59) on AMD EPYC 9V74 80-Core Processor
+- manylinux-x86_64-cp311, dumps, `floats_short`: 1.47 (1.46–1.48) on AMD EPYC 7763 64-Core Processor; 1.37 (1.35–1.39) on AMD EPYC 9V45 96-Core Processor; 1.64 (1.63–1.65) on AMD EPYC 9V74 80-Core Processor
+- manylinux-x86_64-cp311, dumps, `bools_nulls`: 2.78 (2.75–2.80) on AMD EPYC 7763 64-Core Processor; 2.35 (2.34–2.37) on AMD EPYC 9V45 96-Core Processor; 1.23 (1.12–1.36) on AMD EPYC 9V74 80-Core Processor
+- manylinux-x86_64-cp311, dumps, `str_ascii_short`: 3.61 (3.59–3.64) on AMD EPYC 7763 64-Core Processor; 1.24 (1.22–1.27) on AMD EPYC 9V45 96-Core Processor; 1.54 (1.52–1.56) on AMD EPYC 9V74 80-Core Processor
+- manylinux-x86_64-cp311, dumps, `str_nonascii`: 0.49 (0.47–0.51) on AMD EPYC 7763 64-Core Processor; 0.34 (0.34–0.35) on AMD EPYC 9V45 96-Core Processor; 0.33 (0.32–0.34) on AMD EPYC 9V74 80-Core Processor
+- manylinux-x86_64-cp311, dumps, `str_escapes`: 1.30 (1.29–1.32) on AMD EPYC 7763 64-Core Processor; 1.81 (1.78–1.84) on AMD EPYC 9V45 96-Core Processor; 1.72 (1.71–1.74) on AMD EPYC 9V74 80-Core Processor
+- manylinux-x86_64-cp311, dumps, `deep_nesting`: 1.12 (1.11–1.14) on AMD EPYC 7763 64-Core Processor; 1.29 (1.22–1.37) on AMD EPYC 9V45 96-Core Processor; 1.20 (1.13–1.28) on AMD EPYC 9V74 80-Core Processor
+- manylinux-x86_64-cp311, dumps, `nested_num_lists`: 2.36 (2.23–2.50) on AMD EPYC 7763 64-Core Processor; 3.09 (2.86–3.34) on AMD EPYC 9V45 96-Core Processor; 2.35 (2.21–2.50) on AMD EPYC 9V74 80-Core Processor
+- manylinux-x86_64-cp311, dumps, `wide_dict`: 1.84 (1.77–1.91) on AMD EPYC 7763 64-Core Processor; 1.49 (1.37–1.63) on AMD EPYC 9V45 96-Core Processor; 1.32 (1.23–1.42) on AMD EPYC 9V74 80-Core Processor
+- manylinux-x86_64-cp311, dumps, `short_rows`: 1.43 (1.36–1.50) on AMD EPYC 7763 64-Core Processor; 1.41 (1.40–1.43) on AMD EPYC 9V45 96-Core Processor; 1.31 (1.28–1.35) on AMD EPYC 9V74 80-Core Processor
+- manylinux-x86_64-cp311, dumps, fresh objects, `twitter`: 1.66 (1.62–1.71) on AMD EPYC 7763 64-Core Processor; 1.57 (1.49–1.65) on AMD EPYC 9V45 96-Core Processor; 1.58 (1.55–1.62) on AMD EPYC 9V74 80-Core Processor
+- manylinux-x86_64-cp311, dumps, fresh objects, `github`: 1.47 (1.40–1.54) on AMD EPYC 7763 64-Core Processor; 1.19 (1.09–1.30) on AMD EPYC 9V45 96-Core Processor; 1.26 (1.18–1.35) on AMD EPYC 9V74 80-Core Processor
+- manylinux-x86_64-cp311, dumps, fresh objects, `citm_catalog`: 1.20 (1.15–1.26) on AMD EPYC 7763 64-Core Processor; 1.07 (1.05–1.09) on AMD EPYC 9V45 96-Core Processor; 1.16 (1.11–1.21) on AMD EPYC 9V74 80-Core Processor
+- manylinux-x86_64-cp311, dumps, fresh objects, `canada`: 1.38 (1.35–1.41) on AMD EPYC 7763 64-Core Processor; 1.14 (1.12–1.16) on AMD EPYC 9V45 96-Core Processor; 1.27 (1.25–1.30) on AMD EPYC 9V74 80-Core Processor
+- manylinux-x86_64-cp311, dumps, fresh objects, `small_dicts`: 1.63 (1.56–1.70) on AMD EPYC 7763 64-Core Processor; 1.10 (1.06–1.13) on AMD EPYC 9V45 96-Core Processor; 1.33 (1.31–1.36) on AMD EPYC 9V74 80-Core Processor
+- manylinux-x86_64-cp311, dumps, fresh objects, `tiny_doc`: 1.29 (1.24–1.35) on AMD EPYC 7763 64-Core Processor; 1.42 (1.38–1.45) on AMD EPYC 9V45 96-Core Processor; 1.24 (1.20–1.27) on AMD EPYC 9V74 80-Core Processor
+- manylinux-x86_64-cp311, dumps, fresh objects, `ints_small`: 1.63 (1.60–1.66) on AMD EPYC 7763 64-Core Processor; 1.54 (1.47–1.61) on AMD EPYC 9V45 96-Core Processor; 1.39 (1.32–1.47) on AMD EPYC 9V74 80-Core Processor
+- manylinux-x86_64-cp311, dumps, fresh objects, `floats`: 1.42 (1.42–1.43) on AMD EPYC 7763 64-Core Processor; 1.26 (1.25–1.27) on AMD EPYC 9V45 96-Core Processor; 1.54 (1.52–1.56) on AMD EPYC 9V74 80-Core Processor
+- manylinux-x86_64-cp311, dumps, fresh objects, `floats_short`: 1.46 (1.45–1.46) on AMD EPYC 7763 64-Core Processor; 1.32 (1.29–1.35) on AMD EPYC 9V45 96-Core Processor; 1.61 (1.60–1.62) on AMD EPYC 9V74 80-Core Processor
+- manylinux-x86_64-cp311, dumps, fresh objects, `bools_nulls`: 2.79 (2.78–2.80) on AMD EPYC 7763 64-Core Processor; 2.36 (2.34–2.38) on AMD EPYC 9V45 96-Core Processor; 1.35 (1.33–1.36) on AMD EPYC 9V74 80-Core Processor
+- manylinux-x86_64-cp311, dumps, fresh objects, `str_ascii_short`: 3.05 (2.95–3.16) on AMD EPYC 7763 64-Core Processor; 1.12 (1.11–1.13) on AMD EPYC 9V45 96-Core Processor; 1.17 (1.16–1.19) on AMD EPYC 9V74 80-Core Processor
+- manylinux-x86_64-cp311, dumps, fresh objects, `str_ascii_long`: 1.34 (1.32–1.35) on AMD EPYC 7763 64-Core Processor; 1.08 (1.06–1.10) on AMD EPYC 9V45 96-Core Processor; 1.30 (1.26–1.34) on AMD EPYC 9V74 80-Core Processor
+- manylinux-x86_64-cp311, dumps, fresh objects, `str_nonascii`: 2.13 (2.05–2.21) on AMD EPYC 7763 64-Core Processor; 2.36 (2.22–2.50) on AMD EPYC 9V45 96-Core Processor; 2.21 (2.08–2.34) on AMD EPYC 9V74 80-Core Processor
+- manylinux-x86_64-cp311, dumps, fresh objects, `str_escapes`: 1.28 (1.28–1.29) on AMD EPYC 7763 64-Core Processor; 1.65 (1.60–1.71) on AMD EPYC 9V45 96-Core Processor; 1.65 (1.63–1.67) on AMD EPYC 9V74 80-Core Processor
+- manylinux-x86_64-cp311, dumps, fresh objects, `deep_nesting`: 1.12 (1.09–1.15) on AMD EPYC 7763 64-Core Processor; 1.24 (1.20–1.28) on AMD EPYC 9V45 96-Core Processor; 1.20 (1.16–1.25) on AMD EPYC 9V74 80-Core Processor
+- manylinux-x86_64-cp311, dumps, fresh objects, `wide_dict`: 1.80 (1.75–1.85) on AMD EPYC 7763 64-Core Processor; 1.63 (1.58–1.68) on AMD EPYC 9V45 96-Core Processor; 1.45 (1.38–1.53) on AMD EPYC 9V74 80-Core Processor
+- manylinux-x86_64-cp311, dumps, fresh objects, `short_rows`: 1.43 (1.39–1.47) on AMD EPYC 7763 64-Core Processor; 1.30 (1.29–1.31) on AMD EPYC 9V45 96-Core Processor; 1.29 (1.27–1.31) on AMD EPYC 9V74 80-Core Processor
+- manylinux-x86_64-cp311, dumps, NumPy, `np_f64`: 1.63 (1.63–1.64) on AMD EPYC 7763 64-Core Processor; 1.35 (1.35–1.36) on AMD EPYC 9V45 96-Core Processor; 1.64 (1.63–1.66) on AMD EPYC 9V74 80-Core Processor
+- manylinux-x86_64-cp311, dumps, NumPy, `np_f64_short`: 2.55 (2.54–2.55) on AMD EPYC 7763 64-Core Processor; 2.30 (2.27–2.33) on AMD EPYC 9V45 96-Core Processor; 2.93 (2.90–2.96) on AMD EPYC 9V74 80-Core Processor
+- manylinux-x86_64-cp311, dumps, NumPy, `np_f32`: 2.05 (2.04–2.06) on AMD EPYC 7763 64-Core Processor; 2.35 (2.34–2.36) on AMD EPYC 9V45 96-Core Processor; 2.17 (2.15–2.19) on AMD EPYC 9V74 80-Core Processor
+- manylinux-x86_64-cp311, dumps, NumPy, `np_f16`: 2.05 (2.04–2.06) on AMD EPYC 7763 64-Core Processor; 2.30 (2.29–2.31) on AMD EPYC 9V45 96-Core Processor; 2.15 (2.14–2.16) on AMD EPYC 9V74 80-Core Processor
+- manylinux-x86_64-cp311, dumps, NumPy, `np_i32`: 2.11 (2.11–2.12) on AMD EPYC 7763 64-Core Processor; 3.19 (3.16–3.22) on AMD EPYC 9V45 96-Core Processor; 2.54 (2.53–2.55) on AMD EPYC 9V74 80-Core Processor
+- manylinux-x86_64-cp311, dumps, NumPy, `np_i64`: 2.89 (2.87–2.91) on AMD EPYC 7763 64-Core Processor; 3.74 (3.67–3.80) on AMD EPYC 9V45 96-Core Processor; 3.35 (3.26–3.44) on AMD EPYC 9V74 80-Core Processor
+- manylinux-x86_64-cp311, dumps, NumPy, `np_i64_small`: 1.92 (1.90–1.94) on AMD EPYC 7763 64-Core Processor; 2.31 (2.29–2.34) on AMD EPYC 9V45 96-Core Processor; 2.01 (1.87–2.17) on AMD EPYC 9V74 80-Core Processor
+- manylinux-x86_64-cp311, dumps, NumPy, `np_i64_mid`: 1.42 (1.41–1.43) on AMD EPYC 7763 64-Core Processor; 1.63 (1.60–1.66) on AMD EPYC 9V45 96-Core Processor; 1.70 (1.67–1.72) on AMD EPYC 9V74 80-Core Processor
+- manylinux-x86_64-cp311, dumps, NumPy, `np_u64`: 2.07 (2.05–2.09) on AMD EPYC 7763 64-Core Processor; 2.29 (2.24–2.33) on AMD EPYC 9V45 96-Core Processor; 2.27 (2.22–2.32) on AMD EPYC 9V74 80-Core Processor
+- manylinux-x86_64-cp311, dumps, NumPy, `np_i16`: 2.38 (2.37–2.39) on AMD EPYC 7763 64-Core Processor; 3.27 (3.23–3.32) on AMD EPYC 9V45 96-Core Processor; 2.39 (2.33–2.45) on AMD EPYC 9V74 80-Core Processor
+- manylinux-x86_64-cp311, dumps, NumPy, `np_u8`: 2.96 (2.94–2.99) on AMD EPYC 7763 64-Core Processor; 4.24 (4.19–4.29) on AMD EPYC 9V45 96-Core Processor; 3.28 (3.25–3.30) on AMD EPYC 9V74 80-Core Processor
+- manylinux-x86_64-cp311, dumps, NumPy, `np_bool`: 4.43 (4.41–4.45) on AMD EPYC 7763 64-Core Processor; 2.39 (2.32–2.45) on AMD EPYC 9V45 96-Core Processor; 2.43 (2.41–2.45) on AMD EPYC 9V74 80-Core Processor
+- manylinux-x86_64-cp311, dumps, NumPy, `np_datetime`: 2.58 (2.58–2.59) on AMD EPYC 7763 64-Core Processor; 3.12 (3.11–3.14) on AMD EPYC 9V45 96-Core Processor; 2.53 (2.52–2.55) on AMD EPYC 9V74 80-Core Processor
+- manylinux-x86_64-cp311, dumps, NumPy, `np_datetime_ns`: 1.44 (1.43–1.44) on AMD EPYC 7763 64-Core Processor; 1.58 (1.57–1.59) on AMD EPYC 9V45 96-Core Processor; 1.42 (1.41–1.43) on AMD EPYC 9V74 80-Core Processor
+- manylinux-x86_64-cp311, dumps, NumPy, `np_f64_points`: 2.44 (2.41–2.46) on AMD EPYC 7763 64-Core Processor; 2.05 (2.04–2.07) on AMD EPYC 9V45 96-Core Processor; 2.25 (2.23–2.26) on AMD EPYC 9V74 80-Core Processor
+- manylinux-x86_64-cp311, dumps, NumPy, `np_i64_3`: 1.23 (1.21–1.26) on AMD EPYC 7763 64-Core Processor; 1.10 (1.08–1.11) on AMD EPYC 9V45 96-Core Processor; 1.14 (1.12–1.17) on AMD EPYC 9V74 80-Core Processor
+- manylinux-x86_64-cp311, dumps, NumPy, `np_f64_3`: 1.18 (1.16–1.21) on AMD EPYC 7763 64-Core Processor; 1.13 (1.12–1.15) on AMD EPYC 9V45 96-Core Processor; 1.13 (1.09–1.16) on AMD EPYC 9V74 80-Core Processor
+- manylinux-x86_64-cp311, dumps, NumPy, `np_datetime_1`: 1.33 (1.32–1.34) on AMD EPYC 7763 64-Core Processor; 1.29 (1.28–1.31) on AMD EPYC 9V45 96-Core Processor; 1.28 (1.26–1.30) on AMD EPYC 9V74 80-Core Processor
+- manylinux-x86_64-cp311, dumps, NumPy, `np_arrays`: 1.15 (1.13–1.18) on AMD EPYC 7763 64-Core Processor; 1.018 (1.003–1.033) on AMD EPYC 9V45 96-Core Processor; 1.15 (1.13–1.18) on AMD EPYC 9V74 80-Core Processor
+- manylinux-x86_64-cp311, dumps, NumPy, `np_scalar_i64`: 1.54 (1.51–1.58) on AMD EPYC 7763 64-Core Processor; 1.60 (1.58–1.63) on AMD EPYC 9V45 96-Core Processor; 1.39 (1.37–1.41) on AMD EPYC 9V74 80-Core Processor
+- manylinux-x86_64-cp311, dumps, NumPy, `np_scalars_f32`: 1.74 (1.68–1.79) on AMD EPYC 7763 64-Core Processor; 1.94 (1.88–2.02) on AMD EPYC 9V45 96-Core Processor; 1.85 (1.75–1.95) on AMD EPYC 9V74 80-Core Processor
+- manylinux-x86_64-cp311, dumps, NumPy, `np_scalars_bool`: 1.54 (1.43–1.66) on AMD EPYC 7763 64-Core Processor; 1.16 (1.05–1.27) on AMD EPYC 9V45 96-Core Processor; 1.38 (1.26–1.51) on AMD EPYC 9V74 80-Core Processor
+- manylinux-x86_64-cp311, dumps, NumPy, `np_scalars_datetime`: 14.59 (14.47–14.71) on AMD EPYC 7763 64-Core Processor; 13.61 (13.34–13.89) on AMD EPYC 9V45 96-Core Processor; 12.82 (12.56–13.09) on AMD EPYC 9V74 80-Core Processor
+- manylinux-x86_64-cp315, loads, `github`: 1.84 (1.83–1.85) on AMD EPYC 9V45 96-Core Processor; 1.93 (1.91–1.95) on AMD EPYC 9V74 80-Core Processor; 1.86 (1.85–1.87) on AMD EPYC 9V45 96-Core Processor
+- manylinux-x86_64-cp315, loads, `citm_catalog`: 2.11 (2.05–2.19) on AMD EPYC 9V45 96-Core Processor; 1.93 (1.88–1.98) on AMD EPYC 9V74 80-Core Processor; 2.09 (2.03–2.16) on AMD EPYC 9V45 96-Core Processor
+- manylinux-x86_64-cp315, loads, `canada`: 1.45 (1.42–1.48) on AMD EPYC 9V45 96-Core Processor; 1.25 (1.18–1.32) on AMD EPYC 9V74 80-Core Processor; 1.41 (1.36–1.47) on AMD EPYC 9V45 96-Core Processor
+- manylinux-x86_64-cp315, loads, `small_dicts`: 2.41 (2.38–2.44) on AMD EPYC 9V45 96-Core Processor; 2.09 (2.01–2.18) on AMD EPYC 9V74 80-Core Processor; 2.36 (2.31–2.41) on AMD EPYC 9V45 96-Core Processor
+- manylinux-x86_64-cp315, loads, `tiny_doc`: 2.24 (2.21–2.27) on AMD EPYC 9V45 96-Core Processor; 2.09 (2.04–2.13) on AMD EPYC 9V74 80-Core Processor; 2.22 (2.19–2.26) on AMD EPYC 9V45 96-Core Processor
+- manylinux-x86_64-cp315, loads, `ints_small`: 2.41 (2.37–2.45) on AMD EPYC 9V45 96-Core Processor; 2.21 (2.18–2.25) on AMD EPYC 9V74 80-Core Processor; 2.45 (2.39–2.51) on AMD EPYC 9V45 96-Core Processor
+- manylinux-x86_64-cp315, loads, `ints_large`: 1.17 (1.17–1.18) on AMD EPYC 9V45 96-Core Processor; 1.13 (1.12–1.13) on AMD EPYC 9V74 80-Core Processor; 1.18 (1.17–1.19) on AMD EPYC 9V45 96-Core Processor
+- manylinux-x86_64-cp315, loads, `floats`: 1.28 (1.27–1.29) on AMD EPYC 9V45 96-Core Processor; 1.23 (1.22–1.24) on AMD EPYC 9V74 80-Core Processor; 1.28 (1.27–1.30) on AMD EPYC 9V45 96-Core Processor
+- manylinux-x86_64-cp315, loads, `floats_short`: 1.23 (1.23–1.24) on AMD EPYC 9V45 96-Core Processor; 1.21 (1.20–1.23) on AMD EPYC 9V74 80-Core Processor; 1.24 (1.23–1.24) on AMD EPYC 9V45 96-Core Processor
+- manylinux-x86_64-cp315, loads, `bools_nulls`: 5.02 (4.92–5.12) on AMD EPYC 9V45 96-Core Processor; 4.20 (4.17–4.23) on AMD EPYC 9V74 80-Core Processor; 5.06 (4.96–5.17) on AMD EPYC 9V45 96-Core Processor
+- manylinux-x86_64-cp315, loads, `str_ascii_long`: 3.10 (3.04–3.16) on AMD EPYC 9V45 96-Core Processor; 3.21 (3.16–3.27) on AMD EPYC 9V74 80-Core Processor; 3.11 (3.06–3.16) on AMD EPYC 9V45 96-Core Processor
+- manylinux-x86_64-cp315, loads, `str_escapes`: 1.24 (1.23–1.24) on AMD EPYC 9V45 96-Core Processor; 1.19 (1.17–1.21) on AMD EPYC 9V74 80-Core Processor; 1.23 (1.22–1.24) on AMD EPYC 9V45 96-Core Processor
+- manylinux-x86_64-cp315, loads, `deep_nesting`: 1.76 (1.68–1.85) on AMD EPYC 9V45 96-Core Processor; 1.62 (1.57–1.68) on AMD EPYC 9V74 80-Core Processor; 1.79 (1.73–1.85) on AMD EPYC 9V45 96-Core Processor
+- manylinux-x86_64-cp315, loads, `short_rows`: 1.82 (1.75–1.89) on AMD EPYC 9V45 96-Core Processor; 1.66 (1.59–1.73) on AMD EPYC 9V74 80-Core Processor; 1.84 (1.77–1.91) on AMD EPYC 9V45 96-Core Processor
+- manylinux-x86_64-cp315, dumps, `canada`: 1.13 (1.12–1.14) on AMD EPYC 9V45 96-Core Processor; 1.29 (1.24–1.33) on AMD EPYC 9V74 80-Core Processor; 1.14 (1.12–1.16) on AMD EPYC 9V45 96-Core Processor
+- manylinux-x86_64-cp315, dumps, `small_dicts`: 1.18 (1.17–1.20) on AMD EPYC 9V45 96-Core Processor; 1.45 (1.27–1.65) on AMD EPYC 9V74 80-Core Processor; 1.18 (1.17–1.20) on AMD EPYC 9V45 96-Core Processor
+- manylinux-x86_64-cp315, dumps, `tiny_doc`: 1.41 (1.39–1.42) on AMD EPYC 9V45 96-Core Processor; 1.23 (1.21–1.26) on AMD EPYC 9V74 80-Core Processor; 1.39 (1.37–1.42) on AMD EPYC 9V45 96-Core Processor
+- manylinux-x86_64-cp315, dumps, `ints_small`: 1.69 (1.68–1.70) on AMD EPYC 9V45 96-Core Processor; 1.41 (1.39–1.42) on AMD EPYC 9V74 80-Core Processor; 1.69 (1.68–1.71) on AMD EPYC 9V45 96-Core Processor
+- manylinux-x86_64-cp315, dumps, `floats`: 1.32 (1.30–1.34) on AMD EPYC 9V45 96-Core Processor; 1.60 (1.55–1.64) on AMD EPYC 9V74 80-Core Processor; 1.32 (1.31–1.34) on AMD EPYC 9V45 96-Core Processor
+- manylinux-x86_64-cp315, dumps, `floats_short`: 1.37 (1.35–1.39) on AMD EPYC 9V45 96-Core Processor; 1.69 (1.59–1.80) on AMD EPYC 9V74 80-Core Processor; 1.37 (1.35–1.39) on AMD EPYC 9V45 96-Core Processor
+- manylinux-x86_64-cp315, dumps, `bools_nulls`: 2.41 (2.40–2.42) on AMD EPYC 9V45 96-Core Processor; 1.25 (1.18–1.33) on AMD EPYC 9V74 80-Core Processor; 2.41 (2.40–2.42) on AMD EPYC 9V45 96-Core Processor
+- manylinux-x86_64-cp315, dumps, `str_ascii_short`: 1.25 (1.23–1.26) on AMD EPYC 9V45 96-Core Processor; 1.54 (1.54–1.55) on AMD EPYC 9V74 80-Core Processor; 1.24 (1.23–1.26) on AMD EPYC 9V45 96-Core Processor
+- manylinux-x86_64-cp315, dumps, `str_ascii_long`: 1.01 (0.89–1.15) on AMD EPYC 9V45 96-Core Processor; 1.27 (1.15–1.40) on AMD EPYC 9V74 80-Core Processor; 0.98 (0.87–1.10) on AMD EPYC 9V45 96-Core Processor
+- manylinux-x86_64-cp315, dumps, `str_nonascii`: 0.32 (0.31–0.32) on AMD EPYC 9V45 96-Core Processor; 0.46 (0.43–0.50) on AMD EPYC 9V74 80-Core Processor; 0.34 (0.33–0.36) on AMD EPYC 9V45 96-Core Processor
+- manylinux-x86_64-cp315, dumps, `str_escapes`: 1.75 (1.69–1.81) on AMD EPYC 9V45 96-Core Processor; 1.64 (1.60–1.69) on AMD EPYC 9V74 80-Core Processor; 1.71 (1.65–1.77) on AMD EPYC 9V45 96-Core Processor
+- manylinux-x86_64-cp315, dumps, `nested_num_lists`: 2.57 (2.30–2.87) on AMD EPYC 9V45 96-Core Processor; 2.13 (1.98–2.28) on AMD EPYC 9V74 80-Core Processor; 2.53 (2.30–2.79) on AMD EPYC 9V45 96-Core Processor
+- manylinux-x86_64-cp315, dumps, `short_rows`: 1.51 (1.45–1.57) on AMD EPYC 9V45 96-Core Processor; 1.27 (1.18–1.36) on AMD EPYC 9V74 80-Core Processor; 1.50 (1.44–1.56) on AMD EPYC 9V45 96-Core Processor
+- manylinux-x86_64-cp315, dumps, fresh objects, `canada`: 1.13 (1.12–1.14) on AMD EPYC 9V45 96-Core Processor; 1.22 (1.16–1.27) on AMD EPYC 9V74 80-Core Processor; 1.14 (1.11–1.18) on AMD EPYC 9V45 96-Core Processor
+- manylinux-x86_64-cp315, dumps, fresh objects, `small_dicts`: 1.15 (1.14–1.16) on AMD EPYC 9V45 96-Core Processor; 1.44 (1.27–1.63) on AMD EPYC 9V74 80-Core Processor; 1.14 (1.11–1.18) on AMD EPYC 9V45 96-Core Processor
+- manylinux-x86_64-cp315, dumps, fresh objects, `tiny_doc`: 1.40 (1.36–1.44) on AMD EPYC 9V45 96-Core Processor; 1.17 (1.13–1.22) on AMD EPYC 9V74 80-Core Processor; 1.36 (1.32–1.40) on AMD EPYC 9V45 96-Core Processor
+- manylinux-x86_64-cp315, dumps, fresh objects, `ints_small`: 1.65 (1.65–1.66) on AMD EPYC 9V45 96-Core Processor; 1.41 (1.40–1.43) on AMD EPYC 9V74 80-Core Processor; 1.63 (1.62–1.65) on AMD EPYC 9V45 96-Core Processor
+- manylinux-x86_64-cp315, dumps, fresh objects, `ints_large`: 2.16 (2.14–2.18) on AMD EPYC 9V45 96-Core Processor; 2.05 (2.00–2.09) on AMD EPYC 9V74 80-Core Processor; 2.09 (2.05–2.13) on AMD EPYC 9V45 96-Core Processor
+- manylinux-x86_64-cp315, dumps, fresh objects, `floats`: 1.28 (1.28–1.29) on AMD EPYC 9V45 96-Core Processor; 1.57 (1.47–1.68) on AMD EPYC 9V74 80-Core Processor; 1.27 (1.25–1.28) on AMD EPYC 9V45 96-Core Processor
+- manylinux-x86_64-cp315, dumps, fresh objects, `floats_short`: 1.34 (1.34–1.35) on AMD EPYC 9V45 96-Core Processor; 1.66 (1.55–1.78) on AMD EPYC 9V74 80-Core Processor; 1.34 (1.32–1.36) on AMD EPYC 9V45 96-Core Processor
+- manylinux-x86_64-cp315, dumps, fresh objects, `bools_nulls`: 2.42 (2.40–2.44) on AMD EPYC 9V45 96-Core Processor; 1.41 (1.35–1.47) on AMD EPYC 9V74 80-Core Processor; 2.41 (2.39–2.42) on AMD EPYC 9V45 96-Core Processor
+- manylinux-x86_64-cp315, dumps, fresh objects, `str_ascii_short`: 1.11 (1.10–1.13) on AMD EPYC 9V45 96-Core Processor; 1.21 (1.19–1.22) on AMD EPYC 9V74 80-Core Processor; 1.13 (1.12–1.15) on AMD EPYC 9V45 96-Core Processor
+- manylinux-x86_64-cp315, dumps, fresh objects, `str_ascii_long`: 1.15 (1.12–1.19) on AMD EPYC 9V45 96-Core Processor; 1.23 (1.20–1.26) on AMD EPYC 9V74 80-Core Processor; 1.07 (1.03–1.11) on AMD EPYC 9V45 96-Core Processor
+- manylinux-x86_64-cp315, dumps, fresh objects, `str_escapes`: 1.73 (1.69–1.78) on AMD EPYC 9V45 96-Core Processor; 1.60 (1.54–1.66) on AMD EPYC 9V74 80-Core Processor; 1.65 (1.59–1.72) on AMD EPYC 9V45 96-Core Processor
+- manylinux-x86_64-cp315, dumps, fresh objects, `deep_nesting`: 1.27 (1.25–1.29) on AMD EPYC 9V45 96-Core Processor; 1.17 (1.10–1.25) on AMD EPYC 9V74 80-Core Processor; 1.19 (1.04–1.36) on AMD EPYC 9V45 96-Core Processor
+- manylinux-x86_64-cp315, dumps, fresh objects, `nested_num_lists`: 2.73 (2.58–2.89) on AMD EPYC 9V45 96-Core Processor; 2.27 (2.20–2.34) on AMD EPYC 9V74 80-Core Processor; 2.77 (2.61–2.94) on AMD EPYC 9V45 96-Core Processor
+- manylinux-x86_64-cp315, dumps, fresh objects, `wide_dict`: 1.61 (1.54–1.67) on AMD EPYC 9V45 96-Core Processor; 1.44 (1.36–1.52) on AMD EPYC 9V74 80-Core Processor; 1.66 (1.59–1.74) on AMD EPYC 9V45 96-Core Processor
+- manylinux-x86_64-cp315, dumps, fresh objects, `short_rows`: 1.46 (1.44–1.48) on AMD EPYC 9V45 96-Core Processor; 1.36 (1.26–1.46) on AMD EPYC 9V74 80-Core Processor; 1.40 (1.37–1.43) on AMD EPYC 9V45 96-Core Processor
+- manylinux-x86_64-cp315, dumps, NumPy, `np_f64`: 1.34 (1.33–1.35) on AMD EPYC 9V45 96-Core Processor; 1.65 (1.65–1.66) on AMD EPYC 9V74 80-Core Processor; 1.34 (1.33–1.35) on AMD EPYC 9V45 96-Core Processor
+- manylinux-x86_64-cp315, dumps, NumPy, `np_f64_short`: 2.32 (2.30–2.35) on AMD EPYC 9V45 96-Core Processor; 2.94 (2.92–2.97) on AMD EPYC 9V74 80-Core Processor; 2.31 (2.29–2.33) on AMD EPYC 9V45 96-Core Processor
+- manylinux-x86_64-cp315, dumps, NumPy, `np_f32`: 2.38 (2.37–2.39) on AMD EPYC 9V45 96-Core Processor; 2.22 (2.20–2.24) on AMD EPYC 9V74 80-Core Processor; 2.39 (2.37–2.41) on AMD EPYC 9V45 96-Core Processor
+- manylinux-x86_64-cp315, dumps, NumPy, `np_f16`: 2.33 (2.33–2.34) on AMD EPYC 9V45 96-Core Processor; 2.20 (2.18–2.21) on AMD EPYC 9V74 80-Core Processor; 2.34 (2.32–2.35) on AMD EPYC 9V45 96-Core Processor
+- manylinux-x86_64-cp315, dumps, NumPy, `np_i32`: 3.32 (3.31–3.34) on AMD EPYC 9V45 96-Core Processor; 2.58 (2.56–2.59) on AMD EPYC 9V74 80-Core Processor; 3.31 (3.29–3.33) on AMD EPYC 9V45 96-Core Processor
+- manylinux-x86_64-cp315, dumps, NumPy, `np_i64`: 3.87 (3.82–3.92) on AMD EPYC 9V45 96-Core Processor; 3.47 (3.42–3.51) on AMD EPYC 9V74 80-Core Processor; 3.88 (3.82–3.93) on AMD EPYC 9V45 96-Core Processor
+- manylinux-x86_64-cp315, dumps, NumPy, `np_i64_small`: 2.36 (2.33–2.40) on AMD EPYC 9V45 96-Core Processor; 2.09 (2.05–2.14) on AMD EPYC 9V74 80-Core Processor; 2.34 (2.31–2.36) on AMD EPYC 9V45 96-Core Processor
+- manylinux-x86_64-cp315, dumps, NumPy, `np_i64_mid`: 1.64 (1.62–1.66) on AMD EPYC 9V45 96-Core Processor; 1.73 (1.70–1.75) on AMD EPYC 9V74 80-Core Processor; 1.66 (1.63–1.68) on AMD EPYC 9V45 96-Core Processor
+- manylinux-x86_64-cp315, dumps, NumPy, `np_i16`: 3.30 (3.25–3.35) on AMD EPYC 9V45 96-Core Processor; 2.45 (2.44–2.46) on AMD EPYC 9V74 80-Core Processor; 3.31 (3.27–3.35) on AMD EPYC 9V45 96-Core Processor
+- manylinux-x86_64-cp315, dumps, NumPy, `np_u8`: 4.35 (4.31–4.38) on AMD EPYC 9V45 96-Core Processor; 3.36 (3.34–3.38) on AMD EPYC 9V74 80-Core Processor; 4.34 (4.29–4.40) on AMD EPYC 9V45 96-Core Processor
+- manylinux-x86_64-cp315, dumps, NumPy, `np_datetime`: 3.16 (3.14–3.17) on AMD EPYC 9V45 96-Core Processor; 2.55 (2.55–2.56) on AMD EPYC 9V74 80-Core Processor; 3.16 (3.15–3.17) on AMD EPYC 9V45 96-Core Processor
+- manylinux-x86_64-cp315, dumps, NumPy, `np_datetime_ns`: 1.60 (1.59–1.61) on AMD EPYC 9V45 96-Core Processor; 1.41 (1.40–1.42) on AMD EPYC 9V74 80-Core Processor; 1.60 (1.59–1.60) on AMD EPYC 9V45 96-Core Processor
+- manylinux-x86_64-cp315, dumps, NumPy, `np_f64_points`: 2.10 (2.09–2.12) on AMD EPYC 9V45 96-Core Processor; 2.34 (2.33–2.36) on AMD EPYC 9V74 80-Core Processor; 2.11 (2.09–2.13) on AMD EPYC 9V45 96-Core Processor
+- manylinux-x86_64-cp315, dumps, NumPy, `np_datetime_1`: 1.53 (1.50–1.55) on AMD EPYC 9V45 96-Core Processor; 1.41 (1.40–1.43) on AMD EPYC 9V74 80-Core Processor; 1.52 (1.49–1.55) on AMD EPYC 9V45 96-Core Processor
+- manylinux-x86_64-cp315, dumps, NumPy, `np_arrays`: 1.24 (1.20–1.28) on AMD EPYC 9V45 96-Core Processor; 1.37 (1.34–1.40) on AMD EPYC 9V74 80-Core Processor; 1.24 (1.22–1.26) on AMD EPYC 9V45 96-Core Processor
+- manylinux-x86_64-cp315, dumps, NumPy, `np_scalar_i64`: 1.41 (1.39–1.43) on AMD EPYC 9V45 96-Core Processor; 1.26 (1.24–1.28) on AMD EPYC 9V74 80-Core Processor; 1.41 (1.38–1.45) on AMD EPYC 9V45 96-Core Processor
+- manylinux-x86_64-cp315, dumps, NumPy, `np_scalars_bool`: 1.23 (1.16–1.31) on AMD EPYC 9V45 96-Core Processor; 1.44 (1.34–1.56) on AMD EPYC 9V74 80-Core Processor; 1.26 (1.19–1.33) on AMD EPYC 9V45 96-Core Processor
+- manylinux-x86_64-cp315, dumps, NumPy, `np_scalars_datetime`: 15.40 (14.99–15.82) on AMD EPYC 9V45 96-Core Processor; 13.91 (13.52–14.31) on AMD EPYC 9V74 80-Core Processor; 15.13 (14.90–15.36) on AMD EPYC 9V45 96-Core Processor
+- windows-arm64-cp311, loads, `twitter`: 2.05 (2.03–2.07) on Cobalt 200; 1.78 (1.76–1.80) on Cobalt 100; 1.80 (1.79–1.82) on Cobalt 100
+- windows-arm64-cp311, loads, `canada`: 1.20 (1.19–1.21) on Cobalt 200; 1.19 (1.18–1.20) on Cobalt 100; 1.18 (1.18–1.19) on Cobalt 100
+- windows-arm64-cp311, loads, `small_dicts`: 1.84 (1.82–1.85) on Cobalt 200; 1.76 (1.74–1.78) on Cobalt 100; 1.74 (1.71–1.77) on Cobalt 100
+- windows-arm64-cp311, loads, `ints_small`: 5.15 (5.10–5.21) on Cobalt 200; 4.87 (4.80–4.94) on Cobalt 100; 4.95 (4.90–5.00) on Cobalt 100
+- windows-arm64-cp311, loads, `floats`: 1.33 (1.32–1.34) on Cobalt 200; 1.24 (1.22–1.25) on Cobalt 100; 1.22 (1.21–1.23) on Cobalt 100
+- windows-arm64-cp311, loads, `floats_short`: 1.06 (1.04–1.07) on Cobalt 200; 1.02 (0.97–1.07) on Cobalt 100; 1.000 (0.995–1.005) on Cobalt 100
+- windows-arm64-cp311, loads, `bools_nulls`: 2.47 (2.46–2.49) on Cobalt 200; 2.55 (2.54–2.57) on Cobalt 100; 2.55 (2.54–2.55) on Cobalt 100
+- windows-arm64-cp311, loads, `str_ascii_short`: 2.62 (2.53–2.73) on Cobalt 200; 2.87 (2.75–2.99) on Cobalt 100; 2.77 (2.68–2.88) on Cobalt 100
+- windows-arm64-cp311, loads, `str_ascii_long`: 2.63 (2.62–2.64) on Cobalt 200; 2.86 (2.83–2.89) on Cobalt 100; 2.96 (2.71–3.23) on Cobalt 100
+- windows-arm64-cp311, loads, `str_nonascii`: 1.40 (1.38–1.41) on Cobalt 200; 1.45 (1.42–1.48) on Cobalt 100; 1.44 (1.41–1.46) on Cobalt 100
+- windows-arm64-cp311, loads, `str_escapes`: 1.32 (1.30–1.34) on Cobalt 200; 1.43 (1.41–1.44) on Cobalt 100; 1.39 (1.39–1.40) on Cobalt 100
+- windows-arm64-cp311, loads, `wide_dict`: 1.13 (1.12–1.15) on Cobalt 200; 1.21 (1.18–1.24) on Cobalt 100; 1.19 (1.18–1.20) on Cobalt 100
+- windows-arm64-cp311, dumps, `github`: 1.64 (1.62–1.66) on Cobalt 200; 1.53 (1.49–1.56) on Cobalt 100; 1.54 (1.52–1.56) on Cobalt 100
+- windows-arm64-cp311, dumps, `citm_catalog`: 1.45 (1.43–1.48) on Cobalt 200; 1.39 (1.36–1.41) on Cobalt 100; 1.38 (1.37–1.39) on Cobalt 100
+- windows-arm64-cp311, dumps, `small_dicts`: 1.74 (1.72–1.76) on Cobalt 200; 1.56 (1.54–1.59) on Cobalt 100; 1.56 (1.51–1.60) on Cobalt 100
+- windows-arm64-cp311, dumps, `tiny_doc`: 1.31 (1.30–1.32) on Cobalt 200; 1.26 (1.25–1.27) on Cobalt 100; 1.25 (1.24–1.27) on Cobalt 100
+- windows-arm64-cp311, dumps, `ints_small`: 1.93 (1.91–1.95) on Cobalt 200; 1.87 (1.74–2.00) on Cobalt 100; 1.84 (1.82–1.87) on Cobalt 100
+- windows-arm64-cp311, dumps, `ints_large`: 2.16 (2.15–2.17) on Cobalt 200; 1.95 (1.95–1.96) on Cobalt 100; 1.94 (1.91–1.97) on Cobalt 100
+- windows-arm64-cp311, dumps, `floats`: 1.69 (1.65–1.73) on Cobalt 200; 1.44 (1.42–1.45) on Cobalt 100; 1.47 (1.42–1.52) on Cobalt 100
+- windows-arm64-cp311, dumps, `floats_short`: 1.63 (1.59–1.66) on Cobalt 200; 1.49 (1.48–1.50) on Cobalt 100; 1.50 (1.47–1.53) on Cobalt 100
+- windows-arm64-cp311, dumps, `bools_nulls`: 3.62 (3.58–3.66) on Cobalt 200; 2.97 (2.96–2.98) on Cobalt 100; 2.97 (2.96–2.98) on Cobalt 100
+- windows-arm64-cp311, dumps, `str_ascii_short`: 4.59 (4.34–4.85) on Cobalt 200; 3.15 (3.06–3.24) on Cobalt 100; 3.12 (3.03–3.21) on Cobalt 100
+- windows-arm64-cp311, dumps, `str_nonascii`: 0.35 (0.35–0.36) on Cobalt 200; 0.37 (0.36–0.39) on Cobalt 100; 0.37 (0.36–0.39) on Cobalt 100
+- windows-arm64-cp311, dumps, `str_escapes`: 1.67 (1.66–1.67) on Cobalt 200; 1.50 (1.50–1.50) on Cobalt 100; 1.50 (1.50–1.51) on Cobalt 100
+- windows-arm64-cp311, dumps, `deep_nesting`: 1.11 (1.10–1.13) on Cobalt 200; 1.00 (0.99–1.01) on Cobalt 100; 1.007 (0.998–1.017) on Cobalt 100
+- windows-arm64-cp311, dumps, `nested_num_lists`: 2.80 (2.68–2.93) on Cobalt 200; 2.62 (2.50–2.75) on Cobalt 100; 2.53 (2.40–2.66) on Cobalt 100
+- windows-arm64-cp311, dumps, `wide_dict`: 2.05 (1.98–2.11) on Cobalt 200; 1.76 (1.73–1.81) on Cobalt 100; 1.76 (1.72–1.80) on Cobalt 100
+- windows-arm64-cp311, dumps, `short_rows`: 1.65 (1.58–1.73) on Cobalt 200; 1.50 (1.44–1.56) on Cobalt 100; 1.50 (1.45–1.56) on Cobalt 100
+- windows-arm64-cp311, dumps, fresh objects, `citm_catalog`: 1.38 (1.36–1.41) on Cobalt 200; 1.31 (1.30–1.33) on Cobalt 100; 1.33 (1.32–1.35) on Cobalt 100
+- windows-arm64-cp311, dumps, fresh objects, `small_dicts`: 1.72 (1.69–1.74) on Cobalt 200; 1.61 (1.60–1.62) on Cobalt 100; 1.62 (1.60–1.63) on Cobalt 100
+- windows-arm64-cp311, dumps, fresh objects, `ints_small`: 1.58 (1.54–1.63) on Cobalt 200; 1.68 (1.65–1.70) on Cobalt 100; 1.75 (1.71–1.79) on Cobalt 100
+- windows-arm64-cp311, dumps, fresh objects, `ints_large`: 2.12 (2.10–2.14) on Cobalt 200; 1.94 (1.94–1.95) on Cobalt 100; 1.95 (1.94–1.96) on Cobalt 100
+- windows-arm64-cp311, dumps, fresh objects, `floats`: 1.69 (1.63–1.75) on Cobalt 200; 1.40 (1.39–1.41) on Cobalt 100; 1.39 (1.38–1.40) on Cobalt 100
+- windows-arm64-cp311, dumps, fresh objects, `floats_short`: 1.60 (1.56–1.65) on Cobalt 200; 1.44 (1.44–1.45) on Cobalt 100; 1.44 (1.44–1.45) on Cobalt 100
+- windows-arm64-cp311, dumps, fresh objects, `bools_nulls`: 3.09 (3.00–3.19) on Cobalt 200; 2.89 (2.88–2.91) on Cobalt 100; 2.93 (2.92–2.95) on Cobalt 100
+- windows-arm64-cp311, dumps, fresh objects, `str_ascii_short`: 2.81 (2.64–3.00) on Cobalt 200; 2.49 (2.41–2.57) on Cobalt 100; 2.71 (2.60–2.81) on Cobalt 100
+- windows-arm64-cp311, dumps, fresh objects, `str_ascii_long`: 1.43 (1.39–1.46) on Cobalt 200; 1.50 (1.46–1.55) on Cobalt 100; 1.52 (1.48–1.58) on Cobalt 100
+- windows-arm64-cp311, dumps, fresh objects, `str_escapes`: 1.57 (1.55–1.60) on Cobalt 200; 1.46 (1.46–1.47) on Cobalt 100; 1.48 (1.48–1.49) on Cobalt 100
+- windows-arm64-cp311, dumps, fresh objects, `deep_nesting`: 1.06 (1.04–1.08) on Cobalt 200; 1.00 (0.98–1.03) on Cobalt 100; 1.02 (0.99–1.04) on Cobalt 100
+- windows-arm64-cp311, dumps, fresh objects, `short_rows`: 1.56 (1.53–1.59) on Cobalt 200; 1.57 (1.55–1.60) on Cobalt 100; 1.62 (1.60–1.64) on Cobalt 100
+- windows-arm64-cp311, dumps, NumPy, `np_f64`: 1.53 (1.52–1.54) on Cobalt 200; 1.43 (1.42–1.45) on Cobalt 100; 1.42 (1.38–1.45) on Cobalt 100
+- windows-arm64-cp311, dumps, NumPy, `np_f64_short`: 2.28 (2.28–2.29) on Cobalt 200; 2.39 (2.38–2.39) on Cobalt 100; 2.37 (2.36–2.38) on Cobalt 100
+- windows-arm64-cp311, dumps, NumPy, `np_f32`: 2.18 (2.17–2.19) on Cobalt 200; 1.76 (1.76–1.77) on Cobalt 100; 1.76 (1.75–1.77) on Cobalt 100
+- windows-arm64-cp311, dumps, NumPy, `np_f16`: 2.22 (2.20–2.24) on Cobalt 200; 1.78 (1.78–1.79) on Cobalt 100; 1.89 (1.74–2.05) on Cobalt 100
+- windows-arm64-cp311, dumps, NumPy, `np_i32`: 2.02 (2.00–2.04) on Cobalt 200; 1.72 (1.70–1.74) on Cobalt 100; 1.69 (1.67–1.71) on Cobalt 100
+- windows-arm64-cp311, dumps, NumPy, `np_i64`: 2.24 (2.15–2.33) on Cobalt 200; 2.18 (2.09–2.27) on Cobalt 100; 2.12 (2.12–2.13) on Cobalt 100
+- windows-arm64-cp311, dumps, NumPy, `np_i64_small`: 2.39 (2.35–2.42) on Cobalt 200; 1.94 (1.92–1.96) on Cobalt 100; 1.93 (1.90–1.95) on Cobalt 100
+- windows-arm64-cp311, dumps, NumPy, `np_i16`: 3.10 (3.09–3.11) on Cobalt 200; 2.34 (2.34–2.35) on Cobalt 100; 2.37 (2.31–2.43) on Cobalt 100
+- windows-arm64-cp311, dumps, NumPy, `np_u8`: 3.56 (3.43–3.71) on Cobalt 200; 2.71 (2.60–2.83) on Cobalt 100; 2.66 (2.65–2.68) on Cobalt 100
+- windows-arm64-cp311, dumps, NumPy, `np_bool`: 2.78 (2.64–2.93) on Cobalt 200; 2.47 (2.31–2.63) on Cobalt 100; 2.48 (2.44–2.53) on Cobalt 100
+- windows-arm64-cp311, dumps, NumPy, `np_datetime`: 2.54 (2.49–2.58) on Cobalt 200; 2.35 (2.33–2.36) on Cobalt 100; 2.37 (2.31–2.43) on Cobalt 100
+- windows-arm64-cp311, dumps, NumPy, `np_f64_points`: 2.55 (2.53–2.57) on Cobalt 200; 2.33 (2.23–2.45) on Cobalt 100; 2.24 (2.21–2.26) on Cobalt 100
+- windows-arm64-cp311, dumps, NumPy, `np_i64_points`: 6.80 (6.71–6.90) on Cobalt 200; 5.31 (5.29–5.34) on Cobalt 100; 5.48 (5.15–5.84) on Cobalt 100
+- windows-arm64-cp311, dumps, NumPy, `np_i64_3`: 1.54 (1.52–1.56) on Cobalt 200; 1.71 (1.69–1.73) on Cobalt 100; 1.75 (1.72–1.78) on Cobalt 100
+- windows-arm64-cp311, dumps, NumPy, `np_f64_3`: 1.32 (1.31–1.34) on Cobalt 200; 1.54 (1.52–1.55) on Cobalt 100; 1.55 (1.52–1.58) on Cobalt 100
+- windows-arm64-cp311, dumps, NumPy, `np_datetime_1`: 1.40 (1.39–1.41) on Cobalt 200; 1.35 (1.34–1.37) on Cobalt 100; 1.36 (1.35–1.38) on Cobalt 100
+- windows-arm64-cp311, dumps, NumPy, `np_arrays`: 1.48 (1.45–1.50) on Cobalt 200; 1.72 (1.69–1.74) on Cobalt 100; 1.74 (1.69–1.78) on Cobalt 100
+- windows-arm64-cp311, dumps, NumPy, `np_scalars_f64`: 1.88 (1.81–1.95) on Cobalt 200; 1.61 (1.56–1.66) on Cobalt 100; 1.59 (1.55–1.63) on Cobalt 100
+- windows-arm64-cp311, dumps, NumPy, `np_scalars_f32`: 1.90 (1.84–1.97) on Cobalt 200; 1.64 (1.56–1.73) on Cobalt 100; 1.59 (1.53–1.66) on Cobalt 100
+- windows-arm64-cp311, dumps, NumPy, `np_scalars_datetime`: 12.35 (12.19–12.52) on Cobalt 200; 13.57 (13.34–13.81) on Cobalt 100; 14.09 (13.88–14.31) on Cobalt 100
+- windows-arm64-cp315, loads, `twitter`: 2.17 (2.15–2.20) on Cobalt 100; 2.22 (2.20–2.24) on Cobalt 200; 2.15 (2.14–2.17) on Cobalt 100
+- windows-arm64-cp315, loads, `github`: 1.82 (1.80–1.84) on Cobalt 100; 1.80 (1.79–1.81) on Cobalt 200; 1.83 (1.82–1.84) on Cobalt 100
+- windows-arm64-cp315, loads, `citm_catalog`: 2.11 (2.10–2.13) on Cobalt 100; 2.35 (2.33–2.38) on Cobalt 200; 2.11 (2.09–2.12) on Cobalt 100
+- windows-arm64-cp315, loads, `canada`: 1.45 (1.44–1.47) on Cobalt 100; 1.54 (1.53–1.55) on Cobalt 200; 1.44 (1.42–1.46) on Cobalt 100
+- windows-arm64-cp315, loads, `small_dicts`: 2.04 (1.97–2.11) on Cobalt 100; 2.22 (2.18–2.26) on Cobalt 200; 2.07 (1.99–2.14) on Cobalt 100
+- windows-arm64-cp315, loads, `tiny_doc`: 1.83 (1.81–1.85) on Cobalt 100; 1.66 (1.64–1.68) on Cobalt 200; 1.82 (1.81–1.83) on Cobalt 100
+- windows-arm64-cp315, loads, `ints_small`: 2.08 (2.08–2.09) on Cobalt 100; 2.38 (2.36–2.40) on Cobalt 200; 2.09 (2.09–2.10) on Cobalt 100
+- windows-arm64-cp315, loads, `ints_large`: 1.24 (1.23–1.26) on Cobalt 100; 1.18 (1.18–1.19) on Cobalt 200; 1.25 (1.24–1.25) on Cobalt 100
+- windows-arm64-cp315, loads, `floats`: 1.21 (1.21–1.22) on Cobalt 100; 1.31 (1.28–1.35) on Cobalt 200; 1.22 (1.21–1.22) on Cobalt 100
+- windows-arm64-cp315, loads, `floats_short`: 1.01 (1.01–1.01) on Cobalt 100; 1.06 (1.02–1.10) on Cobalt 200; 1.01 (1.01–1.01) on Cobalt 100
+- windows-arm64-cp315, loads, `bools_nulls`: 2.73 (2.73–2.73) on Cobalt 100; 2.61 (2.60–2.62) on Cobalt 200; 2.73 (2.72–2.74) on Cobalt 100
+- windows-arm64-cp315, loads, `str_ascii_long`: 2.86 (2.85–2.88) on Cobalt 100; 2.63 (2.62–2.64) on Cobalt 200; 2.87 (2.84–2.89) on Cobalt 100
+- windows-arm64-cp315, loads, `deep_nesting`: 1.66 (1.60–1.73) on Cobalt 100; 1.83 (1.76–1.89) on Cobalt 200; 1.68 (1.62–1.75) on Cobalt 100
+- windows-arm64-cp315, loads, `wide_dict`: 1.28 (1.27–1.30) on Cobalt 100; 1.14 (1.14–1.15) on Cobalt 200; 1.27 (1.25–1.29) on Cobalt 100
+- windows-arm64-cp315, dumps, `github`: 1.59 (1.55–1.63) on Cobalt 100; 1.66 (1.64–1.68) on Cobalt 200; 1.61 (1.60–1.63) on Cobalt 100
+- windows-arm64-cp315, dumps, `citm_catalog`: 1.40 (1.36–1.44) on Cobalt 100; 1.48 (1.47–1.50) on Cobalt 200; 1.42 (1.34–1.52) on Cobalt 100
+- windows-arm64-cp315, dumps, `small_dicts`: 1.57 (1.53–1.61) on Cobalt 100; 1.72 (1.70–1.75) on Cobalt 200; 1.56 (1.52–1.61) on Cobalt 100
+- windows-arm64-cp315, dumps, `tiny_doc`: 1.29 (1.28–1.30) on Cobalt 100; 1.24 (1.23–1.25) on Cobalt 200; 1.29 (1.29–1.30) on Cobalt 100
+- windows-arm64-cp315, dumps, `ints_small`: 1.73 (1.73–1.73) on Cobalt 100; 1.76 (1.76–1.77) on Cobalt 200; 1.73 (1.72–1.73) on Cobalt 100
+- windows-arm64-cp315, dumps, `ints_large`: 1.95 (1.94–1.95) on Cobalt 100; 2.12 (2.11–2.13) on Cobalt 200; 1.95 (1.94–1.95) on Cobalt 100
+- windows-arm64-cp315, dumps, `floats`: 1.45 (1.43–1.46) on Cobalt 100; 1.69 (1.63–1.74) on Cobalt 200; 1.45 (1.44–1.46) on Cobalt 100
+- windows-arm64-cp315, dumps, `floats_short`: 1.47 (1.45–1.48) on Cobalt 100; 1.69 (1.61–1.79) on Cobalt 200; 1.48 (1.46–1.49) on Cobalt 100
+- windows-arm64-cp315, dumps, `bools_nulls`: 2.98 (2.97–2.98) on Cobalt 100; 3.53 (3.47–3.59) on Cobalt 200; 2.98 (2.97–2.98) on Cobalt 100
+- windows-arm64-cp315, dumps, `str_ascii_short`: 3.00 (2.84–3.16) on Cobalt 100; 4.46 (4.35–4.58) on Cobalt 200; 2.90 (2.73–3.08) on Cobalt 100
+- windows-arm64-cp315, dumps, `str_ascii_long`: 1.86 (1.85–1.88) on Cobalt 100; 1.66 (1.65–1.67) on Cobalt 200; 1.87 (1.85–1.89) on Cobalt 100
+- windows-arm64-cp315, dumps, `str_escapes`: 1.45 (1.42–1.48) on Cobalt 100; 1.64 (1.63–1.66) on Cobalt 200; 1.45 (1.42–1.47) on Cobalt 100
+- windows-arm64-cp315, dumps, `deep_nesting`: 1.05 (1.04–1.06) on Cobalt 100; 1.14 (1.13–1.15) on Cobalt 200; 1.06 (1.05–1.08) on Cobalt 100
+- windows-arm64-cp315, dumps, `wide_dict`: 1.80 (1.75–1.85) on Cobalt 100; 2.05 (2.00–2.11) on Cobalt 200; 1.79 (1.74–1.83) on Cobalt 100
+- windows-arm64-cp315, dumps, `short_rows`: 1.42 (1.38–1.47) on Cobalt 100; 1.58 (1.54–1.62) on Cobalt 200; 1.43 (1.38–1.48) on Cobalt 100
+- windows-arm64-cp315, dumps, fresh objects, `small_dicts`: 1.61 (1.59–1.63) on Cobalt 100; 1.71 (1.68–1.74) on Cobalt 200; 1.62 (1.59–1.65) on Cobalt 100
+- windows-arm64-cp315, dumps, fresh objects, `tiny_doc`: 1.29 (1.28–1.31) on Cobalt 100; 1.15 (1.13–1.17) on Cobalt 200; 1.30 (1.28–1.31) on Cobalt 100
+- windows-arm64-cp315, dumps, fresh objects, `ints_small`: 1.79 (1.78–1.81) on Cobalt 100; 1.58 (1.54–1.62) on Cobalt 200; 1.80 (1.78–1.81) on Cobalt 100
+- windows-arm64-cp315, dumps, fresh objects, `ints_large`: 1.94 (1.94–1.95) on Cobalt 100; 2.06 (2.04–2.08) on Cobalt 200; 1.94 (1.93–1.95) on Cobalt 100
+- windows-arm64-cp315, dumps, fresh objects, `floats`: 1.41 (1.40–1.42) on Cobalt 100; 1.62 (1.57–1.67) on Cobalt 200; 1.41 (1.40–1.42) on Cobalt 100
+- windows-arm64-cp315, dumps, fresh objects, `floats_short`: 1.45 (1.44–1.45) on Cobalt 100; 1.60 (1.59–1.61) on Cobalt 200; 1.45 (1.44–1.46) on Cobalt 100
+- windows-arm64-cp315, dumps, fresh objects, `bools_nulls`: 2.92 (2.90–2.94) on Cobalt 100; 3.29 (3.22–3.36) on Cobalt 200; 2.94 (2.93–2.95) on Cobalt 100
+- windows-arm64-cp315, dumps, fresh objects, `str_ascii_short`: 2.58 (2.47–2.71) on Cobalt 100; 2.99 (2.91–3.07) on Cobalt 200; 2.61 (2.54–2.68) on Cobalt 100
+- windows-arm64-cp315, dumps, fresh objects, `str_escapes`: 1.46 (1.45–1.48) on Cobalt 100; 1.60 (1.58–1.62) on Cobalt 200; 1.47 (1.46–1.49) on Cobalt 100
+- windows-arm64-cp315, dumps, fresh objects, `deep_nesting`: 1.04 (1.02–1.06) on Cobalt 100; 1.11 (1.09–1.12) on Cobalt 200; 1.05 (1.04–1.06) on Cobalt 100
+- windows-arm64-cp315, dumps, fresh objects, `wide_dict`: 1.70 (1.68–1.73) on Cobalt 100; 1.81 (1.77–1.85) on Cobalt 200; 1.71 (1.70–1.73) on Cobalt 100
+- windows-arm64-cp315, dumps, NumPy, `np_f64`: 1.36 (1.35–1.37) on Cobalt 100; 1.62 (1.42–1.84) on Cobalt 200; 1.37 (1.36–1.39) on Cobalt 100
+- windows-arm64-cp315, dumps, NumPy, `np_f32`: 1.73 (1.72–1.73) on Cobalt 100; 2.15 (2.12–2.18) on Cobalt 200; 1.73 (1.72–1.74) on Cobalt 100
+- windows-arm64-cp315, dumps, NumPy, `np_f16`: 1.76 (1.75–1.76) on Cobalt 100; 2.36 (2.10–2.65) on Cobalt 200; 1.81 (1.70–1.92) on Cobalt 100
+- windows-arm64-cp315, dumps, NumPy, `np_i32`: 1.68 (1.67–1.69) on Cobalt 100; 2.01 (1.94–2.07) on Cobalt 200; 1.73 (1.68–1.79) on Cobalt 100
+- windows-arm64-cp315, dumps, NumPy, `np_i64`: 2.19 (2.11–2.28) on Cobalt 100; 2.22 (2.21–2.23) on Cobalt 200; 2.15 (2.12–2.17) on Cobalt 100
+- windows-arm64-cp315, dumps, NumPy, `np_i64_small`: 1.97 (1.94–1.99) on Cobalt 100; 2.47 (2.43–2.52) on Cobalt 200; 1.97 (1.96–1.99) on Cobalt 100
+- windows-arm64-cp315, dumps, NumPy, `np_i64_mid`: 1.32 (1.25–1.40) on Cobalt 100; 1.34 (1.33–1.36) on Cobalt 200; 1.29 (1.29–1.29) on Cobalt 100
+- windows-arm64-cp315, dumps, NumPy, `np_u64`: 1.93 (1.85–2.01) on Cobalt 100; 1.93 (1.92–1.94) on Cobalt 200; 1.87 (1.86–1.88) on Cobalt 100
+- windows-arm64-cp315, dumps, NumPy, `np_i16`: 2.37 (2.31–2.43) on Cobalt 100; 3.08 (2.99–3.18) on Cobalt 200; 2.35 (2.34–2.36) on Cobalt 100
+- windows-arm64-cp315, dumps, NumPy, `np_u8`: 2.68 (2.66–2.71) on Cobalt 100; 3.63 (3.61–3.65) on Cobalt 200; 2.68 (2.67–2.69) on Cobalt 100
+- windows-arm64-cp315, dumps, NumPy, `np_bool`: 2.62 (2.60–2.65) on Cobalt 100; 2.76 (2.73–2.78) on Cobalt 200; 2.52 (2.45–2.59) on Cobalt 100
+- windows-arm64-cp315, dumps, NumPy, `np_datetime`: 2.33 (2.32–2.33) on Cobalt 100; 2.50 (2.50–2.51) on Cobalt 200; 2.33 (2.33–2.33) on Cobalt 100
+- windows-arm64-cp315, dumps, NumPy, `np_datetime_ns`: 1.63 (1.63–1.63) on Cobalt 100; 1.64 (1.64–1.64) on Cobalt 200; 1.62 (1.58–1.65) on Cobalt 100
+- windows-arm64-cp315, dumps, NumPy, `np_f64_points`: 2.28 (2.25–2.30) on Cobalt 100; 2.71 (2.53–2.91) on Cobalt 200; 2.27 (2.26–2.29) on Cobalt 100
+- windows-arm64-cp315, dumps, NumPy, `np_i64_points`: 5.93 (5.77–6.09) on Cobalt 100; 7.29 (7.16–7.42) on Cobalt 200; 6.03 (5.70–6.38) on Cobalt 100
+- windows-arm64-cp315, dumps, NumPy, `np_i64_3`: 1.89 (1.87–1.91) on Cobalt 100; 1.69 (1.65–1.73) on Cobalt 200; 1.89 (1.87–1.91) on Cobalt 100
+- windows-arm64-cp315, dumps, NumPy, `np_f64_3`: 1.67 (1.66–1.69) on Cobalt 100; 1.41 (1.39–1.43) on Cobalt 200; 1.67 (1.65–1.70) on Cobalt 100
+- windows-arm64-cp315, dumps, NumPy, `np_arrays`: 1.86 (1.83–1.90) on Cobalt 100; 1.65 (1.59–1.71) on Cobalt 200; 1.86 (1.81–1.90) on Cobalt 100
+- windows-arm64-cp315, dumps, NumPy, `np_scalar_i64`: 1.38 (1.36–1.41) on Cobalt 100; 1.33 (1.31–1.35) on Cobalt 200; 1.35 (1.33–1.37) on Cobalt 100
+- windows-arm64-cp315, dumps, NumPy, `np_scalars_i64`: 1.82 (1.71–1.95) on Cobalt 100; 1.91 (1.77–2.07) on Cobalt 200; 1.64 (1.54–1.75) on Cobalt 100
+- windows-arm64-cp315, dumps, NumPy, `np_scalars_f64`: 1.81 (1.63–2.01) on Cobalt 100; 2.02 (1.94–2.11) on Cobalt 200; 1.72 (1.63–1.81) on Cobalt 100
+- windows-arm64-cp315, dumps, NumPy, `np_scalars_f32`: 1.87 (1.69–2.07) on Cobalt 100; 2.04 (1.97–2.11) on Cobalt 200; 1.66 (1.60–1.73) on Cobalt 100
+- windows-arm64-cp315, dumps, NumPy, `np_scalars_datetime`: 15.50 (15.15–15.86) on Cobalt 100; 13.95 (13.52–14.40) on Cobalt 200; 15.29 (15.00–15.58) on Cobalt 100
+- windows-x86_64-cp311, loads, `twitter`: 2.45 (2.42–2.48) on INTEL(R) XEON(R) PLATINUM 8573C; 2.44 (2.41–2.47) on Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz; 2.23 (2.21–2.26) on AMD EPYC 9V74 80-Core Processor
+- windows-x86_64-cp311, loads, `github`: 2.05 (2.04–2.07) on INTEL(R) XEON(R) PLATINUM 8573C; 2.02 (2.00–2.04) on Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz; 1.97 (1.94–2.00) on AMD EPYC 9V74 80-Core Processor
+- windows-x86_64-cp311, loads, `citm_catalog`: 1.88 (1.84–1.91) on INTEL(R) XEON(R) PLATINUM 8573C; 1.75 (1.72–1.78) on Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz; 1.73 (1.70–1.77) on AMD EPYC 9V74 80-Core Processor
+- windows-x86_64-cp311, loads, `canada`: 1.34 (1.32–1.36) on INTEL(R) XEON(R) PLATINUM 8573C; 1.32 (1.30–1.33) on Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz; 1.28 (1.27–1.29) on AMD EPYC 9V74 80-Core Processor
+- windows-x86_64-cp311, loads, `small_dicts`: 2.42 (2.38–2.46) on INTEL(R) XEON(R) PLATINUM 8573C; 2.34 (2.31–2.37) on Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz; 2.24 (2.15–2.34) on AMD EPYC 9V74 80-Core Processor
+- windows-x86_64-cp311, loads, `tiny_doc`: 2.32 (2.28–2.36) on INTEL(R) XEON(R) PLATINUM 8573C; 2.16 (2.14–2.18) on Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz; 2.06 (2.02–2.10) on AMD EPYC 9V74 80-Core Processor
+- windows-x86_64-cp311, loads, `ints_small`: 8.27 (8.17–8.38) on INTEL(R) XEON(R) PLATINUM 8573C; 8.40 (8.27–8.54) on Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz; 7.49 (7.41–7.56) on AMD EPYC 9V74 80-Core Processor
+- windows-x86_64-cp311, loads, `ints_large`: 1.54 (1.51–1.57) on INTEL(R) XEON(R) PLATINUM 8573C; 1.59 (1.56–1.61) on Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz; 1.50 (1.48–1.52) on AMD EPYC 9V74 80-Core Processor
+- windows-x86_64-cp311, loads, `floats`: 1.86 (1.85–1.88) on INTEL(R) XEON(R) PLATINUM 8573C; 1.60 (1.57–1.63) on Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz; 1.49 (1.48–1.51) on AMD EPYC 9V74 80-Core Processor
+- windows-x86_64-cp311, loads, `floats_short`: 1.66 (1.64–1.67) on INTEL(R) XEON(R) PLATINUM 8573C; 1.51 (1.50–1.52) on Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz; 1.37 (1.35–1.38) on AMD EPYC 9V74 80-Core Processor
+- windows-x86_64-cp311, loads, `bools_nulls`: 6.21 (6.16–6.27) on INTEL(R) XEON(R) PLATINUM 8573C; 5.73 (5.68–5.78) on Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz; 4.86 (4.80–4.92) on AMD EPYC 9V74 80-Core Processor
+- windows-x86_64-cp311, loads, `str_ascii_long`: 7.15 (6.99–7.32) on INTEL(R) XEON(R) PLATINUM 8573C; 7.03 (6.93–7.13) on Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz; 5.94 (5.78–6.12) on AMD EPYC 9V74 80-Core Processor
+- windows-x86_64-cp311, loads, `str_nonascii`: 1.60 (1.55–1.66) on INTEL(R) XEON(R) PLATINUM 8573C; 1.50 (1.46–1.54) on Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz; 1.46 (1.42–1.50) on AMD EPYC 9V74 80-Core Processor
+- windows-x86_64-cp311, loads, `str_escapes`: 1.96 (1.94–1.97) on INTEL(R) XEON(R) PLATINUM 8573C; 1.72 (1.71–1.74) on Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz; 1.40 (1.38–1.42) on AMD EPYC 9V74 80-Core Processor
+- windows-x86_64-cp311, loads, `deep_nesting`: 1.29 (1.26–1.32) on INTEL(R) XEON(R) PLATINUM 8573C; 1.45 (1.41–1.50) on Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz; 1.39 (1.38–1.41) on AMD EPYC 9V74 80-Core Processor
+- windows-x86_64-cp311, loads, `nested_num_lists`: 1.67 (1.66–1.69) on INTEL(R) XEON(R) PLATINUM 8573C; 1.66 (1.64–1.67) on Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz; 1.57 (1.56–1.58) on AMD EPYC 9V74 80-Core Processor
+- windows-x86_64-cp311, loads, `wide_dict`: 1.31 (1.29–1.33) on INTEL(R) XEON(R) PLATINUM 8573C; 1.37 (1.35–1.39) on Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz; 1.27 (1.26–1.29) on AMD EPYC 9V74 80-Core Processor
+- windows-x86_64-cp311, dumps, `twitter`: 1.22 (1.17–1.27) on INTEL(R) XEON(R) PLATINUM 8573C; 1.13 (1.10–1.17) on Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz; 1.14 (1.10–1.19) on AMD EPYC 9V74 80-Core Processor
+- windows-x86_64-cp311, dumps, `github`: 1.60 (1.58–1.62) on INTEL(R) XEON(R) PLATINUM 8573C; 1.52 (1.50–1.55) on Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz; 1.56 (1.53–1.60) on AMD EPYC 9V74 80-Core Processor
+- windows-x86_64-cp311, dumps, `citm_catalog`: 1.16 (1.14–1.18) on INTEL(R) XEON(R) PLATINUM 8573C; 1.29 (1.25–1.33) on Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz; 1.13 (1.07–1.19) on AMD EPYC 9V74 80-Core Processor
+- windows-x86_64-cp311, dumps, `small_dicts`: 1.31 (1.30–1.32) on INTEL(R) XEON(R) PLATINUM 8573C; 1.35 (1.33–1.36) on Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz; 1.36 (1.34–1.39) on AMD EPYC 9V74 80-Core Processor
+- windows-x86_64-cp311, dumps, `tiny_doc`: 1.06 (1.04–1.08) on INTEL(R) XEON(R) PLATINUM 8573C; 1.25 (1.23–1.27) on Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz; 1.16 (1.12–1.21) on AMD EPYC 9V74 80-Core Processor
+- windows-x86_64-cp311, dumps, `ints_small`: 2.33 (2.31–2.36) on INTEL(R) XEON(R) PLATINUM 8573C; 2.07 (1.99–2.15) on Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz; 1.90 (1.83–1.96) on AMD EPYC 9V74 80-Core Processor
+- windows-x86_64-cp311, dumps, `ints_large`: 2.25 (2.24–2.27) on INTEL(R) XEON(R) PLATINUM 8573C; 2.14 (2.11–2.16) on Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz; 2.22 (2.20–2.25) on AMD EPYC 9V74 80-Core Processor
+- windows-x86_64-cp311, dumps, `floats`: 1.12 (1.11–1.13) on INTEL(R) XEON(R) PLATINUM 8573C; 1.25 (1.23–1.27) on Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz; 1.57 (1.55–1.58) on AMD EPYC 9V74 80-Core Processor
+- windows-x86_64-cp311, dumps, `floats_short`: 1.37 (1.32–1.42) on INTEL(R) XEON(R) PLATINUM 8573C; 1.54 (1.52–1.56) on Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz; 1.92 (1.91–1.94) on AMD EPYC 9V74 80-Core Processor
+- windows-x86_64-cp311, dumps, `bools_nulls`: 5.11 (4.99–5.23) on INTEL(R) XEON(R) PLATINUM 8573C; 4.74 (4.64–4.85) on Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz; 3.55 (3.49–3.61) on AMD EPYC 9V74 80-Core Processor
+- windows-x86_64-cp311, dumps, `str_ascii_short`: 2.29 (2.23–2.35) on INTEL(R) XEON(R) PLATINUM 8573C; 2.16 (2.09–2.23) on Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz; 2.85 (2.80–2.91) on AMD EPYC 9V74 80-Core Processor
+- windows-x86_64-cp311, dumps, `str_ascii_long`: 1.69 (1.63–1.75) on INTEL(R) XEON(R) PLATINUM 8573C; 2.14 (1.90–2.40) on Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz; 1.72 (1.53–1.93) on AMD EPYC 9V74 80-Core Processor
+- windows-x86_64-cp311, dumps, `str_nonascii`: 0.51 (0.51–0.52) on INTEL(R) XEON(R) PLATINUM 8573C; 0.50 (0.49–0.51) on Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz; 0.45 (0.44–0.46) on AMD EPYC 9V74 80-Core Processor
+- windows-x86_64-cp311, dumps, `str_escapes`: 2.14 (2.12–2.15) on INTEL(R) XEON(R) PLATINUM 8573C; 1.95 (1.85–2.05) on Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz; 1.93 (1.89–1.98) on AMD EPYC 9V74 80-Core Processor
+- windows-x86_64-cp311, dumps, `deep_nesting`: 1.00 (0.96–1.04) on INTEL(R) XEON(R) PLATINUM 8573C; 1.29 (1.26–1.33) on Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz; 1.27 (1.21–1.33) on AMD EPYC 9V74 80-Core Processor
+- windows-x86_64-cp311, dumps, `nested_num_lists`: 3.76 (3.72–3.79) on INTEL(R) XEON(R) PLATINUM 8573C; 2.99 (2.75–3.25) on Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz; 2.63 (2.51–2.76) on AMD EPYC 9V74 80-Core Processor
+- windows-x86_64-cp311, dumps, `wide_dict`: 2.45 (2.38–2.52) on INTEL(R) XEON(R) PLATINUM 8573C; 2.49 (2.44–2.54) on Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz; 2.13 (2.02–2.24) on AMD EPYC 9V74 80-Core Processor
+- windows-x86_64-cp311, dumps, `short_rows`: 1.77 (1.75–1.79) on INTEL(R) XEON(R) PLATINUM 8573C; 1.71 (1.66–1.76) on Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz; 1.52 (1.46–1.59) on AMD EPYC 9V74 80-Core Processor
+- windows-x86_64-cp311, dumps, fresh objects, `twitter`: 1.68 (1.62–1.75) on INTEL(R) XEON(R) PLATINUM 8573C; 1.61 (1.57–1.65) on Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz; 1.78 (1.70–1.85) on AMD EPYC 9V74 80-Core Processor
+- windows-x86_64-cp311, dumps, fresh objects, `github`: 1.48 (1.45–1.51) on INTEL(R) XEON(R) PLATINUM 8573C; 1.44 (1.40–1.47) on Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz; 1.29 (1.22–1.35) on AMD EPYC 9V74 80-Core Processor
+- windows-x86_64-cp311, dumps, fresh objects, `citm_catalog`: 1.10 (1.06–1.13) on INTEL(R) XEON(R) PLATINUM 8573C; 1.23 (1.17–1.30) on Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz; 1.16 (1.08–1.24) on AMD EPYC 9V74 80-Core Processor
+- windows-x86_64-cp311, dumps, fresh objects, `canada`: 1.08 (1.05–1.12) on INTEL(R) XEON(R) PLATINUM 8573C; 1.19 (1.15–1.23) on Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz; 1.12 (1.08–1.15) on AMD EPYC 9V74 80-Core Processor
+- windows-x86_64-cp311, dumps, fresh objects, `small_dicts`: 1.29 (1.27–1.32) on INTEL(R) XEON(R) PLATINUM 8573C; 1.36 (1.34–1.38) on Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz; 1.35 (1.32–1.37) on AMD EPYC 9V74 80-Core Processor
+- windows-x86_64-cp311, dumps, fresh objects, `tiny_doc`: 1.03 (0.94–1.12) on INTEL(R) XEON(R) PLATINUM 8573C; 1.26 (1.24–1.29) on Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz; 1.14 (1.10–1.17) on AMD EPYC 9V74 80-Core Processor
+- windows-x86_64-cp311, dumps, fresh objects, `ints_small`: 1.95 (1.88–2.02) on INTEL(R) XEON(R) PLATINUM 8573C; 2.01 (1.96–2.06) on Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz; 1.80 (1.73–1.88) on AMD EPYC 9V74 80-Core Processor
+- windows-x86_64-cp311, dumps, fresh objects, `ints_large`: 2.24 (2.20–2.28) on INTEL(R) XEON(R) PLATINUM 8573C; 2.14 (2.10–2.18) on Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz; 2.17 (2.15–2.20) on AMD EPYC 9V74 80-Core Processor
+- windows-x86_64-cp311, dumps, fresh objects, `floats`: 1.11 (1.10–1.13) on INTEL(R) XEON(R) PLATINUM 8573C; 1.24 (1.23–1.26) on Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz; 1.54 (1.52–1.55) on AMD EPYC 9V74 80-Core Processor
+- windows-x86_64-cp311, dumps, fresh objects, `floats_short`: 1.36 (1.33–1.38) on INTEL(R) XEON(R) PLATINUM 8573C; 1.49 (1.46–1.52) on Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz; 1.88 (1.87–1.90) on AMD EPYC 9V74 80-Core Processor
+- windows-x86_64-cp311, dumps, fresh objects, `bools_nulls`: 4.89 (4.83–4.95) on INTEL(R) XEON(R) PLATINUM 8573C; 4.58 (4.48–4.69) on Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz; 3.52 (3.45–3.60) on AMD EPYC 9V74 80-Core Processor
+- windows-x86_64-cp311, dumps, fresh objects, `str_ascii_short`: 1.84 (1.77–1.91) on INTEL(R) XEON(R) PLATINUM 8573C; 1.80 (1.76–1.85) on Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz; 2.05 (1.97–2.14) on AMD EPYC 9V74 80-Core Processor
+- windows-x86_64-cp311, dumps, fresh objects, `str_ascii_long`: 1.16 (1.12–1.20) on INTEL(R) XEON(R) PLATINUM 8573C; 1.47 (1.44–1.51) on Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz; 1.32 (1.29–1.35) on AMD EPYC 9V74 80-Core Processor
+- windows-x86_64-cp311, dumps, fresh objects, `str_nonascii`: 1.79 (1.72–1.87) on INTEL(R) XEON(R) PLATINUM 8573C; 1.72 (1.64–1.80) on Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz; 2.17 (2.07–2.27) on AMD EPYC 9V74 80-Core Processor
+- windows-x86_64-cp311, dumps, fresh objects, `str_escapes`: 2.00 (1.96–2.04) on INTEL(R) XEON(R) PLATINUM 8573C; 1.85 (1.79–1.90) on Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz; 1.79 (1.72–1.86) on AMD EPYC 9V74 80-Core Processor
+- windows-x86_64-cp311, dumps, fresh objects, `deep_nesting`: 1.04 (0.99–1.10) on INTEL(R) XEON(R) PLATINUM 8573C; 1.29 (1.25–1.32) on Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz; 1.20 (1.15–1.26) on AMD EPYC 9V74 80-Core Processor
+- windows-x86_64-cp311, dumps, fresh objects, `nested_num_lists`: 3.76 (3.72–3.80) on INTEL(R) XEON(R) PLATINUM 8573C; 3.48 (3.41–3.55) on Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz; 2.84 (2.77–2.92) on AMD EPYC 9V74 80-Core Processor
+- windows-x86_64-cp311, dumps, fresh objects, `wide_dict`: 2.23 (2.17–2.29) on INTEL(R) XEON(R) PLATINUM 8573C; 2.21 (2.14–2.27) on Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz; 2.32 (2.27–2.38) on AMD EPYC 9V74 80-Core Processor
+- windows-x86_64-cp311, dumps, fresh objects, `short_rows`: 1.62 (1.58–1.66) on INTEL(R) XEON(R) PLATINUM 8573C; 1.68 (1.65–1.71) on Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz; 1.55 (1.52–1.57) on AMD EPYC 9V74 80-Core Processor
+- windows-x86_64-cp311, dumps, NumPy, `np_f64`: 1.70 (1.68–1.72) on INTEL(R) XEON(R) PLATINUM 8573C; 1.81 (1.79–1.83) on Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz; 1.84 (1.82–1.87) on AMD EPYC 9V74 80-Core Processor
+- windows-x86_64-cp311, dumps, NumPy, `np_f64_short`: 1.92 (1.88–1.95) on INTEL(R) XEON(R) PLATINUM 8573C; 1.94 (1.91–1.97) on Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz; 2.82 (2.78–2.85) on AMD EPYC 9V74 80-Core Processor
+- windows-x86_64-cp311, dumps, NumPy, `np_f32`: 2.14 (2.11–2.18) on INTEL(R) XEON(R) PLATINUM 8573C; 2.05 (1.99–2.12) on Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz; 2.24 (2.21–2.27) on AMD EPYC 9V74 80-Core Processor
+- windows-x86_64-cp311, dumps, NumPy, `np_f16`: 2.13 (2.08–2.18) on INTEL(R) XEON(R) PLATINUM 8573C; 2.09 (2.04–2.13) on Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz; 2.22 (2.17–2.28) on AMD EPYC 9V74 80-Core Processor
+- windows-x86_64-cp311, dumps, NumPy, `np_i32`: 2.62 (2.60–2.64) on INTEL(R) XEON(R) PLATINUM 8573C; 2.31 (2.25–2.38) on Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz; 2.52 (2.49–2.55) on AMD EPYC 9V74 80-Core Processor
+- windows-x86_64-cp311, dumps, NumPy, `np_i64`: 3.39 (3.36–3.42) on INTEL(R) XEON(R) PLATINUM 8573C; 3.33 (3.27–3.38) on Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz; 2.99 (2.96–3.02) on AMD EPYC 9V74 80-Core Processor
+- windows-x86_64-cp311, dumps, NumPy, `np_u64`: 2.79 (2.76–2.83) on INTEL(R) XEON(R) PLATINUM 8573C; 2.83 (2.79–2.87) on Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz; 2.47 (2.45–2.49) on AMD EPYC 9V74 80-Core Processor
+- windows-x86_64-cp311, dumps, NumPy, `np_i16`: 2.79 (2.73–2.85) on INTEL(R) XEON(R) PLATINUM 8573C; 2.40 (2.34–2.46) on Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz; 2.30 (2.24–2.36) on AMD EPYC 9V74 80-Core Processor
+- windows-x86_64-cp311, dumps, NumPy, `np_u8`: 3.24 (3.07–3.41) on INTEL(R) XEON(R) PLATINUM 8573C; 2.77 (2.67–2.88) on Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz; 2.66 (2.52–2.80) on AMD EPYC 9V74 80-Core Processor
+- windows-x86_64-cp311, dumps, NumPy, `np_bool`: 2.94 (2.89–3.00) on INTEL(R) XEON(R) PLATINUM 8573C; 3.44 (3.39–3.50) on Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz; 2.83 (2.82–2.85) on AMD EPYC 9V74 80-Core Processor
+- windows-x86_64-cp311, dumps, NumPy, `np_datetime`: 3.53 (3.50–3.55) on INTEL(R) XEON(R) PLATINUM 8573C; 3.04 (3.01–3.08) on Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz; 3.07 (3.05–3.09) on AMD EPYC 9V74 80-Core Processor
+- windows-x86_64-cp311, dumps, NumPy, `np_datetime_ns`: 2.15 (2.12–2.18) on INTEL(R) XEON(R) PLATINUM 8573C; 2.08 (2.04–2.12) on Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz; 1.99 (1.99–2.00) on AMD EPYC 9V74 80-Core Processor
+- windows-x86_64-cp311, dumps, NumPy, `np_f64_points`: 2.97 (2.91–3.04) on INTEL(R) XEON(R) PLATINUM 8573C; 3.05 (2.97–3.13) on Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz; 2.78 (2.72–2.83) on AMD EPYC 9V74 80-Core Processor
+- windows-x86_64-cp311, dumps, NumPy, `np_i64_points`: 14.67 (13.88–15.51) on INTEL(R) XEON(R) PLATINUM 8573C; 13.57 (13.02–14.13) on Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz; 10.84 (10.45–11.25) on AMD EPYC 9V74 80-Core Processor
+- windows-x86_64-cp311, dumps, NumPy, `np_i64_3`: 1.58 (1.55–1.61) on INTEL(R) XEON(R) PLATINUM 8573C; 1.72 (1.67–1.77) on Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz; 1.47 (1.42–1.51) on AMD EPYC 9V74 80-Core Processor
+- windows-x86_64-cp311, dumps, NumPy, `np_f64_3`: 1.39 (1.37–1.41) on INTEL(R) XEON(R) PLATINUM 8573C; 1.49 (1.45–1.54) on Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz; 1.33 (1.29–1.37) on AMD EPYC 9V74 80-Core Processor
+- windows-x86_64-cp311, dumps, NumPy, `np_datetime_1`: 1.34 (1.33–1.36) on INTEL(R) XEON(R) PLATINUM 8573C; 1.22 (1.20–1.25) on Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz; 1.35 (1.33–1.37) on AMD EPYC 9V74 80-Core Processor
+- windows-x86_64-cp311, dumps, NumPy, `np_arrays`: 1.46 (1.44–1.48) on INTEL(R) XEON(R) PLATINUM 8573C; 1.75 (1.73–1.78) on Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz; 1.48 (1.45–1.51) on AMD EPYC 9V74 80-Core Processor
+- windows-x86_64-cp311, dumps, NumPy, `np_scalar_i64`: 1.22 (1.20–1.25) on INTEL(R) XEON(R) PLATINUM 8573C; 1.33 (1.31–1.34) on Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz; 1.14 (1.03–1.27) on AMD EPYC 9V74 80-Core Processor
+- windows-x86_64-cp311, dumps, NumPy, `np_scalars_i64`: 1.64 (1.60–1.68) on INTEL(R) XEON(R) PLATINUM 8573C; 1.63 (1.55–1.72) on Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz; 1.42 (1.33–1.51) on AMD EPYC 9V74 80-Core Processor
+- windows-x86_64-cp311, dumps, NumPy, `np_scalars_f64`: 1.46 (1.41–1.50) on INTEL(R) XEON(R) PLATINUM 8573C; 1.57 (1.48–1.66) on Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz; 1.61 (1.57–1.66) on AMD EPYC 9V74 80-Core Processor
+- windows-x86_64-cp311, dumps, NumPy, `np_scalars_f32`: 1.98 (1.91–2.06) on INTEL(R) XEON(R) PLATINUM 8573C; 1.83 (1.73–1.94) on Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz; 2.01 (1.94–2.08) on AMD EPYC 9V74 80-Core Processor
+- windows-x86_64-cp311, dumps, NumPy, `np_scalars_datetime`: 15.17 (14.92–15.43) on INTEL(R) XEON(R) PLATINUM 8573C; 14.14 (13.81–14.47) on Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz; 11.90 (11.59–12.21) on AMD EPYC 9V74 80-Core Processor
+- windows-x86_64-cp315, loads, `twitter`: 2.88 (2.85–2.91) on AMD EPYC 9V45 96-Core Processor; 2.86 (2.84–2.88) on AMD EPYC 9V45 96-Core Processor; 2.97 (2.94–2.99) on INTEL(R) XEON(R) PLATINUM 8573C
+- windows-x86_64-cp315, loads, `citm_catalog`: 2.52 (2.44–2.61) on AMD EPYC 9V45 96-Core Processor; 2.66 (2.60–2.73) on AMD EPYC 9V45 96-Core Processor; 2.88 (2.82–2.94) on INTEL(R) XEON(R) PLATINUM 8573C
+- windows-x86_64-cp315, loads, `canada`: 1.72 (1.66–1.78) on AMD EPYC 9V45 96-Core Processor; 1.80 (1.76–1.84) on AMD EPYC 9V45 96-Core Processor; 1.83 (1.81–1.86) on INTEL(R) XEON(R) PLATINUM 8573C
+- windows-x86_64-cp315, loads, `small_dicts`: 2.63 (2.48–2.80) on AMD EPYC 9V45 96-Core Processor; 2.80 (2.68–2.92) on AMD EPYC 9V45 96-Core Processor; 3.07 (2.97–3.19) on INTEL(R) XEON(R) PLATINUM 8573C
+- windows-x86_64-cp315, loads, `tiny_doc`: 2.16 (2.12–2.20) on AMD EPYC 9V45 96-Core Processor; 2.19 (2.15–2.22) on AMD EPYC 9V45 96-Core Processor; 2.35 (2.32–2.37) on INTEL(R) XEON(R) PLATINUM 8573C
+- windows-x86_64-cp315, loads, `ints_small`: 3.94 (3.88–4.01) on AMD EPYC 9V45 96-Core Processor; 3.99 (3.96–4.03) on AMD EPYC 9V45 96-Core Processor; 4.81 (4.75–4.88) on INTEL(R) XEON(R) PLATINUM 8573C
+- windows-x86_64-cp315, loads, `ints_large`: 1.45 (1.44–1.47) on AMD EPYC 9V45 96-Core Processor; 1.46 (1.45–1.48) on AMD EPYC 9V45 96-Core Processor; 1.56 (1.54–1.58) on INTEL(R) XEON(R) PLATINUM 8573C
+- windows-x86_64-cp315, loads, `floats`: 1.52 (1.50–1.54) on AMD EPYC 9V45 96-Core Processor; 1.52 (1.50–1.53) on AMD EPYC 9V45 96-Core Processor; 1.84 (1.81–1.86) on INTEL(R) XEON(R) PLATINUM 8573C
+- windows-x86_64-cp315, loads, `floats_short`: 1.48 (1.46–1.50) on AMD EPYC 9V45 96-Core Processor; 1.47 (1.46–1.48) on AMD EPYC 9V45 96-Core Processor; 1.63 (1.62–1.64) on INTEL(R) XEON(R) PLATINUM 8573C
+- windows-x86_64-cp315, loads, `bools_nulls`: 5.47 (5.41–5.53) on AMD EPYC 9V45 96-Core Processor; 5.33 (5.28–5.39) on AMD EPYC 9V45 96-Core Processor; 6.62 (6.54–6.70) on INTEL(R) XEON(R) PLATINUM 8573C
+- windows-x86_64-cp315, loads, `str_ascii_short`: 3.58 (3.38–3.80) on AMD EPYC 9V45 96-Core Processor; 3.54 (3.23–3.88) on AMD EPYC 9V45 96-Core Processor; 4.41 (4.25–4.57) on INTEL(R) XEON(R) PLATINUM 8573C
+- windows-x86_64-cp315, loads, `str_ascii_long`: 5.59 (5.47–5.71) on AMD EPYC 9V45 96-Core Processor; 5.58 (5.52–5.64) on AMD EPYC 9V45 96-Core Processor; 7.31 (7.23–7.39) on INTEL(R) XEON(R) PLATINUM 8573C
+- windows-x86_64-cp315, loads, `str_nonascii`: 1.49 (1.47–1.51) on AMD EPYC 9V45 96-Core Processor; 1.46 (1.42–1.51) on AMD EPYC 9V45 96-Core Processor; 1.62 (1.59–1.66) on INTEL(R) XEON(R) PLATINUM 8573C
+- windows-x86_64-cp315, loads, `str_escapes`: 1.42 (1.39–1.44) on AMD EPYC 9V45 96-Core Processor; 1.40 (1.38–1.42) on AMD EPYC 9V45 96-Core Processor; 1.87 (1.86–1.89) on INTEL(R) XEON(R) PLATINUM 8573C
+- windows-x86_64-cp315, loads, `deep_nesting`: 2.04 (1.97–2.10) on AMD EPYC 9V45 96-Core Processor; 2.01 (1.94–2.09) on AMD EPYC 9V45 96-Core Processor; 2.36 (2.23–2.50) on INTEL(R) XEON(R) PLATINUM 8573C
+- windows-x86_64-cp315, loads, `nested_num_lists`: 2.00 (1.95–2.06) on AMD EPYC 9V45 96-Core Processor; 2.00 (1.94–2.07) on AMD EPYC 9V45 96-Core Processor; 2.22 (2.19–2.25) on INTEL(R) XEON(R) PLATINUM 8573C
+- windows-x86_64-cp315, loads, `wide_dict`: 1.25 (1.20–1.30) on AMD EPYC 9V45 96-Core Processor; 1.27 (1.23–1.31) on AMD EPYC 9V45 96-Core Processor; 1.31 (1.30–1.33) on INTEL(R) XEON(R) PLATINUM 8573C
+- windows-x86_64-cp315, dumps, `canada`: 1.06 (1.03–1.09) on AMD EPYC 9V45 96-Core Processor; 1.04 (1.03–1.06) on AMD EPYC 9V45 96-Core Processor; 1.10 (1.07–1.13) on INTEL(R) XEON(R) PLATINUM 8573C
+- windows-x86_64-cp315, dumps, `small_dicts`: 1.19 (1.17–1.20) on AMD EPYC 9V45 96-Core Processor; 1.17 (1.16–1.19) on AMD EPYC 9V45 96-Core Processor; 1.34 (1.31–1.37) on INTEL(R) XEON(R) PLATINUM 8573C
+- windows-x86_64-cp315, dumps, `tiny_doc`: 1.26 (1.25–1.28) on AMD EPYC 9V45 96-Core Processor; 1.25 (1.23–1.27) on AMD EPYC 9V45 96-Core Processor; 1.19 (1.16–1.22) on INTEL(R) XEON(R) PLATINUM 8573C
+- windows-x86_64-cp315, dumps, `ints_small`: 2.24 (2.21–2.27) on AMD EPYC 9V45 96-Core Processor; 2.21 (2.19–2.23) on AMD EPYC 9V45 96-Core Processor; 2.45 (2.42–2.48) on INTEL(R) XEON(R) PLATINUM 8573C
+- windows-x86_64-cp315, dumps, `ints_large`: 2.35 (2.32–2.38) on AMD EPYC 9V45 96-Core Processor; 2.38 (2.36–2.40) on AMD EPYC 9V45 96-Core Processor; 2.21 (2.19–2.23) on INTEL(R) XEON(R) PLATINUM 8573C
+- windows-x86_64-cp315, dumps, `floats`: 1.47 (1.45–1.49) on AMD EPYC 9V45 96-Core Processor; 1.50 (1.47–1.52) on AMD EPYC 9V45 96-Core Processor; 1.12 (1.10–1.13) on INTEL(R) XEON(R) PLATINUM 8573C
+- windows-x86_64-cp315, dumps, `floats_short`: 1.60 (1.58–1.61) on AMD EPYC 9V45 96-Core Processor; 1.58 (1.57–1.60) on AMD EPYC 9V45 96-Core Processor; 1.53 (1.52–1.54) on INTEL(R) XEON(R) PLATINUM 8573C
+- windows-x86_64-cp315, dumps, `bools_nulls`: 3.82 (3.78–3.86) on AMD EPYC 9V45 96-Core Processor; 3.85 (3.82–3.87) on AMD EPYC 9V45 96-Core Processor; 5.06 (5.00–5.11) on INTEL(R) XEON(R) PLATINUM 8573C
+- windows-x86_64-cp315, dumps, `str_nonascii`: 0.54 (0.51–0.56) on AMD EPYC 9V45 96-Core Processor; 0.51 (0.49–0.52) on AMD EPYC 9V45 96-Core Processor; 0.53 (0.52–0.53) on INTEL(R) XEON(R) PLATINUM 8573C
+- windows-x86_64-cp315, dumps, `str_escapes`: 1.99 (1.94–2.04) on AMD EPYC 9V45 96-Core Processor; 2.00 (1.95–2.06) on AMD EPYC 9V45 96-Core Processor; 2.16 (2.13–2.20) on INTEL(R) XEON(R) PLATINUM 8573C
+- windows-x86_64-cp315, dumps, `deep_nesting`: 1.32 (1.22–1.42) on AMD EPYC 9V45 96-Core Processor; 1.29 (1.21–1.38) on AMD EPYC 9V45 96-Core Processor; 1.07 (1.02–1.13) on INTEL(R) XEON(R) PLATINUM 8573C
+- windows-x86_64-cp315, dumps, `nested_num_lists`: 2.71 (2.42–3.04) on AMD EPYC 9V45 96-Core Processor; 3.03 (2.75–3.35) on AMD EPYC 9V45 96-Core Processor; 3.76 (3.68–3.84) on INTEL(R) XEON(R) PLATINUM 8573C
+- windows-x86_64-cp315, dumps, `wide_dict`: 2.62 (2.51–2.74) on AMD EPYC 9V45 96-Core Processor; 2.73 (2.64–2.82) on AMD EPYC 9V45 96-Core Processor; 2.45 (2.35–2.55) on INTEL(R) XEON(R) PLATINUM 8573C
+- windows-x86_64-cp315, dumps, fresh objects, `github`: 1.33 (1.26–1.41) on AMD EPYC 9V45 96-Core Processor; 1.38 (1.35–1.42) on AMD EPYC 9V45 96-Core Processor; 1.49 (1.44–1.53) on INTEL(R) XEON(R) PLATINUM 8573C
+- windows-x86_64-cp315, dumps, fresh objects, `small_dicts`: 1.14 (1.09–1.18) on AMD EPYC 9V45 96-Core Processor; 1.14 (1.10–1.18) on AMD EPYC 9V45 96-Core Processor; 1.32 (1.29–1.35) on INTEL(R) XEON(R) PLATINUM 8573C
+- windows-x86_64-cp315, dumps, fresh objects, `ints_small`: 2.17 (2.14–2.20) on AMD EPYC 9V45 96-Core Processor; 2.19 (2.15–2.23) on AMD EPYC 9V45 96-Core Processor; 2.41 (2.39–2.44) on INTEL(R) XEON(R) PLATINUM 8573C
+- windows-x86_64-cp315, dumps, fresh objects, `ints_large`: 2.20 (2.14–2.27) on AMD EPYC 9V45 96-Core Processor; 2.30 (2.26–2.34) on AMD EPYC 9V45 96-Core Processor; 2.19 (2.15–2.22) on INTEL(R) XEON(R) PLATINUM 8573C
+- windows-x86_64-cp315, dumps, fresh objects, `floats`: 1.41 (1.38–1.45) on AMD EPYC 9V45 96-Core Processor; 1.50 (1.44–1.56) on AMD EPYC 9V45 96-Core Processor; 1.11 (1.09–1.13) on INTEL(R) XEON(R) PLATINUM 8573C
+- windows-x86_64-cp315, dumps, fresh objects, `bools_nulls`: 3.76 (3.71–3.81) on AMD EPYC 9V45 96-Core Processor; 3.82 (3.76–3.88) on AMD EPYC 9V45 96-Core Processor; 5.00 (4.93–5.08) on INTEL(R) XEON(R) PLATINUM 8573C
+- windows-x86_64-cp315, dumps, fresh objects, `str_ascii_short`: 1.79 (1.72–1.86) on AMD EPYC 9V45 96-Core Processor; 1.77 (1.69–1.86) on AMD EPYC 9V45 96-Core Processor; 1.98 (1.87–2.10) on INTEL(R) XEON(R) PLATINUM 8573C
+- windows-x86_64-cp315, dumps, fresh objects, `str_ascii_long`: 1.01 (0.98–1.04) on AMD EPYC 9V45 96-Core Processor; 0.98 (0.94–1.02) on AMD EPYC 9V45 96-Core Processor; 1.11 (1.08–1.13) on INTEL(R) XEON(R) PLATINUM 8573C
+- windows-x86_64-cp315, dumps, fresh objects, `str_nonascii`: 2.41 (2.25–2.57) on AMD EPYC 9V45 96-Core Processor; 2.38 (2.27–2.49) on AMD EPYC 9V45 96-Core Processor; 1.98 (1.89–2.08) on INTEL(R) XEON(R) PLATINUM 8573C
+- windows-x86_64-cp315, dumps, fresh objects, `deep_nesting`: 1.28 (1.19–1.37) on AMD EPYC 9V45 96-Core Processor; 1.23 (1.14–1.32) on AMD EPYC 9V45 96-Core Processor; 1.08 (1.05–1.10) on INTEL(R) XEON(R) PLATINUM 8573C
+- windows-x86_64-cp315, dumps, fresh objects, `nested_num_lists`: 2.84 (2.67–3.03) on AMD EPYC 9V45 96-Core Processor; 2.87 (2.68–3.06) on AMD EPYC 9V45 96-Core Processor; 3.78 (3.70–3.87) on INTEL(R) XEON(R) PLATINUM 8573C
+- windows-x86_64-cp315, dumps, fresh objects, `wide_dict`: 2.41 (2.35–2.47) on AMD EPYC 9V45 96-Core Processor; 2.40 (2.34–2.46) on AMD EPYC 9V45 96-Core Processor; 2.21 (2.18–2.24) on INTEL(R) XEON(R) PLATINUM 8573C
+- windows-x86_64-cp315, dumps, NumPy, `np_f64`: 1.63 (1.61–1.65) on AMD EPYC 9V45 96-Core Processor; 1.64 (1.62–1.65) on AMD EPYC 9V45 96-Core Processor; 1.69 (1.68–1.71) on INTEL(R) XEON(R) PLATINUM 8573C
+- windows-x86_64-cp315, dumps, NumPy, `np_f64_short`: 2.33 (2.30–2.37) on AMD EPYC 9V45 96-Core Processor; 2.36 (2.31–2.41) on AMD EPYC 9V45 96-Core Processor; 2.16 (2.14–2.18) on INTEL(R) XEON(R) PLATINUM 8573C
+- windows-x86_64-cp315, dumps, NumPy, `np_f32`: 2.33 (2.29–2.36) on AMD EPYC 9V45 96-Core Processor; 2.35 (2.30–2.40) on AMD EPYC 9V45 96-Core Processor; 2.14 (2.12–2.16) on INTEL(R) XEON(R) PLATINUM 8573C
+- windows-x86_64-cp315, dumps, NumPy, `np_f16`: 2.29 (2.27–2.31) on AMD EPYC 9V45 96-Core Processor; 2.27 (2.25–2.28) on AMD EPYC 9V45 96-Core Processor; 2.14 (2.10–2.18) on INTEL(R) XEON(R) PLATINUM 8573C
+- windows-x86_64-cp315, dumps, NumPy, `np_i32`: 2.80 (2.77–2.84) on AMD EPYC 9V45 96-Core Processor; 2.79 (2.77–2.82) on AMD EPYC 9V45 96-Core Processor; 2.62 (2.61–2.64) on INTEL(R) XEON(R) PLATINUM 8573C
+- windows-x86_64-cp315, dumps, NumPy, `np_i64`: 3.23 (3.20–3.26) on AMD EPYC 9V45 96-Core Processor; 3.19 (3.16–3.21) on AMD EPYC 9V45 96-Core Processor; 3.37 (3.32–3.41) on INTEL(R) XEON(R) PLATINUM 8573C
+- windows-x86_64-cp315, dumps, NumPy, `np_u64`: 2.49 (2.46–2.52) on AMD EPYC 9V45 96-Core Processor; 2.47 (2.45–2.50) on AMD EPYC 9V45 96-Core Processor; 2.76 (2.72–2.80) on INTEL(R) XEON(R) PLATINUM 8573C
+- windows-x86_64-cp315, dumps, NumPy, `np_i16`: 2.94 (2.89–2.99) on AMD EPYC 9V45 96-Core Processor; 2.92 (2.88–2.96) on AMD EPYC 9V45 96-Core Processor; 2.66 (2.62–2.70) on INTEL(R) XEON(R) PLATINUM 8573C
+- windows-x86_64-cp315, dumps, NumPy, `np_bool`: 2.30 (2.21–2.39) on AMD EPYC 9V45 96-Core Processor; 2.26 (2.23–2.29) on AMD EPYC 9V45 96-Core Processor; 2.90 (2.86–2.94) on INTEL(R) XEON(R) PLATINUM 8573C
+- windows-x86_64-cp315, dumps, NumPy, `np_datetime`: 3.70 (3.67–3.73) on AMD EPYC 9V45 96-Core Processor; 3.73 (3.71–3.75) on AMD EPYC 9V45 96-Core Processor; 3.51 (3.46–3.56) on INTEL(R) XEON(R) PLATINUM 8573C
+- windows-x86_64-cp315, dumps, NumPy, `np_datetime_ns`: 2.23 (2.21–2.25) on AMD EPYC 9V45 96-Core Processor; 2.23 (2.22–2.25) on AMD EPYC 9V45 96-Core Processor; 2.14 (2.12–2.17) on INTEL(R) XEON(R) PLATINUM 8573C
+- windows-x86_64-cp315, dumps, NumPy, `np_f64_points`: 2.68 (2.62–2.74) on AMD EPYC 9V45 96-Core Processor; 2.66 (2.60–2.72) on AMD EPYC 9V45 96-Core Processor; 3.06 (3.01–3.11) on INTEL(R) XEON(R) PLATINUM 8573C
+- windows-x86_64-cp315, dumps, NumPy, `np_i64_points`: 11.37 (11.16–11.58) on AMD EPYC 9V45 96-Core Processor; 11.75 (11.45–12.05) on AMD EPYC 9V45 96-Core Processor; 15.13 (15.02–15.23) on INTEL(R) XEON(R) PLATINUM 8573C
+- windows-x86_64-cp315, dumps, NumPy, `np_i64_3`: 1.49 (1.47–1.51) on AMD EPYC 9V45 96-Core Processor; 1.50 (1.47–1.53) on AMD EPYC 9V45 96-Core Processor; 1.81 (1.76–1.87) on INTEL(R) XEON(R) PLATINUM 8573C
+- windows-x86_64-cp315, dumps, NumPy, `np_f64_3`: 1.40 (1.37–1.42) on AMD EPYC 9V45 96-Core Processor; 1.40 (1.36–1.44) on AMD EPYC 9V45 96-Core Processor; 1.59 (1.54–1.63) on INTEL(R) XEON(R) PLATINUM 8573C
+- windows-x86_64-cp315, dumps, NumPy, `np_datetime_1`: 1.48 (1.47–1.50) on AMD EPYC 9V45 96-Core Processor; 1.50 (1.49–1.52) on AMD EPYC 9V45 96-Core Processor; 1.41 (1.39–1.42) on INTEL(R) XEON(R) PLATINUM 8573C
+- windows-x86_64-cp315, dumps, NumPy, `np_arrays`: 1.45 (1.43–1.48) on AMD EPYC 9V45 96-Core Processor; 1.46 (1.43–1.49) on AMD EPYC 9V45 96-Core Processor; 1.63 (1.58–1.68) on INTEL(R) XEON(R) PLATINUM 8573C
+- windows-x86_64-cp315, dumps, NumPy, `np_scalars_datetime`: 16.08 (15.50–16.67) on AMD EPYC 9V45 96-Core Processor; 15.95 (15.55–16.37) on AMD EPYC 9V45 96-Core Processor; 17.36 (17.05–17.68) on INTEL(R) XEON(R) PLATINUM 8573C
 
 ### Noise: each library against itself
 
 | machine | orjson / orjson | braced / braced | typical bar | largest bar | bars without 1 | between rounds | between processes | between jobs |
 | --- | --- | --- | --: | --: | --: | --: | --: | --: |
-| macos-arm64-cp310 | 1.00 (0.99–1.02) 1.00 (0.98–1.02) 1.01 (0.98–1.03) | 1.00 (0.98–1.02) 1.00 (0.99–1.02) 1.00 (0.99–1.02) | ±3.9% | ±18.3% | 9 of 324 | 10.5% | 7.5% | 2.2% |
-| macos-arm64-cp315 | 1.00 (0.98–1.01) 1.00 (0.99–1.03) 1.00 (0.97–1.02) | 1.00 (0.99–1.01) 1.00 (0.99–1.03) 0.99 (0.97–1.02) | ±4.2% | ±20.8% | 5 of 324 | 10.2% | 8.0% | 3.1% |
-| macos-x86_64-cp310 | 0.99 (0.98–1.01) 1.00 (0.99–1.01) 1.01 (0.99–1.03) | 1.00 (0.99–1.01) 1.00 (0.99–1.03) 1.00 (0.99–1.01) | ±3.1% | ±31.6% | 8 of 324 | 9.8% | 7.5% | 2.5% |
-| macos-x86_64-cp315 | 0.998 (0.992–1.003) 1.00 (0.99–1.01) 1.00 (0.99–1.01) | 1.003 (0.996–1.013) 1.00 (0.99–1.01) 1.004 (0.996–1.019) | ±1.8% | ±11.6% | 12 of 324 | 5.1% | 5.4% | 1.6% |
-| manylinux-aarch64-cp310 | 1.000 (0.998–1.001) 1.001 (0.997–1.004) 1.000 (0.996–1.006) | 1.000 (0.999–1.001) 1.000 (0.997–1.003) 0.999 (0.995–1.001) | ±0.2% | ±5.8% | 6 of 324 | 0.5% | 1.5% | 3.4% |
-| manylinux-aarch64-cp315 | 1.000 (0.999–1.001) 0.999 (0.995–1.002) 1.000 (0.998–1.002) | 0.9998 (0.9992–1.0004) 1.000 (0.994–1.004) 1.001 (0.995–1.005) | ±0.2% | ±4.7% | 18 of 324 | 0.5% | 1.4% | 0.3% |
-| manylinux-x86_64-cp310 | 1.000 (0.997–1.004) 1.00 (0.99–1.02) 1.00 (0.99–1.01) | 1.000 (0.998–1.002) 0.998 (0.994–1.002) 1.00 (0.99–1.01) | ±0.6% | ±12.0% | 21 of 324 | 1.4% | 2.3% | 3.3% |
-| manylinux-x86_64-cp315 | 1.000 (0.998–1.001) 1.000 (0.997–1.004) 1.001 (0.999–1.005) | 1.000 (0.997–1.002) 0.999 (0.997–1.002) 0.999 (0.995–1.003) | ±0.3% | ±4.0% | 22 of 324 | 1.0% | 2.0% | 8.9% |
+| macos-arm64-cp311 | 1.00 (0.99–1.01) 1.00 (0.99–1.01) 1.00 (0.98–1.02) 1.00 (0.99–1.01) | 1.00 (0.99–1.02) 1.00 (0.98–1.02) 1.00 (0.98–1.01) 1.00 (0.98–1.01) | ±4.0% | ±15.4% | 15 of 498 | 10.7% | 7.7% | 2.0% |
+| macos-arm64-cp315 | 1.00 (0.99–1.01) 1.00 (0.98–1.02) 1.00 (0.98–1.04) 1.00 (0.99–1.01) | 1.00 (0.99–1.01) 1.00 (0.99–1.03) 1.00 (0.98–1.02) 0.994 (0.981–1.004) | ±4.0% | ±23.5% | 16 of 498 | 11.2% | 7.9% | 2.5% |
+| macos-x86_64-cp311 | 1.00 (0.98–1.02) 1.00 (0.97–1.04) 1.00 (0.97–1.02) 1.00 (0.98–1.01) | 1.00 (0.99–1.02) 1.00 (0.98–1.03) 0.99 (0.96–1.02) 1.00 (0.98–1.02) | ±5.6% | ±43.4% | 17 of 498 | 15.5% | 10.8% | 2.7% |
+| macos-x86_64-cp315 | 1.00 (0.98–1.01) 1.00 (0.98–1.01) 1.00 (0.99–1.02) 1.00 (0.99–1.01) | 1.00 (0.98–1.02) 1.00 (0.98–1.02) 1.00 (0.98–1.02) 1.00 (0.98–1.02) | ±4.9% | ±36.1% | 21 of 498 | 14.1% | 10.1% | 2.5% |
+| manylinux-aarch64-cp311 | 1.000 (0.999–1.001) 0.999 (0.995–1.002) 1.000 (0.996–1.003) 0.999 (0.996–1.001) | 1.000 (0.998–1.002) 1.000 (0.996–1.004) 1.001 (0.998–1.003) 1.000 (0.999–1.001) | ±0.2% | ±4.8% | 31 of 498 | 0.5% | 1.8% | 3.7% |
+| manylinux-aarch64-cp315 | 0.999 (0.998–1.001) 1.000 (0.996–1.003) 1.001 (0.997–1.006) 0.999 (0.997–1.001) | 1.000 (0.998–1.001) 0.999 (0.996–1.002) 1.000 (0.998–1.002) 1.000 (0.998–1.001) | ±0.3% | ±6.7% | 15 of 498 | 0.5% | 1.9% | 4.9% |
+| manylinux-i686-cp311 | 0.999 (0.998–1.001) 1.00 (0.99–1.01) 0.999 (0.995–1.002) | 0.999 (0.997–1.002) 1.000 (0.997–1.003) 0.999 (0.995–1.002) | ±0.4% | ±18.8% | 26 of 342 | 1.1% | 7.0% | 6.2% |
+| manylinux-i686-cp315 | 1.000 (0.999–1.001) 1.000 (0.998–1.002) 1.000 (0.998–1.003) | 1.000 (0.998–1.001) 0.999 (0.989–1.003) 0.998 (0.990–1.004) | ±0.3% | ±4.9% | 29 of 342 | 0.9% | 3.7% | 2.2% |
+| manylinux-x86_64-cp311 | 0.999 (0.995–1.003) 1.00 (0.99–1.01) 0.997 (0.989–1.004) 1.000 (0.997–1.002) | 1.00 (0.97–1.02) 1.000 (0.995–1.004) 1.00 (0.99–1.01) 1.000 (0.996–1.008) | ±0.7% | ±20.3% | 42 of 498 | 1.6% | 2.8% | 7.2% |
+| manylinux-x86_64-cp315 | 1.001 (0.997–1.004) 1.01 (0.99–1.05) 1.00 (0.99–1.04) 1.00 (0.99–1.01) | 1.001 (0.997–1.007) 0.997 (0.989–1.004) 1.00 (0.99–1.01) 1.000 (0.999–1.001) | ±0.5% | ±14.3% | 22 of 498 | 1.4% | 3.0% | 5.3% |
+| windows-arm64-cp311 | 1.000 (0.999–1.001) 1.000 (0.996–1.004) 1.000 (0.997–1.003) 1.000 (0.999–1.001) | 1.000 (0.997–1.002) 1.001 (0.998–1.004) 1.000 (0.997–1.004) 1.000 (0.999–1.002) | ±0.3% | ±5.1% | 15 of 498 | 1.1% | 2.2% | 3.9% |
+| windows-arm64-cp315 | 1.000 (0.998–1.002) 0.999 (0.996–1.004) 0.999 (0.995–1.002) 1.001 (0.999–1.006) | 1.000 (0.999–1.002) 1.001 (0.996–1.005) 0.999 (0.997–1.003) 1.001 (0.999–1.003) | ±0.4% | ±6.3% | 17 of 498 | 1.0% | 2.2% | 4.5% |
+| windows-x86_64-cp311 | 0.999 (0.995–1.002) 0.998 (0.992–1.003) 1.00 (0.99–1.01) 1.000 (0.997–1.004) | 1.000 (0.997–1.003) 1.001 (0.997–1.005) 1.00 (0.99–1.01) 1.001 (0.997–1.005) | ±0.9% | ±8.4% | 21 of 498 | 3.0% | 3.2% | 6.7% |
+| windows-x86_64-cp315 | 0.999 (0.996–1.003) 1.00 (0.99–1.01) 1.002 (0.995–1.013) 1.000 (0.998–1.002) | 1.00 (0.99–1.01) 1.001 (0.997–1.009) 1.003 (0.996–1.011) 1.000 (0.996–1.003) | ±0.9% | ±9.4% | 34 of 498 | 3.3% | 3.4% | 4.7% |
 
 ### Each document: loads, Python 3.15.3 / 3.15.2
 
-| document | macOS, Apple Silicon | Linux, Arm | Linux, x86-64 | macOS, Intel |
-| --- | --: | --: | --: | --: |
-| `twitter` | ▲ 2.41 (2.21–2.72) | ▲ 2.16 (2.15–2.18) | ▲ 2.02 (1.94–2.07) | ▲ 1.89 (1.79–2.01) |
-| `github` | ▲ 1.83 (1.69–1.95) | ▲ 1.78 (1.75–1.80) | ▲ 1.88 (1.84–1.94) | ▲ 1.75 (1.71–1.85) |
-| `citm_catalog` | ▲ 2.25 (2.09–2.47) | ▲ 1.91 (1.89–1.93) | ▲ 2.13 (1.87–2.33) | ▲ 1.97 (1.90–2.11) |
-| `canada` | ▲ 1.60 (1.49–1.78) | ▲ 1.20 (1.17–1.24) | ▲ 1.38 (1.26–1.45) | ▲ 1.33 (1.30–1.37) |
-| `small_dicts` | ▲ 2.52 (2.30–2.84) | ▲ 2.17 (2.13–2.20) | ▲ 2.27 (2.08–2.43) | ▲ 1.99 (1.94–2.07) |
-| `tiny_doc` | ▲ 1.85 (1.75–1.96) † | ▲ 1.99 (1.96–2.02) † | ▲ 2.06 (2.01–2.12) † | ▲ 1.76 (1.72–1.81) † |
-| `ints_small` | ▲ 1.62 (1.45–1.90) | ▲ 1.48 (1.46–1.52) | ▲ 1.46 (1.24–1.53) | = 1.06 (0.99–1.15) |
-| `ints_large` | ▲ 1.23 (1.14–1.31) | ▼ 0.95 (0.95–0.96) | ▲ 1.15 (1.08–1.18) | ▲ 1.25 (1.19–1.32) |
-| `floats` | ▲ 1.28 (1.16–1.39) | ▲ 1.011 (1.004–1.019) | ▲ 1.17 (1.09–1.21) | ▲ 1.05 (1.03–1.08) |
-| `floats_short` | ▲ 1.15 (1.04–1.25) | ▲ 1.09 (1.08–1.09) | ▲ 1.09 (1.07–1.14) | = 1.01 (0.99–1.03) |
-| `bools_nulls` | ▲ 1.64 (1.46–1.77) | ▲ 1.44 (1.42–1.46) | ▲ 1.55 (1.39–1.60) | ▲ 1.30 (1.20–1.44) |
-| `str_ascii_short` | ▲ 2.93 (2.70–3.32) | ▲ 3.09 (2.89–3.37) | ▲ 3.43 (3.15–3.88) | ▲ 4.14 (3.88–4.49) |
-| `str_ascii_long` | ▲ 3.55 (3.34–3.96) | ▲ 2.86 (2.82–2.91) | ▲ 3.25 (2.73–3.60) | ▲ 2.34 (2.01–2.81) |
-| `str_nonascii` | ▲ 1.24 (1.14–1.31) | ▲ 1.18 (1.17–1.18) | ▲ 1.24 (1.16–1.29) | ▲ 1.13 (1.10–1.16) |
-| `str_escapes` | ▲ 1.41 (1.34–1.51) | ▼ 0.92 (0.92–0.93) | ▲ 1.18 (1.12–1.21) | ▲ 1.72 (1.68–1.79) |
-| `deep_nesting` | ▲ 1.78 (1.67–1.90) | ▲ 1.59 (1.56–1.62) | ▲ 1.73 (1.57–1.95) | ▲ 1.48 (1.44–1.54) |
-| `nested_num_lists` | ▲ 1.73 (1.60–2.00) | ▲ 1.57 (1.54–1.59) | ▲ 1.56 (1.52–1.59) | ▲ 1.33 (1.28–1.40) |
-| `wide_dict` | = 1.10 (0.96–1.19) | ▼ 0.95 (0.94–0.96) | = 1.01 (0.99–1.04) | = 0.9629 (0.9221–1.0001) |
+| document | macOS, Apple Silicon | Linux, Arm | Linux, x86-64 | macOS, Intel | Windows, x86-64 | Windows, Arm | Linux, 32-bit x86 |
+| --- | --: | --: | --: | --: | --: | --: | --: |
+| `twitter` | ▲ 2.49 (2.34–2.66) | ▲ 2.18 (2.15–2.21) | ▲ 2.17 (2.14–2.21) | ▲ 2.05 (1.90–2.28) | ▲ 2.90 (2.84–2.99) | ▲ 2.18 (2.14–2.24) | ▲ 1.29 (1.24–1.33) |
+| `github` | ▲ 1.92 (1.76–2.08) | ▲ 1.80 (1.76–1.88) | ▲ 1.88 (1.83–1.95) | ▲ 1.77 (1.63–1.90) | ▲ 2.17 (2.12–2.21) | ▲ 1.81 (1.79–1.84) | ▲ 1.28 (1.24–1.31) |
+| `citm_catalog` | ▲ 2.37 (2.08–2.68) | ▲ 2.12 (1.95–2.24) | ▲ 2.04 (1.88–2.19) | ▲ 2.06 (1.91–2.27) | ▲ 2.68 (2.44–2.94) | ▲ 2.19 (2.09–2.38) | ▲ 1.28 (1.28–1.29) |
+| `canada` | ▲ 1.63 (1.54–1.76) | ▲ 1.32 (1.29–1.37) | ▲ 1.37 (1.18–1.48) | ▲ 1.39 (1.32–1.49) | ▲ 1.78 (1.66–1.86) | ▲ 1.48 (1.42–1.55) | ▲ 1.02 (1.01–1.02) |
+| `small_dicts` | ▲ 2.73 (2.52–3.01) | ▲ 2.35 (2.11–2.49) | ▲ 2.28 (2.01–2.44) | ▲ 2.02 (1.87–2.15) | ▲ 2.83 (2.48–3.19) | ▲ 2.11 (1.97–2.26) | ▲ 1.33 (1.32–1.35) |
+| `tiny_doc` | ▲ 1.87 (1.82–2.06) † | ▲ 2.16 (2.05–2.24) † | ▲ 2.18 (2.04–2.27) † | ▲ 1.78 (1.69–1.95) † | ▲ 2.23 (2.12–2.37) † | ▲ 1.77 (1.64–1.85) † | ▲ 1.56 (1.55–1.56) † |
+| `ints_small` | ▲ 3.17 (2.83–3.49) | ▲ 2.45 (2.42–2.48) | ▲ 2.35 (2.18–2.51) | ▲ 2.60 (2.41–2.82) | ▲ 4.23 (3.88–4.88) | ▲ 2.18 (2.08–2.40) | ▲ 4.47 (3.54–6.05) |
+| `ints_large` | ▲ 1.45 (1.37–1.51) | ▲ 1.12 (1.10–1.16) | ▲ 1.16 (1.12–1.19) | ▲ 1.24 (1.15–1.34) | ▲ 1.49 (1.44–1.58) | ▲ 1.22 (1.18–1.26) | ▲ 1.07 (1.05–1.08) |
+| `floats` | ▲ 1.44 (1.36–1.57) | ▲ 1.09 (1.04–1.11) | ▲ 1.26 (1.22–1.30) | ▲ 1.14 (1.07–1.20) | ▲ 1.62 (1.50–1.86) | ▲ 1.25 (1.21–1.35) | ▲ 1.02 (1.01–1.03) |
+| `floats_short` | ▲ 1.25 (1.18–1.34) | ▲ 1.11 (1.11–1.12) | ▲ 1.23 (1.20–1.24) | = 1.02 (0.95–1.09) | ▲ 1.52 (1.46–1.64) | ▲ 1.03 (1.01–1.10) | = 0.997 (0.991–1.003) |
+| `bools_nulls` | ▲ 3.56 (3.33–3.85) | ▲ 3.20 (3.15–3.24) | ▲ 4.74 (4.17–5.17) | ▲ 4.42 (3.89–4.88) | ▲ 5.78 (5.28–6.70) | ▲ 2.69 (2.60–2.74) | ▲ 4.78 (3.75–6.48) |
+| `str_ascii_short` | ▲ 3.21 (2.82–3.68) | ▲ 3.02 (2.72–3.38) | ▲ 3.65 (3.22–3.99) | ▲ 4.57 (3.97–5.45) | ▲ 3.82 (3.23–4.57) | ▲ 2.74 (2.54–2.90) | ▲ 6.52 (6.01–7.08) |
+| `str_ascii_long` | ▲ 3.52 (3.26–3.86) | ▲ 2.65 (2.52–2.91) | ▲ 3.14 (3.04–3.27) | ▲ 2.88 (2.32–3.57) | ▲ 6.11 (5.47–7.39) | ▲ 2.79 (2.62–2.89) | ▲ 2.08 (1.77–2.37) |
+| `str_nonascii` | ▲ 1.35 (1.29–1.42) | ▲ 1.16 (1.14–1.19) | ▲ 1.34 (1.24–1.38) | ▲ 1.34 (1.26–1.41) | ▲ 1.52 (1.42–1.66) | ▲ 1.41 (1.36–1.43) | ▲ 1.19 (1.18–1.20) |
+| `str_escapes` | ▲ 1.64 (1.57–1.69) | ▲ 1.16 (1.12–1.19) | ▲ 1.22 (1.17–1.24) | ▲ 2.07 (1.78–2.30) | ▲ 1.55 (1.38–1.89) | ▲ 1.34 (1.33–1.36) | ▲ 1.07 (1.06–1.07) |
+| `deep_nesting` | ▲ 1.84 (1.72–2.00) | ▲ 1.85 (1.73–1.95) | ▲ 1.72 (1.57–1.85) | ▲ 1.61 (1.52–1.79) | ▲ 2.13 (1.94–2.50) | ▲ 1.72 (1.60–1.89) | ▲ 1.02 (1.01–1.02) |
+| `nested_num_lists` | ▲ 1.86 (1.71–2.09) | ▲ 1.73 (1.67–1.79) | ▲ 1.76 (1.70–1.82) | ▲ 1.50 (1.41–1.65) | ▲ 2.07 (1.94–2.25) | ▲ 1.57 (1.50–1.65) | ▲ 1.05 (1.03–1.07) |
+| `wide_dict` | ▲ 1.38 (1.30–1.51) | ▲ 1.22 (1.17–1.30) | ▲ 1.22 (1.17–1.26) | ▲ 1.10 (1.04–1.18) | ▲ 1.28 (1.20–1.33) | ▲ 1.23 (1.14–1.30) | ▲ 1.08 (1.07–1.09) |
+| `short_rows` | ▲ 1.85 (1.69–2.02) | ▲ 1.71 (1.60–1.78) | ▲ 1.77 (1.59–1.91) | ▲ 1.44 (1.35–1.53) | ▲ 2.08 (1.98–2.25) | ▲ 1.48 (1.38–1.56) | ▲ 1.01 (1.01–1.02) |
 
 † The case is so short that the loop of the benchmark and the call itself are a noticeable part of it: more than 5 % of the time, or more than the difference between the libraries. Both are in the times of both libraries, so the real ratio is further from 1.
 
 ### Each document: dumps, Python 3.15.3 / 3.15.2
 
-| document | macOS, Apple Silicon | Linux, Arm | Linux, x86-64 | macOS, Intel |
-| --- | --: | --: | --: | --: |
-| `twitter` | ▲ 1.60 (1.43–1.86) | ▲ 1.14 (1.09–1.19) | = 1.07 (0.95–1.23) | ▲ 1.11 (1.07–1.16) |
-| `github` | = 1.05 (0.73–1.45) | ▲ 1.44 (1.40–1.47) | ▲ 1.28 (1.17–1.55) | ▼ 0.56 (0.51–0.59) |
-| `citm_catalog` | ▲ 1.48 (1.36–1.56) | ▲ 1.15 (1.12–1.17) | = 1.03 (0.94–1.23) | ▲ 1.15 (1.09–1.23) |
-| `canada` | ▲ 1.80 (1.61–1.93) | ▲ 1.22 (1.22–1.23) | = 1.00 (0.87–1.25) | ▲ 1.25 (1.18–1.33) |
-| `small_dicts` | ▲ 1.83 (1.72–1.95) | ▲ 1.34 (1.32–1.37) | ▲ 1.24 (1.09–1.60) | ▲ 1.32 (1.21–1.44) |
-| `tiny_doc` | ▲ 1.16 (1.12–1.20) † | ▲ 1.18 (1.16–1.20) † | ▲ 1.13 (1.08–1.20) † | ▲ 1.11 (1.09–1.13) † |
-| `ints_small` | ▲ 2.12 (2.00–2.25) | ▲ 1.57 (1.56–1.57) | ▲ 1.73 (1.39–1.92) | ▲ 1.41 (1.28–1.58) |
-| `ints_large` | ▲ 1.90 (1.76–2.05) | ▲ 1.46 (1.46–1.47) | ▲ 1.86 (1.51–2.10) | ▲ 2.18 (1.95–2.38) |
-| `floats` | ▲ 3.11 (2.97–3.26) | ▲ 1.30 (1.28–1.33) | = 0.99 (0.86–1.32) | ▲ 1.58 (1.50–1.67) |
-| `floats_short` | ▲ 2.34 (2.10–2.46) | ▲ 1.36 (1.33–1.38) | = 0.99 (0.95–1.08) | ▲ 1.53 (1.46–1.67) |
-| `bools_nulls` | ▲ 2.49 (2.38–2.64) | ▲ 1.13 (1.12–1.13) | = 0.98 (0.91–1.10) | = 0.98 (0.84–1.12) |
-| `str_ascii_short` | ▲ 3.83 (3.48–4.40) | ▲ 3.13 (3.05–3.23) | ▲ 1.59 (1.03–3.75) | ▲ 3.00 (2.77–3.26) |
-| `str_ascii_long` | ▲ 2.41 (1.74–3.61) | ▲ 1.54 (1.32–1.78) | = 1.36 (0.99–1.76) | ▲ 2.11 (1.90–2.42) |
-| `str_nonascii` | ▼ 0.49 (0.45–0.58) | ▼ 0.39 (0.37–0.41) | ▼ 0.36 (0.32–0.44) | ▼ 0.42 (0.38–0.48) |
-| `str_escapes` | ▲ 1.14 (1.07–1.20) | ▲ 1.08 (1.08–1.08) | ▼ 0.83 (0.72–0.90) | ▼ 0.73 (0.68–0.79) |
-| `deep_nesting` | = 0.98 (0.88–1.10) | ▼ 0.90 (0.88–0.92) | ▼ 0.94 (0.86–0.99) | ▼ 0.78 (0.72–0.85) |
-| `nested_num_lists` | ▲ 2.25 (2.03–2.37) | ▲ 1.68 (1.60–1.73) | ▲ 2.08 (1.80–2.24) | ▲ 1.90 (1.84–1.97) |
-| `wide_dict` | ▲ 2.26 (2.12–2.57) | ▲ 1.31 (1.31–1.32) | = 1.03 (0.92–1.27) | ▲ 1.43 (1.29–1.64) |
+| document | macOS, Apple Silicon | Linux, Arm | Linux, x86-64 | macOS, Intel | Windows, x86-64 | Windows, Arm | Linux, 32-bit x86 |
+| --- | --: | --: | --: | --: | --: | --: | --: |
+| `twitter` | ▲ 1.93 (1.69–2.17) | ▲ 1.40 (1.35–1.42) | ▲ 1.13 (1.07–1.20) | ▲ 1.30 (1.13–1.45) | ▲ 1.19 (1.12–1.23) | ▲ 1.46 (1.39–1.54) | ▲ 1.61 (1.56–1.68) |
+| `github` | ▲ 2.56 (1.85–3.68) | ▲ 1.82 (1.75–1.87) | ▲ 1.51 (1.41–1.67) | ▲ 1.71 (1.55–1.89) | ▲ 1.56 (1.50–1.62) | ▲ 1.62 (1.55–1.68) | ▲ 2.16 (2.08–2.23) |
+| `citm_catalog` | ▲ 1.77 (1.65–1.92) | ▲ 1.47 (1.39–1.54) | ▲ 1.17 (1.07–1.25) | ▲ 1.45 (1.30–1.62) | ▲ 1.14 (1.01–1.31) | ▲ 1.44 (1.34–1.52) | = 1.08 (0.99–1.15) |
+| `canada` | ▲ 1.87 (1.56–2.18) | ▲ 1.40 (1.34–1.45) | ▲ 1.18 (1.12–1.33) | ▲ 1.44 (1.35–1.54) | ▲ 1.07 (1.03–1.13) | ▲ 1.43 (1.40–1.46) | ▲ 1.29 (1.26–1.35) |
+| `small_dicts` | ▲ 2.05 (1.84–2.20) | ▲ 1.70 (1.55–1.78) | ▲ 1.27 (1.17–1.65) | ▲ 1.49 (1.29–1.81) | ▲ 1.23 (1.16–1.37) | ▲ 1.62 (1.52–1.75) | ▲ 1.52 (1.40–1.78) |
+| `tiny_doc` | ▲ 1.26 (1.22–1.31) † | ▲ 1.38 (1.33–1.42) † | ▲ 1.34 (1.21–1.42) † | ▲ 1.21 (1.11–1.29) † | ▲ 1.23 (1.16–1.28) † | ▲ 1.27 (1.23–1.30) † | ▲ 1.04 (1.03–1.05) † |
+| `ints_small` | ▲ 2.18 (2.04–2.31) | ▲ 1.74 (1.72–1.75) | ▲ 1.59 (1.39–1.71) | ▲ 1.86 (1.59–2.38) | ▲ 2.30 (2.19–2.48) | ▲ 1.74 (1.72–1.77) | ▲ 2.29 (1.98–2.89) |
+| `ints_large` | ▲ 1.90 (1.76–2.15) | ▲ 1.57 (1.48–1.62) | ▲ 2.19 (2.13–2.25) | ▲ 2.29 (1.79–2.62) | ▲ 2.31 (2.19–2.40) | ▲ 2.00 (1.94–2.13) | ▲ 1.45 (1.32–1.59) |
+| `floats` | ▲ 3.70 (3.40–3.83) | ▲ 1.62 (1.42–1.85) | ▲ 1.41 (1.30–1.64) | ▲ 1.81 (1.45–2.06) | ▲ 1.35 (1.10–1.52) | ▲ 1.52 (1.43–1.74) | ▲ 1.59 (1.46–1.77) |
+| `floats_short` | ▲ 2.83 (2.67–3.00) | ▲ 1.65 (1.49–1.86) | ▲ 1.47 (1.35–1.80) | ▲ 1.67 (1.51–1.81) | ▲ 1.57 (1.52–1.61) | ▲ 1.54 (1.45–1.79) | ▲ 1.40 (1.34–1.46) |
+| `bools_nulls` | ▲ 4.21 (3.85–4.48) | ▲ 3.35 (2.89–3.62) | ▲ 1.94 (1.18–2.42) | ▲ 3.28 (2.75–3.98) | ▲ 4.20 (3.78–5.11) | ▲ 3.15 (2.97–3.59) | ▲ 4.85 (2.99–7.19) |
+| `str_ascii_short` | ▲ 4.66 (4.31–5.15) | ▲ 3.98 (2.76–4.78) | ▲ 1.34 (1.23–1.55) | ▲ 3.27 (2.39–4.35) | ▲ 2.32 (2.14–2.53) | ▲ 3.38 (2.73–4.58) | ▲ 5.15 (3.66–6.11) |
+| `str_ascii_long` | ▲ 2.61 (1.92–3.53) | ▲ 1.52 (1.41–1.70) | = 1.08 (0.87–1.40) | ▲ 2.37 (2.04–3.03) | ▲ 1.55 (1.35–1.74) | ▲ 1.80 (1.65–1.89) | ▲ 5.40 (3.20–9.45) |
+| `str_nonascii` | ▼ 0.44 (0.40–0.51) | ▼ 0.36 (0.35–0.39) | ▼ 0.37 (0.31–0.50) | ▼ 0.67 (0.58–0.77) | ▼ 0.52 (0.49–0.56) | ▼ 0.37 (0.35–0.41) | = 0.96 (0.85–1.05) |
+| `str_escapes` | ▲ 1.77 (1.65–1.90) | ▲ 1.60 (1.44–1.67) | ▲ 1.70 (1.60–1.81) | ▲ 1.132 (1.002–1.244) | ▲ 2.05 (1.94–2.20) | ▲ 1.51 (1.42–1.66) | ▲ 1.16 (1.02–1.40) |
+| `deep_nesting` | ▲ 1.32 (1.13–1.49) | ▲ 1.13 (1.06–1.18) | ▲ 1.24 (1.16–1.37) | = 1.00 (0.89–1.10) | ▲ 1.22 (1.02–1.42) | ▲ 1.08 (1.04–1.15) | ▼ 0.84 (0.81–0.90) |
+| `nested_num_lists` | ▲ 3.12 (2.82–3.59) | ▲ 2.42 (2.14–2.66) | ▲ 2.40 (1.98–2.87) | ▲ 2.56 (2.28–2.89) | ▲ 3.14 (2.42–3.84) | ▲ 2.27 (2.06–2.47) | ▲ 2.83 (2.45–3.52) |
+| `wide_dict` | ▲ 2.73 (2.45–2.98) | ▲ 2.00 (1.74–2.17) | ▲ 1.51 (1.26–1.71) | ▲ 2.47 (1.94–3.14) | ▲ 2.60 (2.35–2.82) | ▲ 1.88 (1.74–2.11) | ▲ 2.15 (1.89–2.40) |
+| `short_rows` | ▲ 1.83 (1.73–1.95) | ▲ 1.53 (1.36–1.65) | ▲ 1.42 (1.18–1.57) | ▲ 1.56 (1.32–1.75) | ▲ 1.75 (1.63–1.86) | ▲ 1.47 (1.38–1.62) | ▲ 1.94 (1.74–2.26) |
 
 † The case is so short that the loop of the benchmark and the call itself are a noticeable part of it: more than 5 % of the time, or more than the difference between the libraries. Both are in the times of both libraries, so the real ratio is further from 1.
 
 ### Each document: dumps, fresh objects, Python 3.15.3 / 3.15.2
 
-| document | macOS, Apple Silicon | Linux, Arm | Linux, x86-64 | macOS, Intel |
-| --- | --: | --: | --: | --: |
-| `twitter` | ▲ 2.05 (1.87–2.35) | ▲ 1.45 (1.40–1.50) | ▲ 1.45 (1.33–1.65) | ▲ 1.54 (1.41–1.64) |
-| `github` | = 1.09 (0.73–1.48) | ▲ 1.34 (1.31–1.36) | ▲ 1.18 (1.07–1.41) | ▼ 0.60 (0.55–0.64) |
-| `citm_catalog` | ▲ 1.39 (1.24–1.53) | ▲ 1.13 (1.11–1.15) | = 1.02 (0.95–1.15) | ▲ 1.10 (1.04–1.17) |
-| `canada` | ▲ 1.86 (1.67–2.02) | ▲ 1.22 (1.21–1.24) | = 1.02 (0.90–1.27) | ▲ 1.26 (1.14–1.40) |
-| `small_dicts` | ▲ 1.77 (1.60–2.00) | ▲ 1.37 (1.36–1.39) | ▲ 1.27 (1.13–1.58) | ▲ 1.31 (1.27–1.39) |
-| `tiny_doc` | ▲ 1.20 (1.04–1.42) † | ▲ 1.18 (1.16–1.21) † | ▲ 1.08 (1.03–1.15) † | ▲ 1.11 (1.08–1.13) † |
-| `ints_small` | ▲ 2.02 (1.88–2.29) | ▲ 1.62 (1.60–1.64) | ▲ 1.76 (1.40–1.99) | ▲ 1.27 (1.21–1.33) |
-| `ints_large` | ▲ 1.88 (1.78–2.14) | ▲ 1.47 (1.46–1.47) | ▲ 1.86 (1.52–2.06) | ▲ 2.12 (1.97–2.22) |
-| `floats` | ▲ 3.14 (2.93–3.33) | ▲ 1.27 (1.26–1.29) | = 0.99 (0.85–1.32) | ▲ 1.57 (1.50–1.67) |
-| `floats_short` | ▲ 2.36 (1.97–2.60) | ▲ 1.32 (1.31–1.34) | = 0.99 (0.94–1.07) | ▲ 1.48 (1.41–1.54) |
-| `bools_nulls` | ▲ 2.44 (2.33–2.59) | ▲ 1.14 (1.13–1.14) | ▲ 1.08 (1.05–1.10) | ▼ 0.88 (0.86–0.91) |
-| `str_ascii_short` | ▲ 3.32 (3.08–3.66) | ▲ 2.65 (2.53–2.84) | ▲ 1.54 (1.01–3.44) | ▲ 2.24 (2.05–2.35) |
-| `str_ascii_long` | ▲ 2.17 (1.78–2.53) | ▲ 1.39 (1.36–1.43) | = 1.06 (0.94–1.34) | ▲ 1.59 (1.39–1.78) |
-| `str_nonascii` | ▲ 2.36 (2.19–2.60) | ▲ 2.01 (1.85–2.17) | ▲ 2.22 (2.02–2.50) | ▲ 2.66 (2.48–2.85) |
-| `str_escapes` | ▲ 1.17 (1.10–1.26) | ▲ 1.08 (1.07–1.08) | ▼ 0.84 (0.72–0.90) | ▼ 0.73 (0.70–0.78) |
-| `deep_nesting` | = 1.01 (0.94–1.16) | ▼ 0.88 (0.86–0.91) | ▼ 0.92 (0.81–0.98) | ▼ 0.85 (0.82–0.90) |
-| `nested_num_lists` | ▲ 2.31 (2.07–2.50) | ▲ 1.71 (1.65–1.76) | ▲ 2.16 (1.94–2.30) | ▲ 1.79 (1.75–1.83) |
-| `wide_dict` | ▲ 1.98 (1.68–2.11) | ▲ 1.29 (1.27–1.30) | = 1.07 (0.97–1.26) | ▲ 1.29 (1.22–1.34) |
+| document | macOS, Apple Silicon | Linux, Arm | Linux, x86-64 | macOS, Intel | Windows, x86-64 | Windows, Arm | Linux, 32-bit x86 |
+| --- | --: | --: | --: | --: | --: | --: | --: |
+| `twitter` | ▲ 2.31 (1.96–2.70) | ▲ 1.69 (1.60–1.79) | ▲ 1.62 (1.53–1.71) | ▲ 1.71 (1.56–2.00) | ▲ 1.81 (1.66–1.92) | ▲ 1.75 (1.68–1.87) | ▲ 3.62 (3.07–4.04) |
+| `github` | ▲ 2.39 (1.76–3.73) | ▲ 1.57 (1.48–1.68) | ▲ 1.31 (1.20–1.47) | ▲ 1.54 (1.32–2.05) | ▲ 1.40 (1.26–1.53) | ▲ 1.48 (1.42–1.55) | ▲ 1.96 (1.85–2.02) |
+| `citm_catalog` | ▲ 1.54 (1.40–1.72) | ▲ 1.38 (1.30–1.47) | = 1.10 (0.95–1.20) | ▲ 1.25 (1.19–1.34) | ▲ 1.10 (1.04–1.19) | ▲ 1.35 (1.32–1.39) | ▲ 1.16 (1.10–1.23) |
+| `canada` | ▲ 1.84 (1.49–2.07) | ▲ 1.40 (1.36–1.46) | ▲ 1.16 (1.11–1.27) | ▲ 1.47 (1.36–1.56) | ▲ 1.09 (1.03–1.16) | ▲ 1.47 (1.44–1.51) | ▲ 1.28 (1.24–1.34) |
+| `small_dicts` | ▲ 1.95 (1.61–2.16) | ▲ 1.72 (1.60–1.81) | ▲ 1.24 (1.11–1.63) | ▲ 1.49 (1.38–1.60) | ▲ 1.19 (1.09–1.35) | ▲ 1.65 (1.59–1.74) | ▲ 1.52 (1.38–1.68) |
+| `tiny_doc` | ▲ 1.24 (1.13–1.39) † | ▲ 1.34 (1.31–1.37) † | ▲ 1.31 (1.13–1.44) † | ▲ 1.18 (1.09–1.26) † | ▲ 1.18 (1.13–1.26) † | ▲ 1.24 (1.13–1.31) † | ▲ 1.06 (1.04–1.07) † |
+| `ints_small` | ▲ 2.08 (1.87–2.26) | ▲ 1.67 (1.53–1.78) | ▲ 1.56 (1.40–1.66) | ▲ 1.60 (1.50–1.74) | ▲ 2.26 (2.14–2.44) | ▲ 1.72 (1.54–1.81) | ▲ 2.34 (2.01–2.83) |
+| `ints_large` | ▲ 1.91 (1.75–2.08) | ▲ 1.54 (1.48–1.61) | ▲ 2.10 (2.00–2.18) | ▲ 2.19 (1.95–2.41) | ▲ 2.23 (2.14–2.34) | ▲ 1.98 (1.93–2.08) | ▲ 1.41 (1.29–1.56) |
+| `floats` | ▲ 3.56 (3.27–3.89) | ▲ 1.58 (1.38–1.77) | ▲ 1.37 (1.25–1.68) | ▲ 1.82 (1.69–2.00) | ▲ 1.33 (1.09–1.56) | ▲ 1.48 (1.40–1.67) | ▲ 1.58 (1.43–1.75) |
+| `floats_short` | ▲ 2.78 (2.59–2.88) | ▲ 1.63 (1.42–1.86) | ▲ 1.44 (1.32–1.78) | ▲ 1.64 (1.49–1.79) | ▲ 1.53 (1.50–1.57) | ▲ 1.50 (1.44–1.61) | ▲ 1.39 (1.34–1.45) |
+| `bools_nulls` | ▲ 3.97 (3.72–4.19) | ▲ 3.16 (2.87–3.63) | ▲ 2.02 (1.35–2.44) | ▲ 2.73 (2.47–2.97) | ▲ 4.16 (3.71–5.08) | ▲ 3.05 (2.90–3.36) | ▲ 4.98 (3.44–7.59) |
+| `str_ascii_short` | ▲ 3.67 (3.24–4.04) | ▲ 2.96 (2.60–3.67) | ▲ 1.15 (1.10–1.22) | ▲ 2.36 (2.25–2.52) | ▲ 1.85 (1.69–2.10) | ▲ 2.72 (2.47–3.07) | ▲ 3.34 (2.51–4.24) |
+| `str_ascii_long` | ▲ 2.20 (1.78–2.58) | ▲ 1.34 (1.26–1.41) | ▲ 1.15 (1.03–1.26) | ▲ 1.65 (1.49–1.86) | = 1.03 (0.94–1.13) | ▲ 1.49 (1.43–1.54) | ▲ 1.72 (1.58–1.83) |
+| `str_nonascii` | ▲ 2.34 (2.00–2.79) | ▲ 1.86 (1.68–2.08) | ▲ 2.68 (2.41–3.02) | ▲ 2.62 (2.32–3.10) | ▲ 2.25 (1.89–2.57) | ▲ 1.96 (1.81–2.12) | ▲ 10.89 (9.25–13.48) |
+| `str_escapes` | ▲ 1.77 (1.69–1.86) | ▲ 1.58 (1.50–1.66) | ▲ 1.66 (1.54–1.78) | ▲ 1.14 (1.04–1.25) | ▲ 1.95 (1.80–2.08) | ▲ 1.51 (1.45–1.62) | ▲ 1.10 (1.01–1.27) |
+| `deep_nesting` | ▲ 1.28 (1.19–1.37) | ▲ 1.10 (1.05–1.15) | ▲ 1.21 (1.04–1.36) | = 0.99 (0.89–1.08) | ▲ 1.19 (1.05–1.37) | ▲ 1.06 (1.02–1.12) | ▼ 0.86 (0.81–0.94) |
+| `nested_num_lists` | ▲ 3.35 (2.90–3.68) | ▲ 2.55 (2.28–2.77) | ▲ 2.58 (2.20–2.94) | ▲ 2.28 (2.08–2.55) | ▲ 3.14 (2.67–3.87) | ▲ 2.55 (2.48–2.62) | ▲ 2.99 (2.60–3.57) |
+| `wide_dict` | ▲ 2.29 (2.09–2.50) | ▲ 1.79 (1.67–1.94) | ▲ 1.57 (1.36–1.74) | ▲ 1.85 (1.63–2.02) | ▲ 2.34 (2.18–2.47) | ▲ 1.74 (1.68–1.85) | ▲ 2.10 (2.05–2.21) |
+| `short_rows` | ▲ 1.73 (1.51–1.90) | ▲ 1.59 (1.49–1.67) | ▲ 1.40 (1.26–1.48) | ▲ 1.45 (1.34–1.55) | ▲ 1.67 (1.57–1.77) | ▲ 1.60 (1.55–1.64) | ▲ 1.92 (1.76–2.14) |
+
+† The case is so short that the loop of the benchmark and the call itself are a noticeable part of it: more than 5 % of the time, or more than the difference between the libraries. Both are in the times of both libraries, so the real ratio is further from 1.
+
+### Each document: dumps, NumPy, Python 3.15.3 / 3.15.2
+
+| document | macOS, Apple Silicon | Linux, Arm | Linux, x86-64 | macOS, Intel | Windows, x86-64 | Windows, Arm | Linux, 32-bit x86 |
+| --- | --: | --: | --: | --: | --: | --: | --: |
+| `np_f64` | ▲ 3.70 (3.47–3.95) | ▲ 1.36 (1.27–1.58) | ▲ 1.44 (1.33–1.66) | ▲ 2.10 (1.79–2.44) | ▲ 1.65 (1.61–1.71) | ▲ 1.45 (1.35–1.84) | missing |
+| `np_f64_short` | ▲ 4.36 (3.97–4.69) | ▲ 2.21 (2.08–2.29) | ▲ 2.51 (2.29–2.97) | ▲ 2.29 (2.13–2.50) | ▲ 2.28 (2.14–2.41) | ▲ 2.37 (2.25–2.45) | missing |
+| `np_f32` | ▲ 3.41 (3.23–3.53) | ▲ 1.37 (1.32–1.41) | ▲ 2.33 (2.20–2.41) | ▲ 2.62 (2.40–2.77) | ▲ 2.27 (2.12–2.40) | ▲ 1.86 (1.72–2.18) | missing |
+| `np_f16` | ▲ 3.28 (2.99–3.55) | ▲ 1.48 (1.24–1.80) | ▲ 2.29 (2.18–2.35) | ▲ 2.58 (2.46–2.72) | ▲ 2.23 (2.10–2.31) | ▲ 1.96 (1.70–2.65) | missing |
+| `np_i32` | ▲ 3.20 (3.06–3.37) | ▲ 2.10 (1.77–2.31) | ▲ 3.05 (2.56–3.34) | ▲ 1.88 (1.39–2.39) | ▲ 2.74 (2.61–2.84) | ▲ 1.80 (1.67–2.07) | missing |
+| `np_i64` | ▲ 3.33 (3.07–3.66) | ▲ 2.93 (2.70–3.07) | ▲ 3.73 (3.42–3.93) | ▲ 2.67 (2.25–3.14) | ▲ 3.26 (3.16–3.41) | ▲ 2.19 (2.11–2.28) | missing |
+| `np_i64_small` | ▲ 2.28 (2.04–2.61) | ▲ 2.18 (1.86–2.38) | ▲ 2.26 (2.05–2.40) | ▲ 1.62 (1.52–1.74) | ▲ 1.92 (1.78–2.02) | ▲ 2.12 (1.94–2.52) | missing |
+| `np_i64_mid` | ▲ 1.94 (1.79–2.15) | ▲ 1.21 (1.18–1.24) | ▲ 1.67 (1.62–1.75) | ▲ 1.71 (1.27–2.43) | ▲ 1.91 (1.85–1.94) | ▲ 1.32 (1.25–1.40) | missing |
+| `np_u64` | ▲ 2.75 (2.46–3.07) | ▲ 2.40 (2.22–2.51) | ▲ 2.31 (2.26–2.37) | ▲ 1.66 (1.15–2.31) | ▲ 2.57 (2.45–2.80) | ▲ 1.91 (1.85–2.01) | missing |
+| `np_i16` | ▲ 3.15 (2.90–3.36) | ▲ 2.78 (2.28–3.09) | ▲ 2.99 (2.44–3.35) | ▲ 1.93 (1.68–2.20) | ▲ 2.84 (2.62–2.99) | ▲ 2.58 (2.31–3.18) | missing |
+| `np_u8` | ▲ 4.07 (3.82–4.32) | ▲ 3.30 (2.59–3.76) | ▲ 3.99 (3.34–4.40) | ▲ 2.51 (2.35–2.66) | ▲ 3.17 (2.95–3.35) | ▲ 2.97 (2.66–3.65) | missing |
+| `np_bool` | ▲ 2.82 (2.54–3.13) | ▲ 5.56 (4.72–6.08) | ▲ 2.54 (2.49–2.61) | ▲ 2.49 (1.84–3.09) | ▲ 2.47 (2.21–2.94) | ▲ 2.63 (2.45–2.78) | missing |
+| `np_datetime` | ▲ 3.24 (3.14–3.33) | ▲ 2.45 (2.38–2.50) | ▲ 2.94 (2.55–3.17) | ▲ 2.57 (2.47–2.69) | ▲ 3.64 (3.46–3.75) | ▲ 2.39 (2.32–2.51) | missing |
+| `np_datetime_ns` | ▲ 1.62 (1.55–1.76) | ▲ 1.64 (1.64–1.65) | ▲ 1.53 (1.40–1.61) | ▲ 1.87 (1.75–1.99) | ▲ 2.20 (2.12–2.25) | ▲ 1.63 (1.58–1.65) | missing |
+| `np_f64_points` | ▲ 4.47 (4.26–4.69) | ▲ 2.28 (2.08–2.51) | ▲ 2.18 (2.09–2.36) | ▲ 5.69 (4.99–6.34) | ▲ 2.79 (2.60–3.11) | ▲ 2.41 (2.25–2.91) | missing |
+| `np_i64_points` | ▲ 5.65 (5.25–6.01) | ▲ 6.13 (5.30–6.85) | ▲ 6.23 (6.04–6.39) | ▲ 15.14 (13.36–18.25) | ▲ 12.64 (11.16–15.23) | ▲ 6.39 (5.70–7.42) | missing |
+| `np_i64_3` | ▲ 1.43 (1.31–1.52) † | ▲ 1.50 (1.40–1.66) † | ▲ 1.28 (1.21–1.34) † | ▲ 1.97 (1.83–2.11) † | ▲ 1.59 (1.47–1.87) † | ▲ 1.82 (1.65–1.91) † | missing |
+| `np_f64_3` | ▲ 1.38 (1.30–1.52) † | ▲ 1.35 (1.26–1.51) † | ▲ 1.31 (1.25–1.35) † | ▲ 1.77 (1.57–1.91) † | ▲ 1.46 (1.36–1.63) † | ▲ 1.58 (1.39–1.70) † | missing |
+| `np_datetime_1` | ▲ 1.25 (1.18–1.31) | ▲ 1.31 (1.28–1.33) † | ▲ 1.49 (1.40–1.55) † | ▲ 1.55 (1.46–1.65) † | ▲ 1.46 (1.39–1.52) | ▲ 1.41 (1.39–1.44) † | missing |
+| `np_arrays` | ▲ 2.02 (1.92–2.14) | ▲ 1.44 (1.35–1.62) | ▲ 1.28 (1.20–1.40) | ▲ 2.53 (2.42–2.71) | ▲ 1.51 (1.43–1.68) | ▲ 1.79 (1.59–1.90) | missing |
+| `np_scalar_i64` | ▲ 1.26 (1.21–1.30) † | ▲ 1.49 (1.42–1.57) † | ▲ 1.36 (1.24–1.45) † | ▲ 1.22 (1.16–1.29) † | ▲ 1.36 (1.32–1.40) † | ▲ 1.35 (1.31–1.41) † | missing |
+| `np_scalars_i64` | ▲ 1.89 (1.70–2.09) | ▲ 1.97 (1.84–2.22) | ▲ 1.47 (1.34–1.74) | ▲ 1.45 (1.30–1.70) | ▲ 1.77 (1.59–1.98) | ▲ 1.79 (1.54–2.07) | missing |
+| `np_scalars_f64` | ▲ 2.36 (2.18–2.57) | ▲ 1.91 (1.58–2.12) | ▲ 1.49 (1.40–1.62) | ▲ 2.01 (1.85–2.28) | ▲ 1.63 (1.50–1.75) | ▲ 1.85 (1.63–2.11) | missing |
+| `np_scalars_f32` | ▲ 2.48 (2.31–2.66) | ▲ 1.72 (1.44–1.88) | ▲ 2.00 (1.76–2.14) | ▲ 2.18 (1.98–2.43) | ▲ 2.19 (2.02–2.36) | ▲ 1.85 (1.60–2.11) | missing |
+| `np_scalars_bool` | ▲ 1.65 (1.47–1.87) | ▲ 1.68 (1.49–1.97) | ▲ 1.31 (1.16–1.56) | ▲ 1.62 (1.46–1.84) | ▲ 1.56 (1.38–1.79) | ▲ 1.91 (1.49–2.48) | missing |
+| `np_scalars_datetime` | ▲ 15.10 (13.84–17.10) | ▲ 14.17 (12.56–15.86) | ▲ 14.80 (13.52–15.82) | ▲ 26.67 (24.11–28.61) | ▲ 16.45 (15.50–17.68) | ▲ 14.90 (13.52–15.86) | missing |
 
 † The case is so short that the loop of the benchmark and the call itself are a noticeable part of it: more than 5 % of the time, or more than the difference between the libraries. Both are in the times of both libraries, so the real ratio is further from 1.
 <!-- results:end -->
