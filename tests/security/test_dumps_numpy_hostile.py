@@ -30,7 +30,6 @@ def message(o, **kw): return str(raises(JSONEncodeError, dump, o, **kw))
 NOT = "Type is not JSON serializable: "
 LAYOUT = "numpy array is not C contiguous; use ndarray.tolist() in default"
 DTYPE = "unsupported datatype in numpy array"
-REFUSED = "numpy arrays are not supported on free-threaded Python; use ndarray.tolist() in default"
 """
 
 # Objects that are not arrays, however much they look like one.
@@ -98,7 +97,8 @@ a, i = np.arange(3), np.int64(5)
 real = np.ndarray, np.int64
 class Fake: pass
 np.ndarray = np.int64 = np.dtype = Fake
-sys.modules["numpy"] = types.SimpleNamespace(ndarray=Fake, int64=Fake, bool=Fake)
+# without the GIL, the version decides about arrays: test_numpy_without_a_lock
+sys.modules["numpy"] = types.SimpleNamespace(ndarray=Fake, int64=Fake, bool=Fake, __version__=np.__version__)
 assert dump([a, i]) == b"[[0,1,2],5]"
 assert message(Fake()) == NOT + "Fake"
 for m in [m for m in sys.modules if m.startswith("numpy")]: del sys.modules[m]
@@ -438,56 +438,109 @@ for bits, dtype in ((0x7ff0000000000001, "f8"), (0xfff8000000000000, "f8"), (0x7
 }
 
 
-# These look at how arrays are written, which they are not without the GIL.
-WRITES_ARRAYS = {"numpy_replaced", "layouts", "shapes", "first_object_of_a_type", "array_freed_in_default", "finalisers",
-                 "data_type_replaced_by_the_collector", "writers", "memory_of_others", "moments", "nested_calls", "strings_of_types"}
-assert WRITES_ARRAYS < CASES.keys()
-
-
 @pytest.mark.parametrize("name", CASES)
 def test_dumps_numpy_hostile(name):
-    if needs.FREE_THREADED and name in WRITES_ARRAYS:
-        pytest.skip("arrays are refused on free-threaded Python")
+    if needs.FREE_THREADED and name == "data_type_replaced_by_the_collector":
+        pytest.skip("a thread makes 512 new containers before the collector can start, and a call here makes only a few")
     run(TOOLS + CASES[name])
 
 
-@pytest.mark.skipif(not needs.FREE_THREADED, reason="arrays are written in this build")
-def test_arrays_are_refused():
-    """Not one of the fields is read, so another thread can resize the array meanwhile."""
+def test_other_threads_use_the_array():
+    """What programs do with arrays that several threads share: write to them, replace them, let go of them. The output has
+    the shape that the array had. An element that is written meanwhile can be a mixture of the bytes from before and after."""
     run(TOOLS + """
+import random
 warnings.simplefilter("ignore")
-arrays = [np.arange(3), np.zeros((2, 2)), np.zeros((2, 2), order="F"), np.array(5), np.empty(0), np.empty((2**40, 0)), np.zeros(2, ">i8"),
-          np.array([None, "a"]), np.array(["a"]), np.array([0]).astype("M8[25s]"), np.zeros(1, "M8[ps]"), np.zeros(2, [("a", "i4")])]
-for a in arrays:
-    before = sys.getrefcount(a), sys.getrefcount(a.dtype)
-    for doc in (a, [a], {"a": a}, (1, [a])):
-        for option in (0, OPT_INDENT_2, OPT_SORT_KEYS):
-            assert message(doc, option=option) == REFUSED
-            assert dump(doc, option=option, default=lambda o: None if o is a else 1) == braced.dumps(
-                None if doc is a else {"a": None} if type(doc) is dict else [None] if type(doc) is list else [1, [None]], option=option)
-    del doc
-    assert (sys.getrefcount(a), sys.getrefcount(a.dtype)) == before
-assert dump([np.arange(3), np.ones((2, 1))], default=lambda o: o.tolist()) == b"[[0,1,2],[[1.0],[1.0]]]"
-assert str(raises(JSONEncodeError, dump, arrays[0], default=lambda o: o)) == "default serializer exceeds recursion limit"
-
-# scalars never change
-assert dump([np.int64(-5), np.uint64(2**64 - 1), np.float64(0.1), np.float32(0.1), np.float16(0.1), np.bool_(True), np.datetime64(0, "s")]) == \
-    b'[-5,18446744073709551615,0.1,0.1,0.099975586,true,"1970-01-01T00:00:00"]'
-
-a, stop = np.arange(10), False
-def change():
-    while not stop:
-        for n in (100_000, 10, 0, 3000): a.resize(n, refcheck=False)
-threads = [threading.Thread(target=change)]
+sys.setswitchinterval(1e-5)
+SHAPES = [(6000,), (60, 100), (20, 30, 10), (3,)]
+TYPES = ["i8", "f8", "i4", "f4", "u1", "bool", "M8[s]"]
+def new(r): return np.full(r.choice(SHAPES), r.randrange(2)).astype(r.choice(TYPES))
+shared = [new(random.Random(i)) for i in range(12)]
+failures, written, refused, stop = [], [0], [0], False
+def flat(x):
+    while type(x) is list and x and type(x[0]) is list: x = [z for y in x for z in y]
+    return x
+def shape(x): return (len(x), *shape(x[0])) if type(x) is list else ()
+def write(r):
+    a = r.choice(shared)
+    for doc in (a, [a, 1], {"a": a}):
+        out = json.loads(dump(doc, option=r.choice((0, OPT_INDENT_2))))
+        out = out if doc is a else out[0] if type(doc) is list else out["a"]
+        assert shape(out) == a.shape, (shape(out), a.shape)
+        kinds = {type(v) for v in flat(out)}
+        assert len(kinds) == 1 and (a.itemsize > 1 or set(flat(out)) <= {0, 1}), (a.dtype, set(flat(out)))
+    written[0] += 1
+def views(r):   # which go at once, and with them maybe the last reference to the memory
+    a = np.arange(5000)
+    lists = [a[10:4000].reshape(-1, 10), a[:7]]
+    del a
+    assert dump(lists[1]) == b"[0,1,2,3,4,5,6]"
+    assert dump(lists).startswith(b"[[[10,11,")
+def change(r):
+    a = r.choice(shared)
+    k = r.randrange(4)
+    if k == 0: a[...] = r.randrange(2)
+    elif k == 1: a[..., 1:] = a[..., :-1].copy()
+    elif k == 2: np.copyto(a, a[..., ::-1].copy())
+    else:
+        try: a.resize(7)            # NumPy sees that others use it
+        except ValueError: refused[0] += 1
+def replace(r):
+    shared[r.randrange(len(shared))] = new(r)
+    time.sleep(0.0005)
+def loop(f, i):
+    r = random.Random(i)
+    try:
+        while not stop: f(r)
+    except BaseException as e: failures.append(repr(e)[:300])
+threads = [threading.Thread(target=loop, args=v) for v in zip((write, write, write, views, change, change, replace), range(7))]
 for t in threads: t.start()
-try:
-    end = time.monotonic() + 1
-    while time.monotonic() < end:
-        assert message([a, a]) == REFUSED
-        assert dump([1, a], default=lambda o: 2) == b"[1,2]"
-finally:
-    stop = True
-    for t in threads: t.join()
+end = time.monotonic() + 2
+while not failures and (time.monotonic() < end or not (written[0] > 20 and refused[0])) and time.monotonic() < end + 60: time.sleep(0.05)
+stop = True
+for t in threads: t.join()
+assert not failures, failures
+assert written[0] > 20 and refused[0], (written, refused)
+""")
+
+
+@pytest.mark.skipif(not needs.FREE_THREADED, reason="with the GIL, no array is exported")
+def test_exports_end():
+    """The export goes with the call. The collector never sees what holds it, so other threads cannot find that either."""
+    run(TOOLS + """
+class Y: pass
+arrays = [np.arange(3000), np.zeros(3000, "M8[s]"), np.arange(6)[::2], np.zeros((), "i8"), np.zeros(2, ">i8"), np.zeros(1, "M8[ps]"), np.zeros(1, "m8[s]")]
+seen = []
+def look(o):
+    seen.append([x for x in gc.get_objects() if type(x).__name__ == "PyCapsule" and "NULL" in repr(x)])
+    return 1
+before = [sys.getrefcount(a) for a in arrays]
+look(None)
+for a in arrays:
+    for kw in ({}, {"default": look}):
+        for _ in range(3):
+            try: dump([a, Y()] if kw else a, **kw)
+            except JSONEncodeError: pass
+del a
+assert [sys.getrefcount(a) for a in arrays] == before
+assert len(seen) > 20 and all(len(s) == len(seen[0]) for s in seen)
+a = np.arange(3000); dump(a); a.resize(5, refcheck=False); assert dump(a) == b"[0,1,2,3,4]"
+""")
+
+
+@pytest.mark.parametrize("version", ['"2.4.1"', '"2.3.5"', "None", "2.5", "gone"])
+def test_numpy_without_a_lock(version):
+    """Older versions of NumPy do not lock an array that they export, so without the GIL it goes to `default`."""
+    change = 'del sys.modules["numpy"]' if version == "gone" else f"np.__version__ = {version}"
+    run(TOOLS + f"""
+{change}
+arrays = [np.arange(3), np.arange(4)[::2], np.zeros(2, "M8[s]"), np.zeros(0)]
+if {needs.FREE_THREADED}:
+    assert [message(a) for a in arrays] == [NOT + "numpy.ndarray"] * 4
+    assert dump(arrays, default=lambda a: a.tolist() if a.dtype.kind != "M" else "d") == b'[[0,1,2],[0,2],"d",[]]'
+else:
+    assert dump(arrays[0]) == b"[0,1,2]"
+assert dump([np.int64(5), np.float32(0.5), np.datetime64(0, "s")]) == b'[5,0.5,"1970-01-01T00:00:00"]'
 """)
 
 
@@ -503,13 +556,13 @@ warnings.simplefilter("ignore")
 docs = [(np.array([1, 2]), b"[1,2]"), (np.array([1]).astype("M8[25s]"), b'["1970-01-01T00:00:25"]'), (np.int64(5), b"5"),
         (np.datetime64(0, "s"), b'"1970-01-01T00:00:00"'), (np.arange(20000), braced.dumps(list(range(20000)))),
         (np.arange(4)[::2], LAYOUT), (np.zeros(1, "M8[ps]"), "unsupported numpy.datetime64 unit: picoseconds")]
-docs = [(doc, REFUSED if FREE_THREADED and type(doc) is np.ndarray else want, N) for doc, want in docs]
+docs = [(doc, want, N) for doc, want in docs]
 # the output grows while the array, and the type of its elements, are held
 moments = np.arange(3000).astype("M8[25s]")
 texts = [(datetime.datetime(1970, 1, 1) + datetime.timedelta(seconds=25 * i)).isoformat() for i in range(3000)]
 numbers = np.arange(6000).reshape(60, 50, 2)
 prices = np.arange(6000).reshape(60, 100) / 8
-for option in () if FREE_THREADED else (N, N | braced.OPT_INDENT_2):
+for option in (N, N | braced.OPT_INDENT_2):
     docs += [(moments, braced.dumps(texts, option=option), option), (numbers, braced.dumps(numbers.tolist(), option=option), option),
              (prices, braced.dumps(prices.tolist(), option=option), option)]
 injected = 0

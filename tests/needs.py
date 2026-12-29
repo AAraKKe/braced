@@ -49,7 +49,10 @@ def numpy():
         version = "{}.{}".format(*sys.version_info)
         bits = 64 if sys.maxsize > 2**32 else 32
         pytest.skip(f"NumPy has no wheels for {bits}-bit Python {version} on {sys.platform} {machine}", allow_module_level=True)
-    return module("numpy")
+    np = module("numpy")
+    if FREE_THREADED and np.lib.NumpyVersion(np.__version__) < "2.4.2":
+        missing("NumPy 2.4.2 or newer: without the GIL, dumps leaves the arrays of older versions to default")
+    return np
 
 
 def data():

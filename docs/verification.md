@@ -190,6 +190,8 @@ These things are left out:
   moment, see [reading freed memory](security.md#reading-freed-memory).
 - Two functions of CPython's `array.array`, in [`tools/ci/tsan.supp`](../tools/ci/tsan.supp), with the reason. CPython's own
   list of races is not used.
+- NumPy's arrays. NumPy is not installed for these tests, because it would have to be instrumented, too. The normal runs of
+  the tests have them, also with several threads.
 
 ### Valgrind
 

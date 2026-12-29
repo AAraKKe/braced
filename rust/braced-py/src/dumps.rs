@@ -212,7 +212,6 @@ fn message(e: Error<HostError>) -> Result<Cow<'static, str>, NoMemory> {
         Error::Array(Refusal::Dimensions) => "numpy array has no dimensions; use ndarray.item() in default",
         Error::Array(Refusal::Contiguity) => "numpy array is not C contiguous; use ndarray.tolist() in default",
         Error::Array(Refusal::ByteOrder) => "numpy array is not native-endianness",
-        Error::Array(Refusal::Unprotected) => "numpy arrays are not supported on free-threaded Python; use ndarray.tolist() in default",
         Error::EmptyArray => "numpy array without elements is too large to serialize",
         Error::Unit(unit) => return made(format_args!("unsupported numpy.datetime64 unit: {}", unit.name())),
         Error::Moment(v, unit, 1) => return made(format_args!("unrepresentable numpy.datetime64: {v} {}", unit.name())),

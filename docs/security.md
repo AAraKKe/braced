@@ -113,8 +113,12 @@ that writes to the array without holding the GIL can change which values appear 
 
 braced has to trust NumPy about the address and size of the data, as any user of an array does. See [Limits](#limits).
 
-**Without the GIL** arrays are refused, because nothing keeps other threads from freeing their memory
-([why](architecture.md#without-the-gil)). Scalars, which never change, are written.
+**Without the GIL** other threads can change an array at any moment, so its fields are not read. NumPy exports the memory, with
+a shape and strides that do not change, and `dumps` compares these with its length
+([how](architecture.md#without-the-gil)). NumPy has to lock the array for that, as it does since 2.4.2. `dumps` relies on
+`numpy.__version__`, and leaves arrays to `default` if that is older or cannot be read. What other threads write to the
+elements meanwhile can end up in the output, also as an element with some bytes from before and some from after. A few
+operations of NumPy free the memory in spite of the export, see [Limits](#limits).
 
 ## The rules and what enforces them
 
@@ -160,13 +164,13 @@ The compiler does not check the memory safety of `unsafe` Rust, so its amount an
 
 | Crate | Code lines | `unsafe` blocks | Lines in them | Used for |
 |---|---|---|---|---|
-| `braced-core` | 4447 | 0 | 0 | forbidden by the compiler |
+| `braced-core` | 4446 | 0 | 0 | forbidden by the compiler |
 | `braced-tables` | 654 | 0 | 0 | two `unsafe` attributes that place constant tables |
 | `braced-simd` | 755 | 71 | 190 | NEON and SSE instructions |
-| `braced-py` | 4598 | 177 | 536 | CPython: 90 in `object.rs`, 9 in `object/biased.rs`, 22 in `lib.rs`, 11 in `sys.rs`, 7 in `stack.rs`, 4 in `once.rs`, 2 in `pool.rs`; NumPy: 23 in `object/numpy.rs`; the allocator: 9 in `reserve.rs` |
-| Total | 10454 | 248 | 726 | |
+| `braced-py` | 4914 | 191 | 550 | CPython: 90 in `object.rs`, 9 in `object/biased.rs`, 22 in `lib.rs`, 11 in `sys.rs`, 7 in `stack.rs`, 4 in `once.rs`, 2 in `pool.rs`; NumPy: 37 in `object/numpy.rs`; the allocator: 9 in `reserve.rs` |
+| Total | 10769 | 262 | 740 | |
 
-There are also 48 `unsafe fn` and 7 `unsafe impl`. The numbers describe the current source; run the script for
+There are also 51 `unsafe fn` and 7 `unsafe impl`. The numbers describe the current source; run the script for
 those of another version. The invariants that the blocks rely on are listed at the top of
 [`object.rs`](../rust/braced-py/src/object.rs) and [`object/numpy.rs`](../rust/braced-py/src/object/numpy.rs).
 
@@ -228,6 +232,16 @@ What is **not** guaranteed:
 - **A NumPy array can itself be invalid.** `numpy.lib.stride_tricks.as_strided`, an `__array_interface__` with an arbitrary
   address, and views that are left behind by `resize(refcheck=False)` create arrays whose memory does not exist. NumPy
   crashes when it reads them, and so does braced. Do not let untrusted code or data decide these.
+- **Without the GIL, some operations on a NumPy array crash the interpreter if another thread uses the array.** These are
+  `resize(refcheck=False)`, `__setstate__`, and setting `shape`, `strides` or `dtype`. They free or replace memory
+  without looking whether it is in use. NumPy's own functions crash with them in the same way, and
+  [NumPy's documentation](https://numpy.org/doc/stable/reference/thread_safety.html) warns of them. `dumps` cannot prevent that. Do not use them on an array that
+  another thread may be serializing. Writing to its elements is allowed. The input cannot cause this, only the program.
+- **Reading the elements of a NumPy array while another thread writes to them is a data race.** That is possible in every
+  build, because NumPy works without the GIL. The languages C and Rust leave open what such a read gives. `dumps` relies on
+  the compiler making one plain copy of the bytes, as NumPy does in its own loops. It writes only what is in the copy, and any
+  bytes in it give valid JSON. The function that copies is kept separate, so that the compiler cannot read the
+  array a second time instead (`Data::read` in [`object/numpy.rs`](../rust/braced-py/src/object/numpy.rs)).
 - **`unsafe` Rust is reviewed, not proven.** One example: `braced-py` delays taking some references and must
   take them before any Python code runs. The compiler finds a forgotten call only where an owned object is passed on with
   `Owned::ptr`.

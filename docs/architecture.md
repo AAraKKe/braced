@@ -483,9 +483,14 @@ nothing. Without the GIL:
 - **The end of Python.** CPython 3.14 lets C code attach a new thread while the interpreter ends, so a call can begin while the
   objects of the module are being released. Each call therefore says that it runs before it looks for them, and the release takes them
   away before it looks for calls. If there is one, they stay in memory.
-- **NumPy arrays** are refused, and go to `default` if there is one. NumPy changes an array without a lock. An exported buffer does not
-  prevent that either: `resize(refcheck=False)` frees the memory, and a new shape the old one. NumPy's documentation
-  warns that this can crash the interpreter. Scalars never change, so they are written.
+- **NumPy arrays** are read through the buffer protocol, because NumPy changes the fields of an array without a lock. The buffer that NumPy
+  exports has its own shape, strides and format. `dumps` takes everything from there, compares it with the number of bytes in the
+  buffer, and keeps the export until the array is written. The export has a reference to the array, and NumPy does not
+  resize an array to which others have references. This needs NumPy 2.4.2, so `dumps` reads the version when it sees the first
+  array, and leaves the arrays of older ones to `default`. A capsule that the garbage collector does not know owns the
+  export, so other threads cannot find it. The elements can change at any time. `dumps` copies each of them once and can write
+  any bytes. `datetime64` cannot be exported, so `dumps` exports a view of the array as integers. NumPy has ways to free the
+  memory in spite of the export. See [the limits](security.md#limits). Scalars never change.
 
 What `dumps` reads falls into three groups:
 

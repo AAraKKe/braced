@@ -235,8 +235,6 @@ pub enum Refusal {
     Dimensions,
     Contiguity,
     ByteOrder,
-    /// Other threads can free its memory at any time.
-    Unprotected,
 }
 
 pub enum Number {

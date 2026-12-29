@@ -159,6 +159,9 @@ thread_local! {
     pub static ON_WAIT: RefCell<Option<Rc<dyn Fn()>>> = const { RefCell::new(None) };
     /// Called when a data type has its attribute `str` read.
     pub static ON_DTYPE: RefCell<Option<Rc<dyn Fn()>>> = const { RefCell::new(None) };
+    /// `None`: NumPy is not imported. For `"not a string"`, the version is a number.
+    #[cfg(gil_disabled)]
+    pub static NUMPY_VERSION: Cell<Option<&'static str>> = const { Cell::new(Some("2.4.2")) };
     static ALIVE: RefCell<isize> = const { RefCell::new(0) };
 }
 pub fn alive() -> isize {
@@ -388,7 +391,6 @@ unsafe fn array_empty(o: Ptr) {
     }
 }
 /// Gives an array other contents, freeing the old ones.
-#[cfg(not(gil_disabled))]
 pub unsafe fn array_set(o: Ptr, shape: &[isize], strides: &[isize], descr: Ptr, bytes: &[u8]) {
     unsafe {
         array_empty(o);
@@ -457,6 +459,57 @@ unsafe fn array_struct(o: Ptr) -> Ptr {
             own(&raw mut _Py_NoneStruct)
         });
         instance(&raw mut OtherType, &[("pointer", method(move |_| interface.cast())), ("__del__", end)])
+    }
+}
+/// Like NumPy's export, this has a copy of the shape and strides, and the address of the elements.
+#[cfg(gil_disabled)]
+pub unsafe fn PyObject_GetBuffer(o: Ptr, b: *mut Buffer, flags: c_int) -> c_int {
+    assert_eq!(flags, BUFFER_RECORDS_RO);
+    unsafe {
+        assert_eq!((*o).ty, &raw mut NdArray);
+        let a = &*o.cast::<ArrayObject>();
+        let (format, itemsize) = match (*a.descr).type_num {
+            0 => (c"?", 1),
+            2 => (c"B", 1),
+            9 if (*a.descr).byteorder == b'>' => (c">q", 8),
+            9 => (c"q", 8),
+            12 => (c"d", 8),
+            15 => (c"Zd", 16),
+            23 => (c"e", 2),
+            _ => {
+                raise("ValueError"); // as for `datetime64`
+                return -1;
+            }
+        };
+        let nd = a.nd as usize;
+        let copy = |p: *const isize| Box::into_raw(core::slice::from_raw_parts(p, nd).to_vec().into_boxed_slice()).cast::<isize>().cast_const();
+        let items = |n: isize, &m: &isize| n.wrapping_mul(m);
+        b.write(Buffer {
+            data: a.data,
+            owner: own(o),
+            len: core::slice::from_raw_parts(a.dimensions, nd).iter().fold(itemsize, items),
+            itemsize,
+            readonly: 0,
+            nd: a.nd,
+            format: format.as_ptr(),
+            shape: copy(a.dimensions),
+            strides: copy(a.strides),
+            rest: [null(); 2],
+        });
+        0
+    }
+}
+#[cfg(gil_disabled)]
+pub unsafe fn PyBuffer_Release(b: *mut Buffer) {
+    unsafe {
+        let b = &mut *b;
+        if b.owner.is_null() {
+            return;
+        }
+        for p in [b.shape, b.strides] {
+            drop(Box::from_raw(core::ptr::slice_from_raw_parts_mut(p.cast_mut(), b.nd as usize)));
+        }
+        Py_DecRef(core::mem::replace(&mut b.owner, null_mut()));
     }
 }
 fn method(f: impl Fn(Ptr) -> Ptr + 'static) -> Attr {
@@ -992,6 +1045,22 @@ pub unsafe fn call_method(o: Ptr, name: Ptr, a: Ptr) -> Ptr {
         match (&raw mut NdArray == (*o).ty, &*text(name)) {
             (true, "dtype") => return own((*o.cast::<ArrayObject>()).descr.cast()),
             (true, "__array_struct__") => return array_struct(o),
+            #[cfg(gil_disabled)]
+            (true, "flags") => {
+                let contiguous = (*o.cast::<ArrayObject>()).flags & 1 != 0;
+                let flag = move |_| own(if contiguous { &raw mut _Py_TrueStruct } else { &raw mut _Py_FalseStruct });
+                return instance(&raw mut OtherType, &[("c_contiguous", method(flag))]);
+            }
+            (true, "view") => {
+                assert_eq!(text(a), "i8");
+                let (a, size) = (&*o.cast::<ArrayObject>(), (*o.cast::<FullArray>()).size);
+                if (*a.descr).type_num != 21 {
+                    return raise("ValueError"); // as for elements of another size, in an array with gaps
+                }
+                let numbers = |p| core::slice::from_raw_parts(p, a.nd as usize);
+                let bytes: &[u8] = if size == 0 { &[] } else { core::slice::from_raw_parts(a.data, size) };
+                return array(numbers(a.dimensions), numbers(a.strides), descr("<i8", 9), bytes);
+            }
             _ => {}
         }
         if (*o).ty == &raw mut DtypeType && text(name) == "str" {
@@ -1053,6 +1122,12 @@ pub unsafe fn PyImport_GetModule(name: Ptr) -> Ptr {
             "_datetime" => instance(&raw mut OtherType, &[("datetime_CAPI", method(|_| datetime_capi()))]),
             "uuid" => instance(&raw mut OtherType, &[("UUID", object(&raw mut UuidType))]),
             "enum" => instance(&raw mut OtherType, &[("EnumMeta", object(&raw mut EnumMeta))]),
+            #[cfg(gil_disabled)]
+            "numpy" => match NUMPY_VERSION.get() {
+                None => null_mut(),
+                Some("not a string") => instance(&raw mut OtherType, &[("__version__", method(|_| int(2)))]),
+                Some(v) => instance(&raw mut OtherType, &[("__version__", method(move |_| str(v)))]),
+            },
             _ => null_mut(),
         }
     }
@@ -1273,12 +1348,16 @@ static INTERPRETER_DICT: std::sync::atomic::AtomicPtr<Object> = std::sync::atomi
 pub unsafe fn PyInterpreterState_GetDict(_: *mut Interpreter) -> Ptr {
     (&raw const INTERPRETER_DICT).cast_mut().cast()
 }
-pub unsafe fn PyCapsule_New(_: *mut c_void, _: *const c_char, f: Option<unsafe extern "C" fn(Ptr)>) -> Ptr {
+pub unsafe fn PyCapsule_New(p: *mut c_void, _: *const c_char, f: Option<unsafe extern "C" fn(Ptr)>) -> Ptr {
+    let capsule = Rc::new(Cell::new(null_mut()));
+    let this = capsule.clone();
     let destructor: Attr = Rc::new(move |_| unsafe {
-        f.unwrap()(null_mut());
+        f.unwrap()(this.get());
         own(&raw mut _Py_NoneStruct)
     });
-    unsafe { instance(&raw mut OtherType, &[("__del__", destructor)]) }
+    let o = unsafe { instance(&raw mut OtherType, &[("pointer", method(move |_| p.cast())), ("__del__", destructor)]) };
+    capsule.set(o);
+    o
 }
 pub unsafe fn PyDict_SetItemString(_: Ptr, _: *const c_char, v: Ptr) -> c_int {
     let old = INTERPRETER_DICT.swap(unsafe { own(v) }, std::sync::atomic::Ordering::AcqRel);

@@ -289,6 +289,22 @@ pub struct ArrayInterface {
     pub data: *const u8,
     pub descr: *mut Object,
 }
+/// `Py_buffer`
+#[repr(C)]
+pub struct Buffer {
+    pub data: *const u8,
+    pub owner: *mut Object,
+    pub len: isize,
+    pub itemsize: isize,
+    pub readonly: c_int,
+    pub nd: c_int,
+    pub format: *const c_char,
+    pub shape: *const isize,
+    pub strides: *const isize,
+    pub rest: [*const c_void; 2],
+}
+/// `PyBUF_RECORDS_RO`: with shape, strides and format.
+pub const BUFFER_RECORDS_RO: c_int = 0x1c;
 /// `NPY_ARRAY_C_CONTIGUOUS`
 pub const ARRAY_C_CONTIGUOUS: c_int = 1;
 /// With that, the flags for Fortran order, aligned and writeable.
@@ -522,6 +538,16 @@ mod check {
         LONG_DOUBLE_IS_DOUBLE = LONG_DOUBLE_IS_DOUBLE as usize;
         METHOD = size_of::<MethodDef>();
         METHOD_FUNC = offset_of!(MethodDef, func);
+        BUFFER = size_of::<Buffer>();
+        BUFFER_DATA = offset_of!(Buffer, data);
+        BUFFER_OWNER = offset_of!(Buffer, owner);
+        BUFFER_LEN = offset_of!(Buffer, len);
+        BUFFER_ITEMSIZE = offset_of!(Buffer, itemsize);
+        BUFFER_ND = offset_of!(Buffer, nd);
+        BUFFER_FORMAT = offset_of!(Buffer, format);
+        BUFFER_SHAPE = offset_of!(Buffer, shape);
+        BUFFER_STRIDES = offset_of!(Buffer, strides);
+        BUFFER_RECORDS_RO = BUFFER_RECORDS_RO as usize;
         METHOD_FLAGS = offset_of!(MethodDef, flags);
         METH_FASTCALL_KEYWORDS = METH_FASTCALL_KEYWORDS as usize;
         MODULE = size_of::<ModuleDef>();
