@@ -196,6 +196,10 @@ def dump(r):
     except RuntimeError as e: assert str(e) == "dictionary changed size during iteration", e
     else: check(json.loads(out))
 def change(r):
+    try: change_all(r)
+    except TypeError as e:      # Python found __dict__ in the class that the object had before another thread's k == 8
+        assert str(e).startswith("descriptor '__dict__' for "), e
+def change_all(r):
     for x in list(doc):
         k, name = r.randrange(10), r.choice(FIELDS)
         if k < 5: setattr(x, name, tree(r, 2))

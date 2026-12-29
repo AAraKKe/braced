@@ -502,7 +502,7 @@ end:
     if (u == NULL) {
         return NULL;
     }
-    uint8_t *d = PyUnicode_1BYTE_DATA(u);
+    uint8_t *d = br_new_ascii_data(u);
     uint8_t *const dend = d + n;
     for (size_t k = 0; k <= ne; k++) {
         const uint8_t *const stop = k < ne ? esc[k] : q;
@@ -567,7 +567,7 @@ static PyObject *ascii_escapes_short(br_ctx *c, const uint8_t *s, const uint8_t 
         *handled = 1;
         return NULL;
     }
-    uint8_t *d = PyUnicode_1BYTE_DATA(u);
+    uint8_t *d = br_new_ascii_data(u);
     uint8_t *const dend = d + n;
     for (;;) {
         const uint8_t *const stop_at = q + (esc != 0 ? (unsigned)__builtin_ctzll(esc) : end);

@@ -193,9 +193,10 @@ typedef struct {
     uint8_t *scratch;      /* unescape buffer, >= remaining input + 16 bytes */
     size_t scratch_cap;
     uint8_t *scratch_heap; /* the same when heap allocated, else NULL */
+    /* Seldom needed by br_parse, where they would take registers from other variables. */
+    const uint8_t *begin;    /* of the input */
+    PyObject **stack_inline; /* the value stack that the parse starts with */
     uint8_t scratch_stack[512];
-    struct br_cache *cache; /* parts of the br_state, see state.h */
-    struct br_ints *ints;
 } br_ctx;
 
 BR_INLINE PyObject *br_fail(br_ctx *c, br_err e, const uint8_t *at)

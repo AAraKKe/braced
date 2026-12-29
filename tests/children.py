@@ -22,7 +22,8 @@ class Stuck(AssertionError):
     """The child has not ended in time. `stdout` is what it has written until then, `where` what main_thread returns."""
 
     def __init__(self, limit, stdout, stderr, where=None):
-        super().__init__(f"the child has not ended after {limit} s\n{stdout[-2000:]}\n{stderr[-20000:]}")
+        super().__init__(f"the child has not ended after {limit} s (main thread: {where or 'not known'})\n"
+                         f"{stdout[-2000:]}\n{stderr[-20000:]}")
         self.limit = limit
         self.stdout = stdout
         self.where = where
@@ -88,8 +89,6 @@ def run_native(code, env, limit, cwd):
             p.kill()
             p.wait()
     where = main_thread(err) if late else None
-    if where != "ours":             # then the native stack says nothing about braced, and is no part of a report
-        err = err.partition(STACK)[0]
     if late:
         raise Stuck(limit, out, err, where)
     return subprocess.CompletedProcess(p.args, p.returncode, out, err)
@@ -104,8 +103,8 @@ def main_thread(stderr, windows=os.name == "nt"):
     - "elsewhere": anything else
     - "no frame": the system has no native stacks (Windows, and Linux with musl), and no Python code was running. Python 3.14
       says that there is no frame, 3.15 writes nothing below the thread.
-    - None: there is no stack, or only a part of it. It can also be that of another thread, if the system chose that one for
-      the signal."""
+    - None: there is no stack, or only a part of it. In its last steps, Python has already ended faulthandler. It can also be
+      that of another thread, if the system chose that one for the signal."""
     before, _, stack = stderr.partition(STACK)
     if "Fatal Python error" in before and "Fatal Python error: Aborted" not in before:
         return "elsewhere"
@@ -124,30 +123,34 @@ def main_thread(stderr, windows=os.name == "nt"):
 
 # For the end of a program whose daemon threads go on. Python flushes sys.stdout when it has stopped them and before it clears
 # the modules, so `late` is then the first of our code that runs. (A finalizer would do for some programs, but not if a stopped
-# thread has a list from gc.get_objects().)
+# thread has a list from gc.get_objects().) It has all it needs from before: Python can wait
+# for ever when it looks up a method now, and that would look like a call of ours that does not return.
 END = """
 import os, sys, types
-def flush(late=late, ending=sys.is_finalizing, write=os.write, str=str):
+def flush(late=late, ending=sys.is_finalizing, write=os.write, str=str, encode=str.encode):
     if ending():
         write(1, b"late ")
-        write(1, str(late()).encode())
+        write(1, encode(str(late())))
 sys.stdout = types.SimpleNamespace(flush=flush, write=len)
 time.sleep(0.05)
 os.write(1, b"end ")
 """
 
 
-def end_with_threads(child, late, times=5):
-    """Calls `child`, which runs a program with END and native=True, and compares what the last call wrote.
+def end_with_threads(child, *late, times=5):
+    """Calls `child`, which runs a program with END and native=True, and compares what the last call wrote. late: the results of
+    the calls of our code at the end; the program writes " and later " before all but the first.
 
     A program with daemon threads is not certain to end, whatever these do: Python stops them where they are, and can then
     wait for something that one of them has (PEP 788). So this allows for a few such cases, but only without the GIL, and
-    only when the main program was over, none of our code had run since, and the main thread is seen to stand in Python's own
-    code. Where the system has no native stacks, for two, and only if no Python code was running. Where the native stack cannot be
+    only when the main program was over and the main thread is seen to stand in Python's own code, and not during a call of
+    ours: before the first, between two, or after the last. Those that were made must have returned the right result.
+    Where the system has no native stacks, for two, and only if no Python code was running. Where the native stack cannot be
     read for another reason, for one.
 
     This cannot tell whether our code has left an object locked: Python would wait for that in the same way. Then more
     programs would stand than are allowed."""
+    allowed = ["end "] + ["end late " + " and later ".join(late[:i + 1]) for i in range(len(late))]
     stood = []
     while times:
         try:
@@ -155,11 +158,12 @@ def end_with_threads(child, late, times=5):
         except Stuck as e:
             stood.append(e.where)
             unknown = stood.count(None)
-            if (not needs.FREE_THREADED or e.stdout != "end " or e.where not in ("python", "no frame", None) or len(stood) > 3
-                    or unknown > 1 or unknown + stood.count("no frame") > 2):
+            if (not needs.FREE_THREADED or e.stdout not in allowed or len(stood) > 3
+                    or e.where not in ("python", "no frame", None) or unknown > 1 or unknown + stood.count("no frame") > 2):
                 raise
             where = "in Python's own code" if e.where == "python" else "native stack not known"
-            warnings.warn(f"a program did not end within {e.limit} s, before any of our code ran ({where})", stacklevel=2)
+            calls = f"{allowed.index(e.stdout)} of {len(late)} calls of our code"
+            warnings.warn(f"a program did not end within {e.limit} s, after {calls} ({where})", stacklevel=2)
             continue
-        assert out == "end late " + late, out
+        assert out == allowed[-1], out
         times -= 1

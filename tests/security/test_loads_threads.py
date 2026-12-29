@@ -372,7 +372,9 @@ raw = json.dumps([value(random.Random(i), 0) for i in range(200)]).encode()
 path = braced._braced.__file__
 def late(loads=braced.loads): return loads(b'{"late":[1,{"a":2}]}')
 class Later:        # when the modules are cleared
-    def __del__(self, late=late, write=os.write, str=str): write(1, b" and later " + str(late()).encode())
+    def __del__(self, late=late, write=os.write, str=str, encode=str.encode):
+        write(1, b" and later ")
+        write(1, encode(str(late())))
 sys.later = Later()
 def parse():
     while True: braced.loads(raw)
@@ -380,7 +382,7 @@ def load():
     while True: module_from_spec(spec_from_file_location("braced._braced", path, loader=ExtensionFileLoader("braced._braced", path)))
 for i in range(N): threading.Thread(target=load if i % 4 == 0 else parse, daemon=True).start()
 """ + children.END
-    children.end_with_threads(lambda: child(code, lib, 60, native=True), "{'late': [1, {'a': 2}]} and later {'late': [1, {'a': 2}]}")
+    children.end_with_threads(lambda: child(code, lib, 60, native=True), *["{'late': [1, {'a': 2}]}"] * 2)
 
 
 def test_import_in_several_threads(lib):
