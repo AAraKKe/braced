@@ -338,7 +338,7 @@ def results(folder, machines=MACHINES, jobs=3, sizes=10, last=lambda r: r, every
             import publish
             import stats
             missing = without if without is not None else ["ssrjson"] if name in ("windows-arm64-cp315", "macos-x86_64-cp315") else []
-            others = {lib: 1.0 for lib in stats.OTHERS if lib not in missing}
+            others = {lib: 1 + k / 8 for k, lib in enumerate(stats.OTHERS) if lib not in missing}       # none like another
             measured = "cp315" in name and not name.startswith(publish.ORJSON_ONLY)
             run = made_up(100 * k + i, **kw | ({"arrays": ()} if "i686" in name else {}), **{"others": others, "absent": missing} if measured else {})
             if measured:
@@ -391,15 +391,14 @@ def test_publish(tmp_path, monkeypatch):
     readme.write_text("Text.\n<!-- bench:start -->\nold\n<!-- bench:end -->\nMore.\n")
     building.write_text("<!-- sizes:start -->\nold\n<!-- sizes:end -->\n")
     page.write_text("<!-- libraries:start -->\nold\n<!-- libraries:end -->\n<!-- results:start -->\nold\n<!-- results:end -->\n")
-    deep = [["jiter", op, "made_up_3", "too deep"] for op in ("loads", "dumps")]
-    results(tmp_path, effect=2.0, every=lambda r: (forget(r, "jiter", "loads", "made_up_3"), forget(r, "jiter", "dumps", "made_up_3"), r["unable"].extend(deep)))
+    results(tmp_path, effect=2.0, processes=10, every=lambda r: (forget(r, "jiter", "loads", "made_up_3"), r["unable"].append(["jiter", "loads", "made_up_3", "too deep"])))
     publish.main(tmp_path)
     text = readme.read_text(encoding="utf-8")
     assert "old" not in text and text.startswith("Text.\n") and text.endswith("More.\n") and "missing" not in text and " KB" not in text
     assert "| Alpine Linux, Arm | 1 KB | 2 KB |" in building.read_text(encoding="utf-8")
     rows = [line.strip("| ").split(" | ") for line in text.splitlines() if line.startswith("| ")]
-    assert [row[0] for row in rows] == 2 * ["Library", "---", *(f"{name}<br><sub>1</sub>" for name in (
-        "ssrJSON", "orjson", "msgspec", "jiter&nbsp;¹", "pydantic-core", "ujson", "python-rapidjson", "simplejson")), "Python's `json`"]
+    assert [row[0] for row in rows] == [cell for jiter in ("jiter&nbsp;¹", "jiter") for cell in ("Library", "---", *(f"{name}<br><sub>1</sub>" for name in (
+        "ssrJSON", "orjson", "msgspec", jiter, "pydantic-core", "ujson", "python-rapidjson", "simplejson")), "Python's `json`")]      # it lacks a document of `loads`
     assert rows[0][1:] == ["macOS<br>Apple Silicon", "Linux<br>Arm", "Linux<br>x86-64", "macOS<br>Intel", "Windows<br>x86-64", "Windows<br>Arm"]
     machines = {m.name: m for m in merge.read(tmp_path)}
     for op, table in (("loads", rows[2:11]), ("dumps", rows[13:])):
@@ -414,9 +413,37 @@ def test_publish(tmp_path, monkeypatch):
     assert "| ssrJSON | ▲ " in libraries and libraries.count("no wheel |") == 2 * 2 and "missing" not in libraries and "old" not in libraries
     assert "32-bit" not in libraries        # only orjson is measured there
     assert "`made_up_14`" in page.read_text(encoding="utf-8") and "`np_25`" in page.read_text(encoding="utf-8")
-    for name in ("speedup.svg", "speedup-dark.svg"):
-        title = ElementTree.parse(tmp_path / "root" / "assets" / "charts" / name).getroot()[0].text
-        assert "with error bars" in title and "Linux x86-64" in title and len(re.findall(r"[A-Za-z] \d\d % \([\d.]+–[\d.]+\)", title)) == 2 * 9
+    light, dark = ((tmp_path / "root" / "assets" / "charts" / name).read_text(encoding="utf-8") for name in ("speedup.svg", "speedup-dark.svg"))
+    assert light != dark and re.sub('"#[0-9A-Fa-f]{6}"', "", light) == re.sub('"#[0-9A-Fa-f]{6}"', "", dark)       # only the colours differ
+    title = ElementTree.fromstring(light)[0].text
+    assert "with error bars" in title and "Linux x86-64" in title
+    speeds = []
+    for op in ("loads", "dumps"):
+        shown = title.partition(f"{op}: ")[2]
+        for lib, name in publish.NAMES.items():
+            r = machines[f"{publish.CHART}-cp315"].libraries[lib][op, "real"][0]
+            value, low, high = map(float, re.match(r"(?:.*?, )??" + re.escape(name) + r" ([\d.]+) % \(([\d.]+)–([\d.]+)\)", shown[shown.index(name):]).groups())
+            assert (value, low, high) == pytest.approx((100 / r.value, 100 / r.high, 100 / r.low), abs=0.51)
+            speeds.append(value)
+    widths = [float(w) + 3 for w in re.findall(r'v8q0,3 -3.0,3h-([\d.]+)z" fill="' + publish.THEMES[""]["other"], light)]
+    assert len(set(speeds[:9])) == 9 and [w / widths[0] for w in widths] == pytest.approx([v / speeds[0] for v in speeds], rel=0.03)
+
+
+@pytest.mark.parametrize("ratio", [0.05, 0.99985, 1.0002, 30, 200, 5000])
+def test_chart_of_extreme_speeds(ratio):
+    """Every bar is a valid path and every number is in the picture, also of a library that is much slower or faster, or nearly equal."""
+    import publish
+    import stats
+    r = stats.Ratio(ratio, ratio * 0.9999, ratio * 1.0001)
+    m = SimpleNamespace(machine=publish.CHART, python="3.15.3", absent=[], libraries={lib: {(op, "real"): (r, [r]) for op in ("loads", "dumps")} for lib in publish.NAMES})
+    svg = publish.chart(m, publish.THEMES[""])
+    root = ElementTree.fromstring(svg)
+    for path in root.iter("{http://www.w3.org/2000/svg}path"):
+        assert re.fullmatch(r"([MhqvVHz]|-?\d+(\.\d+)?|[ ,])+", path.get("d")) and "--" not in path.get("d")
+    for text in root.iter("{http://www.w3.org/2000/svg}text"):
+        if text.text.endswith(" %"):
+            assert float(text.get("x")) + 7.5 * len(text.text) <= 760, text.text
+    assert "e+" not in svg and "(100–" not in svg and "–100)" not in svg
 
 
 def test_publish_what_a_library_cannot_do(tmp_path):
@@ -425,9 +452,11 @@ def test_publish_what_a_library_cannot_do(tmp_path):
     import publish
     kw = {"documents": REAL, "effect": 2.0, "others": {"ssrjson": 4.0, "msgspec": 1.0}, "unable": [["msgspec", "loads", "canada", "another result"]],
           "absent": [lib for lib in publish.OTHERS if lib not in ("ssrjson", "msgspec")]}
-    m = merge.Machine("x", [made_up(i, **kw) for i in (1, 2)])
-    m.machine = publish.CHART
+    m, more = (merge.Machine("x", [made_up(i, **kw) for i in range(jobs)]) for jobs in (2, 4))
+    m.machine = more.machine = publish.CHART
+    assert ", 2 to 4 jobs for each machine" in publish.overview([m, more])
     text = publish.overview([m])
+    assert ", 2 jobs for each machine" in text
     rows = [line.split(" | ")[1].rstrip(" |") for line in text.splitlines() if line.startswith("| ")]
     assert rows[2].startswith("▼&nbsp;0.5") and rows[4] == publish.NO_MEAN and rows[15].startswith("▲&nbsp;2.0") and rows[5] == "no wheel"
     assert "msgspec with `canada`. “no mean”: one of the four is among them." in text
@@ -437,15 +466,16 @@ def test_publish_what_a_library_cannot_do(tmp_path):
 
 
 @pytest.mark.parametrize("ratio, text", [
-    ((2, 1.9, 2.1), "50 %"), ((0.5, 0.4, 0.6), "200 %"), ((15, 14, 16), "6.7 %"), ((1.001, 0.99, 1.01), "100 %"),
-    ((1.002, 1.001, 1.003), "99.8 %"), ((0.998, 0.997, 0.999), "100.2 %"),
+    ((2, 1.6, 2.5), ["50", "40", "62"]), ((0.5, 0.4, 0.8), ["200", "125", "250"]), ((16, 12.5, 20), ["6.2", "5.0", "8.0"]),
+    ((0.08, 0.07, 0.09), ["1250", "1111", "1429"]), ((1.001, 0.99, 1.01), ["100", "99", "101"]), ((1, 1, 1), ["100", "100", "100"]),
+    ((1.002, 1.001, 1.003), ["99.8", "99.7", "99.9"]), ((0.998, 0.997, 0.9998), ["100.20", "100.02", "100.30"]),
 ])
 def test_percent(ratio, text):
     """Nothing that is measurably faster or slower than braced has its 100 %."""
     import publish
     import stats
-    label, value, low, high = publish.percent(stats.Ratio(*ratio))
-    assert label == text and low < value < high and value == pytest.approx(100 / ratio[0])
+    value, low, high, texts = publish.percent(stats.Ratio(*ratio))
+    assert texts == text and (value, low, high) == pytest.approx((100 / ratio[0], 100 / ratio[2], 100 / ratio[1]))
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="the program that stands in for Python is a shell script")

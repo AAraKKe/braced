@@ -14,7 +14,7 @@ import sys
 from pathlib import Path
 
 import merge
-from stats import CANDIDATE, DAGGER, HARNESS, LEGEND, OPS, OTHERS, REAL, SAME, TITLES, documents
+from stats import CANDIDATE, DAGGER, HARNESS, LEGEND, OPS, OTHERS, REAL, TITLES, documents
 
 ROOT = Path(__file__).resolve().parent.parent
 PYTHON = "cp315"        # the one in the README
@@ -40,24 +40,24 @@ THEMES = {"": {"braced": "#C2410C", "other": "#818b98", "ink": "#1F2933", "dim":
 
 
 def percent(ratio):
-    """The speed of a library, with braced = 100 %, from how many times as fast braced is: (text, value, low, high).
-    The text gets more digits if it would otherwise say 100 % of something that is measurably faster or slower."""
-    value, low, high = 100 / ratio.value, 100 / ratio.high, 100 / ratio.low
-    digits = next((d for d in range(value < 10, 6) if ratio.verdict == SAME or float(f"{value:.{d}f}") != 100), 6)
-    return f"{value:.{digits}f} %", value, low, high
+    """The speed of a library, with braced = 100 %, from how many times as fast braced is: (value, low, high, their texts).
+    As in stats.Ratio, an end that would be rounded to 100 gets more digits, so that the text agrees with the verdict."""
+    speed = 100 / ratio.value, 100 / ratio.high, 100 / ratio.low
+    digits = next((d for d in range(speed[0] < 10, 9) if all(v == 100 or round(v, d) != 100 for v in speed[1:])), 9)
+    return *speed, [f"{v:.{digits}f}" for v in speed]
 
 
 def chart(m, c):
     """One bar for each library, from zero, with its error bar, and a line at the speed of braced: `loads` and `dumps` side by side."""
-    width, left, panel, gap, top, row, bar = 760, 126, 246, 76, 74, 25, 14
+    width, left, panel, gap, top, row, bar = 760, 126, 240, 77, 74, 25, 14     # `gap` is the room for a number, on both sides
     speeds = {op: {lib: percent(m.libraries[lib][op, "real"][0]) for lib in NAMES if (op, "real") in m.libraries.get(lib, {})}
               for op in ("loads", "dumps")}
-    scale = panel / max(100, *(high for of in speeds.values() for *_, high in of.values()))
+    scale = panel / max([100, *(high for of in speeds.values() for _, _, high, _ in of.values())])
     bottom = top + row * (len(NAMES) + 1)
 
     def why(lib):
         return "no wheel" if lib in m.absent else NO_MEAN
-    text = ". ".join(f"{op}: " + ", ".join(f"{NAMES[lib]} " + (f"{of[lib][0]} ({of[lib][2]:.3g}–{of[lib][3]:.3g})" if lib in of else why(lib))
+    text = ". ".join(f"{op}: " + ", ".join(f"{NAMES[lib]} " + ("{} % ({}–{})".format(*of[lib][3]) if lib in of else why(lib))
                                              for lib in NAMES) for op, of in speeds.items())
     what = f"{MACHINES[m.machine].replace(',', '')}, CPython {m.python}, mean of the four real documents"
     s = [f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width} {bottom + 10}" role="img" '
@@ -78,15 +78,16 @@ def chart(m, c):
             if lib not in of and lib != CANDIDATE:
                 s.append(f'<text x="{x + 6}" y="{y + bar - 2.5}" fill="{c["dim"]}">{why(lib)}</text>')
                 continue
-            label, value, low, high = of.get(lib, ("100 %", 100, 100, 100))
+            value, low, high, (label, *_) = of.get(lib, (100, 100, 100, ["100"]))
             w, mid = value * scale, y + bar / 2
-            s.append(f'<path d="M{x},{y}h{w - 3:.1f}q3,0 3,3v{bar - 6}q0,3 -3,3h-{w - 3:.1f}z" fill="{c["braced" if lib == CANDIDATE else "other"]}"/>')
+            r = min(3, w)       # of the corners
+            s.append(f'<path d="M{x},{y}h{w - r:.1f}q{r:.1f},0 {r:.1f},3v{bar - 6}q0,3 -{r:.1f},3h-{w - r:.1f}z" fill="{c["braced" if lib == CANDIDATE else "other"]}"/>')
             if lib != CANDIDATE:
                 a, b = x + low * scale, x + high * scale
                 s.append(f'<path d="M{a:.1f},{mid}H{b:.1f}M{a:.1f},{mid - 4}v8M{b:.1f},{mid - 4}v8" stroke="{c["ink"]}" stroke-width="1.5" fill="none"/>')
             at = x + max(value, high) * scale + 7
-            s.append(f'<text x="{at:.1f}" y="{y + bar - 2.5}" fill="{c["ink"]}">{label}</text>')
-            if at < one + 3 and at + 8 * len(label) > one - 3:      # the line at 100 % would cross the number
+            s.append(f'<text x="{at:.1f}" y="{y + bar - 2.5}" fill="{c["ink"]}">{label} %</text>')
+            if at < one + 3 and at + 8 * len(label) + 16 > one - 3:      # the line at 100 % would cross the number
                 line += f"V{y - 4}M{one:.1f},{y + bar + 4}"
         s.append(f'<path d="{line}V{bottom}" stroke="{c["dim"]}" stroke-width="1.5" stroke-dasharray="6 4" fill="none"/>')
     return "".join(s) + "</svg>\n"
@@ -101,7 +102,7 @@ def compact(shown, op):
             return NO_MEAN
         value, _, bar = m.libraries[lib][op, "real"][0].marked().partition(" (")
         return f"{value.replace(' ', '&nbsp;')}<br><sub>({bar}</sub>"
-    partly = {lib for m in shown for lib, *_ in m.unable}
+    partly = {lib for m in shown for lib, o, *_ in m.unable if o == op}
     found = merge.versions(shown)
     names = {lib: title + "&nbsp;¹" * (lib in partly) + (f"<br><sub>{found[lib]}</sub>" if lib in found and lib != "json" else "") for lib, title in TITLES.items()}
     return merge.table(["Library", *(MACHINES[m.machine].replace(", ", "<br>") for m in shown)],
@@ -110,8 +111,10 @@ def compact(shown, op):
 
 def overview(shown):
     """For the README. Only of the real documents, because every mean has to be of the same ones, and not every library can do all others."""
+    counts = [len(m.runs) for m in shown]
+    jobs = " to ".join(str(n) for n in sorted({min(counts), max(counts)}))
     notes = [f"{LEGEND}. In brackets: the error bar. Geometric mean of the four real documents, "
-             f"CPython {merge.joined(p for m in shown for p in m.python.split(' / '))}, {min(len(m.runs) for m in shown)} jobs for each machine."]
+             f"CPython {merge.joined(p for m in shown for p in m.python.split(' / '))}, {jobs} jobs for each machine."]
     if any(m.absent for m in shown):
         notes.append("“no wheel”: the library has none for that machine.")
     partly = {}         # {documents: libraries}
