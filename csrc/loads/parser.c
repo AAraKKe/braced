@@ -479,6 +479,15 @@ static BR_NOINLINE __attribute__((aligned(64))) void copy_tail(uint8_t *d, const
     } while (0)
 #endif
 
+/* After every change of `top` in br_parse. Clang for Windows on Arm otherwise keeps the distance to `frames` in a register
+ * and computes the address from it again for every item, and then `sp` has no register: 11 instructions more for each
+ * number of a list. */
+#if defined(_WIN32) && defined(__aarch64__)
+#define TOP_CHANGED() BR_OPAQUE(top)
+#else
+#define TOP_CHANGED() ((void)0)
+#endif
+
 /* Aligned, or an unrelated change of the code before it can make it slower. */
 __attribute__((aligned(64))) PyObject *br_parse(br_state *state, const uint8_t *begin, size_t len, int credit,
                                                br_err *err, size_t *errpos)
@@ -506,6 +515,7 @@ __attribute__((aligned(64))) PyObject *br_parse(br_state *state, const uint8_t *
      * objects start in shape mode while credit >= 0. */
     br_shape *nd = NULL;
 
+    TOP_CHANGED();
     top->kind = IN_NOTHING;
     top->obj = Py_None; /* no container has to be created for it, and it is not released */
     c->begin = begin;
@@ -640,11 +650,13 @@ __attribute__((aligned(64))) PyObject *br_parse(br_state *state, const uint8_t *
         f->context = top->kind == IN_LIST ? top->context : nd != NULL ? nd             \
                                    : br_shape_root(BR_PART(state, shapes));            \
         top = f;                                                                       \
+        TOP_CHANGED();                                                                 \
     } while (0)
 
 #define CLOSE_FRAME() do {                                                             \
         nd = top->shape;                                                               \
         top--;                                                                         \
+        TOP_CHANGED();                                                                 \
     } while (0)
 
     /* About to create a container: its parent has to exist first. nd != NULL only says
@@ -709,6 +721,7 @@ open_list:
                     p++;
                     sp -= 2;
                     top--; /* the shape state has not changed */
+                    TOP_CHANGED();
                     v = l;
                     goto value_done;
                 }
