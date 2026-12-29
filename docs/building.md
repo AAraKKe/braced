@@ -83,12 +83,11 @@ What is slower or missing in comparison with 64-bit Linux:
   [fast objects](architecture.md#fast-objects) rely on 64-bit layouts.
 - On ARMv7 both directions use portable code instead of vector instructions.
 - Numbers need more instructions, because products of 64-bit integers are put together from 32-bit ones.
-- The speed on i686 is measured next to orjson's like that of other platforms. The averages against orjson 3.13.0, in three jobs
-  for each version of Python: with 3.11 on Intel Xeon Platinum 8573C and 6975P-C, 2.02 (1.95–2.10) for `loads` and 1.88 (1.77–1.94)
-  for `dumps`; with 3.15 on AMD EPYC 7763 and 9V74, 1.51 (1.48–1.55) and 1.84 (1.76–1.93). `dumps` was slower for one document, only
-  with 3.15: `deep_nesting`, 0.86 (0.80–0.90). With new objects for each call that was `tiny_doc` with 3.11, 0.94 (0.92–0.98).
+- The speed on i686 is measured next to orjson's like that of other platforms: `manylinux-i686` in the
+  [results](benchmarks.md#results). With Python 3.15 `dumps` is slower for one document, `deep_nesting`, for
+  [this reason](benchmarks.md#where-braced-is-slower).
 - The speed on ARMv7 is not measured, because some of GitHub's Arm machines can only emulate it.
-- The wheels are larger than the 64-bit ones: a download of about 225 KB on i686 and 250 KB on ARMv7, where those have about 200 KB.
+- The wheels are larger than the 64-bit ones: the [table](#size) has the numbers.
 - There are no wheels for musl. NumPy has no wheels for either processor; its arrays work with a NumPy built from source.
 - A document can have at most 2 GiB.
 - Free-threaded builds of Python are not supported: the build stops with a message that says so.
@@ -275,6 +274,25 @@ wheel is compressed again, at deflate's highest level, by [`recompress_wheel.py`
 3.14 and later for Windows use zlib-ng, whose default level makes the modules in the wheel about 3 % larger.
 
 ### Size
+
+The wheels for CPython 3.15 in the last published run (1 KB = 1000 bytes):
+
+<!-- sizes:start -->
+| Wheel | Download | Installed |
+| --- | --: | --: |
+| macOS, Apple Silicon | 196 KB | 456 KB |
+| Linux, Arm | 199 KB | 562 KB |
+| Linux, x86-64 | 209 KB | 415 KB |
+| macOS, Intel | 212 KB | 432 KB |
+| Windows, x86-64 | 205 KB | 395 KB |
+| Windows, Arm | 196 KB | 369 KB |
+| Linux, 32-bit x86 | 222 KB | 442 KB |
+| Linux, 32-bit Arm | 257 KB | 752 KB |
+| Alpine Linux, Arm | 217 KB | 561 KB |
+| Alpine Linux, x86-64 | 227 KB | 455 KB |
+<!-- sizes:end -->
+
+Much of the installed size on Linux for Arm is [padding](#compiler-options) between segments, which takes disk space but no memory.
 
 [`tools/size_report.py`](../tools/size_report.py) lists the size of each wheel, compressed and installed, and sorts the bytes of
 each module into kinds: code, constants, data, relocations, unwind tables, symbols, headers, and padding, of which it lists the
