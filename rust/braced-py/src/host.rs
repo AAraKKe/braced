@@ -4,7 +4,9 @@ use crate::dumps::{Local, TOO_DEEP};
 use crate::layout::{DICT_ENTRIES, DictEntry};
 use crate::once::Once;
 use crate::stack;
-use crate::object::numpy::{Data, Found, SWAPPED, Types};
+#[cfg(gil_disabled)]
+use crate::object::numpy::SWAPPED;
+use crate::object::numpy::{Data, Found, Types};
 use crate::object::{Ascii, BytesMemory, DateTimeTypes, DictLayout, Exc, Gil, Member, Moment, NoMemory, Owned, RecursionCounter, Ref, SharedEntries, Subclass, TypeVersion};
 use core::ffi::CStr;
 use core::fmt::{self, Write};
@@ -69,26 +71,37 @@ macro_rules! names {
         }
     };
 }
-names! {
-    value = c"value",
-    int = c"int",
-    contents = c"contents",
-    utcoffset = c"utcoffset",
-    convert = c"convert",
-    normalize = c"normalize",
-    dst = c"dst",
-    dict = c"__dict__",
-    slots = c"__slots__",
-    dataclass_fields = c"__dataclass_fields__",
-    field_type = c"_field_type",
-    regular_field = c"_FIELD",
-    field = c"Field",
-    datetime = c"_datetime",
-    datetime_capi = c"datetime_CAPI",
-    dtype = c"dtype",
+/// With names that only some builds need. Others would have a larger `Known` for nothing.
+macro_rules! names_and {
+    ($($more:tt)*) => {
+        names! {
+            value = c"value",
+            int = c"int",
+            contents = c"contents",
+            utcoffset = c"utcoffset",
+            convert = c"convert",
+            normalize = c"normalize",
+            dst = c"dst",
+            dict = c"__dict__",
+            slots = c"__slots__",
+            dataclass_fields = c"__dataclass_fields__",
+            field_type = c"_field_type",
+            regular_field = c"_FIELD",
+            field = c"Field",
+            datetime = c"_datetime",
+            datetime_capi = c"datetime_CAPI",
+            dtype = c"dtype",
+            str = c"str",
+            $($more)*
+        }
+    };
+}
+#[cfg(not(gil_disabled))]
+names_and! {}
+#[cfg(gil_disabled)]
+names_and! {
     view = c"view",
     i8 = c"i8",
-    str = c"str",
 }
 
 /// From the module `dataclasses`.
@@ -400,7 +413,8 @@ impl PyHost {
     }
 
     /// The data type of an array, the units if it is `datetime64`, and whether it says that the byte order is not that of this
-    /// machine. Its fields with the units differ between NumPy 1 and 2. The text is the same.
+    /// machine. See `numpy`, which has the same for the other builds.
+    #[cfg(gil_disabled)]
     fn units(&mut self, obj: &Owned<Any>) -> Result<(Owned<Any>, Option<(Unit, i32)>, bool), HostError> {
         let dtype = self.attr(obj, &self.known.names.dtype)?;
         let Some(text) = self.gil.get_attr(&dtype, &self.known.names.str) else {
@@ -852,36 +866,61 @@ impl Host for PyHost {
         {
             return Err(self.unsupported(obj));
         }
-        match types.find(&self.gil, obj.borrow(&self.gil)) {
-            Found::Scalar(v) => Ok(Numpy::Scalar(v)),
-            #[cfg(gil_disabled)]
-            Found::Array(_) => self.export(obj),
-            #[cfg(not(gil_disabled))]
-            // Arrays that are refused are found out again when they are to be written.
-            Found::Array(array) if !matches!(array.view(), Ok(v) if v.dtype == Dtype::Moment) => {
-                Ok(Numpy::Array(self.gil.hold(array), None))
+        #[cfg(gil_disabled)]
+        {
+            match types.find(&self.gil, obj.borrow(&self.gil)) {
+                Found::Scalar(v) => Ok(Numpy::Scalar(v)),
+                Found::Array(_) => self.export(obj),
+                Found::No | Found::New(_) => Ok(Numpy::No),
             }
-            #[cfg(not(gil_disabled))]
-            Found::Array(_) => {
-                let (dtype, units, _) = self.units(obj)?;
-                let units = match units {
-                    Some((unit, multiple)) => Some(Units { unit, multiple, dtype }),
-                    None => {
-                        self.gil.discard(dtype);
-                        None
+        }
+        #[cfg(not(gil_disabled))]
+        {
+            let array = match types.find(&self.gil, obj.borrow(&self.gil)) {
+                Found::Scalar(v) => return Ok(Numpy::Scalar(v)),
+                Found::Array(a) => a,
+                Found::No | Found::New(_) => return Ok(Numpy::No),
+            };
+            // Arrays that are refused are found out again when they are to be written.
+            if !matches!(array.view(), Ok(v) if v.dtype == Dtype::Moment) {
+                return Ok(Numpy::Array(self.gil.hold(array), None));
+            }
+            // The fields with the units differ between NumPy 1 and 2. The text is the same.
+            let dtype = self.attr(obj, &self.known.names.dtype)?;
+            let Some(text) = self.gil.get_attr(&dtype, &self.known.names.str) else {
+                let e = self.unsupported(obj);
+                self.gil.discard(dtype);
+                return Err(e);
+            };
+            let units = match text.borrow(&self.gil).as_str().map(Ref::text) {
+                Some(Some(Text::Utf8(s))) => Ok(units(s)),
+                Some(None) => Err(NoMemory),
+                _ => Ok(None),
+            };
+            self.gil.discard(text);
+            let units = match units {
+                Ok(units) => units,
+                Err(NoMemory) => {
+                    self.gil.discard(dtype);
+                    return Err(NoMemory.into());
+                }
+            };
+            let units = match units {
+                Some((unit, multiple)) => Some(Units { unit, multiple, dtype }),
+                None => {
+                    self.gil.discard(dtype);
+                    None
+                }
+            };
+            match types.find(&self.gil, obj.borrow(&self.gil)) {
+                Found::Array(a) => Ok(Numpy::Array(self.gil.hold(a), units)),
+                _ => {
+                    if let Some(units) = units {
+                        self.gil.discard(units.dtype);
                     }
-                };
-                match types.find(&self.gil, obj.borrow(&self.gil)) {
-                    Found::Array(a) => Ok(Numpy::Array(self.gil.hold(a), units)),
-                    _ => {
-                        if let Some(units) = units {
-                            self.gil.discard(units.dtype);
-                        }
-                        Ok(Numpy::No)
-                    }
+                    Ok(Numpy::No)
                 }
             }
-            Found::No | Found::New(_) => Ok(Numpy::No),
         }
     }
 
